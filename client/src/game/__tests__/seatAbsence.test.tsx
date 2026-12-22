@@ -18,13 +18,13 @@ const countdowns = () => [...useMultiplayerStore.getState().toasts.keys()].sort(
 
 /** A table of `seats` seats with `eliminated` of them out. */
 function table(seats: number, eliminated: number[], winner?: number) {
-  const base = gameStateFactory();
+  const base = gameStateFactory.build();
   const players = Array.from({ length: seats }, (_, id) => ({ ...base.players[0], id }));
-  const state = { ...base, players, eliminated_players: eliminated };
+  const gameState = { ...base, players, eliminated_players: eliminated };
   setGameStoreForTest(
     winner === undefined
-      ? state
-      : { ...state, waiting_for: { type: "GameOver", data: { winner } } },
+      ? { gameState }
+      : { gameState, waitingFor: { type: "GameOver", data: { winner } } },
   );
 }
 
@@ -66,7 +66,7 @@ describe("useClearEndedAbsences", () => {
     const onNone = vi.fn();
     away(1);
     away(2);
-    renderHook(() => useClearEndedAbsences(onNone));
+    renderHook(() => useClearEndedAbsences("game", onNone));
     expect(awaited()).toEqual([1, 2]);
 
     act(() => table(4, [2]));
@@ -82,7 +82,7 @@ describe("useClearEndedAbsences", () => {
   it("drops a countdown raised for a seat that is already out", () => {
     const onNone = vi.fn();
     table(4, [3]);
-    renderHook(() => useClearEndedAbsences(onNone));
+    renderHook(() => useClearEndedAbsences("game", onNone));
     act(() => away(3));
     expect(awaited()).toEqual([]);
     expect(onNone).toHaveBeenCalledOnce();
@@ -92,16 +92,30 @@ describe("useClearEndedAbsences", () => {
     const onNone = vi.fn();
     away(1);
     away(3);
-    renderHook(() => useClearEndedAbsences(onNone));
-    act(() => table(4, [1, 2, 3], 0));
+    renderHook(() => useClearEndedAbsences("game", onNone));
+    // Neither awaited seat was knocked out: the end alone drops both.
+    act(() => table(4, [2], 0));
     expect(countdowns()).toEqual([]);
     expect(onNone).toHaveBeenCalledOnce();
+  });
+
+  it("drops a countdown when the page moves to another game", () => {
+    const onNone = vi.fn();
+    away(2);
+    const { rerender } = renderHook(({ game }) => useClearEndedAbsences(game, onNone), {
+      initialProps: { game: "first" },
+    });
+    expect(awaited()).toEqual([2]);
+    rerender({ game: "second" });
+    expect(awaited()).toEqual([]);
+    expect(countdowns()).toEqual([]);
+    expect(onNone).toHaveBeenCalled();
   });
 
   it("keeps the countdown for a match loser between two-player games", () => {
     const onNone = vi.fn();
     away(1);
-    renderHook(() => useClearEndedAbsences(onNone));
+    renderHook(() => useClearEndedAbsences("game", onNone));
     act(() => table(2, [1]));
     expect(awaited()).toEqual([1]);
     expect(onNone).not.toHaveBeenCalled();

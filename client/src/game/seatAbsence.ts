@@ -27,8 +27,14 @@ export function clearSeatAbsence(playerId: number): boolean {
  * Stops waiting for a seat that no longer has a part in the game: one knocked
  * out of a game that goes on, or any seat once the game is over. The server
  * sends no message for either, so both are read from the game state.
+ *
+ * A notice also belongs to the one game it was raised in: leaving that game
+ * drops it, so it cannot hold the next game's popup open.
  */
-export function useClearEndedAbsences(onNoneAwaited: () => void): void {
+export function useClearEndedAbsences(
+  gameId: string | undefined,
+  onNoneAwaited: () => void,
+): void {
   const awaited = useMultiplayerStore((s) => s.disconnectedPlayers);
   const gameOver = useGameStore((s) => s.waitingFor?.type === "GameOver");
   // A two-player game ends with its first elimination, and the loser of one
@@ -36,6 +42,14 @@ export function useClearEndedAbsences(onNoneAwaited: () => void): void {
   // that are out while play goes on.
   const eliminated = useGameStore((s) =>
     (s.gameState?.players.length ?? 0) > 2 ? s.gameState?.eliminated_players : undefined,
+  );
+
+  useEffect(
+    () => () => {
+      [...useMultiplayerStore.getState().disconnectedPlayers].forEach(clearSeatAbsence);
+      onNoneAwaited();
+    },
+    [gameId, onNoneAwaited],
   );
 
   useEffect(() => {

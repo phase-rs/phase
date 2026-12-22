@@ -460,7 +460,7 @@ export function GamePage() {
     | { status: "reconnecting"; attempt: number; maxAttempts: number }
     | { status: "failed" }
   >({ status: "idle" });
-  useClearEndedAbsences(useCallback(() => setOpponentDisconnected(false), []));
+  useClearEndedAbsences(gameId, useCallback(() => setOpponentDisconnected(false), []));
 
   // P2P 3-4p multiplayer additions
   const [disconnectChoice, setDisconnectChoice] = useState<
