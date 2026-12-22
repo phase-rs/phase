@@ -58483,6 +58483,7 @@ mod malcolm_blight_x {
     use super::*;
     use crate::game::combat::AttackTarget;
 
+    #[derive(Clone, Copy, Debug)]
     enum Mana {
         TappedElves,
         TappedElvesAndMystic,
@@ -58492,74 +58493,97 @@ mod malcolm_blight_x {
         SickElves,
         ElvesAgainstTwoTaxes,
         MarwynAgainstTwoTaxes,
+        Initiate,
+        InitiateWithCounter,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Emblem {
+        None,
+        Storm,
     }
 
     #[test]
-    fn tapped_elves_skip_the_entire_unfunded_range() {
-        // Fail on the small range first if the trial resumes enumerating X.
-        for life in [4, 1_000] {
-            check_offer(life, Mana::TappedElves);
-        }
+    fn tapped_elves_reject_the_unfunded_cast_after_one_x() {
+        check_bounds(Mana::TappedElves, Emblem::None);
     }
 
     #[test]
     fn ready_mystic_pays_the_tax_and_soul_resolves() {
-        for life in [4, 1_000] {
-            check_offer(life, Mana::TappedElvesAndMystic);
-        }
+        check_bounds(Mana::TappedElvesAndMystic, Emblem::None);
     }
 
     #[test]
-    fn cursed_totem_blocks_mystic_without_trying_x() {
+    fn cursed_totem_blocks_mystic_at_both_bounds() {
         // CR 602.5: Totem prohibits activating even the untapped Mystic.
-        for life in [4, 1_000] {
-            check_offer(life, Mana::TappedElvesAndMysticUnderTotem);
-        }
+        check_bounds(Mana::TappedElvesAndMysticUnderTotem, Emblem::None);
     }
 
     #[test]
-    fn opposing_ruby_does_not_discount_soul_or_require_trying_x() {
+    fn opposing_ruby_does_not_discount_soul() {
         // CR 109.5: "you" on the Medallion refers to its controller.
-        for life in [4, 1_000] {
-            check_offer(life, Mana::TappedElvesAndRuby(P1));
-        }
+        check_bounds(Mana::TappedElvesAndRuby(P1), Emblem::None);
     }
 
     #[test]
     fn own_ruby_offsets_thalia_and_soul_resolves() {
-        for life in [4, 1_000] {
-            check_offer(life, Mana::TappedElvesAndRuby(P0));
-        }
+        check_bounds(Mana::TappedElvesAndRuby(P0), Emblem::None);
     }
 
     #[test]
-    fn own_ruby_leaves_one_of_two_taxes_unpaid_without_trying_x() {
-        for life in [4, 1_000] {
-            check_offer(life, Mana::RubyAgainstTwoTaxes);
-        }
+    fn own_ruby_leaves_one_of_two_taxes_unpaid() {
+        check_bounds(Mana::RubyAgainstTwoTaxes, Emblem::None);
     }
 
     #[test]
-    fn summoning_sick_elves_skip_the_unfunded_range() {
-        check_offer(4, Mana::SickElves);
+    fn summoning_sick_elves_cannot_pay_the_tax() {
+        check_bounds(Mana::SickElves, Emblem::None);
     }
 
     #[test]
     fn one_fixed_mana_cannot_pay_two_taxes() {
-        check_offer(4, Mana::ElvesAgainstTwoTaxes);
+        check_bounds(Mana::ElvesAgainstTwoTaxes, Emblem::None);
     }
 
     #[test]
     fn one_power_marwyn_cannot_pay_two_taxes() {
         // CR 601.2g + CR 601.2h: Marwyn can only produce {G} before Blight.
-        for life in [4, 1_000] {
-            check_offer(life, Mana::MarwynAgainstTwoTaxes);
+        check_bounds(Mana::MarwynAgainstTwoTaxes, Emblem::None);
+    }
+
+    #[test]
+    fn ral_emblem_does_not_scale_the_unfunded_search_with_x() {
+        // CR 702.40a: storm triggers on cast and cannot pay the tax.
+        check_bounds(Mana::TappedElves, Emblem::Storm);
+    }
+
+    #[test]
+    fn ral_emblem_and_mystic_allow_soul_to_resolve() {
+        check_bounds(Mana::TappedElvesAndMystic, Emblem::Storm);
+    }
+
+    #[test]
+    fn channeler_initiate_can_use_only_a_preexisting_counter() {
+        // CR 601.2g + CR 601.2h: the Initiate must remove a counter
+        // before Blight places one to pay for this spell.
+        for emblem in [Emblem::None, Emblem::Storm] {
+            check_bounds(Mana::Initiate, emblem);
+            check_bounds(Mana::InitiateWithCounter, emblem);
         }
+    }
+
+    fn check_bounds(mana: Mana, emblem: Emblem) {
+        let attempts = [4, 1_000].map(|life| check_offer(life, mana, emblem));
+        assert_eq!(
+            attempts,
+            [1, 1],
+            "{mana:?}, {emblem:?}: X attempts at caps 4 and 1,000"
+        );
     }
 
     // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but Thalia
     // and Thorn each add {1} regardless of the announced Blight X.
-    fn check_offer(life: i32, mana: Mana) {
+    fn check_offer(life: i32, mana: Mana, emblem: Emblem) -> u32 {
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain).with_life(P0, life);
@@ -58569,6 +58593,13 @@ mod malcolm_blight_x {
         let avatar = s.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db);
         let thalia = s.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
         let soul = s.add_real_card(P0, "Soul Immolation", Zone::Hand, db);
+        let ral = matches!(emblem, Emblem::Storm).then(|| {
+            let id = s.add_real_card(P0, "Ral, Crackling Wit", Zone::Battlefield, db);
+            for _ in 0..3 {
+                s.add_real_card(P0, "Island", Zone::Library, db);
+            }
+            id
+        });
         let feed = s.add_real_card(P0, "Feed the Swarm", Zone::Library, db);
         if matches!(
             mana,
@@ -58585,12 +58616,15 @@ mod malcolm_blight_x {
             let id = s.add_real_card(controller, "Ruby Medallion", Zone::Battlefield, db);
             (id, controller)
         });
-        let name = if matches!(mana, Mana::MarwynAgainstTwoTaxes) {
-            "Marwyn, the Nurturer"
-        } else {
-            "Llanowar Elves"
+        let name = match mana {
+            Mana::Initiate | Mana::InitiateWithCounter => "Channeler Initiate",
+            Mana::MarwynAgainstTwoTaxes => "Marwyn, the Nurturer",
+            _ => "Llanowar Elves",
         };
         let source = s.add_real_card(P0, name, Zone::Battlefield, db);
+        if matches!(mana, Mana::InitiateWithCounter) {
+            s.with_counter(source, CounterType::Minus1Minus1, 1);
+        }
         let with_mystic = matches!(
             mana,
             Mana::TappedElvesAndMystic | Mana::TappedElvesAndMysticUnderTotem
@@ -58609,6 +58643,28 @@ mod malcolm_blight_x {
             .then(|| s.add_real_card(P1, "Cursed Totem", Zone::Battlefield, db));
         let mut r = s.build();
         crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        if let Some(ral) = ral {
+            // CR 606.3 + CR 704.5i: use the real −10 in the main phase.
+            // Ral leaves at zero loyalty, so only storm triggers on Soul.
+            let walker = r.state_mut().objects.get_mut(&ral).unwrap();
+            walker.set_loyalty(Some(10));
+            walker
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 10);
+            assert_eq!(
+                walker.abilities[2].cost,
+                Some(AbilityCost::Loyalty { amount: -10 })
+            );
+            r.activate(ral, 2).resolve();
+            let state = r.state();
+            assert_eq!(state.objects[&ral].zone, Zone::Graveyard);
+            assert_eq!(state.players[0].hand.len(), 4);
+            // CR 114.4: verify the command-zone grant on this very spell.
+            assert!(state
+                .command_zone
+                .iter()
+                .any(|id| state.objects[id].is_emblem && state.objects[id].controller == P0));
+        }
         r.advance_to_combat();
         r.declare_attackers(&[(malcolm, AttackTarget::Player(P1))])
             .unwrap();
@@ -58648,10 +58704,11 @@ mod malcolm_blight_x {
             Some(&4)
         );
         assert_eq!(state.objects[&feed].zone, Zone::Hand);
+        let hand_size = if ral.is_some() { 5 } else { 2 };
         assert!(
             matches!(&state.waiting_for, WaitingFor::DiscardChoice {
             player: P0, source_id, count: 1, up_to: false, cards, ..
-        } if *source_id == malcolm && cards.len() == 2 && cards.contains(&soul) && cards.contains(&feed)),
+        } if *source_id == malcolm && cards.len() == hand_size && cards.contains(&soul) && cards.contains(&feed)),
             "expected Malcolm's discard, got {:?}",
             state.waiting_for
         );
@@ -58660,13 +58717,24 @@ mod malcolm_blight_x {
             Some(life)
         );
         // CR 107.5 + CR 302.6: the tap cost requires an untapped, ready source.
-        let elf = &state.objects[&source];
-        assert_eq!(elf.tapped, tapped);
+        let producer = &state.objects[&source];
+        assert_eq!(producer.tapped, tapped);
         assert_eq!(
-            crate::game::restrictions::summoning_sick_for_tap_ability(state, elf),
+            crate::game::restrictions::summoning_sick_for_tap_ability(state, producer),
             sick
         );
-        assert_eq!(elf.power(Reader::Outside), Some(1));
+        if matches!(mana, Mana::Initiate | Mana::InitiateWithCounter) {
+            assert_eq!(
+                producer
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Minus1Minus1)
+                    .copied()
+                    .unwrap_or(0),
+                u32::from(matches!(mana, Mana::InitiateWithCounter))
+            );
+        } else {
+            assert_eq!(producer.power(Reader::Outside), Some(1));
+        }
         assert!(state.players[0].mana_pool.is_empty());
 
         reset_resolution_cast_projection_measurements();
@@ -58697,14 +58765,17 @@ mod malcolm_blight_x {
                 state, elf
             ));
         }
+        assert_eq!(
+            effective_spell_keywords(state, P0, soul).contains(&Keyword::Storm),
+            ral.is_some()
+        );
         // CR 601.2f: apply the caster's reduction after the increases.
         let expected_spent = match mana {
-            Mana::TappedElvesAndMystic => Some(1),
+            Mana::TappedElvesAndMystic | Mana::InitiateWithCounter => Some(1),
             Mana::TappedElvesAndRuby(P0) => Some(0),
             _ => None,
         };
         if let Some(spent) = expected_spent {
-            assert!(work.trial_x_values > 0);
             assert!(
                 matches!(state.waiting_for, WaitingFor::OptionalEffectChoice {
                 player: P0, source_id, ..
@@ -58745,7 +58816,7 @@ mod malcolm_blight_x {
                 state.waiting_for,
                 WaitingFor::Priority { player: P0 }
             ));
-            assert_eq!(state.stack.len(), 1);
+            assert_eq!(state.stack.len(), if ral.is_some() { 2 } else { 1 });
             let spell = &state.stack[0];
             assert_eq!((spell.id, spell.controller), (soul, P0));
             assert_eq!(state.objects[&soul].cast_from_zone, Some(Zone::Graveyard));
@@ -58755,11 +58826,25 @@ mod malcolm_blight_x {
             } if *actual_mana_spent == spent && ability.chosen_x == Some(1)));
             assert_eq!(state.objects[&thalia].zone, Zone::Battlefield);
             assert_eq!(r.life(P1), 18);
+            if ral.is_some() {
+                // CR 702.40a: no earlier spells were cast this turn, so
+                // resolving storm leaves only the original Soul Immolation.
+                assert!(state.objects[&soul]
+                    .cast_spell_keywords
+                    .contains(&Keyword::Storm));
+                assert_eq!(state.stack[1].source_id, soul);
+                assert!(matches!(
+                    state.stack[1].kind,
+                    StackEntryKind::TriggeredAbility { .. }
+                ));
+                r.resolve_top();
+                assert_eq!(r.state().stack.len(), 1);
+                assert_eq!(r.state().stack[0].id, soul);
+                assert_eq!(r.life(P1), 18);
+            }
             r.resolve_top();
             // CR 120.3a + CR 704.5g: one damage costs P1 one life and kills Thalia.
             assert_eq!(r.state().objects[&thalia].zone, Zone::Graveyard);
-        } else {
-            assert_eq!(work.trial_x_values, 0, "unfunded range 0..={life}");
         }
 
         let state = r.state();
@@ -58777,6 +58862,7 @@ mod malcolm_blight_x {
             .objects
             .values()
             .all(|obj| obj.casting_permissions.is_empty()));
+        work.trial_x_values
     }
 }
 

@@ -739,11 +739,9 @@ fn private_zone_pick_stash(
 
 /// CR 608.2d + CR 601.2b + CR 601.2h: whether `card` could be cast right now
 /// by the immediate resolution cast `ability` describes, previewed on an
-/// isolated clone of the projection's flushed baseline. Shared by every
-/// resolution-time pick so a card the caster could not cast is never offered.
-/// A required additional cost with no payable non-mana part cannot be paid, so
-/// the cast is impossible and the card is not offered; mana affordability is
-/// left to payment.
+/// isolated clone of the projection's flushed baseline. Both routes check
+/// required non-mana costs. A free cast also checks remaining mana obligations
+/// before the offer. A paid cast leaves mana affordability to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,

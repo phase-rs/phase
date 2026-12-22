@@ -633,67 +633,6 @@ pub(super) fn resolution_payment_before_targets(
     })
 }
 
-/// CR 107.3a + CR 601.2f + CR 701.68a: a parked Blight X defers target
-/// selection even on a spell with no targets. Reject an unfunded fixed
-/// increase before exploring the X range and its possible recipients.
-pub(super) fn resolution_mana_unpayable_before_x(
-    state: &GameState,
-    player: PlayerId,
-    pending: &PendingCast,
-) -> bool {
-    let Some(
-        required @ AbilityCost::Blight {
-            count: crate::types::ability::BlightCount::AnnouncedX { .. },
-        },
-    ) = next_pending_required_cost(pending)
-    else {
-        return false;
-    };
-    if pending.cost.is_without_paying_mana()
-        || !pending.accepted_cost_reductions.is_empty()
-        || !super::casting::effective_spell_keywords(state, player, pending.object_id).is_empty()
-        || pending.cost_reduction_election.is_some()
-        || pending_alternative_cost_is_offered(state, player, pending)
-        || !resolution_has_only_known_costs(state, player, pending, Some(required))
-        || !build_target_slots(state, &pending.ability).is_ok_and(|slots| slots.is_empty())
-    {
-        return false;
-    }
-    // CR 601.2b + CR 601.2f: resolution_has_only_known_costs excludes {X}
-    // in the base and declared mana additions. With no targets, only Blight
-    // varies. Let the declaration price this caster's actual modifiers below,
-    // unless spending restrictions or a reduction election still need replay.
-    let (x_colors, _) = super::casting::spend_only_on_x_info(state, pending.object_id);
-    if x_colors.is_some() {
-        return false;
-    }
-    let mut trial = state.clone();
-    if matches!(
-        lock_in_total_cost_for_pending(
-            &mut trial,
-            player,
-            pending,
-            &pending.accepted_cost_reductions,
-            pending.cost_reduction_election.as_ref(),
-        ),
-        super::casting::CostLockOutcome::Election { .. }
-    ) {
-        return false;
-    }
-
-    // CR 601.2g + CR 601.2h: mana abilities precede payment of Blight.
-    // Probe the parked cast in its mana window so manual activations see
-    // the same prompt as in the full trial, before any counters are placed.
-    trial.set_waiting_for(WaitingFor::ManaPayment {
-        player,
-        convoke_mode: None,
-    });
-    matches!(
-        required_declaration_offerable(&trial, player, pending, required, None),
-        Ok(false)
-    )
-}
-
 pub(super) fn resolution_required_residual_passes_before_targets(
     state: &GameState,
     player: PlayerId,
@@ -1085,7 +1024,7 @@ fn declaration_offerable_reserving(
 
 /// CR 107.3a: whether the cast announces an X in its printed cost, its current
 /// cost, or a declared additional mana cost (Kicker {X}).
-fn pending_announces_x(pending: &PendingCast) -> bool {
+pub(super) fn pending_announces_x(pending: &PendingCast) -> bool {
     pending.base_cost.as_ref().is_some_and(cost_has_x)
         || cost_has_x(&pending.cost)
         || pending.declared_mana_additions.iter().any(cost_has_x)

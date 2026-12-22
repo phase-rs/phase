@@ -19315,10 +19315,22 @@ fn trial_resolution_required_cost(
             record_resolution_cast_projection_measurement(|measurements| {
                 measurements.trial_x_max = Some(*max);
             });
-            if casting_costs::resolution_mana_unpayable_before_x(state, player, root) {
-                return false;
-            }
-            (*min..=*max).any(|value| {
+            // CR 601.2g + CR 601.2h + CR 701.68a: mana abilities precede
+            // payment. With a fixed mana cost and no targets, increasing
+            // Blight X cannot fund the cast if the minimum is unaffordable.
+            let blight_only = matches!(
+                casting_costs::next_pending_required_cost(root),
+                Some(AbilityCost::Blight {
+                    count: crate::types::ability::BlightCount::AnnouncedX { .. },
+                })
+            ) && root.additional_cost_queue.is_empty()
+                && root.deferred_required_additional_cost.is_none()
+                && !casting_costs::cost_has_x(&state.objects[&object_id].mana_cost)
+                && !casting_costs::pending_announces_x(root)
+                && spend_only_on_x_info(state, object_id).0.is_none()
+                && build_target_slots(state, &root.ability).is_ok_and(|slots| slots.is_empty());
+            let last = if blight_only { *min } else { *max };
+            (*min..=last).any(|value| {
                 #[cfg(test)]
                 record_resolution_cast_projection_measurement(|measurements| {
                     measurements.trial_x_values += 1;
@@ -19356,7 +19368,41 @@ fn trial_resolution_required_cost(
                 )
             })
         }),
-        // These prompts carry choices already admitted by the payment authority.
+        // CR 118.10 + CR 601.2g + CR 601.2h: reserve the spell's one
+        // sacrifice before asking which mana abilities can still pay.
+        // Variable or multiple sacrifices keep the existing choice check.
+        WaitingFor::PayCost {
+            player: payer,
+            kind: PayCostKind::Sacrifice,
+            choices,
+            count: 1,
+            min_count: 1,
+            resume: CostResume::SpellCost { cost, source, .. },
+        } if !pending.cost.is_without_paying_mana()
+            && find_non_self_sacrifice_cost(cost)
+                .is_some_and(|sacrifice| sacrifice.requirement.fixed_count() == Some(1)) =>
+        {
+            choices.iter().any(|&candidate| {
+                trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
+                    casting_costs::handle_sacrifice_for_cost(
+                        trial,
+                        *payer,
+                        pending.clone(),
+                        Some(casting_costs::SpellCostPayment {
+                            cost,
+                            source: *source,
+                        }),
+                        casting_costs::CostSelection {
+                            min_count: 1,
+                            count: 1,
+                            legal_permanents: choices,
+                            chosen: &[candidate],
+                        },
+                        events,
+                    )
+                })
+            })
+        }
         WaitingFor::PayCost {
             choices,
             count,
