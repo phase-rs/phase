@@ -216,6 +216,10 @@ const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
   ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
+  // Their tiles all turn over when the update commits, so ten cards must not
+  // wait ten steps first.
+  ["Transformed", sameEventTypeGrouping],
+  ["TurnedFaceUp", sameEventTypeGrouping],
 ]);
 
 /**
@@ -229,11 +233,12 @@ const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
  * than by destination: walking back from `Melded`, the survivor's latest move
  * onto the battlefield is its entry, and each card's latest move off the
  * battlefield is its exile attempt. Earlier moves of either card stay animated.
+ * A `refuted` report has no forge, so its pair's moves stay animated too.
  */
-function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
+function meldPresentedZoneChanges(events: GameEvent[], refuted: ReadonlySet<number>): Set<number> {
   const presented = new Set<number>();
   events.forEach((event, meldIndex) => {
-    if (event.type !== "Melded") return;
+    if (event.type !== "Melded" || refuted.has(meldIndex)) return;
     const { object_id: survivor, partner_id: partner } = event.data;
     for (const component of [survivor, partner]) {
       let awaitingEntry = component === survivor;
@@ -1163,13 +1168,20 @@ export function normalizeEvents(
   const replacementByAggregateIndex = new Map(
     aggregateReplacements.map((replacement) => [replacement.aggregateIndex, replacement]),
   );
-  const skipIndices = meldPresentedZoneChanges(events);
-  // A meld already on the board was forged when it arrived: this report only
-  // hides its delayed entry, and gets no step that would wait in silence.
+  // A meld already on the board was forged when it arrived: its report only
+  // hides its delayed entry, and gets no step that would wait in silence. A
+  // report the state after the update does not bear out has nothing to show.
   const before = options?.preEventState;
+  const after = options?.postEventState;
+  const forged = new Set<number>();
+  const refuted = new Set<number>();
   events.forEach((event, index) => {
-    if (event.type === "Melded" && before && isMeldedPermanent(before, event.data.object_id)) skipIndices.add(index);
+    if (event.type !== "Melded") return;
+    if (before && isMeldedPermanent(before, event.data.object_id)) forged.add(index);
+    else if (after && !isMeldedPermanent(after, event.data.object_id)) refuted.add(index);
   });
+  const skipIndices = meldPresentedZoneChanges(events, refuted);
+  for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   for (const replacement of aggregateReplacements) {
     for (const index of replacement.skipIndices) skipIndices.add(index);
