@@ -93,7 +93,7 @@ describe("a permanent an effect puts onto the battlefield", () => {
       move(1, "Battlefield", "Exile"),
       move(2, "Battlefield", "Exile"),
       move(1, "Exile", "Battlefield"),
-      { type: "Melded", data: { object_id: 1, partner_id: 2 } },
+      { type: "Melded", data: { object_id: 1, partner_id: 2, controller: 0 } },
     ]);
 
     expect(played).not.toContain("PermanentArrived");
