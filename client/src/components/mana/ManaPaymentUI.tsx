@@ -254,7 +254,7 @@ export function ManaPaymentUI() {
       return pipId === undefined ? undefined : { type: "SpendPoolMana", data: { pip_id: pipId } };
     };
     void dispatchActionRun(next).catch(() => {
-      // dispatchAction reports engine failures.
+      // dispatchActionRun reports engine failures.
     });
   }, []);
 

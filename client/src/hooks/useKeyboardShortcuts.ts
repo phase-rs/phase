@@ -344,7 +344,7 @@ export function useKeyboardShortcuts({
               return undefined;
             };
             void dispatchActionRun(next).catch(() => {
-              // dispatchAction reports engine failures.
+              // dispatchActionRun reports engine failures.
             }).finally(() => { tapping = false; });
           }
           break;
