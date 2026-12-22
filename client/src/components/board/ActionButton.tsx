@@ -16,6 +16,7 @@ import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { controlMotionMs } from "../../animation/controlMotion.ts";
