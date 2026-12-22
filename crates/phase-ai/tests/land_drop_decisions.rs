@@ -94,7 +94,7 @@ rows! {
     r21: &["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"], Control, &["Forest"];
     r22: &["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"], NotRanked, &[];
     r23: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Control, &["Cascade Bluffs"];
-    r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Fix, &["Cascade Bluffs"];
+    r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Fix, &["Seachrome Coast"];
     r24: &["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"], Fix, &["Foreboding Ruins"];
     r25: &["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], Fix, &["Foreboding Ruins"];
     r26: &["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"], NotRanked, &[];
@@ -120,7 +120,17 @@ rows! {
     pact: &["Island"], &["Island","Dimir Guildgate"], &["Pact of Negation"], NotRanked, &[];
     flash: &["Island"], &["Island","Dimir Guildgate"], &["Ambush Viper"], NotRanked, &[];
     divination: &["Island"], &["Island","Dimir Guildgate"], &["Divination"], Fix, &["Dimir Guildgate"];
-    shock: &["Swamp"], &["Blood Crypt","Plains"], &["Duress","Lightning Bolt"], NotRanked, &[];
+    upkeep: &[], &["Halls of Mist","Island"], &[], NotRanked, &[];
+    targetless: &[], &["Mountain","Teetering Peaks"], &[], NotRanked, &[];
+    targetless_control: &[], &["Mountain","Oran-Rief, the Vastwood"], &[], Fix, &["Oran-Rief, the Vastwood"];
+    suppressed: &[], &["Island","Simic Growth Chamber"], &[], NotRanked, &[];
+    suppressed_control: &[], &["Island","Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    two_castable: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"], NotRanked, &[];
+    x_cost: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"], NotRanked, &[];
+    foretell: &["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"], NotRanked, &[];
+    plot: &["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"], NotRanked, &[];
+    bolt: &["Island"], &["Mountain","Forest"], &["Lightning Bolt","Rampant Growth"], NotRanked, &[];
+    shock: &["Swamp"], &["Blood Crypt","Plains"], &["Duress"], NotRanked, &[];
     third_turn: &[], &["Starting Town","Mistvault Bridge"], &[], NotRanked, &[];
     prairie: &["Plains"], &["Prairie Stream","Island"], &[], Fix, &["Island"];
     bridge: &[], &["Mistvault Bridge","Island"], &[], Fix, &["Mistvault Bridge"];
@@ -133,14 +143,14 @@ rows! {
     ankh: &["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[], NotRanked, &[];
     five: &[], &["Forest";5], &[], NotRanked, &[];
     lava: &["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"], Control, &[];
-    cobra: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"], Fix, &["Forest"];
-    bolt: &["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"], NotRanked, &[];
+    cobra: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"], Fix, &["Oran-Rief, the Vastwood"];
+    bolt_shortcut: &["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"], NotRanked, &[];
 }
 
 fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
     static DB: OnceLock<CardDatabase> = OnceLock::new();
     let db = DB.get_or_init(|| CardDatabase::from_integration_fixture_cached().unwrap());
-    let seats = if matches!(row.name, "lava" | "bolt") {
+    let seats = if matches!(row.name, "lava" | "bolt" | "bolt_shortcut") {
         2
     } else {
         4
@@ -153,7 +163,7 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
             p,
             match (n, row.name) {
                 (0, "r12" | "r12b") => 1,
-                (1, "lava" | "bolt") => 3,
+                (1, "lava" | "bolt" | "bolt_shortcut") => 3,
                 _ => 40,
             },
         );
@@ -177,6 +187,9 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
     match row.name {
         "r9" | "r9b" => {
             s.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+        }
+        "suppressed" | "suppressed_control" => {
+            s.add_real_card(P1, "Elesh Norn, Mother of Machines", Zone::Battlefield, db);
         }
         "r26" => {
             s.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
@@ -234,7 +247,7 @@ fn land(a: &GameAction) -> Option<ObjectId> {
     }
 }
 fn run(row: &Row, report: bool) {
-    let seats = if matches!(row.name, "lava" | "bolt") {
+    let seats = if matches!(row.name, "lava" | "bolt" | "bolt_shortcut") {
         2
     } else {
         4
@@ -277,7 +290,7 @@ fn run(row: &Row, report: bool) {
             if row.name == "r24b" {
                 assert!(issued.len() > 4);
                 assert_eq!(scores.len(), 4, "{scores:?}");
-            } else if issued.len() <= 4 && row.name != "bolt" {
+            } else if issued.len() <= 4 && row.name != "bolt_shortcut" {
                 assert!(
                     issued.iter().all(|a| scores.iter().any(|(b, _)| a == b)),
                     "{} {issued:?} {scores:?}",

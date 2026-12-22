@@ -77,8 +77,8 @@ pub use filter::{
     BasicLegalityFilter, CandidateFilter, FilterCost, FilterPipeline, SimulationFilter,
 };
 pub use land_development::{
-    analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
-    LandSideEffects,
+    analyze_land_plays, is_etb_self_trigger, LandAnalysis, LandAnalysisLimits, LandAnalysisWork,
+    LandPlayFacts, LandSideEffects, SelfEntryTrigger,
 };
 pub use payment_continuation::{
     classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,

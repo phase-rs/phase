@@ -655,13 +655,13 @@ fn choose_action_with_session_inner(
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
         let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        let active = root_scoring.land_preference;
-        let index = preferred_land_index(&scored, sampled, active);
+        let land_selection = root_scoring.land_selection;
+        let index = preferred_land_index(&scored, sampled, land_selection);
         Some(ScoredPick {
             scored,
             sampled,
             index,
-            active,
+            land_selection,
         })
     };
     let prompt_answers = PromptAnswerValidation::for_chooser(config);
@@ -676,7 +676,7 @@ fn choose_action_with_session_inner(
         scored,
         sampled,
         index,
-        active,
+        land_selection,
     }) = pick
     else {
         // No valid candidates from search — fall back to a safe escape action
@@ -706,7 +706,7 @@ fn choose_action_with_session_inner(
                         &scored,
                         sampled,
                         index,
-                        active,
+                        land_selection,
                         config.temperature,
                         selected.clone(),
                     )
@@ -717,14 +717,23 @@ fn choose_action_with_session_inner(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LandSelection {
+    #[default]
+    Ordinary,
+    PreferHighest,
+}
+
 /// Keep a sampled maximum, including ties. A lower land moves to the
 /// first maximum in the selector's stable order.
 pub(crate) fn preferred_land_index(
     scored: &[(GameAction, f64)],
     sampled: usize,
-    active: bool,
+    land_selection: LandSelection,
 ) -> usize {
-    if !active || !matches!(scored[sampled].0, GameAction::PlayLand { .. }) {
+    if land_selection == LandSelection::Ordinary
+        || !matches!(scored[sampled].0, GameAction::PlayLand { .. })
+    {
         return sampled;
     }
     let mut best = sampled;
@@ -737,10 +746,11 @@ pub(crate) fn preferred_land_index(
 }
 
 /// One selection of the chooser's scored path: the scored candidates in the
-/// selector's order and the index it selected.
+/// selector's order, the index softmax sampled, and the index committed after
+/// the land preference.
 struct ScoredPick {
     sampled: usize,
-    active: bool,
+    land_selection: LandSelection,
     scored: Vec<(GameAction, f64)>,
     index: usize,
 }
@@ -3218,8 +3228,9 @@ fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
     }
 }
 
-/// The wall-clock deadline of a decision's root search, kept across the passes
-/// that score one decision state. The first pass's `PlannerServices` starts it
+/// State kept across the passes that score one decision state: the root search's
+/// wall-clock deadline, and whether the last pass admitted the land preference.
+/// The first pass's `PlannerServices` starts the deadline
 /// from `time_budget_ms`, as every root search does; a pass that takes the
 /// decision again (`PromptAnswerValidation`) runs under that same deadline, so
 /// retaking a decision does not restart its budget, as the determinized
@@ -3228,7 +3239,7 @@ fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
 #[derive(Debug, Default)]
 struct RootScoringContext {
     deadline: Option<engine::util::Deadline>,
-    land_preference: bool,
+    land_selection: LandSelection,
 }
 
 impl RootScoringContext {
@@ -3323,7 +3334,7 @@ fn score_candidates_uncertified(
     root: RootReuse<'_>,
     prompt_answers: PromptAnswerValidation,
 ) -> Vec<(GameAction, f64)> {
-    root_scoring.land_preference = false;
+    root_scoring.land_selection = LandSelection::Ordinary;
     let (state, ai_player) = (root_domain.state, root_domain.ai_player);
     // Attacker declarations are public-state tactical choices. Running K hidden
     // information samples cannot improve them, but would multiply the bounded
@@ -4141,7 +4152,7 @@ fn score_candidates_core_for_root(
     root: RootReuse<'_>,
     prompt_answers: PromptAnswerValidation,
 ) -> Vec<(GameAction, f64)> {
-    root_scoring.land_preference = false;
+    root_scoring.land_selection = LandSelection::Ordinary;
     let (state, ai_player) = (domain.state, domain.ai_player);
     // The scored/parallel-worker path bypasses `choose_action_with_session_inner`.
     // Preserve Resolve All's user-proposed shortcut semantics here as well: Grant
@@ -4258,7 +4269,9 @@ fn score_candidates_core_for_root(
     let prepared = services.validate_prepared_candidates(state, prepared);
     let mut sweep = PolicySweep::new(state, &ctx);
     sweep.admit_land_preference(ai_player, config, services.deadline);
-    root_scoring.land_preference = sweep.land_preference.is_some();
+    if sweep.land_preference.is_some() {
+        root_scoring.land_selection = LandSelection::PreferHighest;
+    }
     let gated = gate_prepared_candidates(
         &mut sweep,
         prepared.clone(),
@@ -29448,8 +29461,14 @@ mod land_root_tests {
         scored[0].1 = 1.0;
         scored.push((GameAction::PassPriority, 3.0));
         for (draw, expected) in [1, 1, 2, 3].into_iter().enumerate() {
-            assert_eq!(preferred_land_index(&scored, draw, false), draw);
-            assert_eq!(preferred_land_index(&scored, draw, true), expected);
+            assert_eq!(
+                preferred_land_index(&scored, draw, LandSelection::Ordinary),
+                draw
+            );
+            assert_eq!(
+                preferred_land_index(&scored, draw, LandSelection::PreferHighest),
+                expected
+            );
         }
     }
 
@@ -29486,6 +29505,117 @@ mod land_root_tests {
         ));
     }
 
+    #[test]
+    fn parallel_worker_scores_rank_lands_but_sample_ordinary_softmax() {
+        let (s, ids, _) = setup(
+            &["Island"],
+            &["Island", "Dimir Guildgate"],
+            &["Divination"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let config = hard();
+        let contract = issue_chooser_contract(&s, P0);
+        LAND_ANALYSES.set(0);
+        let scores = score_candidates_for_parallel_worker(&s, P0, &config, None);
+        assert_eq!(LAND_ANALYSES.get(), 1);
+        let mut free = config.clone();
+        free.policy_penalties.land_tempo_rider_penalty = 0.0;
+        let baseline = score_candidates_for_parallel_worker(&s, P0, &free, None);
+        let land_score = |rows: &[(GameAction, f64)], id| {
+            rows.iter()
+                .find_map(|(action, score)| {
+                    matches!(action, GameAction::PlayLand {object_id,..} if *object_id == id)
+                        .then_some(*score)
+                })
+                .unwrap()
+        };
+        let island = land_score(&scores, ids[0]);
+        let gate = land_score(&scores, ids[1]);
+        assert!(island < land_score(&baseline, ids[0]));
+        assert_eq!(gate, land_score(&baseline, ids[1]));
+        assert!(island < gate);
+        let mut drew_island = false;
+        for seed in 0..64 {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let mut reference = rng.clone();
+            let sampled = softmax_select_index_with(&scores, config.temperature, || {
+                reference.random::<f64>()
+            })
+            .unwrap();
+            let action =
+                select_safe_action_from_scores(&s, &scores, config.temperature, &mut rng).unwrap();
+            assert_eq!(action, scores[sampled].0);
+            if matches!(action,GameAction::PlayLand {object_id,..} if object_id == ids[0]) {
+                let receipt = crate::decision_receipt::ranked_receipt(
+                    &contract,
+                    &scores,
+                    Some(sampled),
+                    config.temperature,
+                    action,
+                );
+                let selected = &receipt.candidates[sampled];
+                assert!(selected.is_selected && !selected.is_top_ranked);
+                assert!(selected.probability.is_some_and(|p| p > 0.0));
+                assert!(receipt
+                    .selection_explanation
+                    .starts_with("Softmax sampled rank "));
+                drew_island = true;
+                break;
+            }
+        }
+        assert!(drew_island, "{scores:?}");
+    }
+
+    fn assert_ordinary_chooser(s: &GameState, config: &AiConfig, ids: &[ObjectId], name: &str) {
+        let mut scores = score_candidates(s, P0, config);
+        scores.sort_by(|a, b| a.0.cmp_stable(&b.0));
+        let lands = scores
+            .iter()
+            .filter(|(a, _)| matches!(a, GameAction::PlayLand { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(lands.len(), 2, "{name}");
+        assert!(ids.iter().all(|id| lands
+            .iter()
+            .any(|(a, _)| matches!(a, GameAction::PlayLand {object_id,..} if object_id == id))));
+        let contract = issue_chooser_contract(s, P0);
+        let mut below_max = false;
+        for seed in 0..64 {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let mut reference = rng.clone();
+            let sampled = softmax_select_index_with(&scores, config.temperature, || {
+                reference.random::<f64>()
+            })
+            .unwrap();
+            let chosen = choose_action_with_session_diagnostic(
+                s,
+                config,
+                &mut rng,
+                &AiSession::arc_from_game(s),
+                &contract,
+            );
+            let (action, score) = &scores[sampled];
+            assert_eq!(chosen.action.as_ref(), Some(action), "{name} {seed}");
+            let expected = crate::decision_receipt::ranked_receipt(
+                &contract,
+                &scores,
+                Some(sampled),
+                config.temperature,
+                action.clone(),
+            );
+            assert_eq!(
+                serde_json::to_vec(&chosen.receipt.unwrap()).unwrap(),
+                serde_json::to_vec(&expected).unwrap(),
+                "{name} {seed}"
+            );
+            below_max |= matches!(action, GameAction::PlayLand { .. })
+                && lands.iter().any(|(_, v)| v > score);
+        }
+        if name == "gateway" {
+            assert!(below_max, "{scores:?}");
+        }
+    }
+
     fn check_sweep(
         s: &GameState,
         config: &AiConfig,
@@ -29520,14 +29650,36 @@ mod land_root_tests {
         sweep.assert_land_verdicts(&services.context, config, ids, keys, name);
     }
 
+    const T: LandKey = LandKey {
+        enabled_now: 0,
+        open_mana: false,
+        tapped_left_behind: std::cmp::Reverse(0),
+        untapped: false,
+    };
+    const U: LandKey = LandKey {
+        untapped: true,
+        ..T
+    };
+    const LEFT: LandKey = LandKey {
+        tapped_left_behind: std::cmp::Reverse(1),
+        ..U
+    };
+    const T_LEFT: LandKey = LandKey {
+        untapped: false,
+        ..LEFT
+    };
+    const ENABLE: LandKey = LandKey {
+        enabled_now: 1,
+        open_mana: true,
+        ..U
+    };
+    const ENABLE_LEFT: LandKey = LandKey {
+        tapped_left_behind: std::cmp::Reverse(1),
+        ..ENABLE
+    };
+
     #[test]
     fn admitted_keys_charges_fences_and_gated_membership() {
-        const T: LandKey = (0, false, 0, false);
-        const U: LandKey = (0, false, 0, true);
-        const LEFT: LandKey = (0, false, -1, true);
-        const OPEN: LandKey = (0, true, 0, true);
-        const ENABLE: LandKey = (1, true, 0, true);
-        const ENABLE_LEFT: LandKey = (1, true, -1, true);
         #[rustfmt::skip]
         let rows: &[SweepRow] = &[
             ("r1",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"],&[LEFT,T]),
@@ -29562,7 +29714,7 @@ mod land_root_tests {
             ("r21",&["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"],&[U,ENABLE]),
             ("r22",&["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"],&[]),
             ("r23",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,ENABLE_LEFT]),
-            ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,(0,true,-1,true)]),
+            ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,LEFT]),
             ("r24",&["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"],&[U,ENABLE,ENABLE_LEFT]),
             ("r25",&["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"],&[LEFT,U]),
             ("r26",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
@@ -29571,24 +29723,34 @@ mod land_root_tests {
             ("r28",&["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &["Massacre Wurm"],&[LEFT,U]),
             ("s17",&["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"],&[U,ENABLE]),
             ("g1",&[], &["Gateway Plaza", "Temple of Enlightenment"], &[],&[]),
-            ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[OPEN,OPEN,OPEN]),
+            ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[U,U,U]),
             ("r12b",&["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[],&[U,U]),
-            ("r13b",&["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"],&[(0,false,-1,false),(0,false,-1,false)]),
+            ("r13b",&["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"],&[T_LEFT,T_LEFT]),
             ("r14b",&["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"],&[U,U]),
-            ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[OPEN,OPEN]),
+            ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[U,U]),
             ("r16b",&["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"],&[]),
             ("r18b",&["Island","Mountain"], &["Swamp","Forest"], &[],&[U,U]),
             ("r21b",&["Forest","Plains"], &["Evolving Wilds","Forest"], &[],&[U,U]),
             ("r22b",&["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"],&[]),
             ("r24b",&["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"],&[U,ENABLE,ENABLE,U]),
             ("r25b",&["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"],&[U,U,U]),
-            ("r27b",&["Plains";2], &["Castle Vantress","Sea of Clouds"], &["Mindwhisker"],&[(0,false,-1,false),(0,false,-1,false)]),
+            ("r27b",&["Plains";2], &["Castle Vantress","Sea of Clouds"], &["Mindwhisker"],&[T_LEFT,T_LEFT]),
             ("r28b",&["Plains"], &["Plains","Razorverge Thicket"], &["Massacre Wurm"],&[U,U]),
             ("counterspell",&["Island"], &["Island","Dimir Guildgate"], &["Counterspell"],&[]),
             ("pact",&["Island"], &["Island","Dimir Guildgate"], &["Pact of Negation"],&[]),
             ("flash",&["Island"], &["Island","Dimir Guildgate"], &["Ambush Viper"],&[]),
             ("divination",&["Island"], &["Island","Dimir Guildgate"], &["Divination"],&[LEFT,T]),
-            ("shock",&["Swamp"], &["Blood Crypt","Plains"], &["Duress","Lightning Bolt"],&[]),
+            ("upkeep",&[], &["Halls of Mist","Island"], &[],&[]),
+            ("targetless",&[], &["Mountain","Teetering Peaks"], &[],&[]),
+            ("targetless_control",&[], &["Mountain","Oran-Rief, the Vastwood"], &[],&[LEFT,T]),
+            ("suppressed",&[], &["Island","Simic Growth Chamber"], &[],&[]),
+            ("suppressed_control",&[], &["Island","Dimir Guildgate"], &[],&[LEFT,T]),
+            ("two_castable",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"],&[]),
+            ("x_cost",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"],&[]),
+            ("foretell",&["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"],&[]),
+            ("plot",&["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"],&[]),
+            ("bolt",&["Island"], &["Mountain","Forest"], &["Lightning Bolt","Rampant Growth"],&[]),
+            ("shock",&["Swamp"], &["Blood Crypt","Plains"], &["Duress"],&[]),
             ("third_turn",&[], &["Starting Town","Mistvault Bridge"], &[],&[]),
             ("prairie",&["Plains"], &["Prairie Stream","Island"], &[],&[T,U]),
             ("bridge",&[], &["Mistvault Bridge","Island"], &[],&[T,LEFT]),
@@ -29601,11 +29763,11 @@ mod land_root_tests {
             ("ankh",&["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[],&[]),
             ("five",&[], &["Forest";5], &[],&[]),
             ("lava",&["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"],&[ENABLE,ENABLE]),
-            ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[(0,true,-1,true),T]),
-            ("bolt",&["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"],&[]),
+            ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[LEFT,T]),
+            ("bolt_shortcut",&["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"],&[]),
         ];
         for &(name, board, lands, spells, keys) in rows {
-            let seats = if matches!(name, "lava" | "bolt") {
+            let seats = if matches!(name, "lava" | "bolt" | "bolt_shortcut") {
                 2
             } else {
                 4
@@ -29617,7 +29779,7 @@ mod land_root_tests {
                     PlayerId(n),
                     match (n, name) {
                         (0, "r12" | "r12b") => 1,
-                        (1, "lava" | "bolt") => 3,
+                        (1, "lava" | "bolt" | "bolt_shortcut") => 3,
                         _ => 40,
                     },
                 );
@@ -29642,6 +29804,14 @@ mod land_root_tests {
                 .collect::<Vec<_>>();
             if matches!(name, "r9" | "r9b") {
                 scenario.add_real_card(PlayerId(1), "Mountain", Zone::Battlefield, db());
+            }
+            if matches!(name, "suppressed" | "suppressed_control") {
+                scenario.add_real_card(
+                    PlayerId(1),
+                    "Elesh Norn, Mother of Machines",
+                    Zone::Battlefield,
+                    db(),
+                );
             }
             if name == "r26" {
                 scenario.add_real_card(PlayerId(1), "Llanowar Elves", Zone::Battlefield, db());
@@ -29689,12 +29859,17 @@ mod land_root_tests {
                     | "r26"
                     | "r26b"
                     | "bolt"
-                    | "shock"
+                    | "bolt_shortcut"
+                    | "foretell"
+                    | "plot"
                     | "five"
                     | "counterspell"
                     | "pact"
                     | "flash"
             );
+            if matches!(name, "gateway" | "bolt" | "targetless" | "suppressed") {
+                assert_ordinary_chooser(s, &config, &ids, name);
+            }
             check_sweep(s, &config, &ids, keys, usize::from(!skipped), name);
         }
     }
@@ -29718,7 +29893,7 @@ mod land_root_tests {
                 FormatConfig::standard(),
             );
             let expected = usize::from(matches!(count, 2 | 4));
-            let keys = vec![(0, false, 0, true); count * expected];
+            let keys = vec![U; count * expected];
             check_sweep(&s, &hard(), &ids, &keys, expected, "land count");
             LAND_ANALYSES.set(0);
             assert!(!score_candidates(&s, P0, &hard()).is_empty());

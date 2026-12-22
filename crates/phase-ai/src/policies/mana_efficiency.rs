@@ -128,7 +128,20 @@ fn instant_speed_mana_needed(state: &GameState, player: PlayerId) -> usize {
         .unwrap_or(0)
 }
 
-pub(super) fn instant_speed_spells(
+/// CR 702.143a + CR 702.170a: Foretell and Plot can spend mana from hand
+/// even when the spell cannot be cast. Neither changes the instant-speed maximum.
+pub(super) fn hand_needs_open_mana(state: &GameState, player: PlayerId) -> bool {
+    use engine::game::keywords::object_has_effective_keyword_kind;
+    use engine::types::keywords::KeywordKind;
+    instant_speed_spells(state, player).next().is_some()
+        || state.players[player.0 as usize].hand.iter().any(|&id| {
+            [KeywordKind::Foretell, KeywordKind::Plot]
+                .into_iter()
+                .any(|kind| object_has_effective_keyword_kind(state, id, kind))
+        })
+}
+
+fn instant_speed_spells(
     state: &GameState,
     player: PlayerId,
 ) -> impl Iterator<Item = &engine::game::game_object::GameObject> {

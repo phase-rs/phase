@@ -158,7 +158,7 @@ pub(crate) fn chooser_receipt(
     scored: &[(GameAction, f64)],
     sampled: usize,
     selected: usize,
-    active: bool,
+    land_selection: crate::search::LandSelection,
     temperature: f64,
     selected_action: GameAction,
 ) -> AiDecisionDiagnosticReceipt {
@@ -169,7 +169,7 @@ pub(crate) fn chooser_receipt(
         temperature,
         selected_action,
     );
-    if !active
+    if land_selection == crate::search::LandSelection::Ordinary
         || scored
             .iter()
             .filter(|(a, _)| matches!(a, GameAction::PlayLand { .. }))
@@ -181,7 +181,7 @@ pub(crate) fn chooser_receipt(
     let rows = &mut receipt.candidates;
     let drawn = rows[sampled].probability.unwrap_or_default() * 100.0;
     for index in 0..rows.len() {
-        let target = crate::search::preferred_land_index(scored, index, active);
+        let target = crate::search::preferred_land_index(scored, index, land_selection);
         if target != index {
             // Only maxima receive mass and they never transfer it onward.
             if let Some(mass) = rows[index].probability {
@@ -326,7 +326,7 @@ mod tests {
                 &scored,
                 sampled,
                 selected,
-                true,
+                crate::search::LandSelection::PreferHighest,
                 1.0,
                 scored[selected].0.clone(),
             );
@@ -342,7 +342,7 @@ mod tests {
                 &scored,
                 sampled,
                 sampled,
-                false,
+                crate::search::LandSelection::Ordinary,
                 1.0,
                 scored[sampled].0.clone(),
             );

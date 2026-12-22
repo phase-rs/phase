@@ -2,11 +2,13 @@
 use super::{candidate_actions, CandidateAction};
 use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
-    engine::{apply_interaction_for_simulation, modal_land_face_election_available},
+    engine::{
+        apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
+    },
     replacement, turn_control,
 };
 use crate::types::{
-    ability::{AbilityCost, ReplacementMode, ResolvedAbility},
+    ability::{AbilityCost, ReplacementMode, ResolvedAbility, TargetFilter, TriggerDefinition},
     actions::GameAction,
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, StackEntryKind, WaitingFor},
@@ -18,11 +20,68 @@ use crate::types::{
 };
 use crate::util::deadline::Deadline;
 
+/// CR 603.6a: a printed self-entry ability can exist even when no trigger
+/// remains on the stack (CR 603.3d: no legal target).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfEntryTrigger {
+    Absent,
+    Present,
+}
+
+pub fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
+    trigger.mode == TriggerMode::ChangesZone
+        && trigger.destination == Some(Zone::Battlefield)
+        && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
+}
+
+// CR 712.12: inspect the face the play elects, before simulation or layering.
+fn entry_definitions(original: &crate::game::game_object::GameObject) -> Option<SelfEntryTrigger> {
+    let projected = land_face_played(original);
+    let face = projected.as_ref().unwrap_or(original);
+    // CR 707.5: copying can change the entrant's abilities. CR 614.12a:
+    // leave optional life payments to the actual entry choice.
+    for definitions in [
+        face.base_replacement_definitions.as_slice(),
+        face.replacement_definitions.as_slice(),
+    ] {
+        if replacement::has_entry_copy(definitions)
+            || definitions.iter().any(|d| {
+                matches!(
+                    d.mode,
+                    ReplacementMode::MayCost {
+                        cost: AbilityCost::PayLife { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            return None;
+        }
+    }
+    let mut entry = SelfEntryTrigger::Absent;
+    for trigger in face.base_trigger_definitions.iter().chain(
+        face.trigger_definitions
+            .as_slice()
+            .iter()
+            .map(|t| &t.definition),
+    ) {
+        if is_etb_self_trigger(trigger) {
+            entry = SelfEntryTrigger::Present;
+        } else if trigger.mode != TriggerMode::Attacks {
+            // CR 603.2: later events can trigger obligations invisible at entry,
+            // including cumulative upkeep (CR 702.24a).
+            return None;
+        }
+    }
+    Some(entry)
+}
+
 /// CR 305.1: the successor of a simulated hand land play, including entry choices.
 #[derive(Debug)]
 pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
+    pub self_entry_trigger: SelfEntryTrigger,
     /// CR 603.3: all triggers left on the stack, including their sources and continuations.
     pub pending: Vec<ResolvedAbility>,
     /// Newly castable sources are known only at actor priority with an empty stack.
@@ -199,6 +258,10 @@ fn analyze_into(
     let castable_at_root = scan.castable(state, &[])?;
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
+        let Some(self_entry_trigger) = entry_definitions(&state.objects[&land]) else {
+            facts.push(None);
+            continue;
+        };
         let Some((next, entry)) = scan.enter(state, land, &c.action)? else {
             facts.push(None);
             continue;
@@ -246,6 +309,7 @@ fn analyze_into(
             .collect::<Option<Vec<_>>>();
         facts.push(pending.map(|pending| LandPlayFacts {
             pending,
+            self_entry_trigger,
             land,
             entry,
             enabled_now,
@@ -297,34 +361,10 @@ impl Forecast<'_> {
         land: ObjectId,
         action: &GameAction,
     ) -> Option<Option<(GameState, EtbTapState)>> {
-        // CR 603.2: a later phase or step can trigger a cost invisible at entry.
-        // CR 614.12a: leave an optional life payment to the actual entry choice.
-        let original = &state.objects[&land];
-        if original
-            .base_trigger_definitions
-            .iter()
-            .any(|t| t.mode == TriggerMode::Phase)
-            || original.base_replacement_definitions.iter().any(|d| {
-                matches!(
-                    d.mode,
-                    ReplacementMode::MayCost {
-                        cost: AbilityCost::PayLife { .. },
-                        ..
-                    }
-                )
-            })
-        {
-            return Some(None);
-        }
         count(self.deadline, &mut self.work.entry_simulations)?;
         let mut next = state.clone();
         let actor = self.actor;
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
-            return Some(None);
-        }
-        // CR 707.5: an as-entry copy can change the entrant's abilities.
-        // Use the original definitions even if the simulation offered no choice.
-        if replacement::has_entry_copy(state.objects[&land].replacement_definitions.as_slice()) {
             return Some(None);
         }
         let mut named = false;

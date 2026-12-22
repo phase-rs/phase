@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
 use engine::ai_support::{
     analyze_land_plays, candidate_actions, CandidateAction, LandAnalysis, LandAnalysisLimits,
-    LandAnalysisWork, LandPlayFacts, LandSideEffects,
+    LandAnalysisWork, LandPlayFacts, LandSideEffects, SelfEntryTrigger,
 };
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -373,7 +373,7 @@ fn copy_land_analysis(graveyard_land: bool) -> (LandPlayFacts, Option<LandPlayFa
         )
         .unwrap();
     let mut a = analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).unwrap();
-    assert_eq!(a.work.entry_simulations, 2);
+    assert_eq!(a.work.entry_simulations, 1);
     let copy = a.lands.swap_remove(index);
     let basic = a.lands.pop().unwrap().unwrap();
     assert_eq!(basic.land, forest);
@@ -597,6 +597,38 @@ fn review_adventure_enabled() {
 }
 
 #[test]
+fn self_entry_definitions_survive_an_empty_stack() {
+    for (land, suppress) in [("Teetering Peaks", false), ("Simic Growth Chamber", true)] {
+        let db = shared_card_db().unwrap();
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        if suppress {
+            scenario.add_real_card(P1, "Elesh Norn, Mother of Machines", Zone::Battlefield, db);
+        }
+        let id = scenario.add_real_card(P0, land, Zone::Hand, db);
+        let basic = scenario.add_real_card(P0, "Island", Zone::Hand, db);
+        let mut runner = scenario.build();
+        let analysis = analyze(runner.state());
+        let facts = fact(&analysis, id);
+        assert_eq!(facts.self_entry_trigger, SelfEntryTrigger::Present);
+        assert_eq!(
+            fact(&analysis, basic).self_entry_trigger,
+            SelfEntryTrigger::Absent
+        );
+        // CR 603.3d + CR 603.10: no legal target or suppression at entry
+        // leaves no pending trigger despite the land's definition.
+        assert!(facts.pending.is_empty());
+        play(&mut runner, id);
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+}
+
+#[test]
 fn review_domain_pending() {
     let (r, ids) = position(
         &["Forest"; 6],
@@ -611,6 +643,11 @@ fn review_domain_pending() {
     let sewers = fact(&a, ids[0]);
     assert!(
         matches!(sewers.pending.as_slice(), [trigger] if trigger.source_id == ids[0] && matches!(trigger.effect, engine::types::ability::Effect::Surveil { .. }))
+    );
+    assert_eq!(sewers.self_entry_trigger, SelfEntryTrigger::Present);
+    assert_eq!(
+        fact(&a, ids[1]).self_entry_trigger,
+        SelfEntryTrigger::Absent
     );
     assert_eq!(sewers.enabled_now, None);
     assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
@@ -815,9 +852,10 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
 
 #[test]
 fn phase_and_inactive_turn_conditions_are_fenced() {
-    let (r, ids) = position(&[], &["Glimmervoid", "Restless Ridgeline"]);
+    let (r, ids) = position(&[], &["Glimmervoid", "Restless Ridgeline", "Halls of Mist"]);
     let a = analyze(r.state());
-    assert_eq!(a.lands.len(), 2);
+    assert_eq!(a.lands.len(), 3);
+    assert_eq!(a.work.entry_simulations, 1);
     assert_eq!(
         a.lands.iter().flatten().map(|f| f.land).collect::<Vec<_>>(),
         [ids[1]]
