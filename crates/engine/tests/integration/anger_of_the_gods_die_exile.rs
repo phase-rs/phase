@@ -32,7 +32,7 @@ use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
@@ -48,6 +48,7 @@ use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
 use serde_json::Value;
@@ -1231,40 +1232,39 @@ fn doom_blade_destination(
 }
 
 /// The `exact_recipients` of the one parked exile rider from `source`. It can sit
-/// below the top resolution frame, so the whole stack is searched; reading it as
-/// JSON keeps this compiling against a build whose damage result lacks the field.
+/// below the top resolution frame, so every parked continuation is searched. The
+/// result is read as JSON so this compiles against a build that lacks the field.
 fn parked_recipients(state: &GameState, source: ObjectId) -> Option<Value> {
-    fn collect<'a>(value: &'a Value, source: &Value, riders: &mut Vec<&'a Value>) {
-        match value {
-            Value::Object(fields) => {
-                // Only a resolved ability has a source and a context; the printed
-                // definitions the frames also carry have neither.
-                if value["effect"]["type"] == "AddTargetReplacement"
-                    && value["source_id"] == *source
-                    && value["context"].is_object()
-                {
-                    riders.push(value);
-                }
-                fields
-                    .values()
-                    .for_each(|child| collect(child, source, riders));
-            }
-            Value::Array(items) => items
-                .iter()
-                .for_each(|child| collect(child, source, riders)),
-            _ => {}
+    fn collect<'a>(
+        ability: &'a ResolvedAbility,
+        source: ObjectId,
+        riders: &mut Vec<&'a ResolvedAbility>,
+    ) {
+        if ability.source_id == source
+            && matches!(ability.effect, Effect::AddTargetReplacement { .. })
+        {
+            riders.push(ability);
+        }
+        for (_, child) in ability.child_links() {
+            collect(child, source, riders);
         }
     }
 
-    let stack =
-        serde_json::to_value(&state.resolution_stack).expect("serialize the resolution stack");
-    let source = serde_json::to_value(source).expect("serialize the source id");
     let mut riders = Vec::new();
-    collect(&stack, &source, &mut riders);
-    assert_eq!(riders.len(), 1, "exactly one parked exile rider: {stack}");
-    riders[0]["context"]["direct_damage_result"]
-        .get("exact_recipients")
-        .cloned()
+    for frame in state.resolution_stack.iter() {
+        if let ResolutionFrame::AbilityContinuation(continuation) = frame {
+            collect(&continuation.pending.chain, source, &mut riders);
+        }
+    }
+    assert_eq!(
+        riders.len(),
+        1,
+        "exactly one parked exile rider: {:?}",
+        state.resolution_stack
+    );
+    let result = serde_json::to_value(&riders[0].context.direct_damage_result)
+        .expect("serialize the parked damage result");
+    result.get("exact_recipients").cloned()
 }
 
 /// Re-read P1's damage replacement order from `state` and return Furnace of
