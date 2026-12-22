@@ -1006,7 +1006,7 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           };
           const secondary = root.querySelector<HTMLElement>(".corner-action-secondary")!;
           const heights = () => [main, left, right, secondary, root].map((el) => Math.round(el.getBoundingClientRect().height));
-          const rest = heights();
+          let rest = heights();
           const problems: string[] = [];
           const measure = (name: string, checkArrow: boolean) => {
             for (const [part, button] of [["main", main], ["left", left], ["right", right]] as const) {
@@ -1054,14 +1054,6 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           mainLabel.textContent = mainLabels[0];
           await frames();
           const leftLabel = label(left);
-          // End turn in its own markup: the last word shares the nowrap span with the arrow, the words before it stand in front.
-          const turnWords = endTurn.split(" ");
-          const lastPart = leftLabel.querySelector("span")!;
-          Array.from(lastPart.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!.nodeValue = turnWords.pop()!;
-          while (lastPart.previousSibling) lastPart.previousSibling.remove();
-          if (turnWords.length > 0) lastPart.before(`${turnWords.join(" ")} `);
-          await frames();
-          measure(`left "${endTurn}"`, true);
           const textNodes: Text[] = [];
           const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n as Text);
@@ -1074,6 +1066,16 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
             await frames();
             measure(`left "${stopPassing}"`, false);
           }
+          // End turn in its own markup: the last word shares the nowrap span with the arrow, the words before it stand in front.
+          const turnWords = endTurn.split(" ");
+          const lastPart = leftLabel.querySelector("span")!;
+          Array.from(lastPart.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!.nodeValue = turnWords.pop()!;
+          while (lastPart.previousSibling) lastPart.previousSibling.remove();
+          if (turnWords.length > 0) lastPart.before(`${turnWords.join(" ")} `);
+          await frames();
+          // A long End turn may stack the row, on your own turn as here: its own heights count.
+          rest = heights();
+          measure(`left "${endTurn}"`, true);
           return problems;
         }, { mainLabels, stopPassing: actionButton.stopPassing, endTurn: actionButton.endTurn });
         expect(problems).toEqual([]);
