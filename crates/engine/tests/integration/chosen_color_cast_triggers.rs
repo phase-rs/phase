@@ -388,6 +388,23 @@ fn settle(runner: &mut GameRunner, activation_target: Option<ObjectId>, target: 
     panic!("the stack did not settle");
 }
 
+/// [`cast`] for a probe that two triggers may answer: cast by hand so
+/// `settle` can order them, which the `SpellCast` driver does not.
+fn cast_ordering(runner: &mut GameRunner, spell: ObjectId) -> Seen {
+    let life = (runner.life(P0), runner.life(P1));
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: Default::default(),
+        })
+        .expect("cast the probe");
+    settle(runner, None, None);
+    fired(runner.life(P0) - life.0, runner.life(P1) - life.1)
+}
+
 /// Every colour stored on `id`, oldest first.
 fn stored_colors(runner: &GameRunner, id: ObjectId) -> Vec<ManaColor> {
     runner.state().objects[&id]
@@ -544,7 +561,7 @@ fn koh_gaining_the_trigger_does_not_read_its_stored_color() {
         "Koh must have gained the Mare's cast trigger"
     );
 
-    assert_eq!(cast(&mut runner, p.red, true), fired(1, 0));
+    assert_eq!(cast_ordering(&mut runner, p.red), fired(1, 0));
 }
 
 /// CR 607.5a: a directly granted copy of the trigger reads no choice, though its
@@ -587,5 +604,5 @@ fn a_directly_granted_copy_does_not_read_the_hosts_color() {
         "{occurrences:?}"
     );
 
-    assert_eq!(cast(&mut runner, p.red, true), fired(1, 0));
+    assert_eq!(cast_ordering(&mut runner, p.red), fired(1, 0));
 }
