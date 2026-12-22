@@ -660,11 +660,12 @@ pub(super) fn resolution_mana_unpayable_before_x(
     {
         return false;
     }
-    // CR 601.2f + CR 601.2g: only unconditional generic increases here.
-    // Leave variable modifiers, payment substitutions and sources whose
-    // output or availability could depend on a creature to the full trial.
+    // CR 601.2b + CR 601.2f: only fixed generic increases here. If the
+    // announced X changes which mana can be spent, try each declaration.
+    let (x_colors, _) = super::casting::spend_only_on_x_info(state, pending.object_id);
     let statics = super::functioning_abilities::game_functioning_statics(state).map(|(_, def)| def);
-    if super::casting::transient_modify_cost_present(state)
+    if x_colors.is_some()
+        || super::casting::transient_modify_cost_present(state)
         || object
             .static_definitions
             .iter_all()
@@ -683,53 +684,16 @@ pub(super) fn resolution_mana_unpayable_before_x(
         return false;
     }
 
-    // CR 601.2g + CR 601.2h: mana abilities precede payment. The trial can
-    // still resume payment after placing Blight counters, so keep replaying
-    // X when a source's cost, availability or output could change.
-    let mut has_tap_source = false;
-    for source in state
-        .battlefield
-        .iter()
-        .filter_map(|id| state.objects.get(id))
-        .filter(|source| source.controller == player)
-    {
-        for ability in source
-            .abilities
-            .iter()
-            .filter(|ability| mana_abilities::is_mana_ability(ability))
-        {
-            // CR 107.5: a tapped permanent cannot pay {T}. Its other
-            // abilities may still produce mana without tapping it.
-            if source.tapped
-                && ability
-                    .cost
-                    .as_ref()
-                    .is_some_and(super::casting::requires_untapped)
-            {
-                continue;
-            }
-            if !matches!(ability.cost, Some(AbilityCost::Tap))
-                || !ability.activation_restrictions.is_empty()
-                || !matches!(&*ability.effect, Effect::Mana { restrictions, .. } if restrictions.is_empty())
-                || !has_fixed_standalone_mana_output(ability)
-            {
-                return false;
-            }
-            has_tap_source = true;
-        }
-    }
-    if has_tap_source
-        && (static_kind_present(state, StaticModeKind::CantTap)
-            || static_kind_present(state, StaticModeKind::CantBeActivated)
-            || static_kind_present(state, StaticModeKind::CantActivateDuring)
-            || static_kind_present(state, StaticModeKind::CanActivateAbilitiesAsThoughHaste)
-            || super::replacement::produced_mana_may_be_replaced(state)
-            || !mana_sources::taps_for_mana_trigger_sources(state).is_empty())
-    {
-        return false;
-    }
+    // CR 601.2g + CR 601.2h: mana abilities precede payment of Blight.
+    // Probe the parked cast in its mana window so manual activations see
+    // the same prompt as in the full trial, before any counters are placed.
+    let mut trial = state.clone();
+    trial.set_waiting_for(WaitingFor::ManaPayment {
+        player,
+        convoke_mode: None,
+    });
     matches!(
-        required_declaration_offerable(state, player, pending, required, None),
+        required_declaration_offerable(&trial, player, pending, required, None),
         Ok(false)
     )
 }
@@ -23287,25 +23251,21 @@ fn fixed_free_auto_tap_source(state: &GameState, option: &ManaSourceOption) -> b
         return false;
     }
     option.ability_index.is_none()
-        || source_mana_ability(state, option).is_some_and(has_fixed_standalone_mana_output)
-}
-
-fn has_fixed_standalone_mana_output(ability: &AbilityDefinition) -> bool {
-    matches!(
-        standalone_mana_production(ability),
-        Some(
-            ManaProduction::Fixed { .. }
-                | ManaProduction::Mixed { .. }
-                | ManaProduction::Colorless {
-                    count: QuantityExpr::Fixed { .. }
-                }
-                | ManaProduction::AnyOneColor {
-                    count: QuantityExpr::Fixed { .. },
-                    ..
-                }
-                | ManaProduction::ChoiceAmongCombinations { .. }
+        || matches!(
+            source_mana_ability(state, option).and_then(standalone_mana_production),
+            Some(
+                ManaProduction::Fixed { .. }
+                    | ManaProduction::Mixed { .. }
+                    | ManaProduction::Colorless {
+                        count: QuantityExpr::Fixed { .. }
+                    }
+                    | ManaProduction::AnyOneColor {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::ChoiceAmongCombinations { .. }
+            )
         )
-    )
 }
 
 /// CR 601.2g + CR 106.4: retain ordinary source order when it pays the whole

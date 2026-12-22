@@ -58486,6 +58486,7 @@ mod malcolm_blight_x {
     enum Mana {
         TappedElves,
         TappedElvesAndMystic,
+        TappedElvesAndMysticUnderTotem,
         SickElves,
         ElvesAgainstTwoTaxes,
         MarwynAgainstTwoTaxes,
@@ -58507,6 +58508,14 @@ mod malcolm_blight_x {
     }
 
     #[test]
+    fn cursed_totem_blocks_mystic_without_trying_x() {
+        // CR 602.5: Totem prohibits activating even the untapped Mystic.
+        for life in [4, 1_000] {
+            check_offer(life, Mana::TappedElvesAndMysticUnderTotem);
+        }
+    }
+
+    #[test]
     fn summoning_sick_elves_skip_the_unfunded_range() {
         check_offer(4, Mana::SickElves);
     }
@@ -58517,8 +58526,11 @@ mod malcolm_blight_x {
     }
 
     #[test]
-    fn power_dependent_mana_keeps_the_trial() {
-        check_offer(4, Mana::MarwynAgainstTwoTaxes);
+    fn one_power_marwyn_cannot_pay_two_taxes() {
+        // CR 601.2g + CR 601.2h: Marwyn can only produce {G} before Blight.
+        for life in [4, 1_000] {
+            check_offer(life, Mana::MarwynAgainstTwoTaxes);
+        }
     }
 
     // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but Thalia
@@ -58540,14 +58552,17 @@ mod malcolm_blight_x {
         ) {
             s.add_real_card(P1, "Thorn of Amethyst", Zone::Battlefield, db);
         }
-        let variable = matches!(mana, Mana::MarwynAgainstTwoTaxes);
-        let name = if variable {
+        let name = if matches!(mana, Mana::MarwynAgainstTwoTaxes) {
             "Marwyn, the Nurturer"
         } else {
             "Llanowar Elves"
         };
         let source = s.add_real_card(P0, name, Zone::Battlefield, db);
-        let tapped = matches!(mana, Mana::TappedElves | Mana::TappedElvesAndMystic);
+        let with_mystic = matches!(
+            mana,
+            Mana::TappedElvesAndMystic | Mana::TappedElvesAndMysticUnderTotem
+        );
+        let tapped = with_mystic || matches!(mana, Mana::TappedElves);
         let sick = matches!(mana, Mana::SickElves);
         let elf = s.state.objects.get_mut(&source).unwrap();
         elf.tapped = tapped;
@@ -58555,8 +58570,10 @@ mod malcolm_blight_x {
             elf.entered_battlefield_turn = Some(s.state.turn_number);
             elf.summoning_sick = true;
         }
-        let mystic = matches!(mana, Mana::TappedElvesAndMystic)
-            .then(|| s.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db));
+        let mystic =
+            with_mystic.then(|| s.add_real_card(P0, "Elvish Mystic", Zone::Battlefield, db));
+        let totem = matches!(mana, Mana::TappedElvesAndMysticUnderTotem)
+            .then(|| s.add_real_card(P1, "Cursed Totem", Zone::Battlefield, db));
         let mut r = s.build();
         crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
         r.advance_to_combat();
@@ -58632,9 +58649,20 @@ mod malcolm_blight_x {
         assert_eq!(state.objects[&source].tapped, tapped);
         assert!(state.players[0].mana_pool.is_empty());
 
-        if let Some(mystic) = mystic {
+        if let Some(id) = totem {
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        }
+        if let Some(id) = mystic {
+            let elf = &state.objects[&id];
+            assert_eq!(elf.zone, Zone::Battlefield);
+            assert!(!elf.tapped);
+            assert!(!crate::game::restrictions::summoning_sick_for_tap_ability(
+                state, elf
+            ));
+        }
+        let funded = mystic.filter(|_| totem.is_none());
+        if let Some(mystic) = funded {
             assert!(work.trial_x_values > 0);
-            assert!(!state.objects[&mystic].tapped);
             assert!(
                 matches!(state.waiting_for, WaitingFor::OptionalEffectChoice {
                 player: P0, source_id, ..
@@ -58685,17 +58713,13 @@ mod malcolm_blight_x {
             r.resolve_top();
             // CR 120.3a + CR 704.5g: one damage costs P1 one life and kills Thalia.
             assert_eq!(r.state().objects[&thalia].zone, Zone::Graveyard);
-        } else if variable {
-            // Marwyn's output depends on power. Keep trying X even though
-            // this board cannot supply the second mana.
-            assert!(work.trial_x_values > 0);
         } else {
             assert_eq!(work.trial_x_values, 0, "unfunded range 0..={life}");
         }
 
         let state = r.state();
         assert_eq!(r.life(P0), life);
-        assert_eq!(r.life(P1), if mystic.is_some() { 17 } else { 18 });
+        assert_eq!(r.life(P1), if funded.is_some() { 17 } else { 18 });
         assert_eq!(state.objects[&soul].zone, Zone::Graveyard);
         assert!(matches!(
             state.waiting_for,
