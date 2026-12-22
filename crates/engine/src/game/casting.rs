@@ -45039,7 +45039,7 @@ fn is_blocked_by_cant_cast_during(state: &GameState, caster: PlayerId) -> bool {
 /// for `activator` right now?
 ///
 /// Sole authority consulted by `is_blocked_by_cant_activate_during`,
-/// `is_non_mana_activation_blocked_by_cant_activate_during`, and
+/// `non_mana_keyword_activation_block_reason`, and
 /// `cant_activate_during_sources` so enforcement and display can never drift.
 fn cant_activate_during_static_hits_for(
     state: &GameState,
@@ -45177,31 +45177,48 @@ pub(super) fn is_blocked_by_cant_activate_during(
     })
 }
 
-/// CR 602.5 + CR 117.1b: Check if any active `CantActivateDuring` static blocks
-/// a non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
-/// Saddle CR 702.171a, Station CR 702.184a) on `activating_source_id` that does
-/// not construct an `AbilityDefinition`.
-pub(crate) fn is_non_mana_activation_blocked_by_cant_activate_during(
+/// Why a non-mana keyword activation can't begin right now. See
+/// [`non_mana_keyword_activation_block_reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NonManaKeywordActivationBlock {
+    /// CR 702.61a: a spell with split second is on the stack.
+    SplitSecond,
+    /// CR 602.5: a `CantActivateDuring` static prohibits the activation.
+    CantActivateDuring,
+}
+
+/// CR 602.5 + CR 117.1b + CR 702.61a: What, if anything, currently prohibits a
+/// non-mana keyword activated ability (Crew CR 702.122a, Equip CR 702.6a,
+/// Ninjutsu CR 702.49a, Saddle CR 702.171a, Station CR 702.184a) on
+/// `activating_source_id` that does not construct an `AbilityDefinition`.
+/// [`split_second_prevents_activation`] is the split-second check for
+/// activations that do.
+pub(crate) fn non_mana_keyword_activation_block_reason(
     state: &GameState,
     activator: PlayerId,
     activating_source_id: ObjectId,
-) -> bool {
+) -> Option<NonManaKeywordActivationBlock> {
+    if super::keywords::stack_has_split_second(state) {
+        return Some(NonManaKeywordActivationBlock::SplitSecond);
+    }
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
     if !static_kind_present(state, StaticModeKind::CantActivateDuring) {
-        return false;
+        return None;
     }
     crate::game::perf_counters::record_static_full_scan();
     // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`.
-    super::functioning_abilities::battlefield_active_statics(state).any(|(bf_obj, def)| {
-        cant_activate_during_static_hits_for(
-            state,
-            activator,
-            activating_source_id,
-            false,
-            bf_obj,
-            def,
-        )
-    })
+    super::functioning_abilities::battlefield_active_statics(state)
+        .any(|(bf_obj, def)| {
+            cant_activate_during_static_hits_for(
+                state,
+                activator,
+                activating_source_id,
+                false,
+                bf_obj,
+                def,
+            )
+        })
+        .then_some(NonManaKeywordActivationBlock::CantActivateDuring)
 }
 
 /// CR 602.5: first-matching activation prohibition in enforcement-gate order;

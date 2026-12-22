@@ -23872,12 +23872,39 @@ fn mana_unit_eligible_for_cost(
     })
 }
 
+/// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
+/// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
+/// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
+fn check_keyword_activation_allowed(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    keyword_rule: &str,
+) -> Result<(), EngineError> {
+    use super::casting::NonManaKeywordActivationBlock;
+
+    match super::casting::non_mana_keyword_activation_block_reason(state, player, source_id) {
+        None => Ok(()),
+        Some(NonManaKeywordActivationBlock::SplitSecond) => Err(EngineError::ActionNotAllowed(
+            "Split second prevents activating a non-mana ability".to_string(),
+        )),
+        Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
+            Err(EngineError::ActionNotAllowed(format!(
+                "Activated abilities of this permanent can't be activated at this time (CR 602.5 + {keyword_rule})"
+            )))
+        }
+    }
+}
+
 /// Legal choices for this player's equip announcement on the current board.
 fn equip_activation_targets(
     state: &GameState,
     player: PlayerId,
     equipment_id: ObjectId,
 ) -> Result<Vec<ObjectId>, EngineError> {
+    // CR 702.6a + CR 602.5 + CR 702.61a: Equip is a non-mana activated ability.
+    check_keyword_activation_allowed(state, player, equipment_id, "CR 702.6a")?;
+
     // Validate sorcery-speed timing: main phase, empty stack, active player
     match state.phase {
         Phase::PreCombatMain | Phase::PostCombatMain => {}
@@ -24199,16 +24226,9 @@ fn handle_crew_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
-    // CR 702.122a + CR 602.5: Crew is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Vehicle.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, vehicle_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.122a + CR 602.5 + CR 702.61a: Crew is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
     // of this Vehicle in the same turn.
@@ -24322,15 +24342,8 @@ fn handle_crew_announcement(
             "Vehicle is no longer valid for crewing".to_string(),
         ));
     }
-    // CR 702.122a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, vehicle_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.122a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // Validate all creature_ids are in eligible_creatures
     for &cid in creature_ids {
@@ -24444,18 +24457,9 @@ fn handle_station_activation(
         ));
     }
 
-    // CR 702.184a + CR 602.5: Station is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Spacecraft.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state,
-        player,
-        spacecraft_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.184a + CR 602.5 + CR 702.61a: Station is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     // CR 702.184a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
@@ -24517,17 +24521,8 @@ fn handle_station_announcement(
             "Spacecraft is no longer valid for stationing".to_string(),
         ));
     }
-    // CR 702.184a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state,
-        player,
-        spacecraft_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.184a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     let creature = state
         .objects
@@ -24621,16 +24616,9 @@ fn handle_saddle_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
-    // CR 702.171a + CR 602.5: Saddle is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Mount.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, mount_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.171a + CR 602.5 + CR 702.61a: Saddle is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     // CR 702.171a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
@@ -24705,15 +24693,8 @@ fn handle_saddle_announcement(
             "Mount is no longer valid for saddling".to_string(),
         ));
     }
-    // CR 702.171a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, mount_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.171a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     for &cid in creature_ids {
         if !eligible_creatures.contains(&cid) {
