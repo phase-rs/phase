@@ -51,10 +51,9 @@ describe("Un-card touches and the stack's moving bubble", () => {
     delete (document as { elementFromPoint?: unknown }).elementFromPoint;
   });
 
-  let screenX = 200;
   function send(type: string, pointerId: number, pointerType: "mouse" | "touch", clientX = 0) {
     const event = new PointerEvent(type, {
-      bubbles: true, cancelable: true, pointerId, pointerType, clientX, screenX: (screenX += 1), screenY: 300,
+      bubbles: true, cancelable: true, pointerId, pointerType, clientX, screenX: 200 + clientX, screenY: 300,
     });
     at(clientX).dispatchEvent(event);
   }
@@ -65,18 +64,31 @@ describe("Un-card touches and the stack's moving bubble", () => {
     expect(dispatched).toEqual([]);
   });
 
-  it("a mouse that moves onto the bubble does not touch the card hidden beneath it", () => {
-    send("pointerover", 1, "mouse");
+  it("a mouse that moves onto the bubble touches the card beneath once the bubble leaves it bare", () => {
+    send("pointermove", 1, "mouse", 9);
     send("pointermove", 1, "mouse");
     expect(dispatched).toEqual([]);
     bubbleLeaves();
+    // The bubble was what the still mouse was on, so the browser reports the card.
+    send("pointerover", 1, "mouse");
+    expect(dispatched).toEqual([touchAction]);
     send("pointermove", 1, "mouse", 5);
+    expect(dispatched).toEqual([touchAction]);
+  });
+
+  it("a finger that landed on the bubble beside the card touches it by crossing onto its face", () => {
+    vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(1, -50, 200, 100));
+    send("pointerover", 9, "touch");
+    bubbleLeaves();
+    send("pointermove", 9, "touch");
+    expect(dispatched).toEqual([]);
+    send("pointermove", 9, "touch", 2);
     expect(dispatched).toEqual([touchAction]);
   });
 
   it("a bubble that slides over a still mouse and off again leaves its one touch", () => {
     bubbleLeaves();
-    send("pointerover", 1, "mouse");
+    send("pointermove", 1, "mouse");
     bubbleArrives();
     send("pointerover", 1, "mouse");
     bubbleLeaves();

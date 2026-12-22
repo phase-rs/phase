@@ -36,11 +36,15 @@ const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
+function isSameObject(a: ObjectIncarnationRef | null, b: ObjectIncarnationRef | null): boolean {
+  return a?.object_id === b?.object_id && a?.incarnation === b?.incarnation;
+}
+
 /** How far a resting pointer can wander, in px: a finger is never quite still. */
 const RESTING_PX = 3;
 
-/** Where each pointer last came to, whether the stack's bubble was there, and whether it slid onto it. */
-interface PointerRest { x: number; y: number; onCallout: boolean; slidOn: boolean }
+/** Where each pointer last came to, whether the stack's bubble was there, and whether it is a finger that landed on it. */
+interface PointerRest { x: number; y: number; onCallout: boolean; landedOnCallout: boolean }
 const restByPointer = new Map<number, PointerRest>();
 
 function isCalloutAt(x: number, y: number): boolean {
@@ -48,19 +52,23 @@ function isCalloutAt(x: number, y: number): boolean {
 }
 
 /**
- * Whether the stack's bubble came over a resting pointer, or left it, rather than the pointer
- * moving. That neither ends the pointer's contact with its card nor begins one: a finger that
- * rests while the bubble slides over it and off again has touched its card once, and one that
- * pressed the bubble has not touched the card the bubble leaves bare.
+ * Whether the stack's bubble came over a resting pointer, or left a resting finger that had
+ * landed on it, rather than the pointer moving. That changes nothing: a pointer that rests on its
+ * card while the bubble slides over it and off again has touched it once, and a finger put down
+ * on the bubble has not touched the card the bubble leaves bare.
  */
-function calloutMovedAt({ pointerId, clientX: x, clientY: y }: PointerEvent): boolean {
+function calloutMovedAt({ pointerId, pointerType, clientX: x, clientY: y }: PointerEvent): boolean {
   const onCallout = isCalloutAt(x, y);
   const rest = restByPointer.get(pointerId);
   const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= RESTING_PX;
-  if (rest && isResting && rest.onCallout !== onCallout
-    && !rest.slidOn && isCalloutAt(rest.x, rest.y) === onCallout) return true;
+  if (rest && isResting && rest.onCallout !== onCallout && isCalloutAt(rest.x, rest.y) === onCallout) {
+    if (onCallout) return true;
+    // Bare at both points: a finger that has since crossed the card's edge has moved onto it.
+    const bareAt = (atX: number, atY: number) => touchableAt(document.elementFromPoint(atX, atY), atX, atY);
+    if (rest.landedOnCallout && isSameObject(bareAt(rest.x, rest.y), bareAt(x, y))) return true;
+  }
   if (!isResting || rest?.onCallout !== onCallout) {
-    restByPointer.set(pointerId, { x, y, onCallout, slidOn: onCallout && rest !== undefined });
+    restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && !rest && pointerType === "touch" });
   }
   return false;
 }
@@ -73,7 +81,7 @@ function calloutMovedAt({ pointerId, clientX: x, clientY: y }: PointerEvent): bo
  */
 function pointerOverTouchable(pointerId: number, target: ObjectIncarnationRef | null): void {
   const current = overByPointer.get(pointerId) ?? null;
-  if (current?.object_id === target?.object_id && current?.incarnation === target?.incarnation) return;
+  if (isSameObject(current, target)) return;
   overByPointer.set(pointerId, target);
   if (target === null) return;
   const action: GameAction = {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { elementInCardHover, pointerOverCardHover } from "../cardHoverProbe.ts";
+import { elementInCardHover, pointerOnMovingCallout, pointerOverCardHover } from "../cardHoverProbe.ts";
 
 // jsdom has no hover state: these stand in for the browser's `:hover` hit-test.
 function hover(card: Element | null, exempt: Element | null) {
@@ -39,14 +39,15 @@ describe("cardHoverProbe", () => {
     expect(pointerOverCardHover()).toBe(false);
   });
 
-  it("counts the stack's bubble while it moves, and not once it rests", () => {
+  it("tells the stack's bubble under the pointer while it moves, and not once it rests", () => {
     const bubble = document.createElement("div");
     vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
       selector === "[data-stack-callout-moving]:hover" && bubble.hasAttribute("data-stack-callout-moving") ? bubble : null);
     bubble.setAttribute("data-stack-callout-moving", "");
-    expect(pointerOverCardHover()).toBe(true);
-    bubble.removeAttribute("data-stack-callout-moving");
+    expect(pointerOnMovingCallout()).toBe(true);
     expect(pointerOverCardHover()).toBe(false);
+    bubble.removeAttribute("data-stack-callout-moving");
+    expect(pointerOnMovingCallout()).toBe(false);
   });
 
   it("places an element in its card unless it is inside an exempt control", () => {

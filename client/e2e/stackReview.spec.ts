@@ -2618,6 +2618,7 @@ test.describe("with a mouse", () => {
       lands: [], creatures: [[pressVileId, 0, vileBileExport], [pressCrasherId, 0, crasherExport]], unCardActions: true,
     }));
     await expect(page.locator(`[data-permanent-card="${pressVileId}"]`)).toHaveAttribute("data-un-touch-object-id", String(pressVileId));
+    await waitForStill(shownCallout(page));
     return pressBubblePoint(page, pressVileId, 16);
   }
 
@@ -2671,7 +2672,6 @@ test.describe("with a mouse", () => {
     const bubble = shownCallout(page);
     await expect(bubble).toBeVisible();
     await waitForStill(bubble);
-    await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
     const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
     expect(actions.filter((action) => isLandAction(action))).toEqual([]);
     expect(await land.getAttribute("data-tap-angle")).toBeNull();
@@ -2703,8 +2703,7 @@ test.describe("with a mouse", () => {
       const bubble = shownCallout(page);
       await expect(bubble).toBeVisible();
       await waitForStill(bubble);
-      await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
-      await expect.poll(async () => {
+        await expect.poll(async () => {
         const actions = await page.evaluate(() => (window as unknown as PressObservation).stackCalloutActions);
         return actions.filter(isTouchObjectAction).length;
       }).toBe(0);
@@ -2805,7 +2804,6 @@ test.describe("with a mouse", () => {
     const bubble = shownCallout(page);
     await expect(bubble).toBeVisible();
     await waitForStill(bubble);
-    await expect.poll(() => bubble.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("auto");
     const fullSizeBox = await bubble.evaluate((element) => {
       const box = element.getBoundingClientRect();
       return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
@@ -2820,7 +2818,7 @@ test.describe("with a mouse", () => {
     const hoverPoint = await page.evaluate(({ left, top, right, bottom }) => {
       const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => card.getBoundingClientRect());
       const fractions = [0.1, 0.25, 0.5, 0.75, 0.9];
-      for (const inset of [2, 4, 6, 10, 16]) {
+      for (const inset of [40, 30, 20]) {
         const candidates: Array<[number, number]> = [];
         for (const fraction of fractions) {
           candidates.push(
@@ -2836,16 +2834,15 @@ test.describe("with a mouse", () => {
           }
         }
       }
-      throw new Error("No board card lies inside the bubble near its edge");
+      throw new Error("No board card lies well inside the bubble");
     }, fullSizeBox);
-    expect(hoverPoint.inset).toBeLessThanOrEqual(16);
     await page.mouse.move(0, 0);
     await page.mouse.move(hoverPoint.x, hoverPoint.y);
     const preview = page.locator("[data-card-preview]").first();
     await expect(preview).toBeVisible();
     await expect.poll(() => preview.evaluate((element) => Number(getComputedStyle(element).opacity))).toBeGreaterThan(0.99);
 
-    type CalloutFrame = { t: number; width: number | null; pointerEvents: string | null; preview: boolean };
+    type CalloutFrame = { t: number; width: number | null; covered: boolean; preview: boolean };
     type CalloutObservation = Window & { __calloutRecording: Promise<CalloutFrame[]> };
     await page.evaluate(() => {
       const host = window as unknown as CalloutObservation;
@@ -2855,7 +2852,7 @@ test.describe("with a mouse", () => {
         const style = getComputedStyle(element);
         const box = element.getBoundingClientRect();
         return style.display !== "none" && style.visibility !== "hidden"
-          && Number(style.opacity) > 0 && box.width > 0 && box.height > 0;
+          && Number(style.opacity) > 0.99 && box.width > 0 && box.height > 0;
       });
       const recording = Promise.withResolvers<CalloutFrame[]>();
       const firstFrame = Promise.withResolvers<void>();
@@ -2867,7 +2864,7 @@ test.describe("with a mouse", () => {
         frames.push({
           t: performance.now() - start,
           width: box && box.width > 0 ? box.width : null,
-          pointerEvents: callout ? getComputedStyle(callout).pointerEvents : null,
+          covered: callout?.matches(":hover") ?? false,
           preview: previewShown(),
         });
         if (waitingForFirstFrame) {
@@ -2891,13 +2888,11 @@ test.describe("with a mouse", () => {
     const growing = frames.filter((frame) => frame.width !== null && frame.width < settledWidth - 0.05);
     // A slow machine draws fewer of them.
     expect(growing.length).toBeGreaterThanOrEqual(3);
-    for (const frame of growing) {
-      expect(frame.preview).toBe(true);
-    }
+    expect(growing.filter((frame) => frame.covered).length).toBeGreaterThanOrEqual(3);
+    for (const frame of growing) expect(frame.preview).toBe(true);
     const end = frames[frames.length - 1]!;
     expect(end.width).not.toBeNull();
     expect(Math.abs(end.width! - settledWidth)).toBeLessThan(0.05);
-    expect(end.pointerEvents).toBe("auto");
     // The browser notices what now lies under a still mouse in its own time.
     await expect(page.locator("[data-card-preview]")).toHaveCount(0);
   });
@@ -2926,10 +2921,11 @@ test.describe("with a mouse", () => {
 
   test("right and middle clicks on the moving bubble stay on it", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await preparePressBoard(page);
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
+    await waitForStill(shownCallout(page));
     await keepBubbleMoving(page);
-    const point = await pressBubblePoint(page, pressLandId);
+    const point = await pressBubblePoint(page, pressLandId, 16);
     await page.evaluate(() => {
       const seen: string[] = [];
       (window as unknown as { seen: string[] }).seen = seen;
@@ -2959,11 +2955,29 @@ test.describe("with a mouse", () => {
     expect(await touchCount(page)).toBe(1);
   });
 
+  test("a still mouse on the moving bubble touches Vile Bile once the bubble slides clear, and not before", async ({ page }) => {
+    const point = await loadVileBile(page);
+    const stop = await keepBubbleMoving(page);
+    await page.mouse.move(2, 2);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => page.evaluate(() => document.querySelector("[data-stack-callout]:hover") !== null)).toBe(true);
+    await page.waitForTimeout(300);
+    expect(await touchCount(page)).toBe(0);
+    await stop();
+    await slidePanel(page, 500);
+    await expect.poll(() => touchCount(page)).toBe(1);
+    await page.mouse.move(point.x + 1, point.y);
+    await page.waitForTimeout(300);
+    expect(await touchCount(page)).toBe(1);
+  });
+
   test("the board's right-click and the keyboard's menu still open after presses on the moving bubble", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await preparePressBoard(page);
+    await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
     await submitPressState(page, pressBoardState(true));
-    const point = await pressBubblePoint(page, pressLandId);
+    await waitForStill(shownCallout(page));
+    const stop = await keepBubbleMoving(page);
+    const point = await pressBubblePoint(page, pressLandId, 16);
     await page.evaluate(() => {
       const host = window as unknown as { menus: string[] };
       host.menus = [];
@@ -2978,6 +2992,7 @@ test.describe("with a mouse", () => {
     await page.locator('[data-testid="stack-callout-toggle"]').first().evaluate((element) => (element as HTMLElement).focus());
     await page.keyboard.press("Shift+F10");
     await expect.poll(menus).toEqual(["bubble", "entry"]);
+    await stop();
     await slidePanel(page, 600);
     await expect.poll(() => isBubbleAt(page, point)).toBe(false);
     await page.mouse.click(point.x, point.y, { button: "right" });
@@ -2985,8 +3000,9 @@ test.describe("with a mouse", () => {
   });
 
   test("a button of the moving bubble works once, and not when it has moved away before the release", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed" });
+    // Three long names do not fit a phone's bubble, so it lists them behind a button.
+    await page.setViewportSize({ width: 390, height: 740 });
+    await loadBoard(page);
     const button = shownCallout(page).getByRole("button", { name: "All targets", exact: true });
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
     await expect(button).toBeVisible();
@@ -3008,8 +3024,7 @@ test.describe("with a mouse", () => {
     await page.mouse.up();
     await page.waitForTimeout(300);
     await expect(dialog).toHaveCount(0);
-    expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages
-      .filter((message) => /action/i.test(message)))).toEqual([]);
+    expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
   });
 
   test("a mouse resting on a card keeps its preview while the bubble keeps moving over it", async ({ page }) => {
@@ -3044,10 +3059,13 @@ test.describe("with a mouse", () => {
 
     test("a finger's tap lands on the land where the mouse right-clicked the bubble before", async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 720 });
-      await preparePressBoard(page);
+      await preparePressBoard(page, { stackPanel: { dx: -796, dy: 180 } });
       await submitPressState(page, pressBoardState(true));
-      const point = await pressBubblePoint(page, pressLandId);
+      await waitForStill(shownCallout(page));
+      const stop = await keepBubbleMoving(page);
+      const point = await pressBubblePoint(page, pressLandId, 16);
       await page.mouse.click(point.x, point.y, { button: "right" });
+      await stop();
       await slidePanel(page, 600);
       await expect.poll(() => isBubbleAt(page, point)).toBe(false);
       expect(await landActions(page)).toBe(0);
@@ -3091,7 +3109,7 @@ test.describe("with a mouse", () => {
       expect(await touchCount(page)).toBe(0);
     });
 
-    test("a finger's first swipe right after the mouse scrolls the moving bubble's text", async ({ page }) => {
+    test("a finger's first swipe right after the mouse moved scrolls the moving bubble's text", async ({ page }) => {
       await page.setViewportSize({ width: 1024, height: 720 });
       await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
       await page.setViewportSize({ width: 1024, height: 260 });
