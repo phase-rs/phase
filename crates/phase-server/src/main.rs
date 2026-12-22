@@ -28566,6 +28566,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("entry {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let tail = &logs[logs.len().saturating_sub(MAX_RESOLVE_ALL_LOG_ENTRIES)..];
@@ -28608,6 +28609,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("batch {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let ai_logs: Vec<_> = (0..2)
@@ -28619,6 +28621,7 @@ mod state_transport_derived_tests {
                     category: LogCategory::Game,
                     segments: vec![LogSegment::Text(format!("ai {seq}"))],
                     presentation: Default::default(),
+                    token_image_ref: None,
                 })
                 .collect();
             let ai_results = vec![(

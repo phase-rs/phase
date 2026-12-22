@@ -1,13 +1,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
+use crate::game::game_object::DisplaySource;
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use crate::types::game_state::{
-    GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
+    terminal_battlefield_departure_row, GameState, StackEntryKind, StackObjectClass,
+    StackReportDebt, ZoneChangeRecord,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
@@ -86,6 +89,7 @@ pub fn resolve_log_entries(
                 // cloaked) clears the name, so the public row cannot tie the card
                 // to the face-down permanent it became.
                 name_at_event_time(&mut segments, event, &batch, index + 1);
+                let token_image_ref = first_named_token_image(&segments, &batch, after);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -94,6 +98,7 @@ pub fn resolve_log_entries(
                     category: categorize(event),
                     segments,
                     presentation: presentation(event),
+                    token_image_ref,
                 })
             })?
         })
@@ -380,6 +385,63 @@ fn name_at_event_time(
             }
         }
     }
+}
+
+/// The picture the board shows for the token `segments` names first. A later card's picture
+/// would sit beside the wrong name, so only the first card counts.
+///
+/// CR 708.2 + CR 707.2: a face-down permanent, and a face-up copy of one, has no name. The
+/// object may still hold the hidden token's picture, so a blank name gets none.
+fn first_named_token_image(
+    segments: &[LogSegment],
+    batch: &BatchIndex,
+    after: &GameState,
+) -> Option<TokenImageRef> {
+    let (name, object_id) = segments.iter().find_map(|segment| match segment {
+        LogSegment::CardName { name, object_id } => Some((name.as_str(), *object_id)),
+        _ => None,
+    })?;
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(object) = after.objects.get(&object_id) {
+        // CR 708.2a + CR 612.8: an effect can name a face-down permanent, so its name alone
+        // doesn't make it public.
+        // CR 400.2: a token can also wait, named, in a hidden zone (a Horde library).
+        let shown = object.is_token
+            && object.display_source == DisplaySource::Token
+            && !object.face_down
+            && object.zone.is_public()
+            && object.name == name;
+        return shown.then(|| object.token_image_ref.clone()).flatten();
+    }
+    // CR 704.5d: a token that left the battlefield has ceased to exist, so its departure record
+    // answers. The batch's own record comes first: a turn that starts later in the batch clears
+    // the turn's records.
+    let departure = batch
+        .moves
+        .get(&object_id)
+        .and_then(|moves| {
+            moves
+                .iter()
+                .rev()
+                .find(|(_, from, _)| *from == Some(Zone::Battlefield))
+        })
+        .map(|&(_, _, record)| record)
+        .or_else(|| terminal_battlefield_departure_row(after, object_id))?;
+    departed_token_image(departure, name)
+}
+
+/// CR 603.10a: the picture of a token as it last was on the battlefield, if `name` still names it.
+/// CR 708.2a + CR 612.8: one that left face down gets none, even if an effect had named it.
+fn departed_token_image(record: &ZoneChangeRecord, name: &str) -> Option<TokenImageRef> {
+    let context = record.trigger_source_context()?;
+    // The board draws the card, not a token picture, for a token with a printed identity.
+    let shown = context.is_token
+        && context.printed_ref.is_none()
+        && !departed_face_down(record)
+        && context.lki.name == name;
+    shown.then(|| context.lki.token_image_ref.clone()).flatten()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4327,8 +4389,14 @@ mod tests {
                 },
             ],
             presentation: Default::default(),
+            token_image_ref: Some(goblin_picture()),
         };
-        assert_eq!(serde_json::to_value(&entry).unwrap()["game_number"], 2);
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["game_number"], 2);
+        assert_eq!(
+            value["token_image_ref"]["scryfall_id"],
+            goblin_picture().scryfall_id
+        );
         let json = serde_json::to_string(&entry).unwrap();
         let deserialized: GameLogEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(entry, deserialized);
@@ -4340,7 +4408,12 @@ mod tests {
         let entry: GameLogEntry = serde_json::from_str(json).unwrap();
         assert_eq!(entry.presentation, LogPresentation::default());
         assert_eq!(entry.game_number, 1);
+        assert_eq!(entry.token_image_ref, None);
         let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(
+            serialized.get("token_image_ref").is_none(),
+            "an entry without a token picture serializes as it did before the field"
+        );
         assert!(
             serialized.get("game_number").is_none(),
             "a first-game entry serializes as it did before the field"
@@ -5111,6 +5184,176 @@ mod tests {
             loyalty_counters_removed: None,
         };
         assert_eq!(lines(&[mana]), 0);
+    }
+
+    fn goblin_picture() -> TokenImageRef {
+        TokenImageRef {
+            scryfall_id: "goblin-picture".to_string(),
+            scryfall_oracle_id: None,
+            face_name: None,
+            preset_id: "goblin-preset".to_string(),
+        }
+    }
+
+    fn goblin_token(state: &mut GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let token = state.objects.get_mut(&id).unwrap();
+        token.is_token = true;
+        token.display_source = DisplaySource::Token;
+        token.token_image_ref = Some(goblin_picture());
+        id
+    }
+
+    fn card(object_id: ObjectId, name: &str) -> LogSegment {
+        LogSegment::CardName {
+            name: name.to_string(),
+            object_id,
+        }
+    }
+
+    /// The picture of a row with these segments, in a batch without moves.
+    fn row_picture(state: &GameState, segments: &[LogSegment]) -> Option<TokenImageRef> {
+        first_named_token_image(segments, &BatchIndex::new(&[], state), state)
+    }
+
+    #[test]
+    fn only_the_first_named_card_gives_a_row_its_picture() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let goblin = || card(token, "Goblin");
+
+        let bears_first = [card(bears, "Grizzly Bears"), text(" and "), goblin()];
+        assert_eq!(row_picture(&state, &bears_first), None);
+        let blank_first = [card(bears, ""), text(" and "), goblin()];
+        assert_eq!(row_picture(&state, &blank_first), None);
+
+        let goblin_first = [text("The "), goblin(), card(bears, "Grizzly Bears")];
+        assert_eq!(row_picture(&state, &goblin_first), Some(goblin_picture()));
+    }
+
+    /// CR 708.2 + CR 707.2: Mirrorweave ("Each other creature becomes a copy of target nonlegendary
+    /// creature until end of turn.") on a face-down token leaves another token face up and nameless,
+    /// so the blank segment name equals the object's own name.
+    #[test]
+    fn a_nameless_face_up_token_gives_no_picture() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        state.objects.get_mut(&token).unwrap().name.clear();
+        assert!(!state.objects[&token].face_down);
+        assert_eq!(row_picture(&state, &[card(token, "")]), None);
+
+        state.objects.get_mut(&token).unwrap().name = "Goblin".to_string();
+        assert_eq!(
+            row_picture(&state, &[card(token, "Goblin")]),
+            Some(goblin_picture())
+        );
+    }
+
+    #[test]
+    fn a_live_token_gives_only_the_picture_the_board_shows() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let row = [card(token, "Goblin")];
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+
+        let mut without_reference = state.clone();
+        without_reference
+            .objects
+            .get_mut(&token)
+            .unwrap()
+            .token_image_ref = None;
+        assert_eq!(row_picture(&without_reference, &row), None);
+
+        let mut shown_as_card = state.clone();
+        shown_as_card
+            .objects
+            .get_mut(&token)
+            .unwrap()
+            .display_source = DisplaySource::Card;
+        assert_eq!(row_picture(&shown_as_card, &row), None);
+
+        assert_eq!(row_picture(&state, &[card(token, "Soldier")]), None);
+
+        // CR 708.2a + CR 612.8: Witness Protection names a face-down permanent.
+        let named_row = [card(token, "Legitimate Businessperson")];
+        state.objects.get_mut(&token).unwrap().name = "Legitimate Businessperson".to_string();
+        assert_eq!(row_picture(&state, &named_row), Some(goblin_picture()));
+        set_face_down(&mut state, token, true);
+        assert_eq!(row_picture(&state, &named_row), None);
+    }
+
+    /// CR 400.2: a Horde library is a hidden zone, but its tokens keep their names there.
+    #[test]
+    fn a_token_in_a_hidden_zone_gives_no_picture() {
+        let mut state = GameState::new_two_player(42);
+        let body = crate::types::proposed_event::TokenCharacteristics {
+            display_name: "Goblin".to_string(),
+            power: Some(1),
+            toughness: Some(1),
+            loyalty: None,
+            core_types: vec![crate::types::card_type::CoreType::Creature],
+            subtypes: vec!["Goblin".to_string()],
+            supertypes: vec![],
+            colors: vec![ManaColor::Red],
+            keywords: vec![],
+        };
+        let token = crate::game::deck_loading::create_horde_library_token(
+            &mut state,
+            &body,
+            Some(goblin_picture()),
+            PlayerId(0),
+        );
+        let row = [card(token, "Goblin")];
+        assert_eq!(state.objects[&token].zone, Zone::Library);
+        assert_eq!(row_picture(&state, &row), None);
+
+        state.objects.get_mut(&token).unwrap().zone = Zone::Battlefield;
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+    }
+
+    #[test]
+    fn a_departed_token_gives_only_the_picture_the_board_showed() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let departed = |object: &crate::game::game_object::GameObject| {
+            let record =
+                object.snapshot_for_zone_change(token, Some(Zone::Battlefield), Zone::Graveyard);
+            departed_token_image(&record, "Goblin")
+        };
+        let goblin = state.objects[&token].clone();
+        assert_eq!(departed(&goblin), Some(goblin_picture()));
+
+        let mut nontoken = goblin.clone();
+        nontoken.is_token = false;
+        assert_eq!(departed(&nontoken), None);
+
+        let mut copy_of_a_card = goblin.clone();
+        copy_of_a_card.printed_ref = Some(crate::types::card::PrintedCardRef {
+            oracle_id: "goblin-oracle".to_string(),
+            face_name: "Goblin".to_string(),
+        });
+        assert_eq!(departed(&copy_of_a_card), None);
+
+        let mut face_down = goblin.clone();
+        face_down.face_down = true;
+        assert_eq!(departed(&face_down), None);
+
+        let mut renamed = goblin;
+        renamed.name = "Soldier".to_string();
+        assert_eq!(departed(&renamed), None);
     }
 }
 

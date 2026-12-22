@@ -2,18 +2,21 @@
 
 use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::combat::AttackTarget;
 use engine::game::engine::apply_with_rejection;
-use engine::game::game_object::{AttachTarget, BackFaceData};
+use engine::game::game_object::{AttachTarget, BackFaceData, DisplaySource};
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CardPlayMode, CastingPermission, Duration, Effect,
     PlayFromExileProvenance, QuantityExpr, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::card::TokenImageRef;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
@@ -21,7 +24,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
     GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
-    StackEntryKind, TurnBoundary, WaitingFor,
+    StackEntryKind, TriggerSourceContext, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::{Keyword, WardCost};
@@ -3769,4 +3772,548 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
             LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
         ]]
     );
+}
+
+const KRENKO: &str = "Krenko, Mob Boss";
+/// The name Witness Protection gives the creature it enchants.
+const BUSINESSPERSON: &str = "Legitimate Businessperson";
+
+/// A game in P0's precombat main phase with these real cards and basic lands. Returns the
+/// battlefield cards and the hand cards in the order given.
+fn token_game(
+    battlefield: &[(PlayerId, &str)],
+    hand: &[(PlayerId, &str)],
+    lands: &[(PlayerId, ManaColor, usize)],
+) -> (GameRunner, Vec<ObjectId>, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fill_libraries(&mut scenario, &[P0, P1]);
+    for &(player, color, count) in lands {
+        for _ in 0..count {
+            scenario.add_basic_land(player, color);
+        }
+    }
+    let mut place = |cards: &[(PlayerId, &str)], zone| -> Vec<ObjectId> {
+        cards
+            .iter()
+            .map(|&(player, name)| scenario.add_real_card(player, name, zone, db))
+            .collect()
+    };
+    let battlefield = place(battlefield, Zone::Battlefield);
+    let hand = place(hand, Zone::Hand);
+    (scenario.build(), battlefield, hand)
+}
+
+/// Passes through the opponent's turn to P0's next precombat main phase, where the tokens P0 has
+/// now can attack (CR 302.6).
+fn pass_to_own_next_main(runner: &mut GameRunner) {
+    let start = runner.state().turn_number;
+    for _ in 0..600 {
+        let state = runner.state();
+        if state.turn_number >= start + 2
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            return;
+        }
+        let action = match state.waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("the turn cycle advances");
+    }
+    panic!("did not reach P0's next main phase");
+}
+
+/// Passes priority until `done`, keeping trigger order, and returns the rows of those passes.
+fn pass_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) -> Vec<GameLogEntry> {
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        drain_order_triggers_with_identity(runner.state_mut());
+        if done(runner.state()) {
+            return rows;
+        }
+        rows.extend(runner.act(GameAction::PassPriority).unwrap().log_entries);
+    }
+    panic!("the wait did not end: {:?}", runner.state().waiting_for);
+}
+
+fn created_tokens(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Krenko's ability with no other Goblin on P0's side: one token.
+fn make_goblin(runner: &mut GameRunner, krenko: ObjectId) -> ObjectId {
+    let outcome = runner.activate(krenko, 0).resolve();
+    let [token] = created_tokens(outcome.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    token
+}
+
+/// Casts `spell`, resolves it and returns the rows of the whole play.
+fn cast_rows(runner: &mut GameRunner, spell: ObjectId, targets: &[ObjectId]) -> Vec<GameLogEntry> {
+    let before = runner.state().clone();
+    let outcome = runner.cast(spell).target_objects(targets).resolve();
+    resolve_log_entries(outcome.events(), &before, outcome.state())
+}
+
+/// Declares `attackers` against P1 this turn and returns the declaration's rows.
+fn attack_rows(runner: &mut GameRunner, attackers: &[ObjectId]) -> Vec<GameLogEntry> {
+    runner.advance_to_phase(Phase::DeclareAttackers);
+    let attacks: Vec<_> = attackers
+        .iter()
+        .map(|&attacker| (attacker, AttackTarget::Player(P1)))
+        .collect();
+    runner.declare_attackers(&attacks).unwrap().log_entries
+}
+
+/// Finishes the declared combat without blocks and returns its rows.
+fn combat_damage_rows(runner: &mut GameRunner) -> Vec<GameLogEntry> {
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        let state = runner.state();
+        if matches!(state.phase, Phase::EndCombat | Phase::PostCombatMain) {
+            return rows;
+        }
+        // CR 509.1: P1 declares blockers even with no creature to block with.
+        let action = if matches!(state.waiting_for, WaitingFor::DeclareBlockers { .. }) {
+            GameAction::DeclareBlockers {
+                assignments: vec![],
+            }
+        } else {
+            GameAction::PassPriority
+        };
+        rows.extend(runner.act(action).unwrap().log_entries);
+    }
+    panic!("combat did not end: {:?}", runner.state().waiting_for);
+}
+
+fn first_card(entry: &GameLogEntry) -> Option<(&str, ObjectId)> {
+    entry.segments.iter().find_map(|segment| match segment {
+        LogSegment::CardName { name, object_id } => Some((name.as_str(), *object_id)),
+        _ => None,
+    })
+}
+
+/// The rows that name `id` before any other card.
+fn rows_led_by(entries: &[GameLogEntry], id: ObjectId) -> Vec<&GameLogEntry> {
+    entries
+        .iter()
+        .filter(|entry| first_card(entry).is_some_and(|(_, lead)| lead == id))
+        .collect()
+}
+
+/// The first row led by `id` whose text contains `phrase`.
+fn row_led_by<'a>(entries: &'a [GameLogEntry], id: ObjectId, phrase: &str) -> &'a GameLogEntry {
+    rows_led_by(entries, id)
+        .into_iter()
+        .find(|entry| {
+            entry
+                .segments
+                .iter()
+                .any(|segment| matches!(segment, LogSegment::Text(text) if text.contains(phrase)))
+        })
+        .unwrap_or_else(|| panic!("no row led by {id:?} with {phrase:?}: {entries:?}"))
+}
+
+fn token_image(state: &GameState, id: ObjectId) -> Option<TokenImageRef> {
+    state.objects[&id].token_image_ref.clone()
+}
+
+/// What this turn's record of `id` leaving the battlefield says about it.
+fn departed_context(state: &GameState, id: ObjectId) -> &TriggerSourceContext {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .find(|record| record.object_id == id && record.from_zone == Some(Zone::Battlefield))
+        .and_then(|record| record.trigger_source_context())
+        .expect("the departure is on record")
+}
+
+fn assert_hides_its_picture(state: &GameState, token: ObjectId) {
+    let object = &state.objects[&token];
+    assert!(object.face_down);
+    assert_eq!(object.display_source, DisplaySource::Token);
+    assert!(object.token_image_ref.is_some());
+}
+
+/// A Goblin token's rows show the picture the board shows; Krenko's own rows show none.
+#[test]
+fn token_rows_carry_the_board_picture() {
+    let (mut runner, board, _) = token_game(&[(P0, KRENKO)], &[], &[]);
+    let krenko = board[0];
+    let before = runner.state().clone();
+    let made = runner.activate(krenko, 0).resolve();
+    let rows = resolve_log_entries(made.events(), &before, made.state());
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    assert_eq!(
+        row_led_by(&rows, token, " token is created").token_image_ref,
+        picture
+    );
+    let krenko_rows = rows_led_by(&rows, krenko);
+    assert!(!krenko_rows.is_empty());
+    assert!(krenko_rows.iter().all(|row| row.token_image_ref.is_none()));
+
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_eq!(
+        row_led_by(&rows, token, " attacks ").token_image_ref,
+        picture
+    );
+    let rows = combat_damage_rows(&mut runner);
+    assert_eq!(
+        row_led_by(&rows, token, " combat damage to ").token_image_ref,
+        picture
+    );
+}
+
+/// Krenko's 1/1 dies to Elesh Norn's -2/-2 and ceases to exist (CR 704.5d) in the action that
+/// makes it, so its rows read the picture from its departure.
+#[test]
+fn a_token_made_and_dead_in_one_action_keeps_its_picture() {
+    let (mut runner, board, _) = token_game(
+        &[(P0, KRENKO), (P1, "Elesh Norn, Grand Cenobite")],
+        &[],
+        &[],
+    );
+    let before = runner.state().clone();
+    let made = runner.activate(board[0], 0).resolve();
+    let [token] = created_tokens(made.events())[..] else {
+        panic!("Krenko makes one Goblin");
+    };
+    assert!(!made.state().objects.contains_key(&token));
+    let picture = departed_context(made.state(), token)
+        .lki
+        .token_image_ref
+        .clone();
+    assert!(picture.is_some());
+
+    let created_and_died = |after: &GameState| {
+        let rows = resolve_log_entries(made.events(), &before, after);
+        let died = rows
+            .iter()
+            .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Graveyard, None))
+            .expect("the death row");
+        (
+            row_led_by(&rows, token, " token is created")
+                .token_image_ref
+                .clone(),
+            died.token_image_ref.clone(),
+        )
+    };
+    assert_eq!(
+        created_and_died(made.state()),
+        (picture.clone(), picture.clone())
+    );
+
+    // A turn that starts later in the batch clears both. The death row then has no name to show a
+    // picture beside.
+    let mut next_turn = made.state().clone();
+    next_turn.zone_changes_this_turn.clear();
+    next_turn.lki_cache.clear();
+    assert_eq!(created_and_died(&next_turn), (picture, None));
+}
+
+/// CR 708.2a: Cyber Conversion turns a token face down. The object keeps its picture, but no row
+/// about it shows that picture.
+#[test]
+fn a_face_down_token_gives_nothing_away() {
+    let game = || {
+        let (mut runner, board, hand) = token_game(
+            &[(P0, KRENKO)],
+            &[(P0, "Cyber Conversion"), (P1, "Lightning Bolt")],
+            &[(P0, ManaColor::Blue, 2), (P1, ManaColor::Red, 1)],
+        );
+        let token = make_goblin(&mut runner, board[0]);
+        let rows = cast_rows(&mut runner, hand[0], &[token]);
+        assert_hides_its_picture(runner.state(), token);
+        let turned = row_led_by(&rows, token, " is turned face down");
+        assert_eq!(turned.token_image_ref, None);
+        (runner, token, hand[1])
+    };
+
+    let (mut runner, token, _) = game();
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_hides_its_picture(runner.state(), token);
+    let attack = row_led_by(&rows, token, " attacks ");
+    assert_eq!(first_card(attack), Some(("", token)));
+    assert_eq!(attack.token_image_ref, None);
+
+    let (mut runner, token, bolt) = game();
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, bolt, &[token]);
+    assert!(departed_context(runner.state(), token)
+        .lki
+        .token_image_ref
+        .is_some());
+    let about_token = rows_led_by(&rows, token);
+    assert!(about_token.iter().any(|row| is_move_line(
+        row,
+        token,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        None
+    )));
+    assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
+}
+
+/// CR 708.2a + CR 612.8: Witness Protection names a face-down token; its rows show that name and
+/// still no picture, both while it lives and as it dies.
+#[test]
+fn a_named_face_down_token_gives_no_picture() {
+    let game = || {
+        let (mut runner, board, hand) = token_game(
+            &[(P0, KRENKO)],
+            &[
+                (P0, "Cyber Conversion"),
+                (P0, "Witness Protection"),
+                (P1, "Lightning Bolt"),
+            ],
+            &[(P0, ManaColor::Blue, 3), (P1, ManaColor::Red, 1)],
+        );
+        let token = make_goblin(&mut runner, board[0]);
+        runner.cast(hand[0]).target_object(token).resolve();
+        runner.cast(hand[1]).target_object(token).resolve();
+        assert_hides_its_picture(runner.state(), token);
+        assert_eq!(runner.state().objects[&token].name, BUSINESSPERSON);
+        (runner, token, hand[2])
+    };
+
+    let (mut runner, token, _) = game();
+    pass_to_own_next_main(&mut runner);
+    let rows = attack_rows(&mut runner, &[token]);
+    assert_hides_its_picture(runner.state(), token);
+    let attack = row_led_by(&rows, token, " attacks ");
+    assert_eq!(first_card(attack), Some((BUSINESSPERSON, token)));
+    assert_eq!(attack.token_image_ref, None);
+
+    let (mut runner, token, bolt) = game();
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, bolt, &[token]);
+    assert!(departed_context(runner.state(), token)
+        .lki
+        .token_image_ref
+        .is_some());
+    let about_token = rows_led_by(&rows, token);
+    assert!(about_token.iter().any(|row| is_move_line(
+        row,
+        token,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        Some(BUSINESSPERSON)
+    )));
+    assert!(about_token.iter().all(|row| row.token_image_ref.is_none()));
+}
+
+/// CR 708.2 + CR 707.2: Mirrorweave on a face-down Goblin makes a Soldier token a nameless copy
+/// that is still face up. Its attack row has no name and no picture.
+#[test]
+fn a_face_up_copy_of_a_face_down_token_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[
+            (P0, "Raise the Alarm"),
+            (P0, "Cyber Conversion"),
+            (P0, "Mirrorweave"),
+        ],
+        &[(P0, ManaColor::Blue, 4), (P0, ManaColor::White, 2)],
+    );
+    let goblin = make_goblin(&mut runner, board[0]);
+    let raised = runner.cast(hand[0]).resolve();
+    let soldier = created_tokens(raised.events())[0];
+    let goblin_picture = token_image(runner.state(), goblin);
+    assert!(goblin_picture.is_some());
+    assert_ne!(token_image(runner.state(), soldier), goblin_picture);
+
+    pass_to_own_next_main(&mut runner);
+    runner.cast(hand[1]).target_object(goblin).resolve();
+    runner.cast(hand[2]).target_object(goblin).resolve();
+    let rows = attack_rows(&mut runner, &[soldier]);
+
+    assert_hides_its_picture(runner.state(), goblin);
+    assert_eq!(token_image(runner.state(), goblin), goblin_picture);
+    let copy = &runner.state().objects[&soldier];
+    assert!(copy.is_token && !copy.face_down);
+    assert_eq!(copy.display_source, DisplaySource::Token);
+    assert_eq!(copy.name, "");
+    // Known defect: a copy of a face-down token takes that token's exact picture. When that is
+    // fixed, this assertion becomes `None`; the row stays without a picture, and
+    // `a_nameless_face_up_token_gives_no_picture` keeps proving the no-name rule.
+    assert_eq!(copy.token_image_ref, goblin_picture);
+
+    let attack = row_led_by(&rows, soldier, " attacks ");
+    assert_eq!(first_card(attack), Some(("", soldier)));
+    assert_eq!(attack.token_image_ref, None);
+}
+
+/// CR 708.8: Break Open turns the token face up, and its row names it, so the picture is public
+/// again.
+#[test]
+fn a_token_turned_face_up_shows_its_picture_again() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO)],
+        &[(P0, "Cyber Conversion"), (P1, "Break Open")],
+        &[(P0, ManaColor::Blue, 2), (P1, ManaColor::Red, 2)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    let picture = token_image(runner.state(), token);
+    assert!(picture.is_some());
+    runner.cast(hand[0]).target_object(token).resolve();
+    assert_hides_its_picture(runner.state(), token);
+
+    pass_priority_to(&mut runner, P1);
+    let rows = cast_rows(&mut runner, hand[1], &[token]);
+    let turned = row_led_by(&rows, token, " is turned face up");
+    assert_eq!(first_card(turned), Some(("Goblin", token)));
+    assert_eq!(turned.token_image_ref, picture);
+}
+
+/// CR 707.2: a token that Mirrorweave makes a copy of Grizzly Bears looks like the card, so its
+/// rows carry no token picture.
+#[test]
+fn a_token_that_copies_a_card_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO), (P0, "Grizzly Bears")],
+        &[(P0, "Mirrorweave")],
+        &[(P0, ManaColor::Blue, 4)],
+    );
+    let token = make_goblin(&mut runner, board[0]);
+    pass_to_own_next_main(&mut runner);
+    assert!(token_image(runner.state(), token).is_some());
+    runner.cast(hand[0]).target_object(board[1]).resolve();
+
+    let attack = attack_rows(&mut runner, &[token]);
+    let damage = combat_damage_rows(&mut runner);
+    for row in [
+        row_led_by(&attack, token, " attacks "),
+        row_led_by(&damage, token, " combat damage to "),
+    ] {
+        assert_eq!(first_card(row), Some(("Grizzly Bears", token)));
+        assert_eq!(row.token_image_ref, None);
+    }
+}
+
+/// CR 707.2: a card that copies a token is not a token, so a row that names it first carries no
+/// picture, even when a real token comes second.
+#[test]
+fn a_card_that_copies_a_token_gives_no_picture() {
+    let (mut runner, board, hand) = token_game(
+        &[(P0, KRENKO), (P0, "Grizzly Bears")],
+        &[(P0, "Mirrorweave")],
+        &[(P0, ManaColor::Blue, 4)],
+    );
+    let bears = board[1];
+    let token = make_goblin(&mut runner, board[0]);
+    pass_to_own_next_main(&mut runner);
+    runner.cast(hand[0]).target_object(token).resolve();
+
+    let attack = attack_rows(&mut runner, &[bears, token]);
+    assert!(token_image(runner.state(), bears).is_some());
+    let attack = row_led_by(&attack, bears, " attack ");
+    assert!(names(attack, token));
+    assert_eq!(attack.token_image_ref, None);
+
+    let damage = combat_damage_rows(&mut runner);
+    let bears_damage = row_led_by(&damage, bears, " combat damage to ");
+    assert_eq!(bears_damage.token_image_ref, None);
+    let token_damage = row_led_by(&damage, token, " combat damage to ");
+    assert!(token_damage.token_image_ref.is_some());
+}
+
+/// CR 704.5d: the Clue is gone once its cost is paid; the row about its ability resolving later
+/// still shows it.
+#[test]
+fn a_later_row_about_a_dead_token_keeps_its_picture() {
+    let (mut runner, _, hand) = token_game(
+        &[],
+        &[(P0, "Thraben Inspector")],
+        &[(P0, ManaColor::White, 3)],
+    );
+    let entered = runner.cast(hand[0]).resolve();
+    let [clue] = created_tokens(entered.events())[..] else {
+        panic!("Thraben Inspector makes one Clue");
+    };
+    let picture = token_image(runner.state(), clue);
+    assert!(picture.is_some());
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: clue,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(!runner.state().objects.contains_key(&clue));
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let rows = pass_until(&mut runner, |state| state.stack.is_empty());
+    assert_eq!(
+        row_led_by(&rows, clue, "'s effect resolves").token_image_ref,
+        picture
+    );
+}
+
+/// Agate Instigator's offspring token is drawn as the card, so a row about it after its death
+/// carries no token picture either.
+#[test]
+fn a_dead_token_drawn_as_a_card_gives_no_picture() {
+    let (mut runner, _, hand) = token_game(
+        &[],
+        &[
+            (P0, "Agate Instigator"),
+            (P0, "Grizzly Bears"),
+            (P0, "Lightning Bolt"),
+        ],
+        &[(P0, ManaColor::Red, 6), (P0, ManaColor::Green, 4)],
+    );
+    let [agate, bears, bolt] = hand[..] else {
+        panic!("three cards in hand");
+    };
+    let entered = runner.cast(agate).accept_optional().resolve();
+    let [token] = created_tokens(entered.events())[..] else {
+        panic!("offspring makes one token");
+    };
+
+    // Both Instigators trigger on the Bears; the token dies with the two triggers on the stack.
+    runner.cast(bears).commit();
+    pass_until(&mut runner, |state| {
+        state.objects[&bears].zone == Zone::Battlefield
+    });
+    let live = &runner.state().objects[&token];
+    assert!(live.token_image_ref.is_some());
+    assert_eq!(live.display_source, DisplaySource::Card);
+    runner.cast(bolt).target_object(token).commit();
+    pass_until(&mut runner, |state| {
+        state.stack.iter().all(|entry| entry.id != bolt)
+    });
+    assert!(!runner.state().objects.contains_key(&token));
+    assert_eq!(runner.state().stack.len(), 2);
+    let departed = departed_context(runner.state(), token);
+    assert!(departed.printed_ref.is_some());
+    assert!(departed.lki.token_image_ref.is_some());
+
+    let rows = pass_until(&mut runner, |state| state.stack.is_empty());
+    let damage = row_led_by(&rows, token, " damage to ");
+    assert_eq!(first_card(damage), Some(("Agate Instigator", token)));
+    assert_eq!(damage.token_image_ref, None);
 }
