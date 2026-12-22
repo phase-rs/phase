@@ -466,9 +466,12 @@ export function BattlefieldRow({
     // False while the floor holds the cards above what the band's width or height allows.
     let exact = false;
     for (let rows = 1; rows <= 4; rows++) {
+      // One pixel is left over: a band measured at a fraction of a pixel rounds its cards' faces up, and four wrapped lines that
+      // fill it exactly then paint their first line a pixel above it.
+      const chFit = ch - 1;
       const cardHFromHeight = Math.min(
-        (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + lineSpillPerHeight + (anyTapped ? 2 * rows * blockPerHeight * tiltedCardScale : 0)),
-        ch / (tallestCardScale * rows + lineSpillPerHeight + (rows - 1) * facingTilts * spillPerHeight * tiltedCardScale),
+        (chFit - (rows - 1) * rowGap) / (rows * tallestCardScale + lineSpillPerHeight + (anyTapped ? 2 * rows * blockPerHeight * tiltedCardScale : 0)),
+        chFit / (tallestCardScale * rows + lineSpillPerHeight + (rows - 1) * facingTilts * spillPerHeight * tiltedCardScale),
       );
       const groupsPerRow = Math.ceil(n / rows);
       const staggerPerRow = totalVisibleStagger / rows; // approximate
