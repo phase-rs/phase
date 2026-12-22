@@ -14,7 +14,7 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
 }));
 
 const { useFitSeatZoom } = await import("../useFitSeatZoom.ts");
-const { picturedElement } = await import("../seatActivation.ts");
+const { picturedData } = await import("../seatActivation.ts");
 const { retainTouchTracking, UN_TOUCH_ATTRIBUTE } = await import("../../../game/unTouch.ts");
 
 const touchOf = (objectId: number): GameAction => ({
@@ -31,8 +31,8 @@ function Seat() {
     <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
-          <div {...touchable(1)} data-rect="0,0,50,50"><button type="button">Vile Bile</button></div>
-          <div {...touchable(2)} data-rect="60,0,50,50"><button type="button">Vile Bile</button></div>
+          <div {...touchable(1)} data-rect="0,0,50,50"><button type="button"><span>Vile Bile</span></button></div>
+          <div {...touchable(2)} data-rect="60,0,50,50"><button type="button"><span>Vile Bile</span></button></div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
           <div data-permanent-card="3" data-rect="180,100,50,50" />
@@ -58,7 +58,7 @@ describe("Un-card touches through a seat's still picture", () => {
     vi.useFakeTimers();
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       // The picture is drawn where the seat was.
-      const [x, y, width, height] = ((picturedElement(this) ?? this).getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
+      const [x, y, width, height] = (picturedData(this)?.get("data-rect") ?? this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
       return new DOMRect(x, y, width, height);
     });
     release = retainTouchTracking();
@@ -72,16 +72,21 @@ describe("Un-card touches through a seat's still picture", () => {
   });
 
   /** Mounts the seat with the first Vile Bile already touched, then puts the seat's own picture over it. */
-  async function setup() {
+  async function setup(beforePicture: (scene: { card: HTMLElement; still: () => void }) => void = () => {}) {
     const { container, getByTestId } = render(<Seat />);
     await pass(5000);
     const live = [...getByTestId("content").querySelectorAll("button")];
     const outside = getByTestId("outside");
     const hold = () => container.querySelector<HTMLElement>("[data-seat-hold]");
-    // Between and past the two cards there is only their row.
-    const under = (root: Element, x: number) => (x < 50 || (x >= 60 && x < 110)
-      ? root.querySelectorAll("button")[x < 50 ? 0 : 1]
-      : root.querySelectorAll("button")[0].parentElement!.parentElement!);
+    // The art of the card drawn there, or else the row.
+    const under = (root: Element, x: number) => {
+      const buttons = [...root.querySelectorAll("button")];
+      const at = buttons.find((button) => {
+        const { left, right } = button.parentElement!.getBoundingClientRect();
+        return x >= left && x < right;
+      });
+      return at?.firstElementChild ?? buttons[0].parentElement!.parentElement!;
+    };
     // The picture is what a hit test finds, unless it is out of the way.
     vi.spyOn(document, "elementFromPoint").mockImplementation((x) => {
       if (x >= 400) return document.body;
@@ -101,6 +106,13 @@ describe("Un-card touches through a seat's still picture", () => {
     mouse("pointermove", 10);
     expect(dispatched).toEqual([touchOf(1)]);
     if (fingerFirst) finger("pointerover", 10);
+    beforePicture({
+      card: live[0].parentElement!,
+      still: () => {
+        mouse("pointerover", 10);
+        mouse("pointermove", 10);
+      },
+    });
     container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
     await pass(910);
     expect(hold()).not.toBeNull();
@@ -278,7 +290,7 @@ describe("Un-card touches through a seat's still picture", () => {
   // What a pointer does while the picture is up, step by step, and the touches in all. Vile Bile 1 is
   // touched first. In the seat, 0-50 is Vile Bile 1, 60-110 is Vile Bile 2 and the rest is blank;
   // outside it, 300-350 is Vile Bile 4 and 400 is bare board. The replay comes 50 ms after a press.
-  type Step = "still" | "uncover" | "replay" | "down" | "up" | "out" | number;
+  type Step = "slide" | "widen" | "still" | "uncover" | "replay" | "down" | "up" | "out" | number;
   const SEQUENCES: [string, Step[], number[]][] = [
     ["stays still", ["still", "uncover", "still", 11], [1]],
     ["moves within the card", [20, "uncover", 21], [1]],
@@ -312,14 +324,25 @@ describe("Un-card touches through a seat's still picture", () => {
     ["presses one card twice with a move off it between", [70, "down", "up", 55, 70, "down", "up", "replay", 71], [1, 2, 2]],
   ];
 
-  async function play(steps: readonly Step[], pointerType: "mouse" | "touch") {
-    const { hold, live, mouse, finger } = await setup();
+  async function play(
+    steps: readonly Step[], pointerType: "mouse" | "touch",
+    { beforePicture, artLoads = false }: { beforePicture?: Parameters<typeof setup>[0]; artLoads?: boolean } = {},
+  ) {
+    const { hold, live, mouse, finger } = await setup(beforePicture);
+    // As CardImage does, the art's element is another one once it has loaded.
+    if (artLoads) for (const button of live) button.firstElementChild!.replaceWith(document.createElement("img"));
     const send = pointerType === "mouse" ? mouse : finger;
     let x = 10;
     for (const step of steps) {
       if (step === "uncover") {
         live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
         expect(hold()).toBeNull();
+      } else if (step === "slide") {
+        // Behind the picture, the live card moves on.
+        live[0].parentElement!.setAttribute("data-rect", "120,0,50,50");
+      } else if (step === "widen") {
+        // Behind the picture, the second live card comes to lie under blank picture.
+        live[1].parentElement!.setAttribute("data-rect", "50,0,60,50");
       } else if (step === "replay") await pass(400);
       else if (step === "down" || step === "up" || step === "out") {
         send(`pointer${step}`, x);
@@ -368,5 +391,70 @@ describe("Un-card touches through a seat's still picture", () => {
   it.each(FINGER_SEQUENCES)("a finger that %s", async (_name, steps, touches) => {
     fingerFirst = true;
     expect((await play(steps, "touch")).slice(1)).toEqual(touches.map(touchOf));
+  });
+
+  it.each([...SEQUENCES, ...PRESSES])("counts the same for a mouse that %s while the cards' art loads", async (_name, steps, touches) => {
+    expect(await play(steps, "mouse", { artLoads: true })).toEqual(touches.map(touchOf));
+  });
+
+  it.each(FINGER_SEQUENCES)("counts the same for a finger that %s while the cards' art loads", async (_name, steps, touches) => {
+    fingerFirst = true;
+    expect((await play(steps, "touch", { artLoads: true })).slice(1)).toEqual(touches.map(touchOf));
+  });
+
+  const BEHIND: [string, Step[], number[]][] = [
+    ["moves on the card and onto it where it slid behind the picture", [20, "slide", "uncover", 130, 131], [1, 1]],
+    ["moves on the card, which slides away behind the picture", [20, "slide", "uncover", "still"], [1]],
+  ];
+  it.each(BEHIND)("a mouse that %s", async (_name, steps, touches) => {
+    expect(await play(steps, "mouse")).toEqual(touches.map(touchOf));
+  });
+  it.each(BEHIND)("a finger that %s", async (_name, steps, touches) => {
+    fingerFirst = true;
+    expect((await play(steps, "touch")).slice(1)).toEqual(touches.map(touchOf));
+  });
+
+  it("keeps the card a replayed press reached where the picture showed none", async () => {
+    expect(await play(["widen", 55, "down", "replay", 70, "up", "uncover", 71], "mouse")).toEqual([1, 2].map(touchOf));
+  });
+
+  it("counts one touch when the mouse goes from its press on the picture straight onto the live card", async () => {
+    const { live, mouse } = await setup();
+    mouse("pointerover", 70);
+    mouse("pointermove", 70);
+    mouse("pointerdown", 70);
+    mouse("pointerup", 70);
+    mouse("click", 70);
+    // The live card reaches past the picture there.
+    const hit = vi.mocked(document.elementFromPoint).getMockImplementation()!;
+    vi.mocked(document.elementFromPoint).mockImplementation((x, y) => (x >= 100 && x < 110 ? live[1].firstElementChild : hit(x, y)));
+    mouse("pointerover", 105);
+    mouse("pointermove", 105);
+    expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+    await pass(400);
+    mouse("pointermove", 106);
+    expect(dispatched, "the replay adds none").toEqual([touchOf(1), touchOf(2)]);
+  });
+
+  // The touched card slides from 0-50 to 120-170 under the still mouse, and then the picture comes.
+  const SLID: [string, Step[], number[]][] = [
+    ["stays still", ["still", "uncover", "still"], [1]],
+    ["clicks it at its new place", [130, "down", "up", "replay", 131], [1, 1]],
+    ["clicks it twice there", [130, "down", "up", "down", "up", "replay", 131], [1, 1]],
+    ["moves onto it there", [130, "uncover", 131], [1, 1]],
+    ["moves onto it there after the picture", ["uncover", 130, 131], [1, 1]],
+    ["moves by blank space onto it there", [55, 130, "uncover", 131], [1, 1]],
+    ["clicks another card, then it", [70, "down", "up", 130, "down", "up", "replay", 131], [1, 2, 1]],
+    ["leaves the window and clicks it there", ["out", 130, "down", "up", "replay", 131], [1, 1]],
+  ];
+  describe.each([["reported", true], ["not reported", false]] as const)("once the touched card has slid away, %s by the browser", (_name, reported) => {
+    // Back on the live card, only the browser's report tells that it had slid.
+    it.each(SLID.filter(([, steps]) => reported || steps[0] !== "uncover"))("a mouse that %s", async (_row, steps, touches) => {
+      const beforePicture: Parameters<typeof setup>[0] = ({ card, still }) => {
+        card.setAttribute("data-rect", "120,0,50,50");
+        if (reported) still();
+      };
+      expect(await play(steps, "mouse", { beforePicture })).toEqual(touches.map(touchOf));
+    });
   });
 });

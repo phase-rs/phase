@@ -137,15 +137,20 @@ export function seatReplayOf(event: Event): Event | undefined {
   return replayedFrom.get(event);
 }
 
-const pictured = new WeakMap<Element, Element>();
+const pictured = new WeakMap<Element, ReadonlyMap<string, string>>();
 
-/** Records which live element of a seat an element of its still picture shows. */
+/**
+ * Records the data attributes of the live element that `copy` pictures, as they are now. The
+ * picture shows what the seat was; what the live elements become under it changes nothing.
+ */
 export function markPictured(copy: Element, live: Element): void {
-  pictured.set(copy, live);
+  const data = new Map<string, string>();
+  for (const { name, value } of Array.from(live.attributes)) if (name.startsWith("data-")) data.set(name, value);
+  pictured.set(copy, data);
 }
 
-/** The live element that an element of a seat's still picture shows. */
-export function picturedElement(copy: Element): Element | undefined {
+/** The data attributes of the live element that an element of a seat's still picture shows. */
+export function picturedData(copy: Element): ReadonlyMap<string, string> | undefined {
   return pictured.get(copy);
 }
 

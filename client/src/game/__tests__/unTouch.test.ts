@@ -649,6 +649,21 @@ describe("Un-card touch pointer boundary", () => {
       });
     });
 
+    it("counts a return to the card after the window moved under the still mouse", () => {
+      vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 50));
+      const under = (x: number) => (x < 50 ? card : elsewhere);
+      Object.defineProperty(document, "elementFromPoint", { value: under, configurable: true });
+      const at = (type: string, x: number, screenX: number) => under(x).dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", clientX: x, clientY: 10, screenX, screenY: 10,
+      }));
+      at("pointermove", 40, 540);
+      // The window moves 30 px to the left: the mouse is beside the card now.
+      at("pointerover", 70, 540);
+      at("pointerover", 49, 519);
+      at("pointermove", 49, 519);
+      expect(dispatched).toEqual([touchAction, touchAction]);
+    });
+
     it("counts the mouse moving onto the card's face from a control that appeared under it", () => {
       const control = document.createElement("button");
       control.setAttribute(ATTACHMENT_CONTROL_ATTRIBUTE, "");
