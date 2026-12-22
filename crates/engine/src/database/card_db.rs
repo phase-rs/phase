@@ -227,14 +227,23 @@ pub struct CardDatabase {
     pub(crate) rulings_index: HashMap<String, Vec<Ruling>>,
     pub(crate) errors: Vec<(PathBuf, String)>,
     /// Non-MTGJSON bracket-axis name lists, attached by `with_bracket_lists`.
-    /// A database loaded from an export holds only the engine's compiled-in
-    /// list revision (`BracketLists::bundled_revision`) and reads its signals
-    /// from each entry's stamps; that function says when the two can differ.
+    /// A database loaded from an export that predates the Permanent Fast Mana
+    /// field entirely holds the full compiled-in lists
+    /// (`BracketLists::bundled_lists`); otherwise it holds only the engine's
+    /// compiled-in list revision (`BracketLists::bundled_revision`); that
+    /// function says when the two can differ.
     pub(crate) bracket_lists: BracketLists,
     /// Stamped during `from_export_entries` from each `CardExportEntry`'s
     /// `bracket_signals` field. Keyed by lowercased card name. Read by
-    /// `bracket_signals_for` at runtime.
+    /// `bracket_signals_for` at runtime, unless `ignore_stamps` is set.
     pub(crate) bracket_signals_by_name: HashMap<String, BracketSignals>,
+    /// True when the export predates the Permanent Fast Mana field entirely:
+    /// its older stamps cannot be unioned with the current lists (a union
+    /// cannot express the removals between revisions), so the bundled lists
+    /// are the authority and the stamps are not read. Attaching lists
+    /// explicitly with `with_bracket_lists` resets this to false, restoring
+    /// the documented union for callers that control both sides.
+    pub(crate) ignore_stamps: bool,
     /// CR 205.3m: creature subtype vocabulary, as built by
     /// `collect_creature_type_vocabulary`. Sorted and deduplicated. Seeds
     /// `GameState::all_creature_types` at game start so consumers like
@@ -473,6 +482,17 @@ impl CardDatabase {
             face_index.headers().map(|(_, header)| header.card_type),
         );
 
+        // An export that stamps no record with Permanent Fast Mana predates the
+        // field, so its silence is absence of data, not absence of fast mana:
+        // backfill the category (and every other curated axis) from the
+        // compiled-in lists. An export that stamps the field keeps its stamps
+        // alone, exactly as before.
+        let export_has_permanent_fast_mana = bracket_signals_by_name
+            .values()
+            .any(|signals| signals.permanent_fast_mana);
+        let bracket_lists = BracketLists::for_export_stamps(export_has_permanent_fast_mana);
+        let ignore_stamps = !export_has_permanent_fast_mana;
+
         Self {
             cards: HashMap::new(),
             face_index,
@@ -485,8 +505,9 @@ impl CardDatabase {
             printings_index,
             rulings_index,
             errors: Vec::new(),
-            bracket_lists: BracketLists::bundled_revision(),
+            bracket_lists,
             bracket_signals_by_name,
+            ignore_stamps,
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),
             card_names: OnceLock::new(),
@@ -872,9 +893,13 @@ impl CardDatabase {
     }
 
     /// Attach loaded `BracketLists` to the database. Returns `Self` so it can
-    /// be chained off `from_export` / `from_json_str` builders.
+    /// be chained off `from_export` / `from_json_str` builders. Attaching
+    /// lists explicitly restores the union of stamps and lists even when the
+    /// export predates the Permanent Fast Mana field: the caller controls
+    /// both sides.
     pub fn with_bracket_lists(mut self, lists: BracketLists) -> Self {
         self.bracket_lists = lists;
+        self.ignore_stamps = false;
         self
     }
 
@@ -882,7 +907,9 @@ impl CardDatabase {
     /// are unioned, so when lists are attached with `with_bracket_lists`, a
     /// stale export cannot suppress a newly curated Game Changer. Other axes
     /// likewise retain signals from either source. An export-loaded database
-    /// attaches no lists and reads the export's stamps alone.
+    /// attaches no lists and reads the export's stamps alone, unless no
+    /// record stamps Permanent Fast Mana — then the export predates the
+    /// field, and the compiled-in bundled lists are attached as a backfill.
     /// Returns all-false `BracketSignals` when the name is unknown to both.
     ///
     /// Multi-face combined names (`"A // B"` — partner pairs, MDFCs, split,
@@ -945,11 +972,83 @@ impl CardDatabase {
         &self.bracket_lists.version
     }
 
+    /// Printed names to query the bundled lists under for a submitted name.
+    /// WotC lists name the card by its front face (CR 712.8a: a double-faced
+    /// card outside the game has only its front face's characteristics), so a
+    /// back-face spelling ("Tergrid's Lantern") must query as its front face
+    /// ("Tergrid, God of Fright"). Uses the first face in oracle-index order,
+    /// whose tiebreak sorts by recorded face order — but only when the export
+    /// records the order for every face of the card. Without recorded order
+    /// there is no front face to pick (older exports predate the face-order
+    /// index), so every face of the card is queried instead, except a face
+    /// whose name belongs to a different card. The order check
+    /// runs on sibling storage keys: a hidden multiface face lives under a
+    /// `"name [oracle]"` key, and its order entry lives there too, so a
+    /// face-name check would misdetect ordered exports as unordered. Empty
+    /// when `name` does not resolve to a face at all.
+    fn bundled_lookup_names(&self, name: &str) -> Vec<String> {
+        let resolved = match self.resolve_name(name) {
+            Some(resolved) => resolved,
+            None => return Vec::new(),
+        };
+        let face = match self.face_index.get(&resolved.key) {
+            Some(face) => face,
+            None => return Vec::new(),
+        };
+        let faces = self.faces_of_card(face);
+        let ordered = face
+            .scryfall_oracle_id
+            .as_deref()
+            .and_then(|oracle_id| self.oracle_id_index.get(oracle_id))
+            .is_none_or(|keys| {
+                keys.iter()
+                    .all(|key| self.face_order_index.contains_key(key))
+            });
+        if ordered {
+            // Every face, including a lone face, has recorded order: the
+            // first one is the front face.
+            return faces
+                .into_iter()
+                .next()
+                .map(|front| front.name.clone())
+                .into_iter()
+                .collect();
+        }
+        // A listed name means the card printed under it. When that name's own
+        // storage key holds a different card, the face only shares the name
+        // (Emeritus of Woe's preparation spell is named Demonic Tutor), so the
+        // listing is not about this card.
+        faces
+            .into_iter()
+            .filter(|card| {
+                self.face_index
+                    .get(&card.name.to_lowercase())
+                    .is_none_or(|named| named.scryfall_oracle_id == card.scryfall_oracle_id)
+            })
+            .map(|card| card.name.clone())
+            .collect()
+    }
+
     fn signals_for_single_face(&self, name: &str) -> BracketSignals {
         let key = self.lookup_key(name);
-        let mut axes: BTreeSet<BracketAxis> = self.bracket_lists.signals_for(name).axes();
-        if let Some(card_signals) = self.bracket_signals_by_name.get(&key) {
-            axes.extend(card_signals.axes());
+        // Query the bundled lists under the card's front-face spelling(s) so
+        // supported short names ("One Ring") match the curated spelling
+        // ("The One Ring") and back-face spellings ("Tergrid's Lantern")
+        // match the curated front-face spelling ("Tergrid, God of Fright").
+        // Names the database cannot resolve keep the submitted spelling: a
+        // card from a set the export does not know yet can still be curated.
+        let mut list_names = self.bundled_lookup_names(name);
+        if list_names.is_empty() {
+            list_names.push(name.to_string());
+        }
+        let mut axes: BTreeSet<BracketAxis> = BTreeSet::new();
+        for list_name in &list_names {
+            axes.extend(self.bracket_lists.signals_for(list_name).axes());
+        }
+        if !self.ignore_stamps {
+            if let Some(card_signals) = self.bracket_signals_by_name.get(&key) {
+                axes.extend(card_signals.axes());
+            }
         }
         BracketSignals::from_axes(&axes)
     }
@@ -2564,11 +2663,13 @@ mod tests {
     }
 
     #[test]
-    fn export_database_names_the_bundled_list_revision_but_reads_only_stamped_signals() {
+    fn export_database_names_the_bundled_list_revision_and_backfills_fieldless_exports() {
         use crate::database::bracket_lists::BracketLists;
-        // Rhystic Study is on the tracked Game Changers list, but this export
-        // stamped it clean: the export, not the bundled lists, is the authority.
-        let json = r#"{
+        // Rhystic Study is on the tracked Game Changers list. In an export
+        // that predates the Permanent Fast Mana field, its clean stamp is
+        // absence of data, so the bundled lists backfill it; once any record
+        // stamps the field, the export's stamps are the authority again.
+        let fieldless = r#"{
             "rhystic study": {
                 "name": "Rhystic Study",
                 "mana_cost": { "type": "NoCost" },
@@ -2582,7 +2683,10 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let stamped = fieldless.replace(
+            "\"efficient_tutor\": false",
+            "\"efficient_tutor\": false, \"permanent_fast_mana\": true",
+        );
 
         let tracked = BracketLists::from_json_path(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/bracket_lists.json"),
@@ -2590,19 +2694,34 @@ mod tests {
         .expect("tracked bracket list data must parse");
         assert!(
             tracked.signals_for("Rhystic Study").game_changer,
-            "the clean stamp below proves nothing unless the tracked list curates this card"
+            "the backfill below proves nothing unless the tracked list curates this card"
         );
         let bundled = BracketLists::bundled_revision();
         assert!(!bundled.version.is_empty());
-        assert_eq!(db.bracket_lists_version(), bundled.version);
-        assert!(db.bracket_signals_for("Rhystic Study").is_clean());
+
+        let backfilled = CardDatabase::from_json_str(fieldless).unwrap();
+        assert_eq!(backfilled.bracket_lists_version(), bundled.version);
+        assert!(
+            backfilled.bracket_signals_for("Rhystic Study").game_changer,
+            "a field-less export backfills curated signals from the bundled lists"
+        );
+
+        let current = CardDatabase::from_json_str(&stamped).unwrap();
+        assert_eq!(current.bracket_lists_version(), bundled.version);
+        let stamped_signals = current.bracket_signals_for("Rhystic Study");
+        assert!(
+            !stamped_signals.game_changer && stamped_signals.permanent_fast_mana,
+            "an export that stamps the field reads its stamps alone"
+        );
     }
 
     #[test]
     fn bracket_signals_for_partner_pair_picks_up_back_face_only_signal() {
+        use crate::database::bracket_lists::BracketLists;
         // Regression: lookup_key("A // B") collapses to the front face's key,
         // so a back-face-only signal must be picked up by the pre-split
-        // aggregation, not the single-face fast path.
+        // aggregation, not the single-face fast path. Explicit empty lists:
+        // the synthetic export carries no curated world of its own.
         let json = r#"{
             "halana, kessig ranger": {
                 "name": "Halana, Kessig Ranger",
@@ -2629,7 +2748,9 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let db = CardDatabase::from_json_str(json)
+            .unwrap()
+            .with_bracket_lists(BracketLists::default());
         let sig = db.bracket_signals_for("Halana, Kessig Ranger // Alena, Trapper Founder");
         assert!(
             sig.axes().contains(&BracketAxis::GameChangers),
@@ -2639,12 +2760,14 @@ mod tests {
 
     #[test]
     fn bracket_signals_for_glued_combined_name_picks_up_back_face_signal() {
+        use crate::database::bracket_lists::BracketLists;
         // Regression: the pre-split accepted only the spaced " // " form, so a
         // hand-typed glued composite name ("Front//Back") fell through to the
         // single-face fast path, where lookup_key collapses it to the front
         // face — silently dropping a back-face Game Changer signal from
         // Commander bracket classification. The split must accept every
-        // composite form lookup_key resolves.
+        // composite form lookup_key resolves. Explicit empty lists: the
+        // synthetic export carries no curated world of its own.
         let json = r#"{
             "halana, kessig ranger": {
                 "name": "Halana, Kessig Ranger",
@@ -2671,7 +2794,9 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let db = CardDatabase::from_json_str(json)
+            .unwrap()
+            .with_bracket_lists(BracketLists::default());
         assert!(
             db.bracket_signals_for("Halana, Kessig Ranger//Alena, Trapper Founder")
                 .axes()
@@ -2682,10 +2807,12 @@ mod tests {
 
     #[test]
     fn bracket_signals_for_single_face_name_containing_double_slash_is_not_split() {
+        use crate::database::bracket_lists::BracketLists;
         // The false-positive guard (issue #4790) applied to bracket signals:
         // "SP//dr, Piloted by Peni" is ONE indexed card whose printed name
         // contains "//". Splitting it would look up two nonexistent faces and
-        // report all-false, losing its real signal.
+        // report all-false, losing its real signal. Explicit empty lists: the
+        // synthetic export carries no curated world of its own.
         let json = r#"{
             "sp//dr, piloted by peni": {
                 "name": "SP//dr, Piloted by Peni",
@@ -2700,7 +2827,9 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let db = CardDatabase::from_json_str(json)
+            .unwrap()
+            .with_bracket_lists(BracketLists::default());
         assert!(
             db.bracket_signals_for("SP//dr, Piloted by Peni")
                 .axes()
@@ -3136,6 +3265,9 @@ mod tests {
 
     #[test]
     fn bracket_signals_for_single_slash_combined_name_picks_up_back_face_signal() {
+        use crate::database::bracket_lists::BracketLists;
+        // Explicit empty lists: the synthetic export carries no curated world
+        // of its own.
         let json = r#"{
             "halana, kessig ranger": {
                 "name": "Halana, Kessig Ranger",
@@ -3162,7 +3294,9 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let db = CardDatabase::from_json_str(json)
+            .unwrap()
+            .with_bracket_lists(BracketLists::default());
         assert!(
             db.bracket_signals_for("Halana, Kessig Ranger/Alena, Trapper Founder")
                 .game_changer,
@@ -3172,6 +3306,9 @@ mod tests {
 
     #[test]
     fn bracket_signals_for_single_face_name_containing_slash_is_not_split() {
+        use crate::database::bracket_lists::BracketLists;
+        // Explicit empty lists: the synthetic export carries no curated world
+        // of its own.
         let json = r#"{
             "summon: choco/mog": {
                 "name": "Summon: Choco/Mog",
@@ -3186,7 +3323,9 @@ mod tests {
                 }
             }
         }"#;
-        let db = CardDatabase::from_json_str(json).unwrap();
+        let db = CardDatabase::from_json_str(json)
+            .unwrap()
+            .with_bracket_lists(BracketLists::default());
         assert!(
             db.bracket_signals_for("Summon: Choco/Mog").game_changer,
             "a single-face name containing a bare slash must not be split"
@@ -3260,6 +3399,47 @@ mod tests {
             ),
         ]))
         .unwrap()
+    }
+
+    /// Faces sharing an oracle id at one face order (the Marang River Regent
+    /// pair in the committed fixture) must index identically however the
+    /// export is loaded: eager and lazy loads iterate independent HashMaps,
+    /// so the per-id sort breaks ties on the key itself. Without the tiebreak
+    /// each load orders the pair at random and the loaders observably
+    /// disagree.
+    #[test]
+    fn oracle_id_index_breaks_face_order_ties_on_the_key() {
+        let json = export_json(&[
+            (
+                "marang river regent",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            (
+                "marang river regent [o-mr]",
+                "Marang River Regent",
+                Some("o-mr"),
+                Some(0),
+            ),
+            ("coil and catch", "Coil and Catch", Some("o-mr"), Some(1)),
+        ]);
+        let expected = vec![
+            "marang river regent".to_string(),
+            "marang river regent [o-mr]".to_string(),
+            "coil and catch".to_string(),
+        ];
+        for _ in 0..25 {
+            let eager = CardDatabase::from_json_str(&json).unwrap();
+            let lazy = CardDatabase::from_export_text_typing_faces_on_read(json.clone()).unwrap();
+            for db in [&eager, &lazy] {
+                assert_eq!(
+                    db.oracle_id_index.get("o-mr"),
+                    Some(&expected),
+                    "tied faces index in key order on every loader"
+                );
+            }
+        }
     }
 
     #[test]
