@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { resolveOracleIdSync } from "../../services/scryfall";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { CardSearch } from "./CardSearch";
@@ -12,7 +11,7 @@ import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
-import { useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
+import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
@@ -152,7 +151,9 @@ export function DeckBuilder({
     count: 1,
     sourcePrinting: listHover?.sourcePrinting,
   });
-  const listContextOracleId = listContextMenu ? resolveOracleIdSync(listContextMenu.cardName) : null;
+  // Subscribes to scryfall-data readiness, so a menu opened before the data is
+  // resident updates once it arrives.
+  const listContextOracleId = useCardOracleId(listContextMenu?.cardName ?? null);
   const listContextHasAlternates = useHasAlternatePrintings(listContextOracleId);
   useEffect(() => {
     if (listHover) onCardHover?.({ ...listHover, scryfallId: listHoverPrintingId });

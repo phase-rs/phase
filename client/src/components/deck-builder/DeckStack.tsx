@@ -11,7 +11,7 @@ import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { commanderRowKey, isCurrentDeckCardTarget, type CommanderTarget, groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, useHasAlternatePrintings, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { commanderRowKey, isCurrentDeckCardTarget, type CommanderTarget, groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useCardOracleId, useDeckCardMenuTrigger, useDeckEntryPrinting, useHasAlternatePrintings, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
@@ -568,8 +568,10 @@ export function DeckStack({
   }, []);
 
   const contextItem = contextMenu?.item;
-  const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
-  const contextHasAlternates = useHasAlternatePrintings(contextOracleId ?? null);
+  // Subscribes to scryfall-data readiness, so a menu opened before the data is
+  // resident updates once it arrives.
+  const contextOracleId = useCardOracleId(contextItem?.name ?? null);
+  const contextHasAlternates = useHasAlternatePrintings(contextOracleId);
   const contextTarget = contextItem && contextItem.section !== "commander"
     ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
     : contextItem?.commanderTarget;
