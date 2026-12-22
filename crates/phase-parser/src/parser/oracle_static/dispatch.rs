@@ -450,14 +450,15 @@ fn parse_draws_during_each_other_players_draw_step(
 
 /// CR 502.3 + CR 611.3a: Single authority for the Seedborn-class untap static —
 /// "untap <subject> during each other player's|opponent's untap step". Handles
-/// both the typed "untap all <type> you control" form (Seedborn Muse; Teferi,
-/// Who Slows the Sunset's emblem) and the self-referential "untap this
+/// both the "untap all <permanents> you control" form (Seedborn Muse; Teferi,
+/// Who Slows the Sunset's emblem), also for a union of types or colors
+/// (Prophet of Kruphix; Murkfiend Liege), and the self-referential "untap this
 /// <permanent>" form (Bender's Waterskin). Both lower to
 /// `StaticMode::UntapsDuringEachOtherPlayersUntapStep`; the `affected` filter
 /// distinguishes the class untapped ("permanents/creatures you control") from
 /// the source itself (`SelfRef`), and the step owner's scope gate (CR 102.3:
-/// `DuringOpponentsTurn` for "each opponent's") becomes the condition. The
-/// subject filter for the "all" form must be controlled by "you" — rules
+/// `DuringOpponentsTurn` for "each opponent's") becomes the condition. Every
+/// member of the "all" form's subject must be controlled by "you" — rules
 /// variations outside this ("each player's permanents") aren't Seedborn
 /// semantics and fall through. Runtime integration lives in
 /// `turns::untap_permanents`, which folds the grants into the single untap.
@@ -469,11 +470,12 @@ fn parse_untaps_during_each_other_players_untap_step(
     tp: &TextPair<'_>,
     description: &str,
 ) -> Option<StaticDefinition> {
-    // "Untap all/each <type> you control during each other player's untap
+    // "Untap all/each <subject> you control during each other player's untap
     // step." — Seedborn Muse prints "all"; Prop Room and Ivorytusk Fortress
     // print "each" for the same subject shape, so both tags share this arm.
     // Delegate the subject to `parse_type_phrase_folding`, which handles the full
-    // range of type + controller + property phrases.
+    // range of type + controller + property phrases and reads a union ("creatures
+    // and lands", "green and/or blue creatures") as an `Or`.
     if let Some(rest) = nom_tag_tp(tp, "untap all ").or_else(|| nom_tag_tp(tp, "untap each ")) {
         let (filter, remainder) = parse_type_phrase_folding(rest.original);
         let remainder_lower = remainder.to_lowercase();
@@ -482,11 +484,7 @@ fn parse_untaps_during_each_other_players_untap_step(
             &remainder_lower,
             parse_each_other_players_untap_step_suffix,
         );
-        let controller_is_you = matches!(
-            &filter,
-            TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
-        );
-        if let (Some((gate, _)), true) = (gate, controller_is_you) {
+        if let (Some((gate, _)), true) = (gate, filter_is_controller_you(&filter)) {
             let mut def = StaticDefinition::new(StaticMode::UntapsDuringEachOtherPlayersUntapStep)
                 .affected(filter)
                 .description(description.to_string());
