@@ -36,8 +36,10 @@ import {
 import { P2PDraftHost } from "../p2p-draft-host";
 import { formatMetadata } from "../../data/formatRegistry";
 import {
+  clearActiveDraftPod,
   getDraftStore,
   loadDraftHostSession,
+  saveActiveDraftPod,
   type PersistedDraftHostSession,
 } from "../../services/draftPersistence";
 import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from "../types";
@@ -551,6 +553,13 @@ describe("custom Cube submission to real Limited game", () => {
     try {
       await idbClear(getDraftStore());
       await idbSet(`phase-draft-host:${session.persistenceId}`, session, getDraftStore());
+      // A recovery resumes the pod the stored locator leads to, as the saved
+      // pod resume does, so the locator names this record before resuming.
+      saveActiveDraftPod({
+        id: session.persistenceId, roomCode: session.roomCode, kind: session.kind, podSize: session.podSize,
+        hostDisplayName: session.hostDisplayName, tournamentFormat: session.tournamentFormat,
+        podPolicy: session.podPolicy, phase: "deckbuilding", pickCount: 0, updatedAt: Date.now(),
+      });
       expect(await store().resumeHostedDraft({
         config: { ...session, preferredRoomCode: session.roomCode, recovery: { session } },
         isCurrent: () => true, routeSignal: new AbortController().signal,
@@ -563,6 +572,7 @@ describe("custom Cube submission to real Limited game", () => {
       expect((await adapter.getViewForSeat(0)).pool[0]).toMatchObject({ name: back, cmc: 3, type_line: "Sorcery" });
     } finally {
       await store().leave(true);
+      clearActiveDraftPod();
       await idbClear(getDraftStore());
       vi.unstubAllGlobals();
     }

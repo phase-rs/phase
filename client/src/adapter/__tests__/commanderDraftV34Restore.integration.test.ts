@@ -44,7 +44,7 @@ import type { DraftCardPlacement, DraftWorkspaceState } from "../../components/d
 import type { DraftDeckPayload } from "../../network/draftProtocol";
 import * as deckCompatibility from "../../services/deckCompatibility";
 import * as engineRuntime from "../../services/engineRuntime";
-import { saveDraftHostSession } from "../../services/draftPersistence";
+import { clearActiveDraftPod, saveActiveDraftPod, saveDraftHostSession } from "../../services/draftPersistence";
 import type { DraftCardInstance } from "../draft-adapter";
 
 class LinkedDraftConnection extends FakeDataConnection {
@@ -240,6 +240,13 @@ it.each(["designated", "undesignated"] as const)(
       });
       const persisted = await loadDraftHostSession(peerId);
       if (persisted.type !== "admitted") throw new Error("Expected persisted grant fixture");
+      // A recovery resumes the pod the stored locator leads to, as the saved
+      // pod resume does, so the locator names this record before resuming.
+      saveActiveDraftPod({
+        id: peerId, roomCode: session.roomCode!, kind: session.kind, podSize: session.podSize,
+        hostDisplayName: session.hostDisplayName, tournamentFormat: session.tournamentFormat,
+        podPolicy: session.podPolicy, phase: "deckbuilding", pickCount: 0, updatedAt: Date.now(),
+      });
 
       vi.spyOn(connection, "hostRoom").mockResolvedValue({
         roomCode: session.roomCode!, peerId,
@@ -350,6 +357,7 @@ it.each(["designated", "undesignated"] as const)(
     } finally {
       cleanup();
       await pod().leave(true);
+      clearActiveDraftPod();
       await awaitSavedDeckLibraryIdle();
       await delMany([hostKey, "phase-active-draft-pod-generation"], disk);
       await resetSavedDeckLibraryForTests();
