@@ -8520,7 +8520,8 @@ async fn announce_revived_seats(
 
 /// Whether a lapse in `session` may end it at `as_of`: some seat that is not
 /// out of the running game ([`GameSession::is_out_of_running_game`]) has a
-/// lapsed record. Read afresh under the session and registry guards, since a
+/// lapsed record. A seat a takeback revived waits until the table has been
+/// told of it. Read afresh under the session and registry guards, since a
 /// seat may have returned or been knocked out since the sweep observed it.
 fn a_seat_still_in_has_lapsed(
     reconnect: &server_core::reconnect::ReconnectManager,
@@ -8529,6 +8530,7 @@ fn a_seat_still_in_has_lapsed(
 ) -> bool {
     (0..session.player_count).map(PlayerId).any(|seat| {
         !session.is_out_of_running_game(seat)
+            && !session.is_revived_absent_seat(seat)
             && matches!(
                 reconnect.reconnect_verdict(&session.game_code, seat, as_of),
                 server_core::reconnect::ReconnectResult::Expired
@@ -60826,18 +60828,12 @@ mod eliminated_seat_grace_tests {
             .await;
         }
 
-        /// Brings `seat`'s deadline `seconds` closer.
-        async fn age(&self, seat: usize, seconds: u64) {
-            let mut registry = self.app.sessions.lock().await;
-            let player = PlayerId(seat as u8);
-            let absence = registry
-                .reconnect
-                .absence(&self.code, player)
-                .expect("a timed seat");
-            registry.reconnect.restart_grace(
+        /// Sets `seat`'s record as left `seconds` ago.
+        async fn left(&self, seat: usize, seconds: u64) {
+            self.app.sessions.lock().await.reconnect.restart_grace(
                 &self.code,
-                player,
-                absence.left_at - Duration::from_secs(seconds),
+                PlayerId(seat as u8),
+                Instant::now() - Duration::from_secs(seconds),
             );
         }
 
@@ -61229,7 +61225,7 @@ mod eliminated_seat_grace_tests {
             for seat in [0, 1, 2] {
                 t.drain(seat).await;
             }
-            t.age(3, 70).await;
+            t.left(3, 70).await;
             t.sweep().await;
             for seat in [0, 1, 2] {
                 let waits = t.waits(seat).await;
@@ -61242,14 +61238,42 @@ mod eliminated_seat_grace_tests {
             assert!(t.waits(0).await.is_empty(), "{case}: told once");
             // Fifty seconds were announced: still running with some left, and
             // over once they are gone.
-            t.age(3, 40).await;
+            t.left(3, 110).await;
             t.sweep().await;
             assert!(t.running().await, "{case}");
-            t.age(3, 20).await;
+            t.left(3, 130).await;
             t.sweep().await;
             assert!(!t.running().await, "{case}");
             t.server.abort();
         }
+    }
+
+    /// The pass that ends games can reach one before the pass that tells the
+    /// table: a revived seat's lapse waits for the telling.
+    #[tokio::test]
+    async fn a_revived_seat_ends_nothing_before_the_table_is_told() {
+        let mut t = table(4, 0, None).await;
+        t.takeback_point().await;
+        t.lose(3).await;
+        t.close(3).await;
+        t.take_back(&[1, 2], &[3]).await;
+        t.drain(0).await;
+        t.left(3, 200).await;
+        let expired = observe_expired_disconnects(&*t.app.sessions.lock().await);
+        assert_eq!(expired.len(), 1, "reach guard");
+        let terminals = prepare_disconnect_terminals(
+            &t.app.sessions,
+            &t.app.game_db,
+            &t.app.tournament_hosting,
+            &expired,
+            &HashMap::new(),
+        )
+        .await;
+        assert!(terminals.prepared.is_empty());
+        t.sweep().await;
+        assert_eq!(t.waits(0).await, [(3, 0)]);
+        assert!(!t.running().await);
+        t.server.abort();
     }
 
     #[tokio::test]
@@ -61285,8 +61309,8 @@ mod eliminated_seat_grace_tests {
         }
         t.take_back(&[1], &[2, 3]).await;
         t.drain(0).await;
-        t.age(2, 30).await;
-        t.age(3, 70).await;
+        t.left(2, 30).await;
+        t.left(3, 70).await;
         t.sweep().await;
         let waits = t.waits(0).await;
         assert!(
