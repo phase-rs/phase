@@ -5,6 +5,8 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { TargetsIllegalAnnouncer } from "../TargetsIllegalAnnouncer.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { resetTargetsIllegalCues } from "../../../animation/targetsIllegalCues.ts";
+import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import type {
   GameEvent,
   GameObject,
@@ -15,7 +17,7 @@ import type {
   StackResolutionOutcome,
 } from "../../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 
 const BOLT = 80;
 const FLAMETONGUE = 81;
@@ -69,9 +71,16 @@ function stateWith(
   });
 }
 
-function commit(state: GameState, events: GameEvent[]): void {
+function commit(state: GameState, events: GameEvent[] = [], generation?: number): void {
   act(() => {
-    useGameStore.setState({ gameState: state, events });
+    useGameStore.getState().commitEngineSnapshot({
+      state,
+      legalResult: buildLegalActionsResult(),
+      seq: nextSnapshotSeq(),
+    }, {
+      events,
+      extraState: generation === undefined ? undefined : { gameSessionGeneration: generation },
+    });
   });
 }
 
@@ -88,6 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetTargetsIllegalCues();
   useGameStore.getState().reset();
   vi.useRealTimers();
 });
@@ -101,7 +111,7 @@ describe("TargetsIllegalAnnouncer", () => {
     [undefined, false],
     ["AllTargetsIllegal", true],
   ] as const)("only speaks for AllTargetsIllegal (outcome %s)", (outcome, speaks) => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([]), [resolved(lightningBolt.id, outcome)]);
@@ -110,7 +120,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("speaks once under StrictMode and across re-renders of the same events array", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     const { rerender } = render(
       <StrictMode>
         <TargetsIllegalAnnouncer />
@@ -131,7 +141,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("speaks the same card twice in a row", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")]);
@@ -151,10 +161,7 @@ describe("TargetsIllegalAnnouncer", () => {
     const details = {
       [String(flametongueKavu.id)]: { source_name: "Flametongue Kavu", kind_label: "Triggered" },
     };
-    useGameStore.setState({
-      gameState: stateWith([lightningBolt, flametongueKavu], details),
-      events: [],
-    });
+    commit(stateWith([lightningBolt, flametongueKavu], details));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([]), [
@@ -169,14 +176,11 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("takes the name from stack_entry_details.source_name first", () => {
-    useGameStore.setState({
-      gameState: stateWith(
-        [lightningBolt],
-        { [String(lightningBolt.id)]: { source_name: "Lightning Bolt", kind_label: "Spell" } },
-        [],
-      ),
-      events: [],
-    });
+    commit(stateWith(
+      [lightningBolt],
+      { [String(lightningBolt.id)]: { source_name: "Lightning Bolt", kind_label: "Spell" } },
+      [],
+    ));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([], undefined, []), [resolved(lightningBolt.id, "AllTargetsIllegal")]);
@@ -185,7 +189,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("falls back to the entry's own source_name when details are absent", () => {
-    useGameStore.setState({ gameState: stateWith([flametongueKavu], undefined, []), events: [] });
+    commit(stateWith([flametongueKavu], undefined, []));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([], undefined, []), [resolved(flametongueKavu.id, "AllTargetsIllegal")]);
@@ -194,7 +198,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("falls back to the object name for a spell with no details", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")]);
@@ -203,7 +207,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("announces the bare phrase when the resolved entry has no known name", () => {
-    useGameStore.setState({ gameState: stateWith([], undefined, []), events: [] });
+    commit(stateWith([], undefined, []));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([], undefined, []), [resolved(999, "AllTargetsIllegal")]);
@@ -212,23 +216,17 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("consumes the events present at a new game session boundary silently", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
     const generation = useGameStore.getState().gameSessionGeneration;
 
-    act(() => {
-      useGameStore.setState({
-        gameState: stateWith([]),
-        events: [resolved(lightningBolt.id, "AllTargetsIllegal")],
-        gameSessionGeneration: generation + 1,
-      });
-    });
+    commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")], generation + 1);
 
     expect(lines()).toEqual([]);
   });
 
   it("clears the text after 5 seconds", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
     commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")]);
 
@@ -243,7 +241,7 @@ describe("TargetsIllegalAnnouncer", () => {
   });
 
   it("clears its pending clear timer on unmount", () => {
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     const { unmount } = render(<TargetsIllegalAnnouncer />);
     commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")]);
 
@@ -254,7 +252,7 @@ describe("TargetsIllegalAnnouncer", () => {
 
   it("announces the same way at animation speed 0", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
-    useGameStore.setState({ gameState: stateWith([lightningBolt]), events: [] });
+    commit(stateWith([lightningBolt]));
     render(<TargetsIllegalAnnouncer />);
 
     commit(stateWith([]), [resolved(lightningBolt.id, "AllTargetsIllegal")]);

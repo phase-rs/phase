@@ -276,6 +276,9 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** The events that came with the last accepted board, unanimated catch-up included.
+   *  A delivery kept only for history leaves this untouched. */
+  acceptedEvents: readonly GameEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -427,6 +430,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "acceptedEvents"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -1879,6 +1883,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  acceptedEvents: null,
   eventsPresented: false,
   eventHistory: [],
   logHistory: [],
@@ -2038,6 +2043,8 @@ export const useGameStore = create<GameStore>()(
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
+                // An init/resume/restore reset wins here just as it does for history.
+                acceptedEvents: opts?.extraState?.events === undefined ? opts?.events ?? null : null,
                 presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }

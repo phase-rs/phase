@@ -46,6 +46,7 @@ interface HoldRecord {
 
 const EMPTY_CUES: readonly TargetsIllegalCue[] = [];
 const listeners = new Set<() => void>();
+const clearListeners = new Set<() => void>();
 const cues = new Map<string, TargetsIllegalCue>();
 /** Releases a shown cue's listeners and timeout, without touching the snapshot. */
 const releases = new Map<string, () => void>();
@@ -123,13 +124,15 @@ export function targetsIllegalClearCount(): number {
 
 export function clearTargetsIllegalCues(): void {
   clearCount += 1;
-  if (cues.size === 0 && releases.size === 0 && holds.size === 0) return;
-  for (const hold of [...holds.values()]) endHold(hold, "cancelled");
-  for (const release of releases.values()) release();
-  releases.clear();
-  const hadCues = cues.size > 0;
-  cues.clear();
-  if (hadCues) publish();
+  if (cues.size || releases.size || holds.size) {
+    for (const hold of [...holds.values()]) endHold(hold, "cancelled");
+    for (const release of releases.values()) release();
+    releases.clear();
+    const hadCues = cues.size > 0;
+    cues.clear();
+    if (hadCues) publish();
+  }
+  for (const listener of clearListeners) listener();
 }
 
 function onVisibilityChange(): void {
@@ -312,6 +315,15 @@ export function subscribeTargetsIllegalCues(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+/** Cancellation outlives the visual cue, so subscribe independently of its snapshot. */
+export function subscribeTargetsIllegalClears(listener: () => void): () => void {
+  clearListeners.add(listener);
+  watchDocument();
+  return () => {
+    clearListeners.delete(listener);
   };
 }
 
