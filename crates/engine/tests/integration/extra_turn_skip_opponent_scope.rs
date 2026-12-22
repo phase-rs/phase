@@ -246,7 +246,7 @@ fn temporary_control_of_stranglehold_ends_before_the_extra_turn() {
 }
 
 /// CR 514.2: control "until the end of your next turn" (Stilt-Man, Towering
-/// Terror) lasts through the taker's first extra turn and ends at its cleanup,
+/// Terror's duration, installed directly here) lasts through the taker's first extra turn and ends at its cleanup,
 /// so Stranglehold is P0's again when the second would begin.
 #[test]
 fn turn_order_preview_ends_borrowed_control_after_the_takers_next_turn() {
@@ -302,7 +302,9 @@ fn turn_order_preview_ends_borrowed_control_after_the_takers_next_turn() {
 }
 
 /// CR 613.1f + CR 514.2: Ugin's Nexus with no abilities until end of turn skips
-/// nothing now, but has its skip back before the extra turn would begin.
+/// nothing now, but has its skip back before the extra turn would begin. The
+/// loss is installed directly; in a game, Karn, Silver Golem makes the Nexus a
+/// creature until end of turn while Humility is on the battlefield.
 #[test]
 fn turn_order_preview_restores_ugins_nexus_abilities_before_the_extra_turn() {
     let (mut runner, nexus, time_warp, _) = board(Skipper::UginsNexus, P0, false);
@@ -341,9 +343,10 @@ fn turn_order_preview_restores_ugins_nexus_abilities_before_the_extra_turn() {
     );
 }
 
-/// CR 503.1: Ugin's Nexus with no abilities until its controller's next upkeep
+/// CR 500.4: Ugin's Nexus with no abilities until its controller's next upkeep
 /// skips nothing when the first extra turn begins, but has its skip back by the
-/// second.
+/// second. The loss is installed directly; in a game, Xenic Poltergeist makes
+/// the Nexus a creature for that long while Humility is on the battlefield.
 #[test]
 fn turn_order_preview_restores_ugins_nexus_abilities_at_the_next_upkeep() {
     let mut scenario = GameScenario::new_n_player(3, 42);

@@ -2026,9 +2026,9 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         let active_player = scratch.active_player;
         super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
     }
-    // CR 513.1: an end step still ahead expires "until the next end step"
-    // effects. From the end step on, those still present were created too late
-    // for it (CR 513.2) and survive.
+    // CR 500.4 + CR 611.2a: an end step still ahead expires "until the next end
+    // step" effects. From the end step on, those still present last until a
+    // later one; one added to this turn (CR 500.9) is not seen here.
     if scratch.phase < Phase::End {
         let active_player = scratch.active_player;
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
@@ -15632,8 +15632,11 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    /// CR 513.1 + CR 513.2: borrowed control of an opponent-scoped skip ends at
-    /// the end step still ahead, but not at one that has already begun.
+    /// CR 500.4 + CR 611.2a: borrowed control of an opponent-scoped skip ends at
+    /// the end step still ahead, but not at one that has already begun. The
+    /// effect is installed directly. No printed card known to us lends control
+    /// for this duration; Niko, Light of Hope prints it for a copy effect:
+    /// "Shards you control become copies of it until the next end step."
     #[test]
     fn projected_turn_order_expires_until_next_end_step_control_before_the_end_step() {
         use crate::types::ability::{
