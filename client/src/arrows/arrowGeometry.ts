@@ -37,9 +37,20 @@ const LANDING_SHARE = 0.12;
 /** Arrow with both ends on one plate: how far away it starts. */
 const STUB_LENGTH = 56;
 
-/** Tried in this order of preference; a side and a depth are kept for the arrow's life. */
-const BOWS = [0.07, -0.07, 0.02, 0.13, -0.13, 0.2, -0.2, 0.27, -0.27];
+/** How far an arrow bends, as a share of its length, and in pixels for a long one. */
+const BOW = 0.3;
+const LONGEST_BOW = 160;
+/** The more arrows there are, the less each new one bends: from the fourth on, down to this share. */
+const BOW_CROWD_STEP = 0.1;
+const BOW_CROWD_LEAST = 0.4;
+const CROWD = 3;
+/** The shares of that bend an arrow may take to keep clear of things; below 0 on the other side. */
+const BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
 const BOW_SAMPLES = 60;
+const CROSSING_SAMPLES = 10;
+/** What a bow costs, next to crossing one name: leaving the screen, crossing another arrow,
+ *  bending to the other side, and each unit of depth more or less than it should have. */
+const COST = { edge: 100, arrow: 1.5, side: 0.5, sideInCrowd: 50, depth: 6 };
 const SCREEN_MARGIN = 4;
 
 /** Where the name and the power box sit on a card, as shares of its size. */
@@ -215,10 +226,47 @@ export function drawnPart(curve: Curve, share: number): Curve {
   };
 }
 
-/** The shallowest bow that keeps clear of other cards' names, power boxes and counts. */
-export function chooseBow(from: Point, tip: Point, labels: readonly Label[], ownIds: readonly string[]): number {
+/** The bend a new arrow should have, before it makes way for anything. */
+export function fullBow(length: number, count: number): number {
+  return Math.min(BOW, LONGEST_BOW / Math.max(1, length)) * Math.max(BOW_CROWD_LEAST, 1 - Math.max(0, count - CROWD) * BOW_CROWD_STEP);
+}
+
+/** The middle part of a curve: arrows from one card or to one target may meet at its ends. */
+function middleOf(curve: Curve): Point[] {
+  return Array.from({ length: CROSSING_SAMPLES + 1 }, (_, i) => pointOn(curve, 0.1 + 0.8 * i / CROSSING_SAMPLES));
+}
+
+function cross(one: readonly Point[], other: readonly Point[]): boolean {
+  const side = (a: Point, b: Point, c: Point) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+  for (let i = 1; i < one.length; i++) {
+    const a = one[i - 1];
+    const b = one[i];
+    for (let j = 1; j < other.length; j++) {
+      const c = other[j - 1];
+      const d = other[j];
+      if (Math.max(a.x, b.x) < Math.min(c.x, d.x) || Math.max(c.x, d.x) < Math.min(a.x, b.x)) continue;
+      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
+    }
+  }
+  return false;
+}
+
+/** How a new arrow bends: as far as it should, or a bit more, less or to the other side if
+ *  that keeps it clear of `drawn` arrows and other cards' names, power boxes and counts.
+ *  `count` is how many arrows there are with this one. */
+export function chooseBow(
+  from: Point,
+  tip: Point,
+  labels: readonly Label[],
+  ownIds: readonly string[],
+  drawn: readonly Curve[],
+  count: number,
+): number {
+  const length = Math.hypot(tip.x - from.x, tip.y - from.y);
+  const full = fullBow(length, count);
   // The deepest bow leaves the straight line by half its depth.
-  const reach = Math.hypot(tip.x - from.x, tip.y - from.y) * 0.14;
+  const reach = length * full * 0.6;
+  const drawnMiddles = drawn.map(middleOf);
   const others = labels
     .filter(({ ids, x, y, width, height }) => {
       const near = reach + (width + height) / 2;
@@ -231,15 +279,16 @@ export function chooseBow(from: Point, tip: Point, labels: readonly Label[], own
     }));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
-  for (const depth of BOWS) {
-    const bow = depth * side;
+  for (const choice of BOW_CHOICES) {
+    const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
     const crossed = new Set<unknown>();
+    let leaves = false;
     for (let i = 1; i < BOW_SAMPLES; i++) {
       const point = pointOn(curve, i / BOW_SAMPLES);
       if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
         || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
-        crossed.add("edge");
+        leaves = true;
       }
       for (const label of others) {
         const dx = point.x - label.x;
@@ -248,7 +297,12 @@ export function chooseBow(from: Point, tip: Point, labels: readonly Label[], own
           && Math.abs(dy * label.cos - dx * label.sin) <= label.halfHeight) crossed.add(label);
       }
     }
-    const cost = crossed.size + Math.abs(depth) * 6;
+    const middle = middleOf(curve);
+    const cost = crossed.size
+      + (leaves ? COST.edge : 0)
+      + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
+      + (choice < 0 ? (count > CROWD ? COST.sideInCrowd : COST.side) : 0)
+      + Math.abs(Math.abs(choice) - 1) * full * COST.depth;
     if (cost < best.cost) best = { bow, cost };
   }
   return best.bow;

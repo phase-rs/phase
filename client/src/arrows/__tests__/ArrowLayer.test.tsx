@@ -206,6 +206,33 @@ describe("ArrowLayer", () => {
     expect(tip("100->p2").x).toBeGreaterThan(900);
   });
 
+  it("keeps an arrow's curve while others come and go, and through a new target", () => {
+    twoAttackers();
+    const bend = (key: string) => {
+      const [x0, y0, x1, y1, x2, y2] = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
+    };
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const alone = bend("100->p1");
+    expect(Math.abs(alone)).toBeGreaterThan(0.2);
+    const blockers = Array.from({ length: 8 }, (_, index) => {
+      place("objectId", 40 + index, 40 + index * 100, 250);
+      return 40 + index;
+    });
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }, { blocks: blockers.map((id) => [id, HILL_GIANT]) }));
+    for (let count = 0; count < 20; count++) {
+      frame();
+      expect(bend("100->p1"), `frame ${count}`).toBeCloseTo(alone, 2);
+    }
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    expect(bend("100->p1")).toBeCloseTo(alone, 2);
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    expect(bend("100->o50")).toBeCloseTo(alone, 2);
+  });
+
   it("turns the same arrow to the attack's new target", () => {
     twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));

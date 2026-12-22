@@ -466,7 +466,7 @@ export class ArrowStage {
       ? plateTipPoint(target, to.found.aim, start, arrow.head, scale)
       : cardTipPoint(boxOf(target), arrow.head, arrow.sideways, arrow.lean, scale);
     if (arrow.born === null) {
-      arrow.bow = stub ? 0 : chooseBow(start, end, labels, (relation.objectIds ?? []).map(String));
+      arrow.bow = stub ? 0 : this.bowFor(relation, start, end, labels);
       arrow.born = now;
     }
 
@@ -504,6 +504,13 @@ export class ArrowStage {
     arrow.drawing.group.setAttribute("opacity", String(arrow.strength));
     return toMoves || arrow.out < 1 || arrow.strength !== goal
       || (arrow.lostAt !== null && now - arrow.lostAt <= LOST_MS);
+  }
+
+  /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
+  private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
+    const staying = [...this.arrows.values()].filter(({ leaving }) => !leaving);
+    const drawn = staying.flatMap(({ born, bow, from, to }) => (born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
+    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, staying.length);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
