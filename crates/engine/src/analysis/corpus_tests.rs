@@ -251,7 +251,7 @@ fn judge_compares_reading_against_expectation() {
     let reversal = "Narset's Reversal + Twinning Staff + Archmage Emeritus";
     assert!(is_deferred(&judged(
         reversal,
-        Some(Driven::Refused(OfferRefusal::NoRecurrence))
+        Some(Driven::Refused(OfferRefusal::UnanswerablePrompt))
     )));
     assert!(is_failed(&judged(
         reversal,

@@ -397,6 +397,7 @@ mod coordinated_player_subjects;
 mod copied_ability_transform_generation;
 mod copied_cost_choices_phase1;
 mod copy_announcement_walk;
+mod copy_departed_creature_and_spell_copy_order;
 mod copy_except_has_this_ability;
 mod copy_except_keyword_rider;
 mod copy_gy_creature_mana_value_x;

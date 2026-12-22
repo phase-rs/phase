@@ -414,7 +414,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(IllegalReplayedPlay, drive_ratadrabik_boromir),
+            spec: refused(UnanswerablePrompt, drive_ratadrabik_boromir),
         },
         ComboRow {
             name: "Niv-Mizzet, Parun + Ophidian Eye",
@@ -428,7 +428,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
-            spec: refused(NoRecurrence, drive_reversal_staff_emeritus),
+            spec: refused(UnanswerablePrompt, drive_reversal_staff_emeritus),
         },
         ComboRow {
             name: "Aggravated Assault + Sword of Feast and Famine",

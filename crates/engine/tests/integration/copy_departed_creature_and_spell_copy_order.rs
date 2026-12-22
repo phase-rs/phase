@@ -1,0 +1,358 @@
+//! A token copy of a creature that left the battlefield reads that creature as it
+//! last existed (Ratadrabik of Urborg), and a spell copy's following instruction
+//! runs once after every copy Twinning Staff adds (Narset's Reversal, Fin Fang Foom).
+
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::EffectKind;
+use engine::types::actions::GameAction;
+use engine::types::card_type::Supertype;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const BOROMIR: &str = "Boromir, Warden of the Tower";
+const REVERSAL: &str = "Narset's Reversal";
+
+struct Settled {
+    events: Vec<GameEvent>,
+    retargets: usize,
+}
+
+fn settle(runner: &mut GameRunner) -> Settled {
+    settle_choosing_bearer(runner, None)
+}
+
+/// Passes priority until the stack is empty and P0 holds priority, keeping every
+/// copy's targets and choosing `bearer`, or else a token, as the Ring-bearer.
+fn settle_choosing_bearer(runner: &mut GameRunner, bearer: Option<ObjectId>) -> Settled {
+    let mut settled = Settled {
+        events: Vec::new(),
+        retargets: 0,
+    };
+    for _ in 0..128 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { player } if state.stack.is_empty() => {
+                assert_eq!(*player, P0);
+                return settled;
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::CopyRetarget { .. } => {
+                settled.retargets += 1;
+                GameAction::KeepAllCopyTargets
+            }
+            WaitingFor::ScryChoice { cards, .. } => GameAction::SelectCards {
+                cards: cards.clone(),
+            },
+            WaitingFor::ChooseRingBearer { candidates, .. } => GameAction::ChooseRingBearer {
+                target: candidates
+                    .iter()
+                    .copied()
+                    .find(|id| bearer.map_or(state.objects[id].is_token, |b| b == *id))
+                    .expect("the chosen Ring-bearer is a candidate"),
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        settled
+            .events
+            .extend(runner.act(action).expect("legal action").events);
+    }
+    panic!("the stack did not empty");
+}
+
+fn copies_of(events: &[GameEvent], original: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(
+            |e| matches!(e, GameEvent::SpellCopied { original_id, .. } if *original_id == original),
+        )
+        .count()
+}
+
+fn bounces(events: &[GameEvent], source: Option<ObjectId>) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(e, GameEvent::EffectResolved { kind: EffectKind::Bounce, source_id, .. }
+                if source.is_none_or(|s| s == *source_id))
+        })
+        .count()
+}
+
+fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token && state.objects[id].name == name)
+        .collect()
+}
+
+fn is_legendary(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .card_types
+        .supertypes
+        .contains(&Supertype::Legendary)
+}
+
+/// CR 707.2 + CR 608.2h: the Ratadrabik exception applied to Boromir.
+fn assert_zombie_boromir_copy(runner: &GameRunner, id: ObjectId) {
+    let token = &runner.state().objects[&id];
+    assert_eq!(token.name, BOROMIR);
+    assert_eq!(token.power(Reader::Outside), Some(2));
+    assert_eq!(token.toughness(Reader::Outside), Some(2));
+    assert_eq!(token.color.len(), 2);
+    assert!(token.color.contains(&ManaColor::White) && token.color.contains(&ManaColor::Black));
+    assert!(token.card_types.subtypes.iter().any(|s| s == "Zombie"));
+    assert!(!is_legendary(runner, id));
+}
+
+fn activate(runner: &mut GameRunner, source_id: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activation is legal");
+}
+
+#[test]
+fn ratadrabik_copies_a_ring_bearer_token_after_it_ceased_to_exist() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ratadrabik = scenario.add_real_card(P0, "Ratadrabik of Urborg", Zone::Battlefield, db);
+    let boromir = scenario.add_real_card(P0, BOROMIR, Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    activate(&mut runner, boromir);
+    settle(&mut runner);
+    let first = tokens_named(&runner, BOROMIR);
+    assert_eq!(first.len(), 1, "Boromir's death made one token");
+    let t1 = first[0];
+    // CR 701.54c: The Ring makes the Ring-bearer legendary, so its death triggers Ratadrabik.
+    assert!(is_legendary(&runner, t1));
+
+    activate(&mut runner, t1);
+    // T1's own tempt goes to Ratadrabik so the new token's legendary status is its copiable one.
+    settle_choosing_bearer(&mut runner, Some(ratadrabik));
+    // CR 111.7: the sacrificed token ceased to exist.
+    assert!(!runner.state().objects.contains_key(&t1));
+    let second = tokens_named(&runner, BOROMIR);
+    assert_eq!(second.len(), 1, "T1's death made one token");
+    assert_ne!(second[0], t1);
+    assert_zombie_boromir_copy(&runner, second[0]);
+}
+
+#[test]
+fn ratadrabik_copies_a_clone_as_the_boromir_it_was_not_the_graveyard_card() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Ratadrabik of Urborg", Zone::Battlefield, db);
+    let boromir = scenario.add_real_card(P0, BOROMIR, Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.cast(clone).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyTargetChoice { .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(boromir)),
+        })
+        .unwrap();
+    // CR 704.5j: the legend rule puts the Clone-as-Boromir into the graveyard.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseLegend { .. }
+    ));
+    runner
+        .act(GameAction::ChooseLegend { keep: boromir })
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 1, "Ratadrabik's trigger");
+
+    while !runner.state().stack.is_empty() {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "the trigger resolves without a prompt: {:?}",
+            runner.state().waiting_for
+        );
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let tokens = tokens_named(&runner, BOROMIR);
+    assert_eq!(tokens.len(), 1, "the trigger made one token");
+    assert_zombie_boromir_copy(&runner, tokens[0]);
+}
+
+/// A Reversal board: `staffs` Twinning Staffs and enough lands and library to cast
+/// and resolve everything the tests put in hand.
+fn reversal_board(staffs: usize, hand: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..20 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    for _ in 0..staffs {
+        scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    }
+    for _ in 0..12 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let ids = hand
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
+        .collect();
+    (scenario.build(), ids)
+}
+
+/// Shock at P1, then Narset's Reversal on the Shock.
+fn reversal_on_shock(staffs: usize) -> (GameRunner, ObjectId, Settled) {
+    let (mut runner, ids) = reversal_board(staffs, &["Shock", REVERSAL]);
+    let (shock, reversal) = (ids[0], ids[1]);
+    runner.cast(shock).target_player(P1).commit();
+    runner.cast(reversal).target_object(shock).commit();
+    let settled = settle(&mut runner);
+    (runner, shock, settled)
+}
+
+#[test]
+fn narsets_reversal_under_one_staff_copies_twice_then_returns_once() {
+    let (runner, shock, settled) = reversal_on_shock(1);
+    // CR 614.1a + CR 608.2c: Staff adds a copy; the return follows both copies.
+    assert_eq!(copies_of(&settled.events, shock), 2);
+    assert_eq!(settled.retargets, 2);
+    assert_eq!(bounces(&settled.events, None), 1);
+    // The Narset's Reversal ruling: the original Shock is in its owner's hand.
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Hand);
+    assert_eq!(runner.state().players[1].life, 16);
+}
+
+#[test]
+fn narsets_reversal_under_two_staffs_copies_three_times_then_returns_once() {
+    let (runner, shock, settled) = reversal_on_shock(2);
+    assert_eq!(copies_of(&settled.events, shock), 3);
+    assert_eq!(settled.retargets, 3);
+    assert_eq!(bounces(&settled.events, None), 1);
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Hand);
+    assert_eq!(runner.state().players[1].life, 14);
+}
+
+#[test]
+fn narsets_reversal_without_a_staff_copies_once_then_returns_once() {
+    let (runner, shock, settled) = reversal_on_shock(0);
+    assert_eq!(copies_of(&settled.events, shock), 1);
+    assert_eq!(bounces(&settled.events, None), 1);
+    assert_eq!(runner.state().objects[&shock].zone, Zone::Hand);
+    assert_eq!(runner.state().players[1].life, 18);
+}
+
+#[test]
+fn narsets_reversal_copying_another_reversal_under_a_staff_copies_it_twice() {
+    let (mut runner, ids) = reversal_board(1, &["Opt", REVERSAL, REVERSAL]);
+    let (opt, first, second) = (ids[0], ids[1], ids[2]);
+    runner.cast(opt).commit();
+    runner.cast(first).target_object(opt).commit();
+    runner.cast(second).target_object(first).commit();
+    let settled = settle(&mut runner);
+    assert_eq!(copies_of(&settled.events, first), 2);
+    assert_eq!(bounces(&settled.events, Some(second)), 1);
+    assert_eq!(runner.state().objects[&first].zone, Zone::Hand);
+}
+
+#[test]
+fn copies_without_a_retarget_pause_or_a_following_instruction_are_unchanged() {
+    // Twincast has no instruction after its copy.
+    let (mut runner, ids) = reversal_board(1, &["Opt", REVERSAL, "Twincast"]);
+    let (opt, reversal, twincast) = (ids[0], ids[1], ids[2]);
+    runner.cast(opt).commit();
+    runner.cast(reversal).target_object(opt).commit();
+    runner.cast(twincast).target_object(reversal).commit();
+    let settled = settle(&mut runner);
+    assert_eq!(copies_of(&settled.events, reversal), 2);
+
+    // A copy of Opt has no target, so no copy pauses for a retarget.
+    let (mut runner, ids) = reversal_board(1, &["Opt", REVERSAL]);
+    let (opt, reversal) = (ids[0], ids[1]);
+    runner.cast(opt).commit();
+    runner.cast(reversal).target_object(opt).commit();
+    let settled = settle(&mut runner);
+    assert_eq!(copies_of(&settled.events, opt), 2);
+    assert_eq!(settled.retargets, 0);
+    assert_eq!(bounces(&settled.events, Some(reversal)), 1);
+}
+
+/// Fin Fang Foom under `staffs` Twinning Staffs; P0 casts Shatter at P1's Ornithopter.
+/// Returns the copies of Shatter and Fin Fang Foom's +1/+1 counters.
+fn fin_fang_foom_shatter(staffs: usize) -> (usize, u32) {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..20 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    for _ in 0..staffs {
+        scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    }
+    let foom = scenario.add_real_card(P0, "Fin Fang Foom", Zone::Battlefield, db);
+    let thopter = scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let shatter = scenario.add_real_card(P0, "Shatter", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.cast(shatter).target_object(thopter).commit();
+    let settled = settle(&mut runner);
+    let counters = runner.state().objects[&foom]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0);
+    (copies_of(&settled.events, shatter), counters)
+}
+
+#[test]
+fn fin_fang_foom_puts_its_counters_once_after_every_staff_copy() {
+    // CR 614.5 + CR 616.1: each Staff replaces the trigger's one copy event once;
+    // CR 707.10: the copies are not cast; CR 608.2c: the counters follow the copy once.
+    assert_eq!(fin_fang_foom_shatter(0), (1, 2));
+    assert_eq!(fin_fang_foom_shatter(1), (2, 2));
+    assert_eq!(fin_fang_foom_shatter(2), (3, 2));
+}
