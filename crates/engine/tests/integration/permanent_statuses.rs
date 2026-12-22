@@ -839,7 +839,7 @@ fn others_see(state: &GameState, host: ObjectId) -> [(Option<u8>, Option<bool>);
 }
 
 /// CR 733.1: a game saved while a spell waits for its mana holds the permanent that was
-/// sacrificed for it only in the undo list. Cancelling brings it back as the older version
+/// sacrificed for that mana only in the undo list. Cancelling brings it back as the older version
 /// saved it, so what everyone saw is settled there too.
 #[test]
 fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
@@ -852,7 +852,10 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
         };
         let class = card(&mut scenario, P0, CLASS, zone);
         let lands = [(); 3].map(|()| card(&mut scenario, P0, "Forest", Zone::Library));
-        card(&mut scenario, P0, "Swamp", Zone::Battlefield);
+        for _ in 0..2 {
+            card(&mut scenario, P0, "Mountain", Zone::Battlefield);
+        }
+        let altar = card(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
         let opening = card(
             &mut scenario,
             P0,
@@ -860,7 +863,8 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
             Zone::Hand,
         );
         let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
-        let rites = card(&mut scenario, P0, "Village Rites", Zone::Hand);
+        let thrill = card(&mut scenario, P0, "Thrill of Possibility", Zone::Hand);
+        let discarded = card(&mut scenario, P0, "Island", Zone::Hand);
         let [greathorn, another] =
             [(); 2].map(|()| card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand));
         let mut runner = scenario.build();
@@ -871,30 +875,40 @@ fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
             cloak(&mut runner, opening, class);
         }
         mutate_greathorn_onto(&mut runner, greathorn, class, lands[0]);
-        let card_id = runner.state().objects[&rites].card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: rites,
+        let card_id = runner.state().objects[&thrill].card_id;
+        for action in [
+            GameAction::CastSpell {
+                object_id: thrill,
                 card_id,
                 targets: vec![],
                 payment_mode: engine::types::game_state::CastPaymentMode::Manual,
-            })
-            .unwrap();
-        assert!(matches!(
-            &runner.state().waiting_for,
-            WaitingFor::PayCost { choices, .. } if choices.contains(&class)
-        ));
-        runner
-            .act(GameAction::SelectCards { cards: vec![class] })
-            .unwrap();
+            },
+            // The discard is paid first. From then on, cancelling plays the undo list back.
+            GameAction::SelectCards {
+                cards: vec![discarded],
+            },
+            GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+            GameAction::SelectCards { cards: vec![class] },
+        ] {
+            let label = format!("{action:?}");
+            if let Err(error) = runner.act(action) {
+                panic!("{label}: {error}, at {:?}", runner.state().waiting_for);
+            }
+        }
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::ManaPayment { .. }
         ));
+        assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&class].zone, Zone::Graveyard);
 
         let mut restored = GameRunner::from_state(older_save(runner.state(), class));
         restored.act(GameAction::CancelCast).unwrap();
+        assert_eq!(restored.state().objects[&discarded].zone, Zone::Hand);
         let pile = &restored.state().objects[&class];
         assert_eq!(pile.zone, Zone::Battlefield);
         assert_eq!(pile.merged_components.as_slice(), &[greathorn, class]);
