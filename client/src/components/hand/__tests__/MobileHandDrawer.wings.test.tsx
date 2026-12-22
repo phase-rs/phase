@@ -52,6 +52,17 @@ describe("hand drawer wings", () => {
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
   });
 
+  it("is gone with nothing to open, and where it keeps its place it can be neither seen nor pressed", () => {
+    setGameStoreForTest({
+      gameState: gameStateFactory.withPlayers(playerFactory.withId(0).build(), 1).priority().build({}),
+      legalActions: [], legalActionsByObject: {},
+    });
+    const { container, rerender } = render(<HandBadge />);
+    expect(container.childElementCount).toBe(0);
+    rerender(<HandBadge keepsPlace />);
+    expect(container.querySelector("button")).toHaveClass("invisible");
+  });
+
   it("names the wing zones in its title, and each card that has no art", () => {
     useUiStore.getState().setMobileHandOpen(true);
     render(<MobileHandDrawer />);

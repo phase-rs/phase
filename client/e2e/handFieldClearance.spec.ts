@@ -352,8 +352,9 @@ test.describe("the hand's minimum height", () => {
         await dblclickVisibleHandCard(page, page.locator("[data-hand-card]").first());
         await expect(page.locator("[data-hand-card]")).toHaveCount(0);
         const after = await places();
-        // The land that arrived may move its own row sideways; the hand moves nothing up or down.
-        for (const [id, box] of Object.entries(full)) expect([after[id][1], after[id][3]], `card ${id}`).toEqual([box[1], box[3]]);
+        // The land that arrived lies on a pile of its own row, and may move that row's cards.
+        const lands = await page.locator('[data-testid="player-area-0"] [data-battlefield-row="lands"] [data-permanent-card]').evaluateAll((cards) => cards.map((card) => card.getAttribute("data-permanent-card")!));
+        for (const [id, box] of Object.entries(full)) if (!lands.includes(id)) expect(after[id], `card ${id}`).toEqual(box);
       });
       await context.close();
     });
