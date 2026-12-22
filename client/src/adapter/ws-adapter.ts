@@ -1981,6 +1981,10 @@ const NATIVE_RECONNECT_RULES: SessionIdentityRules = {
  * for multiplayer games.
  */
 export class WebSocketAdapter implements EngineAdapter {
+  get presentsOwnReplies(): boolean {
+    return Boolean(this.options.nativePregame);
+  }
+
   readonly supportsMatchConcede = true;
   readonly supportsTakeback = true;
   readonly supportsTurnRewind = true;

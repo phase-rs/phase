@@ -6967,6 +6967,11 @@ export type AiProposalSubmission =
 export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
 
 export interface EngineAdapter {
+  /**
+   * True when this seat's own accepted replies also reach the remote-update
+   * listener (a native engine sidecar), which then presents them.
+   */
+  readonly presentsOwnReplies?: boolean;
   initialize(): Promise<void>;
   initializeGame(
     deckData?: unknown,

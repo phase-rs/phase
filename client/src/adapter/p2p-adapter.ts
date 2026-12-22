@@ -1743,6 +1743,10 @@ function hostDisposedError(): AdapterError {
  * the `DataConnection` (see `peer.ts` lifecycle callback contracts).
  */
 export class P2PHostAdapter implements EngineAdapter {
+  get presentsOwnReplies(): boolean {
+    return this.nativeBridge !== null;
+  }
+
   private wasm = getHostAdapter();
   /** Caller-held lease for the current WASM host attempt. The shared adapter
    * can serve several hosts over its lifetime, so teardown must use this
