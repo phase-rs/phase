@@ -196,6 +196,10 @@ pub mod range;
 #[cfg(test)]
 #[path = "range_tests.rs"]
 mod range_tests;
+// P2 central-reach-gate tests (same sibling-file split).
+#[cfg(test)]
+#[path = "range_gates_tests.rs"]
+mod range_gates_tests;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;

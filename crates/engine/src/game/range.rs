@@ -198,3 +198,37 @@ pub fn object_in_range(
         None => false,
     }
 }
+
+/// CR 801.2 + CR 801.2b: whether `candidate` is within `observer`'s range
+/// of influence — frozen-set membership in the observer's snapshot entry.
+/// Self membership holds by construction (CR 801.2b self-insert); an
+/// observer with no snapshot entry (not in the game when the turn began)
+/// reaches no player, not even themself.
+pub fn player_in_range(snapshot: &RangeSnapshot, observer: PlayerId, candidate: PlayerId) -> bool {
+    snapshot
+        .0
+        .get(&observer)
+        .is_some_and(|in_range| in_range.contains(&candidate))
+}
+
+/// CR 801: the `None`-transparent [`player_in_range`] read. `None` snapshot
+/// ⟺ unlimited range, so every gate checks `None` first and allows — one
+/// added `is_none()` per call on unlimited boards.
+pub fn player_in_range_opt(
+    snapshot: Option<&RangeSnapshot>,
+    observer: PlayerId,
+    candidate: PlayerId,
+) -> bool {
+    snapshot.is_none_or(|snapshot| player_in_range(snapshot, observer, candidate))
+}
+
+/// CR 801: the `None`-transparent [`object_in_range`] read. `None` snapshot
+/// ⟺ unlimited range, so every gate checks `None` first and allows.
+pub fn object_in_range_opt(
+    state: &GameState,
+    snapshot: Option<&RangeSnapshot>,
+    observer: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    snapshot.is_none_or(|snapshot| object_in_range(state, snapshot, observer, object_id))
+}

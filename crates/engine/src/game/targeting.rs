@@ -428,6 +428,10 @@ fn player_is_legal_target_from(
             source.name,
             source.stack_ability_controller,
         )
+        // CR 801.4: a player outside the source controller's range of
+        // influence can't be the target of a spell or ability they control.
+        // `None` snapshot ⟺ unlimited (transparent inside the helper).
+        && super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, player)
 }
 
 /// CR 702.16b + CR 608.2h: Player target legality with an optional source name
@@ -446,6 +450,14 @@ pub fn player_is_legal_target_with_source_name(
             source_id,
             source_controller,
             source_name,
+        )
+        // CR 801.4: a player outside the source controller's range of
+        // influence can't be the target of a spell or ability they control.
+        // `None` snapshot ⟺ unlimited (transparent inside the helper).
+        && super::range::player_in_range_opt(
+            state.range_snapshot.as_ref(),
+            source_controller,
+            player,
         )
 }
 
@@ -4315,7 +4327,7 @@ pub fn resolve_effect_player_ref(
     {
         return None;
     }
-    match filter {
+    let resolved: Option<PlayerId> = match filter {
         // CR 109.5: "you" in an ability is its controller, independent of any
         // resolution-scoped player. Player-scope iteration rebinds
         // `ability.controller` to the scoped player (effects/mod.rs), so reading
@@ -4489,7 +4501,17 @@ pub fn resolve_effect_player_ref(
                 TargetRef::Object(id) => state.objects.get(&id).map(|obj| obj.controller),
             }
         }),
-    }
+    };
+    // CR 801.10: a spell/ability can't affect a player outside its
+    // controller's range — the out-of-range half resolves to no one and that
+    // instruction does nothing. Observer is the PRINTED controller
+    // (original-first: never the rebound seat, never the recipient). `None`
+    // snapshot ⟺ unlimited: the fast path returns the resolved player.
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return resolved;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    resolved.filter(|&player| super::range::player_in_range(snapshot, observer, player))
 }
 
 /// Extract the source object ID from a trigger event.
@@ -5137,6 +5159,17 @@ fn stack_ability_matches_filter(
     source_controller: PlayerId,
     source_id: ObjectId,
 ) -> bool {
+    // CR 801.4: a stack ability controlled outside the source controller's
+    // range can't be the target of their spell/ability. `entry.controller`
+    // is read directly (this covers the resolving entry, which
+    // `object_in_range` cannot see). `None` ⟺ unlimited (transparent).
+    if !super::range::player_in_range_opt(
+        state.range_snapshot.as_ref(),
+        source_controller,
+        entry.controller,
+    ) {
+        return false;
+    }
     match filter {
         TargetFilter::StackAbility {
             controller,
@@ -5538,6 +5571,17 @@ fn stack_spell_entry_matches_filter(
     filter: &TargetFilter,
     target_ctx: &super::filter::FilterContext,
 ) -> bool {
+    // CR 801.4: a stack spell controlled outside the looking ability's range
+    // can't be the target of their spell/ability. `entry.controller` is read
+    // directly (this covers the resolving entry, which `object_in_range`
+    // cannot see). `None` snapshot or observer ⟹ transparent (fast path).
+    if let Some(snapshot) = state.range_snapshot.as_ref() {
+        if let Some(observer) = target_ctx.range_observer() {
+            if !super::range::player_in_range(snapshot, observer, entry.controller) {
+                return false;
+            }
+        }
+    }
     if !matches!(entry.kind, StackEntryKind::Spell { .. }) {
         return false;
     }

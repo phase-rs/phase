@@ -6652,6 +6652,16 @@ fn resolve_ref_exact(
                 state.players.iter().filter(|p| {
                     crate::game::players::matches_relation(state, p.id, controller, *relation)
                         && !p.is_eliminated
+                        // CR 801.11: the extremum ranges over in-range
+                        // candidates only. (The per-candidate object scan
+                        // below keys range on the printed controller via
+                        // `range_observer`, never this candidate.) `None` ⟺
+                        // unlimited.
+                        && super::range::player_in_range_opt(
+                            state.range_snapshot.as_ref(),
+                            controller,
+                            p.id,
+                        )
                 }),
                 *aggregate,
                 |p| {
@@ -8629,35 +8639,47 @@ fn scoped_players_matching<'a>(
         .scoped_player
         .or_else(|| triggering_event_player_in(state, ctx.stack_trigger_context))
         .unwrap_or(controller);
-    state.players.iter().filter(move |p| match scope {
-        CountScope::Controller | CountScope::Owner => p.id == controller,
-        CountScope::ScopedPlayer => p.id == scoped_player,
-        CountScope::SourceChosenPlayer => {
-            source_chosen_player_for_context(state, &ctx).is_some_and(|player| p.id == player)
-        }
-        // CR 104.5 + CR 800.4 + CR 800.4a: a player who has left the game is
-        // not part of the live population these two scopes range over, and
-        // CR 800.4a takes their owned objects out of the game with them. So
-        // neither their player counters (CR 122.1) nor their zone counts may
-        // contribute to an "each player" / "each opponent" total. Their past
-        // actions still can (CR 800.4i); `history_scoped_players` reads those.
-        // Match the live-player exclusion used by
-        // `resolve_per_player_scalar`; the opponent scope additionally uses
-        // the shared team-aware relationship below. This does not redefine
-        // the separate `PlayerScope` aggregation readers.
-        //
-        // The single-player scopes above deliberately keep no such filter: they
-        // name ONE specific player rather than ranging over a population, and
-        // silently resolving `Controller` (the "you" axis) or a persisted
-        // `SourceChosenPlayer` to the empty set would read 0 instead of that
-        // player's actual value.
-        CountScope::All => include_departed || !p.is_eliminated,
-        // CR 102.3: teammates are not opponents; retain the live-population filter.
-        CountScope::Opponents => {
-            crate::game::players::is_opponent(state, controller, p.id)
-                && (include_departed || !p.is_eliminated)
-        }
-    })
+    state
+        .players
+        .iter()
+        // CR 801.11: a quantity reads only players within its controller's
+        // range of influence — including history-variant departed members
+        // (CR 800.4i), whose membership is frozen-set membership, not
+        // liveness. Single scopes are no-ops by construction (self and
+        // pre-gated iteration seats always pass); event/choice-derived
+        // seats outside the range are correctly excluded. `None` ⟺
+        // unlimited (transparent inside the helper).
+        .filter(move |p| {
+            super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, p.id)
+        })
+        .filter(move |p| match scope {
+            CountScope::Controller | CountScope::Owner => p.id == controller,
+            CountScope::ScopedPlayer => p.id == scoped_player,
+            CountScope::SourceChosenPlayer => {
+                source_chosen_player_for_context(state, &ctx).is_some_and(|player| p.id == player)
+            }
+            // CR 104.5 + CR 800.4 + CR 800.4a: a player who has left the game is
+            // not part of the live population these two scopes range over, and
+            // CR 800.4a takes their owned objects out of the game with them. So
+            // neither their player counters (CR 122.1) nor their zone and
+            // spell-cast counts may contribute to an "each player" / "each
+            // opponent" total. Match the live-player exclusion used by
+            // `resolve_per_player_scalar`; the opponent scope additionally uses
+            // the shared team-aware relationship below. This does not redefine
+            // the separate `PlayerScope` aggregation readers.
+            //
+            // The single-player scopes above deliberately keep no such filter: they
+            // name ONE specific player rather than ranging over a population, and
+            // silently resolving `Controller` (the "you" axis) or a persisted
+            // `SourceChosenPlayer` to the empty set would read 0 instead of that
+            // player's actual value.
+            CountScope::All => include_departed || !p.is_eliminated,
+            // CR 102.3: teammates are not opponents; retain the live-population filter.
+            CountScope::Opponents => {
+                crate::game::players::is_opponent(state, controller, p.id)
+                    && (include_departed || !p.is_eliminated)
+            }
+        })
 }
 
 /// CR 400.1 + CR 404.1: the seat whose container a `zone` read of `player` lands in;
@@ -11234,6 +11256,10 @@ fn resolve_object_mana_value(
 /// `PlayerId`, when one exists. Aggregate scopes (`Opponent`, `AllPlayers`)
 /// have no single-player interpretation and yield `None`. Used to resolve the
 /// `exclude` anchor of `PlayerScope::AllPlayers { exclude }`.
+///
+/// CR 801.11 disposition: no range gate — single anchors carry pre-gated
+/// inputs (announced targets, G10-consistent combat relations, P3a-owned
+/// choice seats), never an enumerated population.
 pub(crate) fn resolve_single_player_scope(
     state: &GameState,
     scope: &PlayerScope,
@@ -11415,10 +11441,17 @@ where
             distinct_zone_holders(
                 state,
                 zone,
-                state
-                    .players
-                    .iter()
-                    .filter(|p| p.id != controller && !p.is_eliminated),
+                state.players.iter().filter(|p| {
+                    p.id != controller
+                        && !p.is_eliminated
+                        // CR 801.11: aggregates range over in-range players
+                        // only. `None` ⟺ unlimited (transparent inside).
+                        && super::range::player_in_range_opt(
+                            state.range_snapshot.as_ref(),
+                            controller,
+                            p.id,
+                        )
+                }),
             ),
             *aggregate,
             &mut extract,
@@ -11434,10 +11467,17 @@ where
                 distinct_zone_holders(
                     state,
                     zone,
-                    state
-                        .players
-                        .iter()
-                        .filter(|p| Some(p.id) != excluded_id && !p.is_eliminated),
+                    state.players.iter().filter(|p| {
+                        Some(p.id) != excluded_id
+                            && !p.is_eliminated
+                            // CR 801.11: aggregates range over in-range
+                            // players only. `None` ⟺ unlimited.
+                            && super::range::player_in_range_opt(
+                                state.range_snapshot.as_ref(),
+                                controller,
+                                p.id,
+                            )
+                    }),
                 ),
                 *aggregate,
                 &mut extract,
@@ -11480,10 +11520,17 @@ where
         // CR 102.3: opponents are the players not on the controller's team, so
         // a Two-Headed Giant teammate's action tally never counts.
         PlayerScope::Opponent { aggregate } => aggregate_over_players(
-            state
-                .players
-                .iter()
-                .filter(|p| crate::game::players::is_opponent(state, controller, p.id)),
+            state.players.iter().filter(|p| {
+                crate::game::players::is_opponent(state, controller, p.id)
+                    // CR 801.11 + CR 800.4i: history aggregates keep
+                    // same-turn-departed members (frozen-set membership,
+                    // not liveness). `None` ⟺ unlimited.
+                    && super::range::player_in_range_opt(
+                        state.range_snapshot.as_ref(),
+                        controller,
+                        p.id,
+                    )
+            }),
             *aggregate,
             &mut extract,
         ),
@@ -11492,7 +11539,17 @@ where
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
             aggregate_over_players(
-                state.players.iter().filter(|p| Some(p.id) != excluded_id),
+                state.players.iter().filter(|p| {
+                    Some(p.id) != excluded_id
+                        // CR 801.11 + CR 800.4i: same-turn-departed
+                        // members stay via frozen-set membership. `None` ⟺
+                        // unlimited.
+                        && super::range::player_in_range_opt(
+                            state.range_snapshot.as_ref(),
+                            controller,
+                            p.id,
+                        )
+                }),
                 *aggregate,
                 &mut extract,
             )
@@ -11575,10 +11632,17 @@ where
         // aggregate populations, narrowed to players still in the game that
         // actually have the scalar.
         PlayerScope::Opponent { aggregate } => aggregate_over_present_players(
-            state
-                .players
-                .iter()
-                .filter(|p| p.id != controller && !p.is_eliminated),
+            state.players.iter().filter(|p| {
+                p.id != controller
+                    && !p.is_eliminated
+                    // CR 801.11: aggregates range over in-range players
+                    // only. `None` ⟺ unlimited.
+                    && super::range::player_in_range_opt(
+                        state.range_snapshot.as_ref(),
+                        controller,
+                        p.id,
+                    )
+            }),
             *aggregate,
             &mut extract,
         ),
@@ -11587,10 +11651,17 @@ where
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
             aggregate_over_present_players(
-                state
-                    .players
-                    .iter()
-                    .filter(|p| Some(p.id) != excluded_id && !p.is_eliminated),
+                state.players.iter().filter(|p| {
+                    Some(p.id) != excluded_id
+                        && !p.is_eliminated
+                        // CR 801.11: aggregates range over in-range
+                        // players only. `None` ⟺ unlimited.
+                        && super::range::player_in_range_opt(
+                            state.range_snapshot.as_ref(),
+                            controller,
+                            p.id,
+                        )
+                }),
                 *aggregate,
                 &mut extract,
             )
@@ -12089,6 +12160,12 @@ pub(crate) fn player_count_matching_ids(
             .players
             .iter()
             .filter(|p| p.is_eliminated)
+            // CR 801.11 + CR 801.2c: membership is frozen-set membership,
+            // not liveness — a same-turn-departed foe is still in the set,
+            // a pre-turn-departed foe never was. `None` ⟺ unlimited.
+            .filter(|p| {
+                super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, p.id)
+            })
             .map(|p| p.id)
             .collect();
     }
@@ -12106,6 +12183,16 @@ pub(crate) fn player_count_matching_ids(
                     .copied()
                     // CR 102.3: exclude teammates even when reading combat history.
                     .filter(|&pid| crate::game::players::is_opponent(state, controller, pid))
+                    // CR 801.11: the combat record is read as information —
+                    // only in-range defenders count for this observer.
+                    // `None` ⟺ unlimited (transparent inside the helper).
+                    .filter(|pid| {
+                        super::range::player_in_range_opt(
+                            state.range_snapshot.as_ref(),
+                            controller,
+                            *pid,
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -12119,6 +12206,17 @@ pub(crate) fn player_count_matching_ids(
         .iter()
         .filter(|p| {
             (!p.is_eliminated || player_filter_reads_life_history(filter))
+                // CR 801.11: a quantity counts only players within its
+                // controller's range of influence. Membership is frozen-set
+                // membership (same-turn departed stay, pre-turn departed
+                // never match) — never liveness. Delegating arms inherit
+                // the G8 gate identically; this is the single gate site,
+                // not a second conjunct inside them. `None` ⟺ unlimited.
+                && super::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    p.id,
+                )
                 && match filter {
                     PlayerFilter::Controller => p.id == controller,
                     // CR 102.3: only players on other teams are opponents.

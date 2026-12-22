@@ -2202,6 +2202,20 @@ impl<'a> FilterContext<'a> {
             last_created_set: None,
         }
     }
+
+    /// CR 801.10 + CR 801.11: the range observer for this context — the
+    /// spell/ability's printed controller. `original_controller` wins over
+    /// `controller` (a `player_scope` iteration rebinds `controller` to each
+    /// affected seat, but range keys on the spell/ability controller — the
+    /// Coat of Arms second example); `source_controller` answers only when no
+    /// ability is in scope, so the `from_ability_with_controller`
+    /// fanout/candidate override NEVER becomes the observer. `None` ⟺ no
+    /// observer ⟹ transparent (allow).
+    pub fn range_observer(&self) -> Option<PlayerId> {
+        self.ability
+            .and_then(|ability| ability.original_controller.or(Some(ability.controller)))
+            .or(self.source_controller)
+    }
 }
 
 /// Whether `filter` names `TargetFilter::ExiledBySource` anywhere in its tree: through `Not`,
@@ -5622,9 +5636,27 @@ pub(crate) fn matching_pending_stack_entry_ids(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
+    // CR 801.4 + CR 801.10 + CR 801.11: a stack entry controlled outside the
+    // observer's range matches nothing. `entry.controller` is the CR 801.2d
+    // authority for stack objects — read directly, since this also covers the
+    // resolving entry, which `object_in_range` cannot see. `None` snapshot or
+    // `None` observer ⟹ transparent (the fast path below).
+    let Some((snapshot, observer)) = state
+        .range_snapshot
+        .as_ref()
+        .and_then(|snapshot| ctx.range_observer().map(|observer| (snapshot, observer)))
+    else {
+        return state
+            .stack
+            .iter()
+            .filter(|entry| matches_stack_entry_filter(state, entry, filter, ctx))
+            .map(|entry| entry.id)
+            .collect();
+    };
     state
         .stack
         .iter()
+        .filter(|entry| super::range::player_in_range(snapshot, observer, entry.controller))
         .filter(|entry| matches_stack_entry_filter(state, entry, filter, ctx))
         .map(|entry| entry.id)
         .collect()
@@ -9425,6 +9457,26 @@ fn filter_inner_for_object(
     threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
+    // CR 801.4 + CR 801.10 + CR 801.11: a live object outside the observer's
+    // range of influence matches nothing — it can't be targeted (801.4),
+    // affected (801.10), or read (801.11) by this spell/ability. `None`
+    // snapshot ⟺ unlimited: that fast path skips the gate entirely.
+    // Departed/lookup paths bypass: CR 801.7a before/after-state observation
+    // is P3b-owned (V-P2-10 pins the boundary).
+    if let Some(snapshot) = state.range_snapshot.as_ref() {
+        if matches!(held, HeldObject::Live)
+            && !matches!(controller_lookup, ControllerLookup::Departed(_))
+        {
+            let observer = ability
+                .and_then(|a| a.original_controller.or(Some(a.controller)))
+                .or(source_controller);
+            if let Some(observer) = observer {
+                if !super::range::object_in_range(state, snapshot, observer, object_id) {
+                    return false;
+                }
+            }
+        }
+    }
     if matches!(held, HeldObject::Detached)
         && !threshold_binding_is_supported(filter, threshold_binding)
     {
@@ -17268,6 +17320,18 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
     source_id: Option<ObjectId>,
     stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
 ) -> bool {
+    // CR 801.4 + CR 801.10 + CR 801.11: a player outside the observer's range
+    // matches no player filter — they can't be targeted (801.4), affected
+    // (801.10), or read (801.11) by this spell/ability. `None` snapshot ⟺
+    // unlimited and `None` observer ⟹ transparent: both fast paths skip the
+    // gate entirely (projection/AI completeness is load-bearing on None).
+    if let Some(snapshot) = state.range_snapshot.as_ref() {
+        if let Some(observer) = source_controller {
+            if !super::range::player_in_range(snapshot, observer, player_id) {
+                return false;
+            }
+        }
+    }
     player_matches_target_filter_with(
         filter,
         player_id,

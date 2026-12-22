@@ -3205,7 +3205,16 @@ fn evaluate_condition_inner(
         StaticCondition::AnyPlayerAttackedYouLastTurn {
             scope: AttackedYouScope::AnyPlayer,
         } => state.players.iter().any(|p| {
-            p.id != controller && state.player_attacked_player_last_turn(p.id, controller)
+            p.id != controller
+                && state.player_attacked_player_last_turn(p.id, controller)
+                // CR 801.11: a static ability gets information only from
+                // within its controller's range of influence. `None` ⟺
+                // unlimited (transparent inside the helper).
+                && super::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    p.id,
+                )
         }),
         // CR 508.6: retrospective this-turn player-pair attack test.
         // Endpoints resolve through the shared `controller_ref_player`
@@ -3581,6 +3590,9 @@ fn evaluate_condition_inner(
         StaticCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
         // CR 702.195b: True when the controller has the enduring story designation.
         StaticCondition::HasEnduringStory => eval_has_enduring_story(state, controller),
+        // CR 801.11 (P2): `opponents()` already carries the range conjunct
+        // (players.rs), so the helper is range-gated; team totals give
+        // CR 810.10a semantics.
         StaticCondition::OpponentPoisonAtLeast { count } => {
             any_opponent_has_poison_at_least(state, controller, *count)
         }

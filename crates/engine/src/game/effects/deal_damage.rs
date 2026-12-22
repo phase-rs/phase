@@ -9605,6 +9605,14 @@ fn collect_matching_players(
     players_in_apnap_order(state)
         .filter(|p| {
             !p.is_eliminated
+                // CR 801.10: damage (like any effect) can't affect players
+                // outside the source controller's range of influence.
+                // `None` ⟺ unlimited (transparent inside the helper).
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    source_controller,
+                    p.id,
+                )
                 && match player_filter {
                     PlayerFilter::Controller => p.id == source_controller,
                     PlayerFilter::All => true,
@@ -10077,6 +10085,16 @@ fn collect_each_player_damage<'a>(
     let player_ids: Vec<PlayerId> = players_in_apnap_order(state)
         .filter(|p| {
             !p.is_eliminated
+                // CR 801.10: damage can't affect players outside the
+                // ability controller's range of influence. (The AllExcept
+                // `excluded` set above is itself gated via
+                // `players_for_filter` — no double work.) `None` ⟺
+                // unlimited (transparent inside the helper).
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    ability.controller,
+                    p.id,
+                )
                 && match &player_filter {
                     PlayerFilter::Controller => p.id == ability.controller,
                     PlayerFilter::All => true,

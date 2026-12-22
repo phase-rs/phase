@@ -286,7 +286,28 @@ pub fn nearest_opponent(
 /// CR 102.2 / CR 102.3: Opponents in two-player and multiplayer games.
 ///
 /// Returns all living players not on the given player's team, in seat order.
+///
+/// CR 801.10: under a limited range of influence this is further narrowed to
+/// the opponents within `player`'s own range — the subject IS the observer,
+/// so no other controller is consulted. `None` snapshot ⟺ unlimited: the
+/// fast path below preserves today's semantics exactly.
 pub fn opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return opponents_unlimited(state, player);
+    };
+    opponents_unlimited(state, player)
+        .into_iter()
+        .filter(|&id| super::range::player_in_range(snapshot, player, id))
+        .collect()
+}
+
+/// CR 102.2 / CR 102.3: [`opponents`] without the CR 801.10 range conjunct —
+/// every living non-teammate in seat order, whatever the range config. Same
+/// signatures, same ordering, same liveness semantics as the gated original;
+/// only the range conjunct is absent. The single hatch for consumers whose
+/// governing rule is range-independent (loop win classification under
+/// unmodified CR 104.2a).
+pub fn opponents_unlimited(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
     state
         .seat_order
         .iter()
@@ -309,8 +330,27 @@ pub fn opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
 /// would silently change every one of them. Same two-layer split as
 /// [`crate::game::targeting::player_is_legal_target`] vs [`player_exists_for_choice`]: the
 /// CHOICE seam gets the conjunct, the RELATION seam does not.
+///
+/// CR 801.10 reconciliation: the range conjunct does NOT violate this bar — it
+/// is not a seam-specific exclusion (choice-only, targeting-only) but a
+/// uniform scoping of what the relation means for spells and abilities: CR
+/// 801.4/801.10/801.11 scope every spell/ability effect to its controller's
+/// range, so the conjunct belongs IN the shared relation authority. Seams
+/// whose governing rule is range-independent keep the global relation via
+/// [`opponents_unlimited`] / [`choosable_opponents_unlimited`], each naming
+/// its rule at its call site.
 pub fn choosable_opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
     opponents(state, player)
+        .into_iter()
+        .filter(|&id| player_exists_for_choice(state, id))
+        .collect()
+}
+
+/// CR 115.10a: [`choosable_opponents`] without the CR 801.10 range conjunct —
+/// [`opponents_unlimited`] narrowed by [`player_exists_for_choice`]. Same
+/// signatures, same ordering, same existence semantics as the gated original.
+pub fn choosable_opponents_unlimited(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    opponents_unlimited(state, player)
         .into_iter()
         .filter(|&id| player_exists_for_choice(state, id))
         .collect()

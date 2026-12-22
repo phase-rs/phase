@@ -9220,7 +9220,12 @@ pub(crate) fn collect_player_targets(
         }
     }
 
-    match target {
+    // CR 801.4 + CR 801.10: the enumerating arms below expand over the
+    // whole player table; the shared tail filters them to the printed
+    // controller's range. (Early-return arms above resolve announced slots
+    // and are pre-gated; the `PlayerMatching` arm delegates to the G8-gated
+    // scope authority, so no second filter is added inside it.)
+    let players: Vec<PlayerId> = match target {
         TargetFilter::Controller => vec![ability.scoped_player.unwrap_or(ability.controller)],
         TargetFilter::Player => state.players.iter().map(|p| p.id).collect(),
         TargetFilter::Typed(TypedFilter {
@@ -9311,7 +9316,15 @@ pub(crate) fn collect_player_targets(
             .map(|p| p.id)
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return players;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    players
+        .into_iter()
+        .filter(|&player| crate::game::range::player_in_range(snapshot, observer, player))
+        .collect()
 }
 
 /// CR 608.2c + CR 115.1: Chained riders like Swords to Plowshares ("Exile target
@@ -10070,6 +10083,22 @@ fn legal_targets_for_ability_filter_uncapped(
         vec![Vec::new()];
     for group in groups {
         let candidates = declared_group_candidates(state, existing_slots, group);
+        // CR 801.4: a declared-group candidate outside the declaring
+        // controller's range can't be announced as a target. Slot-built
+        // members arrive pre-gated; this covers the not-yet-built
+        // every-player fallback. `None` ⟺ unlimited (fast path).
+        let candidates: Vec<PlayerId> = match state.range_snapshot.as_ref() {
+            None => candidates,
+            Some(snapshot) => {
+                let observer = ability.original_controller.unwrap_or(ability.controller);
+                candidates
+                    .into_iter()
+                    .filter(|&player| {
+                        crate::game::range::player_in_range(snapshot, observer, player)
+                    })
+                    .collect()
+            }
+        };
         assignments = assignments
             .into_iter()
             .flat_map(|assignment| {

@@ -625,6 +625,15 @@ pub(crate) fn matches_player_scope_in_trigger_context(
         .find(|p| p.id == player)
         .is_some_and(|p| {
             !p.is_eliminated
+                // CR 801.10: spells and abilities can't affect players
+                // outside their controller's range of influence; the
+                // out-of-range members of the scope do nothing. `None` ⟺
+                // unlimited (transparent inside the helper).
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    p.id,
+                )
                 && match scope {
                     PlayerFilter::Controller => p.id == controller,
                     PlayerFilter::All => true,
@@ -26859,10 +26868,14 @@ pub(crate) fn resolve_player_for_context_ref(
             .as_ref()
             .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
         {
-            return crate::game::players::is_alive(state, player).then_some(player);
+            return gate_player_for_context_ref(
+                state,
+                ability,
+                crate::game::players::is_alive(state, player).then_some(player),
+            );
         }
     }
-    match target_filter {
+    let resolved = match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.
         TargetFilter::ParentTarget
@@ -26904,7 +26917,25 @@ pub(crate) fn resolve_player_for_context_ref(
         }
         _ if declared_player_slot_is_empty(state, ability, target_filter) => None,
         _ => Some(resolve_context_player(state, ability, target_filter)),
-    }
+    };
+    gate_player_for_context_ref(state, ability, resolved)
+}
+
+/// CR 801.10: the shared top-gate for [`resolve_player_for_context_ref`] — a
+/// resolved player outside the spell/ability's range resolves to no one, so
+/// that instruction does nothing. Observer is the PRINTED controller
+/// (original-first). `None` snapshot ⟺ unlimited: the fast path returns the
+/// resolved player untouched.
+fn gate_player_for_context_ref(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    resolved: Option<PlayerId>,
+) -> Option<PlayerId> {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return resolved;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    resolved.filter(|&player| crate::game::range::player_in_range(snapshot, observer, player))
 }
 
 fn resolve_context_player(

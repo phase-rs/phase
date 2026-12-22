@@ -720,7 +720,10 @@ pub(crate) fn live_mandatory_loop_winner(
     // CR 704.5a + CR 704.5c: the live shortcut needs an opponent's life or poison loss axis,
     // never a pure advantage engine or mill.
     // CR 102.3: a teammate is no opponent.
-    let opponents = crate::game::players::opponents(cycle_end, winner);
+    // CR 104.2a (unmodified by range): win classification answers "who are
+    // the opponents" globally, so it reads the unlimited hatch, never the
+    // range-gated authority.
+    let opponents = crate::game::players::opponents_unlimited(cycle_end, winner);
     let is_opponent = |pid: PlayerId| opponents.contains(&pid);
     if !(opponent_loses_along(&is_opponent, &delta.life, -1)
         || opponent_loses_along(&is_opponent, &delta.poison, 1))
@@ -859,8 +862,10 @@ pub(crate) fn classify_win_kind(
     state: Option<&GameState>,
 ) -> WinKind {
     // CR 102.3: a teammate is no opponent.
+    // CR 104.2a (unmodified by range): win classification is global — the
+    // unlimited hatch, never the range-gated authority.
     let is_opponent = |pid: PlayerId| match state {
-        Some(state) => crate::game::players::opponents(state, controller).contains(&pid),
+        Some(state) => crate::game::players::opponents_unlimited(state, controller).contains(&pid),
         None => pid != controller,
     };
     // CR 704.5a: unbounded life *loss* from an opponent (drain loops report a
