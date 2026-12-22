@@ -1117,6 +1117,27 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(banner).toHaveBeenCalledWith("YOUR TEAM'S TURN", 1, true, expect.any(Function));
   });
 
+  it("counts a side's shared turns across its representatives", async () => {
+    const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
+    const next = snapshot(2);
+    // Two Horde commanders take the side's turns in alternation: this is the second one.
+    next.state.players = buildPlayers([
+      { id: 0, turns_taken: 4 }, { id: 1, turns_taken: 4 }, { id: 2, turns_taken: 1 }, { id: 3, turns_taken: 1 },
+    ]);
+    next.state.active_player = 3;
+    next.state.derived = {
+      turn: { owner: { type: "Team", data: [2, 3] } },
+      teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+    };
+    useGameStore.setState({ gameMode: "ai" });
+
+    const updated = processRemoteUpdate(next, [turnStarted(3)]);
+    await vi.runAllTimersAsync();
+    await updated;
+
+    expect(banner).toHaveBeenCalledWith(expect.any(String), 2, false, expect.any(Function));
+  });
+
   it("plays the end-game stinger for an accepted remote update only, not one the revision gate rejects", async () => {
     const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
     const me = getPlayerId();

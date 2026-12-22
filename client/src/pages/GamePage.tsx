@@ -4208,7 +4208,7 @@ export function GameOverScreen({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col items-center justify-center px-4"
+      className="fixed inset-0 z-50 flex flex-col items-center overflow-y-auto px-4 [justify-content:safe_center]"
       style={{ background: bgGradient }}
     >
       {isVictory && <VictoryParticles />}
@@ -4275,6 +4275,10 @@ export function GameOverScreen({
         {buttonsVisible && (
           <motion.div
             className="game-over-actions relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
+            // A held Enter would press the button again and again, saving a file each time.
+            onKeyDown={(event) => {
+              if (event.repeat && event.key === "Enter") event.preventDefault();
+            }}
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}

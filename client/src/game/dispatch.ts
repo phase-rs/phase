@@ -63,7 +63,7 @@ import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
-import { isGameVictory } from "../viewmodel/gameResult";
+import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
 import { joinSeatNames } from "../viewmodel/seatList";
 import { turnDisplayFor } from "../viewmodel/stateDisplay";
 
@@ -90,8 +90,12 @@ function flashTurnBanner(state: GameState, { player_id, turn_number }: Extract<G
         : i18n.t("game:stateDisplay.turn.teamNamed", {
             team: joinSeatNames(turnSeats.map(getOpponentDisplayName), i18n.language),
           })).toLocaleUpperCase(i18n.language);
-  // CR 500: the engine increments the representative's turns_taken before TurnStarted.
-  useUiStore.getState().flashTurnBanner(text, state.players[player_id]?.turns_taken ?? 1, mine, () => {
+  // CR 500: the engine increments the representative's turns_taken before TurnStarted. A shared turn
+  // counts for one seat only, and a side can change its representative (two Horde commanders).
+  const counted = state.players.filter(({ id }) => id === player_id
+    || (turnOwner?.type === "Team" && isOnSameSide(player_id, id, state.derived)));
+  const turnNumber = counted.reduce((total, player) => total + player.turns_taken, 0) || 1;
+  useUiStore.getState().flashTurnBanner(text, turnNumber, mine, () => {
     const committed = useGameStore.getState().gameState;
     return committed?.turn_number === turn_number && committed.active_player === player_id;
   });

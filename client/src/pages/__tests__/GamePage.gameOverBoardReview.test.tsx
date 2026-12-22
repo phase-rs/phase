@@ -7,7 +7,7 @@
  * the result buttons are gated on the title spring's `onAnimationComplete`,
  * which never settles under happy-dom's rAF.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
@@ -250,6 +250,15 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     exportReplay.mockRejectedValueOnce(new Error("Recording could not be read"));
     await userEvent.click(saveReplay);
     expect(await screen.findByRole("status")).toHaveTextContent("Could not export the replay.");
+  });
+
+  it("presses a result button once however long Enter is held", async () => {
+    renderGameOver();
+    const saveLog = await screen.findByRole("button", { name: "Save Log" });
+
+    // fireEvent returns false when the browser's own press was prevented.
+    expect(fireEvent.keyDown(saveLog, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(saveLog, { key: "Enter", repeat: true })).toBe(false);
   });
 
   it("collapses the results overlay into a banner that keeps the outcome", async () => {
