@@ -277,6 +277,34 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toBeNull();
   });
 
+  it("gives a card the finger slides onto its own full rest", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    vi.mocked(document.elementFromPoint).mockImplementation((x) => (x >= 102 ? card : document.body));
+
+    dispatchPointer(document.body, "pointerdown", { pointerType: "touch", x: 100 });
+    wait(ARROW_FOCUS_REST_MS - 10);
+    dispatchPointer(document.body, "pointermove", { pointerType: "touch", x: 104 });
+    wait(ARROW_FOCUS_REST_MS - 10);
+    expect(result.current).toBeNull();
+    wait(10 + FRAME_MS);
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("lets go of a card the mouse has left, even if it never holds still again", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+
+    for (let step = 1; step <= 5; step++) {
+      dispatchPointer(document.body, "pointermove", { x: step * 40 });
+      wait(ARROW_FOCUS_REST_MS / 2);
+    }
+    expect(result.current).toBeNull();
+  });
+
   it("asks at the finger's last place, even after a move too small to restart the rest", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
@@ -352,6 +380,17 @@ describe("useArrowFocusTarget", () => {
     dispatchPointer(card, "pointermove", { x: 103 });
     wait(10 + FRAME_MS);
     expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("does not take a slow steady drift for a trembling hand", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover", { x: 100 });
+    for (let x = 103; x <= 130; x += 3) {
+      dispatchPointer(card, "pointermove", { x });
+      wait(ARROW_FOCUS_REST_MS / 4);
+      expect(result.current).toBeNull();
+    }
   });
 
   it("lets go when the card under a still mouse disappears", () => {
