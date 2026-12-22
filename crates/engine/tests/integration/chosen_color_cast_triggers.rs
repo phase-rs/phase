@@ -160,10 +160,11 @@ const fn offered(p0: i32, spent: usize) -> Seen {
 
 /// Cast a filler spell and return the sources whose triggers it put on the stack.
 fn cast_probe(runner: &mut GameRunner, spell: ObjectId) -> Vec<ObjectId> {
-    if runner.state().objects[&spell].owner == P1 {
+    let caster = runner.state().objects[&spell].owner;
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster) {
         runner
             .act(GameAction::PassPriority)
-            .expect("pass priority to the opponent");
+            .expect("pass priority to the caster");
     }
     let card_id = runner.state().objects[&spell].card_id;
     runner
