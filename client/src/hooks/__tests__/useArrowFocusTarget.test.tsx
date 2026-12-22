@@ -227,7 +227,7 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
-  it.each(["DeclareAttackers", "DeclareBlockers", "TargetSelection"] as const)("does not count the card whose pick ended %s, though the mouse stays on it", (type) => {
+  it.each(["DeclareAttackers", "DeclareBlockers", "TargetSelection"] as const)("does not count the card the mouse is on when %s ends", (type) => {
     useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as never });
     const card = mountCard("7");
     const { result } = renderFocus();
@@ -348,9 +348,19 @@ describe("useArrowFocusTarget", () => {
   it("asks at the finger's last place, even after a move too small to restart the rest", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
+    vi.mocked(document.elementFromPoint).mockImplementation((x) => (x <= 101 ? card : document.body));
+
     dispatchPointer(card, "pointerdown", { pointerType: "touch", x: 100 });
     dispatchPointer(card, "pointermove", { pointerType: "touch", x: 104 });
-    // The card then slides from under the finger, without an event.
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("asks at the finger's last place when the card then slides from under it, without an event", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerdown", { pointerType: "touch", x: 100 });
+    dispatchPointer(card, "pointermove", { pointerType: "touch", x: 104 });
     vi.mocked(document.elementFromPoint).mockImplementation((x) => (x <= 101 ? card : document.body));
     rest();
     expect(result.current).toBeNull();
