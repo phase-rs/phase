@@ -373,6 +373,12 @@ describe("saved grid boundary", () => {
       // Pushing down against the floor moves nothing, so it keeps the default rather than saving a custom height.
       fireEvent.pointerMove(separator, { pointerId: 1, clientY: 640 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+      fireEvent.pointerUp(separator, { pointerId: 1, clientY: 640 });
+      // A custom band a few pixels over the floor, dragged down onto it: the rounded height is what gets drawn.
+      act(() => usePreferencesStore.getState().setFlexBand("bottom", { pct: 19.2, pxCap: 148 }));
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 602 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
     } finally {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }

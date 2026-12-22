@@ -43,7 +43,7 @@ export function resizeBand(
     const defaultPx = Math.min((snapToDefault.pct / 100) * viewportH, snapToDefault.pxCap * scale);
     // A default below the live floor (the resting hand's minimum) draws at the floor, so snapping to it from above
     // would pull the drag back. At the floor itself the two look the same, and the default is what was meant.
-    if ((defaultPx >= floorPx || nextPx <= floorPx) && Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) {
+    if ((defaultPx >= floorPx || Math.round(nextPx) <= Math.ceil(floorPx)) && Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) {
       return { ...snapToDefault };
     }
   }
