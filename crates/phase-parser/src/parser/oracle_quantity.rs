@@ -1745,10 +1745,10 @@ fn parse_for_each_opponent_player_attribute_clause(clause: &str) -> Option<Quant
     })
 }
 
-/// CR 109.4 + CR 109.5 + CR 119.1 + CR 608.2h: "[opponent|player] who controls
-/// <more|fewer> <type> than you" / "who has <more|less> life than you", counted
-/// as the instruction is applied. Hand-size comparisons are read by
-/// `parse_for_each_opponent_player_attribute_clause` (opponents only).
+/// CR 109.4 + CR 109.5 + CR 608.2h: "[opponent|player] who controls <more|fewer>
+/// <type> than you", counted as the instruction is applied. Hand-size
+/// comparisons are read by `parse_for_each_opponent_player_attribute_clause`
+/// (opponents only). Life comparisons stay unsupported in this position.
 fn parse_for_each_player_comparison_clause(
     clause: &str,
     ctx: &ParseContext,
@@ -1762,15 +1762,13 @@ fn parse_for_each_player_comparison_clause(
     }
     // Comparisons only: presence ("who controls a creature") and thresholds
     // ("8 or more") are GE/EQ and stay unsupported in this position.
-    match &filter {
-        PlayerFilter::ControlsCount { comparator, .. }
-        | PlayerFilter::PlayerAttribute { comparator, .. } => match comparator {
-            Comparator::GT | Comparator::LT => {}
-            Comparator::GE | Comparator::LE | Comparator::EQ | Comparator::NE => return None,
-        },
-        _ => return None,
+    let PlayerFilter::ControlsCount { comparator, .. } = &filter else {
+        return None;
+    };
+    match comparator {
+        Comparator::GT | Comparator::LT => Some(QuantityRef::PlayerCount { filter }),
+        Comparator::GE | Comparator::LE | Comparator::EQ | Comparator::NE => None,
     }
-    Some(QuantityRef::PlayerCount { filter })
 }
 
 /// CR 119: "whose life total is <comparator> <quantity>" → the candidate player's
@@ -4080,8 +4078,8 @@ fn parse_for_each_clause_with_they_controller(
         return Some(qty);
     }
 
-    // CR 109.4 + CR 119.1: "opponent who controls fewer creatures than you"
-    // (Voice of Many), "opponent who has less life than you" (Great Unclean One).
+    // CR 109.4 + CR 109.5: "opponent who controls fewer creatures than you"
+    // (Voice of Many).
     if let Some(qty) = parse_for_each_player_comparison_clause(clause, ctx) {
         return Some(qty);
     }
@@ -4671,16 +4669,16 @@ mod tests {
         }
     }
 
-    /// CR 109.4 + CR 109.5 + CR 119.1 + CR 402.1: the "for each [opponent|player]
-    /// who controls/has <comparison> X than you" class, one exact `PlayerCount`
-    /// per clause. The clause is the text after "for each ".
+    /// CR 109.4 + CR 109.5 + CR 402.1: the "for each [opponent|player] who
+    /// controls/has <more|fewer> X than you" class, one exact `PlayerCount` per
+    /// clause. The clause is the text after "for each ".
     ///
     /// Printed in this position: fewer creatures (Voice of Many, Birth of the
-    /// Imperium), "more cards in their hand" (Consuming Tide), "less life" (Great
-    /// Unclean One). Two refused clauses are printed here too: "who controls a
-    /// creature" (Peacekeeper Avatar) and "who controls one or more of those
-    /// permanents" (Sudden Salvation). The other clauses are unprinted here; the
-    /// nearest printed cards are:
+    /// Imperium) and "more cards in their hand" (Consuming Tide). Three refused
+    /// clauses are printed here too: "who controls a creature" (Peacekeeper
+    /// Avatar), "who controls one or more of those permanents" (Sudden Salvation)
+    /// and "who has less life than you" (Great Unclean One). The other clauses are
+    /// unprinted here; the nearest printed cards are:
     /// - more lands, plural opponents: Priest of the Blessed Graf, "the number of
     ///   opponents who control more lands than you".
     /// - more lands, any player: Cartographer's Hawk, "a player who controls more
@@ -4692,6 +4690,8 @@ mod tests {
     ///   in hand than you".
     /// - less life than you do: Keeper of the Flame, "target opponent who has more
     ///   life than you do".
+    /// - fewer creatures than you do: Keeper of the Beasts, "target opponent who
+    ///   controls more creatures than you do".
     /// - fewer creatures than they do: Oath of Druids, "target player who controls
     ///   more creatures than they do".
     /// - the "wibble" type phrase: Voice of Many with an unreadable word added.
@@ -4709,15 +4709,6 @@ mod tests {
                 }),
             },
         };
-        let attribute = |attr, comparator, threshold| QuantityRef::PlayerCount {
-            filter: PlayerFilter::PlayerAttribute {
-                relation: PlayerRelation::Opponent,
-                attr: Box::new(attr),
-                comparator,
-                value: Box::new(QuantityExpr::Ref { qty: threshold }),
-            },
-        };
-        let life = |player| QuantityRef::LifeTotal { player };
         let hand = |player| QuantityRef::HandSize { player };
 
         let expected = vec![
@@ -4747,27 +4738,16 @@ mod tests {
             ),
             (
                 "opponent who has more cards in their hand than you",
-                Some(attribute(
-                    hand(PlayerScope::ScopedPlayer),
-                    Comparator::GT,
-                    hand(PlayerScope::Controller),
-                )),
-            ),
-            (
-                "opponent who has less life than you",
-                Some(attribute(
-                    life(PlayerScope::ScopedPlayer),
-                    Comparator::LT,
-                    life(PlayerScope::Controller),
-                )),
-            ),
-            (
-                "opponent who has more life than you",
-                Some(attribute(
-                    life(PlayerScope::ScopedPlayer),
-                    Comparator::GT,
-                    life(PlayerScope::Controller),
-                )),
+                Some(QuantityRef::PlayerCount {
+                    filter: PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Opponent,
+                        attr: Box::new(hand(PlayerScope::ScopedPlayer)),
+                        comparator: Comparator::GT,
+                        value: Box::new(QuantityExpr::Ref {
+                            qty: hand(PlayerScope::Controller),
+                        }),
+                    },
+                }),
             ),
         ];
         let actual: Vec<_> = expected
@@ -4776,17 +4756,23 @@ mod tests {
             .collect();
         assert_eq!(actual, expected);
 
-        // Presence and threshold clauses (the first two are printed: Peacekeeper
-        // Avatar, Sudden Salvation) are not comparisons with "you", and a clause
-        // that is not read in full is refused.
         for clause in [
+            // Presence and threshold: not a comparison with "you".
             "opponent who controls a creature",
-            "opponent who controls one or more of those permanents",
             "opponent who controls 8 or more lands",
-            "opponent who has less cards in hand than you",
-            "opponent who has less life than you do",
-            "opponent who controls fewer creatures than they do",
+            // The shared relative-clause reader accepts this life comparison; this
+            // position does not.
+            "opponent who has more life than you",
+            // Text left after the comparison, or inside its type phrase.
+            "opponent who controls fewer creatures than you do",
             "opponent who controls fewer creatures wibble than you",
+            // Unsupported wording, pinned as refused; these rows isolate no check of
+            // their own.
+            "opponent who controls one or more of those permanents",
+            "opponent who has less life than you",
+            "opponent who has less life than you do",
+            "opponent who has less cards in hand than you",
+            "opponent who controls fewer creatures than they do",
         ] {
             assert_eq!(parse_for_each_clause(clause), None, "{clause}");
         }

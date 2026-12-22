@@ -1,8 +1,7 @@
-//! "For each opponent who controls/has <comparison> X than you", driven from the
-//! printed text of four cards that print it: Voice of Many, Birth of the
-//! Imperium (chapter III), Consuming Tide (its draw) and Great Unclean One.
-//! The fifth, Wojek Investigator, is covered in
-//! `teysa_wojek_investigate_per_opponent`.
+//! "For each opponent who controls/has <more|fewer> X than you", driven from the
+//! printed text of three of the four cards that print it: Voice of Many, Birth of
+//! the Imperium (chapter III) and Consuming Tide (its draw). The fourth, Wojek
+//! Investigator, is covered in `teysa_wojek_investigate_per_opponent`.
 //!
 //! Every game has four players with one opponent tied with the controller, so a
 //! comparison that is not strict, or not counted per opponent, changes the
@@ -16,7 +15,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -31,7 +30,6 @@ I — Create a 2/2 white Astartes Warrior creature token with vigilance for each
 II — Each opponent sacrifices a creature of their choice.\n\
 III — Draw two cards for each opponent who controls fewer creatures than you.";
 const CONSUMING_TIDE: &str = "Each player chooses a nonland permanent they control. Return all nonland permanents not chosen this way to their owners' hands. Then you draw a card for each opponent who has more cards in their hand than you.";
-const GREAT_UNCLEAN_ONE: &str = "Reverberating Summons — At the beginning of your end step, each opponent loses 2 life. Then for each opponent who has less life than you, create a 1/3 black Demon creature token named Plaguebearer of Nurgle.";
 
 /// A four-player game at `phase` on P0's turn, eight cards in each library and
 /// the given number of vanilla creatures per player.
@@ -117,7 +115,7 @@ fn voice_of_many_ignores_an_opponent_who_left_the_game() {
     assert_eq!(hand_sizes(&runner)[..3], [1, 0, 0]);
 }
 
-/// CR 714.3c + CR 608.2h: the third lore counter triggers chapter III. P1 (0) and
+/// CR 714.2b + CR 714.3c + CR 608.2h: the third lore counter triggers chapter III. P1 (0) and
 /// P2 (1) control fewer creatures than P0 (2), P3 (2) ties: two cards for each of
 /// two opponents.
 #[test]
@@ -190,53 +188,4 @@ fn consuming_tide_draws_for_each_opponent_with_more_cards_in_hand() {
         outcome.final_waiting_for(),
         WaitingFor::Priority { player: P0 }
     ));
-}
-
-/// CR 119.1 + CR 608.2h: life totals are compared after the loss. P1 (15 to 13)
-/// and P3 (10 to 8) have less life than P0 (20), P2 (22 to 20) ties.
-#[test]
-fn great_unclean_one_creates_a_token_per_opponent_with_less_life() {
-    let mut scenario = four_player_game(Phase::PostCombatMain, [0, 0, 0, 0]);
-    for (player, life) in [(P0, 20), (P1, 15), (P2, 22), (P3, 10)] {
-        scenario.with_life(player, life);
-    }
-    scenario
-        .add_creature(P0, "Great Unclean One", 4, 5)
-        .with_subtypes(vec!["Demon"])
-        .from_oracle_text(GREAT_UNCLEAN_ONE);
-    let mut runner = scenario.build();
-
-    runner.advance_to_end_step();
-    assert_eq!(runner.state().phase, Phase::End);
-    assert_eq!(runner.state().stack.len(), 1, "the end step trigger waits");
-    runner.advance_until_stack_empty();
-    assert!(runner.state().stack.is_empty());
-
-    assert_eq!([P0, P1, P2, P3].map(|p| runner.life(p)), [20, 13, 20, 8]);
-    let tokens: Vec<_> = runner
-        .state()
-        .battlefield
-        .iter()
-        .map(|id| &runner.state().objects[id])
-        .filter(|object| object.is_token)
-        .map(|token| {
-            (
-                token.name.as_str(),
-                token.controller,
-                token.power(Reader::Outside),
-                token.toughness(Reader::Outside),
-                token.color.clone(),
-                token.card_types.subtypes.clone(),
-            )
-        })
-        .collect();
-    let plaguebearer = (
-        "Plaguebearer of Nurgle",
-        P0,
-        Some(1),
-        Some(3),
-        vec![ManaColor::Black],
-        vec!["Demon".to_string()],
-    );
-    assert_eq!(tokens, [plaguebearer.clone(), plaguebearer]);
 }
