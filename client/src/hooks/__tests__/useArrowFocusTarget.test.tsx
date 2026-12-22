@@ -276,7 +276,6 @@ describe("useArrowFocusTarget", () => {
       expect(result.current).toEqual({ kind: "object", id: "7" });
       // The card may be gone before any pointerout.
       dispatchPointer(document.body, end, touch);
-      rest();
       expect(result.current).toBeNull();
     }
   });
