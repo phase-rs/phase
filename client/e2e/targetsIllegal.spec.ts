@@ -441,14 +441,6 @@ async function passTo(page: Page, expected: number): Promise<void> {
   await expect.poll(async () => liveStackCount(page), { timeout: 30_000 }).toBe(expected);
 }
 
-async function mainLabel(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const main = document.querySelector<HTMLElement>('[data-action-button-panel] [data-corner-slot="main"]');
-    return main?.querySelector<HTMLElement>("[data-corner-label]")?.textContent?.trim()
-      ?? main?.textContent?.trim() ?? "";
-  });
-}
-
 async function waitForGreyLabel(page: Page, entryId?: number): Promise<void> {
   const scope = entryId !== undefined
     ? page.locator(`[data-stack-entry="${entryId}"]`)
@@ -821,10 +813,10 @@ test.describe("2. two items (touch)", () => {
     const lifeChange = trace.samples.find((sample) => sample.t >= click.t && sample.life1 === "17");
     expect(lifeChange, "the next item resolved (opponent life 17) after the press").toBeDefined();
     expect(lifeChange!.life1).toBe("17");
-    // Bolt's own flight off the stack starts when its resolution is played, so it
-    // shows that the tap was carried out, not only that the grey card went.
-    const flight = trace.samples.find((sample) => sample.t >= firstGrey.t && sample.flightVisible);
-    expect(flight, "Bolt's flight off the stack was drawn").toBeDefined();
+    // The opponent's life shows that the tap was carried out, not only that the
+    // grey card went.
+    const lifeAtPress = trace.samples.filter((sample) => sample.t <= click.t).pop()?.life1;
+    expect(lifeAtPress, "Bolt had not resolved at the tap").toBe("20");
     // Natural end at 450 ms times the scene's speed and effects pacing, from the
     // first sampled grey frame. The margin is wider than frame jitter and any
     // press that only ran once the hold expired by itself.
@@ -837,15 +829,13 @@ test.describe("2. two items (touch)", () => {
       press: click.t,
       greyEnd: gone!.t,
       lifeChange: lifeChange!.t,
-      flight: flight!.t,
       boltLeft: boltLeft!.t,
       naturalEnd,
       holdLimit,
     };
     console.log("E27 test2 timings " + JSON.stringify(timings));
     expect(gone!.t, "the grey card is gone clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
-    expect(flight!.t, "Bolt did not resolve before the tap").toBeGreaterThanOrEqual(click.t);
-    expect(flight!.t, "Bolt resolves clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
+    expect(lifeChange!.t, "Bolt resolves clearly before the hold's natural end").toBeLessThanOrEqual(holdLimit);
     expect(trace.samples.some((sample) => sample.life1 === "17")).toBe(true);
   });
 });

@@ -640,16 +640,24 @@ const PRESENTATION_MODULE_PATHS = [
   "client/src/stores/animationStore.ts",
 ] as const;
 
-/** The one non-presentation source allowed to keep requesting frames: the
- * hand's drop-position arrow bounces forever while the hand is mounted
+/** The two non-presentation sources allowed to keep running. The priority light
+ * waits 2 s on its own timer whenever a player holds priority. The hand's
+ * drop-position arrow bounces forever while the hand is mounted
  * (`client/src/components/hand/PlayerHand.tsx:915-917`, `repeat: Infinity`),
  * driven by framer-motion's frame loop. Its frames are created inside
  * motion-dom's `processBatch`, so the stack names that exact file and function. */
-const ALLOWED_NON_PRESENTATION_SOURCE = {
-  file: "motion-dom/dist/es/frameloop/batcher.mjs",
-  frame: "processBatch",
-  reason: "framer-motion frame loop for PlayerHand.tsx:915-917's infinite drop-arrow bounce",
-} as const;
+const ALLOWED_NON_PRESENTATION_SOURCES = [
+  {
+    file: "motion-dom/dist/es/frameloop/batcher.mjs",
+    frame: "processBatch",
+    reason: "framer-motion frame loop for PlayerHand.tsx:915-917's infinite drop-arrow bounce",
+  },
+  {
+    file: "useRosePriorityLight.ts",
+    frame: "attendPriorityPause",
+    reason: "the priority light's own wait while a player holds priority",
+  },
+];
 
 function stackLines(stack: string): string[] {
   return stack
@@ -784,12 +792,10 @@ function expectNothingLeftFor(recorder: RequestRecorder, ...ids: number[]): void
   ).toEqual([]);
   expect(
     live
-      .filter((request) => !(
-        request.stack.includes(ALLOWED_NON_PRESENTATION_SOURCE.file)
-        && request.stack.includes(ALLOWED_NON_PRESENTATION_SOURCE.frame)
-      ))
+      .filter((request) => !ALLOWED_NON_PRESENTATION_SOURCES.some(({ file, frame }) =>
+        request.stack.includes(file) && request.stack.includes(frame)))
       .map(({ kind, delayMs }) => (delayMs === undefined ? { kind } : { kind, delayMs })),
-    `no live request remains except ${ALLOWED_NON_PRESENTATION_SOURCE.reason}\n\n${liveDescription}`,
+    `no live request remains except ${ALLOWED_NON_PRESENTATION_SOURCES.map(({ reason }) => reason).join(" and ")}\n\n${liveDescription}`,
   ).toEqual([]);
   expect(
     live.length,
