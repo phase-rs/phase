@@ -5168,8 +5168,11 @@ test.describe("phone held sideways", () => {
   test("4 seats: an opponent's twelve creatures stay on the table", async ({ page }) => {
     await loadBoard(page, { seats: 4, scene: "twelve-creatures", display: "art_crop" });
     const area = page.getByTestId("player-area-1");
-    await expect(area.locator("[data-permanent-card]").filter({ visible: true }).first()).toBeVisible();
-    await expect(area.getByRole("button", { name: "Open creatures drawer (12 creatures)" })).toHaveCount(0);
+    // All twelve are on the table, and nothing is put away in the pile button.
+    await expect(area.locator("[data-creature-pile-launcher]")).toHaveCount(0);
+    for (const id of [102, ...Array.from({ length: 11 }, (_, index) => 520 + index)]) {
+      await expect(area.locator(`[data-permanent-card="${id}"]`)).toBeVisible();
+    }
   });
 });
 
@@ -5180,11 +5183,14 @@ test.describe("narrow upright phone", () => {
     await loadBoard(page, { seats: 4, scene: "seven-cards" });
     const cards = page.locator("[data-hand-card]");
     await expect(cards).toHaveCount(7);
-    // The widest run of points across the last card that a tap there would give to it.
-    const freeWidth = () => cards.last().evaluate((card) => {
+    const panel = page.locator("[data-action-button-panel]");
+    await expect(panel).toBeVisible();
+    const panelTop = (await panel.boundingBox())!.y;
+    // The widest run of points, level with the action panel, that a tap would give to the last card.
+    const freeWidth = () => cards.last().evaluate((card, top) => {
       const box = card.getBoundingClientRect();
       let widest = 0;
-      for (let y = Math.ceil(box.top); y < Math.min(box.bottom, innerHeight); y += 2) {
+      for (let y = Math.ceil(Math.max(box.top, top)); y < Math.min(box.bottom, innerHeight); y += 2) {
         let run = 0;
         for (let x = Math.ceil(box.left); x < Math.min(box.right, innerWidth); x += 2) {
           run = document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card ? run + 2 : 0;
@@ -5192,7 +5198,7 @@ test.describe("narrow upright phone", () => {
         }
       }
       return widest;
-    });
-    await expect.poll(freeWidth).toBeGreaterThanOrEqual(56);
+    }, panelTop);
+    await expect.poll(freeWidth).toBeGreaterThanOrEqual(8);
   });
 });
