@@ -480,7 +480,7 @@ describe("a failed spell above another spell", () => {
   };
 
   /** Plays the exit and returns the ms from its start to the board's commit.
-   *  `onFrame` runs after every 10 ms of it. */
+   *  `onFrame` runs after every ms of it. */
   async function commitMs(events: GameEvent[], onFrame?: () => void): Promise<number> {
     resetAll();
     const pre = board(recorded.before);
@@ -492,6 +492,7 @@ describe("a failed spell above another spell", () => {
         <AnimationOverlay containerRef={containerRef} />
       </>,
     );
+    let unsubscribe: (() => void) | undefined;
     let run: Promise<void> | undefined;
     try {
       await act(async () => {
@@ -500,6 +501,10 @@ describe("a failed spell above another spell", () => {
       });
       const seq = nextSnapshotSeq();
       const startedAt = performance.now();
+      let committedAt = Number.NaN;
+      unsubscribe = useGameStore.subscribe((next, previous) => {
+        if (next.lastCommittedSeq === seq && previous.lastCommittedSeq !== seq) committedAt = performance.now();
+      });
       stackRow(FAILED)!.focus();
       expect(document.activeElement).toBe(stackRow(FAILED));
       await act(async () => {
@@ -510,14 +515,15 @@ describe("a failed spell above another spell", () => {
       onFrame?.();
       while (useGameStore.getState().lastCommittedSeq !== seq && performance.now() - startedAt < 2000) {
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(10);
+          await vi.advanceTimersByTimeAsync(1);
           await flushMicrotasks();
         });
         onFrame?.();
       }
       expect(useGameStore.getState().lastCommittedSeq).toBe(seq);
-      return performance.now() - startedAt;
+      return committedAt - startedAt;
     } finally {
+      unsubscribe?.();
       abandonPendingDispatches();
       await act(async () => {
         await flushMicrotasks(10);
@@ -554,6 +560,6 @@ describe("a failed spell above another spell", () => {
       greyFrames += 1;
     });
     expect(withFailure).toBe(without);
-    expect(greyFrames, "the card was grey through the exit").toBeGreaterThan(without / 10 - 2);
+    expect(greyFrames, "the card was grey through the exit").toBeGreaterThan(without - 20);
   });
 });

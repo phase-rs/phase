@@ -11,6 +11,7 @@ import type {
 } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { director } from "../../../animation/director.ts";
+import { noteAdapterEvent } from "../../../animation/announcedEvents.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import {
   cutTargetsIllegalAnnouncements,
@@ -169,7 +170,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
           submitAction: reply,
           submitInteraction: reply,
           getSnapshot: vi.fn(async () => {
-            if (disconnect) cutTargetsIllegalAnnouncements();
+            if (disconnect) noteAdapterEvent({ type: "reconnecting" });
             return newer;
           }),
         }),
@@ -191,7 +192,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
   });
 
   it.each([
-    { cause: "a disconnect", overtake: cutTargetsIllegalAnnouncements, spoken: [] },
+    { cause: "a disconnect", overtake: () => noteAdapterEvent({ type: "opponentDisconnected" }), spoken: [] },
     { cause: "an undo", overtake: () => useGameStore.setState({ pendingUndoId: 1 }), spoken: [] },
     { cause: "a skip", overtake: () => director.skip("all"), spoken: ["Lightning Bolt: all targets illegal"] },
   ])("during the failed card's exit, $cause leaves $spoken.length line(s) at the commit", async ({ overtake, spoken }) => {
@@ -247,6 +248,17 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     expect(lines()).toEqual(["Flametongue Kavu: all targets illegal"]);
   });
 
+  it("keeps a failure unspoken when the connection drops between its arrival and its board", async () => {
+    await receive(state([boltEntry]));
+    render(<TargetsIllegalAnnouncer />);
+    const events = [resolved(BOLT)];
+    noteAdapterEvent({ type: "gameStateUpdated", events });
+    noteAdapterEvent({ type: "disconnected" });
+    await receive(state([]), events);
+    expect(useGameStore.getState().eventHistory).toEqual(events);
+    expect(lines()).toEqual([]);
+  });
+
   it("speaks a reply once when a resumed native game also delivers it as an update", async () => {
     await receive(state([boltEntry]));
     render(<TargetsIllegalAnnouncer />);
@@ -270,7 +282,7 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     let merged: Promise<unknown>;
     try {
       const before = processRemoteUpdate(snapshot(state([kavuEntry])), [boltExit, resolved(BOLT)], []);
-      cutTargetsIllegalAnnouncements();
+      noteAdapterEvent({ type: "opponentDisconnected" });
       merged = Promise.all([before, processRemoteUpdate(snapshot(state([])), [resolved(KAVU)], [])]);
     } finally {
       restoreHidden();

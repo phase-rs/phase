@@ -17,7 +17,6 @@ import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
-import { cutTargetsIllegalAnnouncements } from "../animation/targetsIllegalCues";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -2517,7 +2516,6 @@ export function GameProvider({
           });
 
           const handleNativeEvent = (event: WsAdapterEvent) => {
-            if (event.type === "reconnecting") cutTargetsIllegalAnnouncements();
             if (event.type === "stateDelivery") {
               useMultiplayerStore.getState().setStateWithheld(event.withheld);
             }

@@ -8722,6 +8722,7 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       expect(result.events).toEqual([{ marker: "retired-answer" }]);
       // A reply older than the replacement's board is not applied and is not the command's pair.
       expect(result.delivery).toBe(stale ? "advanced" : undefined);
+      expect(result.stale).toBe(stale ? true : undefined);
       expect(await labelOf(adapter)).toMatchObject({ label: "replacement-own" });
       adapter.dispose();
     });

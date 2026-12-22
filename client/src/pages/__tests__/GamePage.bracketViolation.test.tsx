@@ -31,7 +31,6 @@ import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
 import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
-import { announcementCuts } from "../../animation/announcedEvents.ts";
 import {
   getTargetsIllegalCuesSnapshot,
   resetTargetsIllegalCues,
@@ -644,23 +643,9 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   ] as P2PAdapterEvent[])("clears targets-illegal cues on a peer's $type", (event) => {
     renderGamePage("/game/test-game-123?mode=p2p-host");
     showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
-    const cuts = announcementCuts();
     expect(capturedOnP2PEvent).toBeDefined();
-    act(() => {
-      capturedOnP2PEvent?.(event);
-      expect(announcementCuts(), "failures waiting for their commit are cut before the next render").toBe(cuts + 1);
-    });
+    act(() => capturedOnP2PEvent?.(event));
     expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
-  });
-
-  it("cuts waiting announcements when our connection drops and returns before a render", () => {
-    renderGamePage();
-    const cuts = announcementCuts();
-    act(() => {
-      capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 });
-      capturedOnWsEvent?.({ type: "reconnected", inGame: true });
-    });
-    expect(announcementCuts()).toBe(cuts + 1);
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
