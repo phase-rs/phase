@@ -18366,32 +18366,53 @@ mod tests {
     /// `choose_action` then returned `None` and the AI controller halted with
     /// `ai-controller-stuck:SurveilChoice` — the reported turn-35 soft-lock
     /// (Mirko, Obsessive Theorist returned Dream Eater, whose ETB surveils 4).
+    /// Dream Eater is built from its printed Oracle text and cast for real.
     #[test]
     fn surveil_four_is_answered_from_the_engine_issued_domain() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const DREAM_EATER: &str = "Flash\nFlying\nWhen this creature enters, surveil 4. When you do, you may return target nonland permanent an opponent controls to its owner's hand.";
         let player = PlayerId(0);
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         // Library top-first: two lands, then two large creatures, so the most
-        // valuable cards are not the issued prefix.
+        // valuable cards are not the issued prefix. The library cards' rules
+        // text is irrelevant; only their printed types, costs and sizes are.
         let dreadnought = scenario
             .add_creature_to_library_top(player, "Phyrexian Dreadnought", 12, 12)
             .with_mana_cost(ManaCost::generic(1))
             .id();
         scenario
             .add_creature_to_library_top(player, "Craw Wurm", 6, 4)
-            .with_mana_cost(ManaCost::generic(6));
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            });
         scenario.add_land_to_library_top(player, "Forest");
         scenario.add_land_to_library_top(player, "Island");
-        let spell = scenario
-            .add_spell_to_hand(player, "Surveil Four", false)
-            .from_oracle_text_with_keywords(&["Surveil"], "Surveil 4.")
+        let dream_eater = scenario
+            .add_creature_to_hand(player, "Dream Eater", 4, 3)
+            .with_subtypes(vec!["Nightmare", "Sphinx"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 4,
+            })
+            .from_oracle_text_with_keywords(&["Flash", "Flying", "Surveil"], DREAM_EATER)
             .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Blue; 6]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
         let mut runner = scenario.build();
-        runner.cast(spell).commit();
+        runner.cast(dream_eater).commit();
+        // Resolve the creature spell, then its enters trigger.
         while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             runner
                 .act(GameAction::PassPriority)
-                .expect("priority passes resolve the spell");
+                .expect("priority passes resolve Dream Eater and its trigger");
         }
         let state = runner.state();
         let WaitingFor::SurveilChoice {
@@ -18400,7 +18421,7 @@ mod tests {
         } = &state.waiting_for
         else {
             panic!(
-                "surveil 4 must reach a surveil prompt, got {:?}",
+                "Dream Eater's trigger must reach a surveil prompt, got {:?}",
                 state.waiting_for
             );
         };
