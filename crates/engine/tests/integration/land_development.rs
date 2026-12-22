@@ -601,6 +601,106 @@ fn e4_outlook_and_e5_consumed_witness() {
 }
 
 #[test]
+fn review_affinity_enabled() {
+    let (r, ids) = position(
+        &["Forest"; 3],
+        &[
+            "Mistvault Bridge",
+            "Evolving Wilds",
+            "Frogmite",
+            "Llanowar Elves",
+        ],
+    );
+    let a = analyze(r.state());
+    assert_eq!(a.castable_at_root, [ids[3]]);
+    // CR 702.41a: the tapped artifact still reduces the cost by one.
+    assert_eq!(fact(&a, ids[0]).enabled_now.as_deref(), Some(&ids[2..3]));
+    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
+}
+
+#[test]
+fn review_filter_work() {
+    let (r, ids) = position(
+        &["Island", "Cascade Bluffs", "Sunken Ruins"],
+        &["Forest", "Mistvault Bridge", "Unnatural Growth"],
+    );
+    let a = analyze(r.state());
+    assert!(a.castable_at_root.is_empty());
+    for id in &ids[..2] {
+        assert_eq!(fact(&a, *id).enabled_now, Some(vec![]));
+    }
+    assert_eq!(
+        a.work,
+        LandAnalysisWork {
+            entry_simulations: 2,
+            cast_probes: 3,
+            cast_checks: 3,
+            rider_queries: 2,
+            outlook_queries: 2,
+            ..Default::default()
+        }
+    );
+}
+
+fn prohibited_hand(n: usize, card: &str, named: &str) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for name in ["Plains", "Swamp"] {
+        s.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let ban = s.add_real_card(P0, "Conjurer's Ban", Zone::Hand, db);
+    let land = s.add_real_card(P0, card, Zone::Hand, db);
+    for _ in 1..n {
+        s.add_real_card(P0, "Island", Zone::Hand, db);
+    }
+    s.add_real_card(P0, "Frogmite", Zone::Library, db);
+    let mut r = s.build();
+    r.state_mut().all_card_names = db.card_names();
+    let before = issued(r.state());
+    assert_eq!(before.len(), n);
+    assert_eq!(
+        analyze_land_plays(r.state(), P0, &before, LIMITS, Deadline::none()).is_some(),
+        n <= 4
+    );
+    let outcome = r.cast(ban).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::NamedChoice {player: P0, choice_type: engine::types::ability::ChoiceType::CardName {..}, options, ..} if options.is_empty() || options.iter().any(|name| name == named))
+    );
+    r.act(GameAction::ChooseOption {
+        choice: named.into(),
+    })
+    .unwrap();
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    // CR 101.2: the named land stays in hand but cannot be played.
+    assert!(r.state().players[0].hand.contains(&land));
+    let after = issued(r.state());
+    assert_eq!(after.len(), n - 1);
+    assert!(!after
+        .iter()
+        .any(|c| matches!(c.action,GameAction::PlayLand {object_id,..} if object_id == land)));
+    assert!(analyze_land_plays(r.state(), P0, &after, LIMITS, Deadline::none()).is_none());
+}
+
+#[test]
+fn review_four_prohibited() {
+    prohibited_hand(4, "Forest", "Forest");
+}
+#[test]
+fn review_five_prohibited() {
+    prohibited_hand(5, "Forest", "Forest");
+}
+
+#[test]
+fn review_prohibited_modal_back() {
+    prohibited_hand(4, "Tangled Florahedron", "Tangled Vale");
+}
+
+#[test]
 fn e6_new_casts() {
     for target in [true, false] {
         let mut s = GameScenario::new_n_player(4, 42);
@@ -849,7 +949,7 @@ fn e9_limits_and_work() {
         LandAnalysisWork {
             entry_simulations: 4,
             continuation_submissions: 2,
-            cast_probes: 3,
+            cast_probes: 4,
             cast_checks: 1,
             rider_queries: 4,
             decline_queries: 1,

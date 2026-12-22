@@ -4,11 +4,14 @@ use crate::game::{
     casting::{can_cast_object_now_with_probe, PriorityCastProbe},
     costs,
     effects::bounce,
-    engine::apply_interaction_for_simulation,
+    engine::{apply_interaction_for_simulation, modal_land_face_election_available},
     replacement, turn_control,
 };
 use crate::types::{
-    ability::{AbilityCost, BounceSelection, ControllerRef, Effect, TargetFilter, TypeFilter},
+    ability::{
+        AbilityCost, BounceSelection, ControllerRef, Effect, ResolvedAbility, TargetFilter,
+        TypeFilter,
+    },
     actions::GameAction,
     card_type::CoreType,
     game_state::{
@@ -26,7 +29,10 @@ use crate::util::deadline::Deadline;
 pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
-    /// Tapped entrants are estimated to enable nothing. None means no clean cast window.
+    /// CR 603.3: all triggers left on the stack, including their sources and continuations.
+    pub pending: Vec<ResolvedAbility>,
+    /// Clean priority gives a measured set. For a tapped entrant behind its own triggers
+    /// the empty set is an estimate, usable only if policy understands every trigger.
     pub enabled_now: Option<Vec<ObjectId>>,
     pub tapped_left_behind: Option<u8>,
     pub rider: LandRider,
@@ -66,6 +72,11 @@ pub struct LandAnalysisLimits {
     pub max_lands: u8,
     pub max_spell_sources: u8,
 }
+/// Counts calls, not payment routes or elapsed time. For each frozen spell source
+/// we call the same cast verdict as priority candidate generation at most once
+/// at the root and once per clean successor (at most 1 + issued lands). A new
+/// land can change the route tree. Deadline checks between operations cannot
+/// interrupt a verdict, including its filter-land search.
 #[derive(Default, PartialEq, Eq, Debug, Clone, Copy)]
 pub struct LandAnalysisWork {
     pub entry_simulations: u32,
@@ -133,6 +144,23 @@ fn analyze_into(
             .then_some(object_id)
         })
         .collect::<Option<Vec<_>>>()?;
+    // CR 712.12: include modal land backs even when the front is a spell.
+    // Require one issued play per hand land before using the ids for outlook.
+    let mut hand_lands = 0;
+    for id in hand {
+        let obj = state.objects.get(id)?;
+        if obj.card_types.core_types.contains(&CoreType::Land)
+            || modal_land_face_election_available(obj)
+        {
+            hand_lands += 1;
+            if hand_lands > usize::from(limits.max_lands) || !ids.contains(id) {
+                return None;
+            }
+        }
+    }
+    if hand_lands != ids.len() {
+        return None;
+    }
     // CR 903.8: include only this player's commanders. Freeze source identities before simulation.
     let sources = hand
         .iter()
@@ -145,7 +173,10 @@ fn analyze_into(
         })
         .chain(state.command_zone.iter().copied().filter(|id| {
             let o = &state.objects[id];
-            o.is_commander && o.owner == actor && o.zone == Zone::Command
+            state.format_config.command_zone
+                && o.is_commander
+                && o.owner == actor
+                && o.zone == Zone::Command
         }))
         .take(usize::from(limits.max_spell_sources) + 1)
         .collect::<Vec<_>>();
@@ -165,12 +196,15 @@ fn analyze_into(
             facts.push(None);
             continue;
         };
-        let enabled_now = if entry == EtbTapState::Tapped {
-            Some(Vec::new())
-        } else if next.stack.is_empty()
-            && matches!(next.waiting_for, WaitingFor::Priority { player } if player == actor)
-        {
+        let enabled_now = if next.stack.is_empty() {
             Some(scan.castable(&next, &castable_at_root)?)
+        } else if entry == EtbTapState::Tapped
+            && next
+                .stack
+                .iter()
+                .all(|e| e.source_id == land && e.controller == actor)
+        {
+            Some(Vec::new())
         } else {
             None
         };
@@ -195,12 +229,29 @@ fn analyze_into(
             }
         }
         count(deadline, &mut scan.work.rider_queries)?;
-        facts.push(Some(LandPlayFacts {
+        let rider = rider(&next, land, actor);
+        // CR 305.1: the play itself never goes on the stack. Decline the slot
+        // if a non-trigger object or inconsistent source would go unreported.
+        let pending = next
+            .stack
+            .into_iter()
+            .map(|entry| match entry.kind {
+                StackEntryKind::TriggeredAbility { ability, .. }
+                    if entry.source_id == ability.source_id
+                        && entry.controller == ability.controller =>
+                {
+                    Some(*ability)
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        facts.push(pending.map(|pending| LandPlayFacts {
+            pending,
             land,
             entry,
             enabled_now,
             tapped_left_behind,
-            rider: rider(&next, land, actor),
+            rider,
         }));
     }
     (!deadline.expired()).then_some(LandAnalysis {
@@ -311,7 +362,11 @@ impl Forecast<'_> {
         let Some(obj) = next.objects.get(&land) else {
             return Some(None);
         };
-        if !matches!(next.waiting_for, WaitingFor::Priority { .. })
+        if !matches!(next.waiting_for, WaitingFor::Priority { player } if player == actor)
+            || next.pending_trigger.is_some()
+            || next.pending_trigger_entry.is_some()
+            || next.pending_trigger_order.is_some()
+            || !next.deferred_triggers.is_empty()
             || obj.zone != Zone::Battlefield
             || obj.controller != actor
             || (named && !obj.tapped)

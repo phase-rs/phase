@@ -13035,6 +13035,130 @@ pub(crate) mod land_tests {
         (issued, a)
     }
 
+    #[test]
+    fn review_lotus_with_forest() {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let (s, ids, _) = setup(
+                &[],
+                &["Lotus Field", "Forest"],
+                &[],
+                phase,
+                FormatConfig::standard(),
+            );
+            // Beside the unmodelled Lotus Field nothing is ranked out, and pass
+            // stays in both main phases so the gate never pushes toward it.
+            check(&s, &hard(), &ids, &ids, true);
+        }
+    }
+
+    #[test]
+    fn review_lotus_alone() {
+        let (s, ids, _) = setup(
+            &[],
+            &["Lotus Field"],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        check(&s, &hard(), &ids, &ids, true);
+        let (_, analysis) = analyze_issued(&s);
+        let facts = analysis.lands[0].as_ref().unwrap();
+        assert!(
+            matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0] && matches!(a.effect, engine::types::ability::Effect::Sacrifice { .. }))
+        );
+        // Holding a lone sacrifice land belongs to PR 2. Preserve the base shortcut.
+        let scores = crate::search::score_candidates(&s, P0, &hard());
+        assert_eq!(scores.len(), 1);
+        assert!(matches!(scores[0].0, GameAction::PlayLand {object_id,..} if object_id == ids[0]));
+    }
+
+    #[test]
+    fn review_ankh() {
+        for board in [&[][..], &["Ankh of Mishra"][..]] {
+            let (mut s, ids, _) = setup(
+                board,
+                &["Mistvault Bridge"],
+                &[],
+                Phase::PostCombatMain,
+                FormatConfig::standard(),
+            );
+            // CR 120.3a + CR 704.5a: two damage would be lethal here.
+            s.players[0].life = 2;
+            check(&s, &hard(), &ids, &ids, !board.is_empty());
+            let (_, analysis) = analyze_issued(&s);
+            let facts = analysis.lands[0].as_ref().unwrap();
+            assert_eq!(facts.pending.len(), board.len());
+            if !board.is_empty() {
+                assert_ne!(facts.pending[0].source_id, ids[0]);
+                assert!(matches!(
+                    facts.pending[0].effect,
+                    engine::types::ability::Effect::DealDamage { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn review_landfall() {
+        let (s, ids, _) = setup(
+            &["Lotus Cobra"],
+            &["Mistvault Bridge"],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        check(&s, &hard(), &ids, &ids, true);
+    }
+
+    #[test]
+    fn review_other_dig_is_unknown() {
+        let (s, ids, _) = setup(
+            &[],
+            &["Halimar Depths"],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        check(&s, &hard(), &ids, &ids, true);
+    }
+
+    #[test]
+    fn review_harmless_entries() {
+        for land in [
+            "Temple of Enlightenment",
+            "Mosswort Bridge",
+            "Tranquil Cove",
+            "Undercity Sewers",
+        ] {
+            let (s, ids, _) = setup(
+                &[],
+                &[land],
+                &[],
+                Phase::PostCombatMain,
+                FormatConfig::standard(),
+            );
+            let (_, analysis) = analyze_issued(&s);
+            let facts = analysis.lands[0].as_ref().unwrap();
+            assert!(
+                matches!(facts.pending.as_slice(), [a] if a.source_id == ids[0]),
+                "{land}"
+            );
+            check(&s, &hard(), &ids, &ids, false);
+        }
+    }
+
+    #[test]
+    fn review_affinity_gate() {
+        let (s, ids, _) = setup(
+            &["Forest"; 3],
+            &["Mistvault Bridge", "Evolving Wilds"],
+            &["Frogmite", "Llanowar Elves"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        check(&s, &hard(), &ids, &ids[..1], true);
+    }
+
     fn check_enabled_competition(spells: &[&str], winner: &str) {
         for lands in [["Forest", "Island"], ["Island", "Forest"]] {
             let (s, ids, casts) = setup(
@@ -13205,7 +13329,8 @@ pub(crate) mod land_tests {
         }).unwrap();
         assert!(analysis.lands[index].is_none());
         assert_safe_pair(&analysis, ids[1], ids[2], 0);
-        check(&s, &hard(), &ids, &ids, false);
+        // An unmodelled land is in hand, so postcombat pass stays available.
+        check(&s, &hard(), &ids, &ids, true);
     }
 
     #[test]
@@ -13219,10 +13344,11 @@ pub(crate) mod land_tests {
                 phase,
                 FormatConfig::standard(),
             );
-            // Forest and Temple are both Safe and both survive alongside the Unknown Bridge.
+            // Forest and Temple are both Safe and both survive alongside the
+            // Unknown Bridge; with an unmodelled land in hand pass is never dropped.
             let (_, analysis) = analyze_issued(&s);
             assert_safe_pair(&analysis, ids[1], ids[2], 1);
-            check(&s, &hard(), &ids, &ids, pass);
+            check(&s, &hard(), &ids, &ids, true);
             let (s, ids, _) = setup(
                 &[],
                 &["Forest", "Temple of Enlightenment"],
