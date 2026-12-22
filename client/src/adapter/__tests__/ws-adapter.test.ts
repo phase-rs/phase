@@ -443,6 +443,38 @@ describe("WebSocketAdapter", () => {
     bridge.dispose();
   });
 
+  it("sounds a native pregame reply once, through the remote-update listener", async () => {
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+      import("../../stores/gameStore"), import("../../stores/preferencesStore"),
+      import("../../game/dispatch"), import("../../audio/AudioManager"),
+    ]);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    (adapter as unknown as { options: { nativePregame: boolean } }).options.nativePregame = true;
+    adapter.onEvent((event) => {
+      if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets);
+    });
+    useGameStore.setState({ gameMode: "online", gameState: createMockState(), adapter });
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    try {
+      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: {
+          state_revision: 2, state: createMockState(), log_entries: [],
+          events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+        },
+      }));
+      await answered;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+    } finally {
+      playSfx.mockRestore();
+      abandonPendingDispatches();
+      useGameStore.getState().reset();
+    }
+  });
+
   it("sends the payload-free authenticated whole-match concession intent", () => {
     expect(supportsMatchConcede(adapter)).toBe(true);
 

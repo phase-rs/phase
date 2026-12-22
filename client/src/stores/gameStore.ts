@@ -2368,14 +2368,17 @@ export const useGameStore = create<GameStore>()(
           throw rejection;
         }
         if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return [];
+        // The sound follows the answer's own board, published by this read or a
+        // retry. A refused board, or a later one that covers it, makes none.
+        const { events } = receipt.outcome.result;
+        watchLocalMutationPublication(binding, receipt, () => isLocalGameBindingCurrent(binding), (exact) => {
+          if (exact) playAnsweredCues(events);
+        });
         if (receipt.pair?.kind === "read") {
           const turn = await captureLocalMutation(binding, receipt);
-          // Only for the board that shows: a refused publication makes no sound.
-          if (await waitForLocalPublication(binding) && publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn)) {
-            playAnsweredCues(receipt.outcome.result.events);
-          }
+          if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
         } else retryLocalMutationRead(binding, receipt);
-        return receipt.outcome.result.events;
+        return events;
       }
 
       // Save current state for undo. Three conditions must hold:
