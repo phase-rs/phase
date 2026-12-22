@@ -614,6 +614,83 @@ describe("host locator across contexts", () => {
     }
   }, 15_000);
 
+  /**
+   * A context whose next record promotion, once armed, is held before its
+   * read-write transaction opens: the first read-write transaction after its
+   * locator step writes the locator's generation waits for the returned release.
+   */
+  async function contextHoldingPromotion() {
+    const promotion = { armed: false, held: 0, late: null as Promise<unknown> | null };
+    let afterGeneration = false;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    vi.resetModules();
+    vi.doMock("idb-keyval", async (importOriginal) => {
+      const real = await importOriginal<typeof import("idb-keyval")>();
+      const heldSet = async (...args: Parameters<typeof real.set>) => {
+        await real.set(...args);
+        if (promotion.armed && args[0] === "phase-active-draft-pod-generation") afterGeneration = true;
+      };
+      const heldCreateStore = (...args: Parameters<typeof real.createStore>) => {
+        const store = real.createStore(...args);
+        const held: typeof store = (mode, callback) => {
+          if (!afterGeneration || mode !== "readwrite") return store(mode, callback);
+          afterGeneration = false;
+          promotion.armed = false;
+          promotion.held += 1;
+          const late = released.then(() => store(mode, callback));
+          promotion.late = late;
+          return late;
+        };
+        return held;
+      };
+      return { ...real, set: heldSet as typeof real.set, createStore: heldCreateStore };
+    });
+    try {
+      const context = await vi.importActual<PersistenceModule>("../draftPersistence");
+      return { context, promotion, release: () => release() };
+    } finally {
+      vi.doUnmock("idb-keyval");
+    }
+  }
+
+  it("refuses a record promotion that does not reach its decision within the bound, and the next locator step in another context proceeds", async () => {
+    const held = await contextHoldingPromotion();
+    const p = held.context;
+    vi.resetModules();
+    const q = await vi.importActual<PersistenceModule>("../draftPersistence");
+    const qTransactions = await vi.importActual<typeof import("../crossTabTransaction")>("../crossTabTransaction");
+    installFifoWebLocks();
+    try {
+      const id = `bound-pod-${Date.now()}`;
+      const markBefore = await get<unknown>("phase-active-draft-pod-landing", q.getDraftStore());
+      const transfer = await p.prepareDraftHostSessionTransfer(p.reserveDraftHostSession(id), null);
+      await transfer.save(sessionFor(id, "provisional"));
+      held.promotion.armed = true;
+      let decided = false;
+      const promoting = outcomeOf(transfer.promote(() => { decided = true; }, "bound-token"));
+      await vi.waitFor(() => expect(held.promotion.held).toBe(1));
+      qTransactions.setCrossTabTxnLockWaitForTests(3000);
+
+      await expect(q.publishDraftHostLocator(q.prepareDraftHostLocator(null, metaFor("bound-other")))).resolves.toBeUndefined();
+      const refused = await promoting;
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toBe("Draft host record promotion unanswered");
+      held.release();
+      await held.promotion.late?.catch(() => undefined);
+      expect(decided).toBe(false);
+      expect(await get(`phase-draft-host:${id}`, q.getDraftStore())).toBeUndefined();
+      expect(await get("phase-active-draft-pod-landing", q.getDraftStore())).toBe(markBefore);
+      await expect(transfer.rollback()).resolves.toBeNull();
+      // Reach: the promotion's own transaction was held, inside its locator step.
+      expect(held.promotion.held).toBe(1);
+    } finally {
+      held.release();
+      qTransactions.setCrossTabTxnLockWaitForTests(null);
+      uninstallWebLocks();
+    }
+  }, 15_000);
+
   it("refuses a publication when an unlocked progress write changed the locator during its guarded read", async () => {
     const held = await contextHoldingReads("phase-draft-host:pod-b", "on release");
     const p = held.context;

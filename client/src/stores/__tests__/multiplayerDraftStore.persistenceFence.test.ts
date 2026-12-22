@@ -371,6 +371,7 @@ import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../..
 import { draftMatchGameId, inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 
 const realImportSession = DraftAdapter.prototype.importSession;
 
@@ -2318,6 +2319,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     ) {
       vi.resetModules();
       let published = false;
+      let hosting!: ReturnType<ReturnType<typeof useMultiplayerDraftStore.getState>["hostDraft"]>;
       vi.doMock("../../services/draftPersistence", async (importOriginal) => {
         const real = await importOriginal<typeof import("../../services/draftPersistence")>();
         return {
@@ -2331,7 +2333,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       });
       try {
         const other = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
-        void other.getState().hostDraft({
+        hosting = other.getState().hostDraft({
           poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
           kind: "Premier", podSize: 8, hostDisplayName: "Other", tournamentFormat: "Swiss",
           podPolicy: "Competitive", persistenceId,
@@ -2342,6 +2344,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       }
       expect(loadActiveDraftPod()?.id).toBe(persistenceId);
       expect(idbState.store.has(`phase-draft-host:${persistenceId}`)).toBe(false);
+      return { hosting };
     }
 
     it.each(["intact", "left by a newer installation that stopped after publishing it"] as const)(
@@ -2466,6 +2469,109 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           .toBe("pod-B");
       } finally {
         route.abort();
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    }, 60_000);
+
+    it("keeps a newer pod's landing out of a match route's locator publication held after reading its record and the landing mark", async () => {
+      const route = new AbortController();
+      let releaseRead!: () => void;
+      const readReleased = new Promise<void>((resolve) => { releaseRead = resolve; });
+      let releaseB!: () => void;
+      try {
+        const installed = await installOwner();
+        const binding = (Reflect.get(installed.hostA, "matchBindingFor") as (
+          pairing: { match_id: string; round: number },
+          matchAuthoritySeat: number,
+        ) => ReturnType<typeof hostRoomLaunch>["binding"]).call(installed.hostA, { match_id: "r1-t0", round: 1 }, 0);
+        const launch = hostRoomLaunch(binding);
+        await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+          .call(installed.hostA, 0, launch);
+        const locks = new FifoWebLocks();
+        Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: locks });
+        const { hosting: hostingB } = await stopHostInstallationAfterPublication(
+          "pod-B",
+          new Promise<void>((resolve) => { releaseB = resolve; }),
+        );
+        let startedB: unknown = null;
+        void hostingB.then((outcome) => { startedB = outcome; }, (error: unknown) => { startedB = error; });
+
+        vi.resetModules();
+        let heldReads = 0;
+        const publications: Array<{ next: string }> = [];
+        let publicationSettled: unknown = null;
+        vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+          const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+          return {
+            ...real,
+            publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+              publications.push(args[0]);
+              // The guarded resolution reads the newer pod's record and the
+              // landing mark, then the committed pod's record: that last read waits.
+              let armed = true;
+              idbState.getHook = async (key, fallback) => {
+                if (armed && key === "phase-draft-host:installed-owner") {
+                  armed = false;
+                  heldReads += 1;
+                  await readReleased;
+                }
+                return fallback();
+              };
+              try {
+                await real.publishDraftHostLocator(...args);
+                publicationSettled = "resolved";
+              } catch (error) {
+                publicationSettled = error;
+                throw error;
+              }
+            },
+          };
+        });
+        let matchRoute: typeof useMultiplayerDraftStore;
+        try {
+          matchRoute = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+        }
+        const recovering = matchRoute.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(heldReads).toBe(1), { timeout: 20_000 });
+        releaseB();
+        await vi.waitFor(async () => {
+          const { pending } = await locks.query();
+          expect(pending.some(({ name }) => name === "phase-active-draft-pod")).toBe(true);
+        }, { timeout: 20_000 });
+        // While the route's step is held, the newer pod's record has not landed
+        // and its start has not returned.
+        expect(idbState.store.has("phase-draft-host:pod-B")).toBe(false);
+        expect(startedB).toBeNull();
+        releaseRead();
+        await vi.waitFor(() => expect(publicationSettled).not.toBeNull(), { timeout: 20_000 });
+        await vi.waitFor(() => expect(startedB).not.toBeNull(), { timeout: 20_000 });
+        await recovering.catch(() => undefined);
+
+        // Reach: the route published the committed pod over the newer pod's locator.
+        expect(publications).toHaveLength(1);
+        expect((JSON.parse(publications[0]!.next) as { id: string }).id).toBe("installed-owner");
+        const stored = loadActiveDraftPod();
+        const recordB = idbState.store.has("phase-draft-host:pod-B");
+        expect(recordB).toBe(stored?.id === "pod-B");
+        expect(stored?.id).toBe("installed-owner");
+        expect(startedB).toMatchObject({ status: "failed" });
+
+        idbState.getHook = null;
+        vi.resetModules();
+        const reader = await import("../draftPodStore");
+        await expect(reader.useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 1 }))
+          .resolves.toBe("resumed");
+        expect((await import("../multiplayerDraftStore")).useMultiplayerDraftStore.getState().hostPersistenceId)
+          .toBe(stored?.id);
+      } finally {
+        releaseRead();
+        releaseB?.();
+        route.abort();
+        idbState.getHook = null;
+        Reflect.deleteProperty(globalThis.navigator, "locks");
         vi.doUnmock("../../services/draftPersistence");
         vi.resetModules();
       }

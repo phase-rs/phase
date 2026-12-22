@@ -265,6 +265,82 @@ function hold(): { held: Promise<void>; release: () => void } {
   return { held, release };
 }
 
+/**
+ * Web Locks that grant the first host-locator lock request, the newer pod's
+ * record promotion, and refuse every later one, its settles; other locks are
+ * granted in order. Returns the locator requests as they were answered.
+ */
+function refuseLocatorStepsAfterTheLanding(): Array<{ refused: boolean }> {
+  const fifo = new FifoWebLocks();
+  const locatorRequests: Array<{ refused: boolean }> = [];
+  Object.defineProperty(globalThis.navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (name: string, options: LockOptions, callback: () => Promise<unknown>) => {
+        if (name === "phase-active-draft-pod") {
+          const refused = locatorRequests.length > 0;
+          locatorRequests.push({ refused });
+          if (refused) return Promise.reject(new DOMException("refused", "AbortError"));
+        }
+        return fifo.request(name, options, callback);
+      },
+      query: () => fifo.query(),
+    },
+  });
+  return locatorRequests;
+}
+
+/**
+ * A context whose IndexedDB reads of `key` are held once armed: the next such
+ * read waits for the returned release before it is taken. `wrap` arms it.
+ */
+async function newContextHoldingReads(
+  key: string,
+  wrap: (real: PersistenceModule, reads: { armed: boolean; held: number }) => Partial<PersistenceModule>,
+) {
+  const reads = { armed: false, held: 0 };
+  const released = hold();
+  vi.doMock("idb-keyval", async (importOriginal) => {
+    const real = await importOriginal<typeof import("idb-keyval")>();
+    const heldGet = async (...args: Parameters<typeof real.get>) => {
+      if (reads.armed && args[0] === key) {
+        reads.armed = false;
+        reads.held += 1;
+        await released.held;
+      }
+      return real.get(...args);
+    };
+    return { ...real, get: heldGet as typeof real.get };
+  });
+  try {
+    const context = await newContext("none", (real) => wrap(real, reads));
+    return { context, reads, release: released.release };
+  } finally {
+    vi.doUnmock("idb-keyval");
+  }
+}
+
+/** FIFO Web Locks shared by every context. */
+function installSharedLocks(): FifoWebLocks {
+  const fifo = new FifoWebLocks();
+  Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: fifo });
+  return fifo;
+}
+
+/** Waits until a host-locator lock request is queued behind the step that holds it. */
+async function waitForQueuedLocatorStep(fifo: FifoWebLocks) {
+  await vi.waitFor(async () => {
+    const { pending } = await fifo.query();
+    expect(pending.some(({ name }) => name === "phase-active-draft-pod")).toBe(true);
+  });
+}
+
+function settledFlag(promise: Promise<unknown>): { settled: boolean } {
+  const flag = { settled: false };
+  void promise.then(() => { flag.settled = true; }, () => { flag.settled = true; });
+  return flag;
+}
+
 async function recordType(context: Context, id: string) {
   return (await context.persistence.loadDraftHostSession(id)).type;
 }
@@ -323,7 +399,7 @@ async function landWithRefusedSettleThenProgress(stop: Stop, refuseThroughEnd: b
   const hosting = hostIn(b, "pod-B", "BBBBB");
   await waitForStops(1);
   const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
-  installRefusingWebLocks(new DOMException("refused", "AbortError"));
+  refuseLocatorStepsAfterTheLanding();
   release();
   await expect(hosting).resolves.toEqual({ status: "opened" });
   if (!refuseThroughEnd) uninstallWebLocks();
@@ -451,7 +527,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     const hosting = hostIn(b, "pod-B", "BBBBB");
     await waitForStops(1);
     // The landing settle is refused, so the predecessor stays stored.
-    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    refuseLocatorStepsAfterTheLanding();
     release();
     await expect(hosting).resolves.toEqual({ status: "opened" });
     uninstallWebLocks();
@@ -495,7 +571,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     await waitForStops(1);
     const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
     // The landing settle is refused, so the predecessor stays stored.
-    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    refuseLocatorStepsAfterTheLanding();
     release();
     await expect(hosting).resolves.toEqual({ status: "opened" });
     uninstallWebLocks();
@@ -689,7 +765,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
       }));
       const resuming = reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
       await vi.waitFor(() => expect(resolution).not.toBeNull());
-      if (settle === "refused") installRefusingWebLocks(new DOMException("refused", "AbortError"));
+      if (settle === "refused") refuseLocatorStepsAfterTheLanding();
       releaseB();
       await expect(hosting).resolves.toEqual({ status: "opened" });
       uninstallWebLocks();
@@ -737,7 +813,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     const resuming = reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
     await vi.waitFor(() => expect(resolution).not.toBeNull());
     // Both settles of the newer pod are refused, so its locator still names the committed pod.
-    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    refuseLocatorStepsAfterTheLanding();
     releaseB();
     await expect(hosting).resolves.toEqual({ status: "opened" });
     void b.lifecycle.getState().leave(false);
@@ -779,7 +855,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     }));
     void hostIn(c, "pod-C", "CCCCC");
     await vi.waitFor(() => expect(prediction).toBeDefined());
-    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    refuseLocatorStepsAfterTheLanding();
     releaseB();
     await expect(hostingB).resolves.toEqual({ status: "opened" });
     uninstallWebLocks();
@@ -820,7 +896,7 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     }));
     const hostingC = hostIn(c, "pod-C", "CCCCC");
     await vi.waitFor(() => expect(prediction).toBeDefined());
-    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    refuseLocatorStepsAfterTheLanding();
     releaseB();
     await expect(hostingB).resolves.toEqual({ status: "opened" });
     uninstallWebLocks();
@@ -991,6 +1067,231 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     const failure = reader.pod.getState().hostRecoveryFailure;
     expect(reader.isHostedPodRecoveryFailureCurrent(failure, 1)).toBe(true);
     expect(reader.pod.getState().configError).toBe(reader.connectionError);
+  });
+
+  it("keeps a newer pod's landing out of a resume's locator publication held after reading its record and the landing mark", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const hostingB = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    const fifo = installSharedLocks();
+    const resumer = await newContextHoldingReads("phase-draft-host:pod-A", (real, reads) => ({
+      publishDraftHostLocator: (...args: Parameters<PersistenceModule["publishDraftHostLocator"]>) => {
+        reads.armed = true;
+        return real.publishDraftHostLocator(...args);
+      },
+    }));
+    try {
+      const resuming = resumer.context.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+      await vi.waitFor(() => expect(resumer.reads.held).toBe(1));
+      const started = settledFlag(hostingB);
+      releaseB();
+      await waitForQueuedLocatorStep(fifo);
+
+      // While the resume's step is held, the newer record does not land and its start does not return.
+      expect(await recordType(a, "pod-B")).toBe("absent");
+      expect(started.settled).toBe(false);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(published);
+      resumer.release();
+      const outcome = await resuming;
+      const startedB = await hostingB;
+      const stored = storedLocator();
+      const recordB = await recordType(a, "pod-B");
+      const fresh = await freshReader();
+
+      expect(fresh.outcome).toBe("resumed");
+      expect(fresh.state.hostPersistenceId).toBe(stored?.id);
+      expect(recordB === "admitted").toBe(stored?.id === "pod-B");
+      // Reach: the resume recovered the committed pod and the newer start was refused before it landed.
+      expect(outcome).toBe("resumed");
+      expect(stored?.id).toBe("pod-A");
+      expect(startedB).toMatchObject({ status: "failed" });
+      expect(JSON.parse(published!)).toMatchObject({ id: "pod-B", predecessor: { pod: { id: "pod-A" } } });
+    } finally {
+      resumer.release();
+      releaseB();
+    }
+  });
+
+  it.each([
+    ["the landing mark", "phase-active-draft-pod-landing"],
+    ["the committed pod's record", "phase-draft-host:pod-A"],
+  ] as const)(
+    "leads to no committed pod but the newer one when it lands while a later start's locator publication is held before reading %s",
+    async (_read, key) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hostingB = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      const fifo = installSharedLocks();
+      const starter = await newContextHoldingReads(key, (real, reads) => ({
+        publishDraftHostLocator: async (...args: Parameters<PersistenceModule["publishDraftHostLocator"]>) => {
+          reads.armed = true;
+          await real.publishDraftHostLocator(...args);
+          await stopHere(false);
+        },
+      }));
+      try {
+        void hostIn(starter.context, "pod-C", "CCCCC");
+        await vi.waitFor(() => expect(starter.reads.held).toBe(1));
+        const started = settledFlag(hostingB);
+        releaseB();
+        await waitForQueuedLocatorStep(fifo);
+
+        expect(await recordType(a, "pod-B")).toBe("absent");
+        expect(started.settled).toBe(false);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(published);
+        starter.release();
+        await waitForStops(2);
+        const startedB = await hostingB;
+        const stored = storedLocator();
+        const recordB = await recordType(a, "pod-B");
+        const fresh = await freshReader();
+
+        // A reader leads to the newer pod whenever its record is admitted, and never to the committed pod then.
+        expect(recordB === "admitted" && fresh.state.hostPersistenceId !== "pod-B").toBe(false);
+        // Reach: the later start published over the newer locator and stopped before its own record landed.
+        expect(stored?.id).toBe("pod-C");
+        expect(await recordType(a, "pod-C")).toBe("absent");
+        expect(stored?.predecessor?.pod?.id).toBe("pod-A");
+        expect(startedB).toMatchObject({ status: "failed" });
+        expect(recordB).toBe("absent");
+        expect(fresh.outcome).toBe("resumed");
+        expect(fresh.state.hostPersistenceId).toBe("pod-A");
+      } finally {
+        starter.release();
+        releaseB();
+      }
+    },
+  );
+
+  it.each([
+    ["the landing mark", "phase-active-draft-pod-landing"],
+    ["the ended pod's record", "phase-draft-host:pod-A"],
+  ] as const)(
+    "never removes a newer pod's locator over its landed record when it lands while a resume's clear is held before reading %s",
+    async (_read, key) => {
+      const a = await newContext();
+      await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+      const releaseB = openGate();
+      const b = await newContext("gate-after-publication");
+      const hostingB = hostIn(b, "pod-B", "BBBBB");
+      await waitForStops(1);
+      const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      // The pod the newer locator names as its predecessor ends, so a reader finds nothing to resume behind it.
+      await a.lifecycle.getState().leave(false);
+      expect(await recordType(a, "pod-A")).toBe("absent");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(published);
+      const fifo = installSharedLocks();
+      const resumer = await newContextHoldingReads(key, (real, reads) => ({
+        clearActiveDraftPodIfUnresumable: (...args: Parameters<PersistenceModule["clearActiveDraftPodIfUnresumable"]>) => {
+          reads.armed = true;
+          return real.clearActiveDraftPodIfUnresumable(...args);
+        },
+      }));
+      try {
+        const resuming = resumer.context.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+        await vi.waitFor(() => expect(resumer.reads.held).toBe(1));
+        const started = settledFlag(hostingB);
+        releaseB();
+        await waitForQueuedLocatorStep(fifo);
+
+        expect(await recordType(a, "pod-B")).toBe("absent");
+        expect(started.settled).toBe(false);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(published);
+        resumer.release();
+        const outcome = await resuming;
+        const startedB = await hostingB;
+        const recordB = await recordType(a, "pod-B");
+        const stored = storedLocator();
+        const fresh = await freshReader();
+
+        // A locator whose record is admitted stays: a reader resumes the newer pod whenever its record landed.
+        expect(recordB === "admitted" && fresh.state.hostPersistenceId !== "pod-B").toBe(false);
+        // Reach: the clear removed the newer locator while its record was absent, and the newer start was refused.
+        expect(outcome).toBe("absent");
+        expect(stored).toBeNull();
+        expect(startedB).toMatchObject({ status: "failed" });
+        expect(recordB).toBe("absent");
+        expect(fresh.outcome).toBe("absent");
+      } finally {
+        resumer.release();
+        releaseB();
+      }
+    },
+  );
+
+  it("refuses a newer pod's landing whose locator step waits past the lock wait, and restores the locator it published", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const committed = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const bTransactions = await import("../../services/crossTabTransaction");
+    const hostingB = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    const holder = await newContext();
+    const held = hold();
+    const fifo = new FifoWebLocks();
+    const locatorRequests: string[] = [];
+    Object.defineProperty(globalThis.navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (name: string, options: LockOptions, callback: () => Promise<unknown>) => {
+          const answered = fifo.request(name, options, callback);
+          if (name === "phase-active-draft-pod") {
+            const index = locatorRequests.push("pending") - 1;
+            // Only the request after the holder's waits with the short lock wait.
+            if (index === 1) bTransactions.setCrossTabTxnLockWaitForTests(null);
+            void answered.then(
+              () => { locatorRequests[index] = "done"; },
+              () => {
+                locatorRequests[index] = "refused";
+                if (index === 1) held.release();
+              },
+            );
+          }
+          return answered;
+        },
+        query: () => fifo.query(),
+      },
+    });
+    let holderRead = false;
+    const capture = holder.persistence.inspectActiveDraftPod();
+    if (capture.type !== "present") throw new Error("No stored locator");
+    const holding = holder.persistence.clearActiveDraftPodIfUnresumable(capture.capture, async (id) => {
+      holderRead = true;
+      await held.held;
+      return holder.persistence.loadDraftHostSession(id);
+    });
+    await vi.waitFor(() => expect(holderRead).toBe(true));
+    bTransactions.setCrossTabTxnLockWaitForTests(100);
+    try {
+      releaseB();
+      const startedB = await hostingB;
+
+      expect(startedB).toMatchObject({ status: "failed" });
+      expect(await recordType(a, "pod-B")).toBe("absent");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(committed);
+      const fresh = await freshReader();
+      expect(fresh.outcome).toBe("resumed");
+      expect(fresh.state).toMatchObject({ hostPersistenceId: "pod-A", roomCode: "AAAAA" });
+      // Reach: the newer pod's locator step was refused while another context held the locator's transaction.
+      expect(locatorRequests.slice(0, 2)).toEqual(["done", "refused"]);
+      await expect(holding).resolves.toMatchObject({ type: "kept" });
+      expect(JSON.parse(published!)).toMatchObject({ id: "pod-B", predecessor: { pod: { id: "pod-A" } } });
+    } finally {
+      bTransactions.setCrossTabTxnLockWaitForTests(null);
+      held.release();
+      releaseB();
+    }
   });
 
   it("ends a resume whose clear finds the locator gone with nothing to resume and the setup procedure", async () => {

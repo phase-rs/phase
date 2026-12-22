@@ -871,7 +871,11 @@ export function prepareDraftHostSessionTransfer(
               return Promise.reject(error);
             }
             promotion = "deciding";
+            // Set when the decision has not run within the bound: a decision
+            // that runs later finds it first and lands nothing.
+            let unanswered = false;
             const decide = () => {
+              if (unanswered) throw new Error("Draft host record promotion unanswered");
               requireActive();
               // From here nothing may stage or roll back, not even `beforeLand`.
               promotion = "committing";
@@ -882,7 +886,19 @@ export function prepareDraftHostSessionTransfer(
                 if (staged === null) {
                   decide();
                 } else {
-                  const landed = await writeHostRecordIf(lane.key, checkpointStamp, () => staged!, decide, landingMark);
+                  // The record and its landing mark land inside the locator's
+                  // transaction, so no guarded decision over the stored locator
+                  // reads around them.
+                  const landed = await withDraftHostLocator(() => new Promise<HostRecordStamp | null>((resolve, reject) => {
+                    const timer = setTimeout(() => {
+                      if (promotion !== "deciding") return;
+                      unanswered = true;
+                      reject(new Error("Draft host record promotion unanswered"));
+                    }, DRAFT_HOST_LOCATOR_READ_BOUND_MS);
+                    writeHostRecordIf(lane.key, checkpointStamp, () => staged!, decide, landingMark)
+                      .then(resolve, reject)
+                      .finally(() => clearTimeout(timer));
+                  }));
                   if (landed === null) throw new DraftHostRecordConflictError();
                   recordStamp = landed;
                 }

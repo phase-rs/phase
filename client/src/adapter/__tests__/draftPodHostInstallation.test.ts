@@ -1482,9 +1482,14 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
         },
       };
 
-      const locks = installLockManager(1);
+      let promotionWrites = 0;
+      // The publication's step and the promotion's step are granted; the restore's is refused.
+      const locks = installLockManager(2);
       idbState.setHook = async (key, _value, fallback) => {
-        if (key.startsWith("phase-draft-host:")) throw new Error("promotion write failed");
+        if (key.startsWith("phase-draft-host:")) {
+          promotionWrites += 1;
+          throw new Error("promotion write failed");
+        }
         await fallback();
       };
       const failure = await new hostMod.DraftPodHostAdapter()
@@ -1496,8 +1501,9 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       expect((failure as Error).message).toBe(expected);
       expect(blocked).toBeInstanceOf(Error);
       expect((blocked as Error).message).toBe(expected);
-      // Reach: the publication landed and the refused restore left it in place.
-      expect(locks.requests()).toBe(2);
+      // Reach: the publication landed, the promotion's write failed, and the refused restore left it in place.
+      expect(promotionWrites).toBe(1);
+      expect(locks.requests()).toBe(3);
       expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).not.toBeNull();
     });
 
