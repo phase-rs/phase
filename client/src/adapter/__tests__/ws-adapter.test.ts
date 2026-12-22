@@ -70,6 +70,7 @@ import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -1271,7 +1272,10 @@ describe("WebSocketAdapter", () => {
 
       const listener = vi.fn();
       nativeAdapter.onEvent(listener);
+      const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+      expect(announcedSince(waiting)).toHaveLength(1);
       nativeSocket.dispatchSynthetic("close");
+      expect(announcedSince(waiting), "a dropped socket overtakes failures waiting for their board").toEqual([]);
 
       // Presently unsatisfiable on the old code: `attemptReconnect` returned
       // before the `reconnecting` emit, so this event was NEVER produced for

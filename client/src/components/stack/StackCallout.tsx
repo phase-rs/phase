@@ -51,6 +51,8 @@ interface StackCalloutProps {
   preferredWidthPx: number;
   ariaLabel: string;
   calloutRef: RefObject<HTMLDivElement | null>;
+  /** A held card's bubble: still placed and identified, but inert like a leaving one. */
+  picture?: boolean;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   onFocus?: (event: FocusEvent<HTMLDivElement>) => void;
   onMouseLeave?: () => void;
@@ -93,7 +95,7 @@ function samePlacement(a: CalloutPlacement | null, b: CalloutPlacement): boolean
  * below the panel or above it across the board's width, or failing both, by the card.
  */
 export function StackCallout({
-  id, anchorRef, anchorOffsetPx, side, preferredWidthPx, ariaLabel, calloutRef, onKeyDown, onFocus, onMouseLeave, children,
+  id, anchorRef, anchorOffsetPx, side, preferredWidthPx, ariaLabel, calloutRef, picture = false, onKeyDown, onFocus, onMouseLeave, children,
 }: StackCalloutProps) {
   const [placement, setPlacement] = useState<CalloutPlacement | null>(null);
   const placementRef = useRef<CalloutPlacement | null>(null);
@@ -103,6 +105,7 @@ export function StackCallout({
   const contentRef = useRef<HTMLDivElement>(null);
   // False while AnimatePresence (in StackEntry) plays the exit.
   const isPresent = useIsPresent();
+  const inactive = !isPresent || picture;
   const shouldReduceMotion = useReducedMotion();
   useLayoutEffect(() => {
     if (!isPresent) return;
@@ -232,8 +235,9 @@ export function StackCallout({
       aria-label={ariaLabel}
       // While it fades out (another entry's bubble may already be fading in), it is gone
       // for every purpose but the eye: not read, focused, clicked or found as the bubble.
-      aria-hidden={isPresent ? undefined : true}
-      inert={!isPresent}
+      // A held card's bubble is likewise inert, but keeps its placement and test id.
+      aria-hidden={inactive ? true : undefined}
+      inert={inactive}
       data-stack-callout
       data-testid={isPresent ? "stack-callout" : "stack-callout-leaving"}
       // The bubble is a React child of its card: keep its pointer and click events from
@@ -243,7 +247,7 @@ export function StackCallout({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
-      className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
+      className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${inactive ? "pointer-events-none" : ""}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
       initial="hidden"
