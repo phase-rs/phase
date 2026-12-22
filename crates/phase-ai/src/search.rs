@@ -322,10 +322,11 @@ fn take_zero_place_follow_up(
 ) -> Option<GameAction> {
     let seat = contract.semantic_owner;
     let mut stops = session.zero_place_stop.write().ok()?;
-    let next = (stops.get_mut(&seat)?)
-        .hand_out(contract.state_revision)
-        .filter(|action| contract.contains_action(state, action))
-        .cloned();
+    let next = (stops.get_mut(&seat)?).hand_out(|action| {
+        contract
+            .contains_action(state, action)
+            .then(|| action.clone())
+    });
     if next.is_none() {
         stops.remove(&seat);
     }
@@ -341,10 +342,9 @@ fn take_fetch_follow_up(
 ) -> Option<GameAction> {
     let seat = contract.semantic_owner;
     let mut follow_ups = session.prospective_fetch_follow_up.write().ok()?;
-    let next = (follow_ups.get_mut(&seat)?)
-        .hand_out(contract.state_revision)
-        .and_then(|follow_up| follow_up.action_for(state, seat))
-        .filter(|action| contract.contains_action(state, action));
+    let next = (follow_ups.get_mut(&seat)?).hand_out(|follow_up| {
+        (follow_up.action_for(state, seat)).filter(|action| contract.contains_action(state, action))
+    });
     if next.is_none() {
         follow_ups.remove(&seat);
     }
@@ -6363,6 +6363,7 @@ mod tests {
     use crate::policies::mulligan::{registry_keeps, FREE_REVEAL_BOUND};
     use crate::policies::registry::NUDGE_MAX;
     use crate::policies::tests::activation_patience_repro::add_instant_face;
+    use crate::session::SubmissionOutcome;
     use engine::ai_support::{
         ActionMetadata, AiDecisionContext, CandidateAction, CertifiedPactPlan, TacticalClass,
     };
@@ -7681,15 +7682,11 @@ mod tests {
 
         // FU1: the VeryHard worker route plays the held cast through the session's follow-up,
         // which stays owed at this decision until the cast applies.
-        let owed = |state: &GameState| {
+        let owed = || {
             (session.prospective_fetch_follow_up.read().unwrap().get(&P0))
-                .map_or(0, |owed| owed.owed_at(state.state_revision).len())
+                .map_or(0, |owed| owed.owed().len())
         };
-        assert_eq!(
-            owed(runner.state()),
-            1,
-            "reach-guard: the certified follow-up is held"
-        );
+        assert_eq!(owed(), 1, "reach-guard: the certified follow-up is held");
         for pool_seed in 0..=3 {
             let selection = worker_route_selection(runner.state(), P0, &session, pool_seed);
             assert!(
@@ -7702,21 +7699,19 @@ mod tests {
                 Some(crate::decision_receipt::AiDecisionReceiptStatus::Direct),
                 "pool seed {pool_seed}"
             );
-            assert_eq!(owed(runner.state()), 1, "pool seed {pool_seed}");
+            assert_eq!(owed(), 1, "pool seed {pool_seed}");
         }
 
         let cast = choose_action_with_session(runner.state(), P0, &config, &mut rng, &session)
             .expect("Island unlocks Phantom Monster cast");
         assert!(matches!(cast, GameAction::CastSpell { object_id, .. } if object_id == phantom));
         runner
-            .act(cast)
+            .act(cast.clone())
             .expect("ordinary cast reducer commits Phantom Monster");
         assert_eq!(runner.state().objects[&phantom].zone, Zone::Stack);
-        assert_eq!(
-            owed(runner.state()),
-            0,
-            "the applied cast is no longer owed"
-        );
+        assert_eq!(owed(), 1, "the cast stays owed until its host settles it");
+        session.settle_owed_steps(P0, SubmissionOutcome::Applied(&cast));
+        assert_eq!(owed(), 0, "the applied cast is no longer owed");
     }
 
     #[test]
@@ -29031,7 +29026,7 @@ one on the bottom of your library.";
         use engine::analysis::loop_check::ShortcutResponse;
         use engine::game::engine::apply;
         use engine::types::actions::PrecastCopyShortcutResponse;
-        use std::collections::VecDeque;
+        use std::collections::{HashMap, HashSet, VecDeque};
 
         /// The player's dump, restored at P0's offer. Regenerating it requires re-gzipping it.
         fn familiar_offer_state() -> GameState {
@@ -29190,17 +29185,22 @@ one on the bottom of your library.";
                         state.waiting_for
                     );
                     let action = self.decide(state);
-                    act(state, P1, action.clone());
+                    self.act(state, action.clone());
                     played.push(action);
                 }
                 played
             }
 
-            /// The answer steps P1 still owes at `state`.
-            fn queued(&self, state: &GameState) -> Option<VecDeque<GameAction>> {
+            /// Applies P1's `action` and settles it with P1's session, as its host does.
+            fn act(&self, state: &mut GameState, action: GameAction) {
+                act(state, P1, action.clone());
+                (self.session).settle_owed_steps(P1, SubmissionOutcome::Applied(&action));
+            }
+
+            /// The answer steps P1 still owes.
+            fn queued(&self) -> Option<VecDeque<GameAction>> {
                 (self.session.zero_place_stop.read().unwrap().get(&P1))
-                    .map(|owed| owed.owed_at(state.state_revision))
-                    .filter(|owed| !owed.is_empty())
+                    .map(|owed| owed.owed().clone())
             }
         }
 
@@ -29293,7 +29293,7 @@ one on the bottom of your library.";
                 cast_and_target(&state, &answer),
                 (card.to_string(), target.to_string())
             );
-            assert_eq!(p1.queued(&state), None, "the answer is played out");
+            assert_eq!(p1.queued(), None, "the answer is played out");
             loop_familiar_by_hand(&mut state);
             assert_eq!(life(&state, P1), life(&window, P1) - 1);
             state
@@ -29310,9 +29310,7 @@ one on the bottom of your library.";
         ) {
             let mut p1 = Responder::new(window, 0);
             assert_eq!(p1.decide(window), shorten_at(0));
-            let queued = p1
-                .queued(window)
-                .expect("reach-guard: the answer is queued");
+            let queued = p1.queued().expect("reach-guard: the answer is queued");
             let mut after_shorten = window.clone();
             act(&mut after_shorten, P1, shorten_at(0));
             for pool_seed in 0..=3 {
@@ -29335,14 +29333,14 @@ one on the bottom of your library.";
                     "pool seed {pool_seed}"
                 );
                 assert_eq!(
-                    p1.queued(&state),
+                    p1.queued(),
                     Some(queued.clone()),
                     "pool seed {pool_seed}: the cast stays owed until it applies"
                 );
                 let pick = selection.action.expect("a pick");
-                act(&mut state, P1, pick.clone());
+                p1.act(&mut state, pick.clone());
                 assert_eq!(
-                    p1.queued(&state),
+                    p1.queued(),
                     Some(queued.iter().skip(1).cloned().collect()),
                     "pool seed {pool_seed}: the applied cast is done and its target stays queued"
                 );
@@ -29465,6 +29463,57 @@ one on the bottom of your library.";
                 loop_familiar_by_hand(&mut state);
                 assert_eq!(life(&state, P1), 11);
             });
+        }
+
+        /// Z1 on the native driver, which applies each pick and settles it with the session: the
+        /// shorten, then the queued Bolt cast and its target.
+        #[test]
+        fn z1_the_native_driver_plays_the_queued_bolt() {
+            let window = familiar_window(12, arm_bolt);
+            let p1 = Responder::new(&window, 0);
+            let (seats, configs) = (HashSet::from([P1]), HashMap::from([(P1, p1.config)]));
+            let mut rng = SmallRng::seed_from_u64(0);
+            let mut state = window;
+            let mut drive = |state: &mut GameState| match crate::auto_play::run_ai_action(
+                state,
+                &seats,
+                &configs,
+                &mut rng,
+                &p1.session,
+            ) {
+                std::ops::ControlFlow::Continue(result) => result.action,
+                std::ops::ControlFlow::Break(stop) => panic!("P1 stops: {stop:?}"),
+            };
+            assert_eq!(drive(&mut state), shorten_at(0));
+            let answer = [drive(&mut state), drive(&mut state)];
+            assert_eq!(
+                cast_and_target(&state, &answer),
+                ("Lightning Bolt".to_string(), "Samwise Gamgee".to_string())
+            );
+        }
+
+        /// A queued step the engine rejects is not handed out again: the seat's answer is
+        /// dropped and the same decision is decided afresh.
+        #[test]
+        fn z1_a_rejected_queued_step_is_not_handed_out_again() {
+            let window = familiar_window(12, arm_bolt);
+            let mut p1 = Responder::new(&window, 0);
+            assert_eq!(p1.decide(&window), shorten_at(0));
+            let mut state = window;
+            act(&mut state, P1, shorten_at(0));
+            let take = |p1: &Responder| {
+                take_session_follow_up(&state, &p1.session, &AiDecisionContract::issue(&state, P1))
+            };
+            let cast = take(&p1).expect("reach-guard: the queued cast is handed out");
+            assert_eq!(
+                take(&p1),
+                Some(cast),
+                "an unsettled step is handed out again"
+            );
+            p1.session
+                .settle_owed_steps(P1, SubmissionOutcome::Rejected);
+            assert_eq!(take(&p1), None);
+            assert_eq!(p1.queued(), None, "the rejected answer is dropped");
         }
 
         /// Z2. The same at P1 2: the stop leaves P1 at 1.

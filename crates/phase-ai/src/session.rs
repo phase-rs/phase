@@ -142,43 +142,69 @@ impl std::fmt::Debug for AiSession {
     }
 }
 
-/// Steps a session owes a seat, one per decision. The front stays owed until the state moves past
-/// the revision it was handed out at, so a proposal whose token never applied (refused, or
-/// invalidated by a takeback vote) is handed out again.
+/// Steps a session owes a seat, one per decision. The front stays owed until the engine applies
+/// the action it was handed out as, so a proposal whose token never applied is handed out again.
 #[derive(Debug, Clone)]
 pub(crate) struct OwedSteps<T> {
     steps: VecDeque<T>,
-    handed_at: Option<u64>,
+    handed: Option<GameAction>,
 }
 
 impl<T> OwedSteps<T> {
     pub(crate) fn new(steps: impl Into<VecDeque<T>>) -> Self {
         Self {
             steps: steps.into(),
-            handed_at: None,
+            handed: None,
         }
     }
 
-    /// The step owed at `state_revision`, now handed out there.
-    pub(crate) fn hand_out(&mut self, state_revision: u64) -> Option<&T> {
-        if (self.handed_at.replace(state_revision)).is_some_and(|at| at != state_revision) {
+    /// Hands out the owed step as the action `issue` makes of it.
+    pub(crate) fn hand_out(
+        &mut self,
+        issue: impl FnOnce(&T) -> Option<GameAction>,
+    ) -> Option<GameAction> {
+        self.handed = self.steps.front().and_then(issue);
+        self.handed.clone()
+    }
+
+    /// Whether anything is still owed after the engine applied `action`.
+    fn applied(&mut self, action: &GameAction) -> bool {
+        if self.handed.as_ref() == Some(action) {
+            self.handed = None;
             self.steps.pop_front();
         }
-        self.steps.front()
+        !self.steps.is_empty()
     }
 
-    /// The steps still owed at `state_revision`.
     #[cfg(test)]
-    pub(crate) fn owed_at(&self, state_revision: u64) -> VecDeque<T>
-    where
-        T: Clone,
-    {
-        let handed_past = self.handed_at.is_some_and(|at| at != state_revision);
-        self.steps
-            .iter()
-            .skip(usize::from(handed_past))
-            .cloned()
-            .collect()
+    pub(crate) fn owed(&self) -> &VecDeque<T> {
+        &self.steps
+    }
+}
+
+/// The engine's answer to an action an AI seat submitted.
+#[derive(Debug, Clone, Copy)]
+pub enum SubmissionOutcome<'a> {
+    Applied(&'a GameAction),
+    Rejected,
+}
+
+fn settle<T>(
+    owed: &RwLock<HashMap<PlayerId, OwedSteps<T>>>,
+    seat: PlayerId,
+    outcome: SubmissionOutcome<'_>,
+) {
+    let Ok(mut owed) = owed.write() else {
+        return;
+    };
+    let still_owed = match outcome {
+        SubmissionOutcome::Applied(action) => {
+            (owed.get_mut(&seat)).is_some_and(|steps| steps.applied(action))
+        }
+        SubmissionOutcome::Rejected => false,
+    };
+    if !still_owed {
+        owed.remove(&seat);
     }
 }
 
@@ -186,6 +212,13 @@ impl AiSession {
     /// Construct a neutral session with no per-player data.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Settles what `seat` owes once the engine answered its submitted action: the step handed
+    /// out as an applied action is done, and a rejected action drops what the seat owes.
+    pub fn settle_owed_steps(&self, seat: PlayerId, outcome: SubmissionOutcome<'_>) {
+        settle(&self.zero_place_stop, seat, outcome);
+        settle(&self.prospective_fetch_follow_up, seat, outcome);
     }
 
     /// Build a session from the current game state — populates per-player

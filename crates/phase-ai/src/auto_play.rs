@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::config::AiConfig;
 use crate::search::choose_action_with_issued_contract;
-use crate::session::AiSession;
+use crate::session::{AiSession, SubmissionOutcome};
 
 /// Maximum AI actions before forcing a stop (safety invariant — not CR-derived).
 /// Typical AI sequences (mulligans + full turn) are 30–50 actions.
@@ -319,24 +319,30 @@ pub fn run_ai_action(
     // Un-card (no CR entry): the issued candidate carries no instant (its
     // projection never reads a clock). This in-process driver is the AI's
     // host, so it stamps a spoken saying with the instant it submits it.
-    let action = action.stamped_by_host(engine::util::host_clock::epoch_ms());
+    let stamped = action
+        .clone()
+        .stamped_by_host(engine::util::host_clock::epoch_ms());
     let applied = if is_stack_recheck_pass {
-        apply_verified_ai_priority_pass(state, actor, &contract, action.clone())
+        apply_verified_ai_priority_pass(state, actor, &contract, stamped.clone())
     } else {
-        apply_interaction(state, actor, semantic_owner, action.clone())
+        apply_interaction(state, actor, semantic_owner, stamped.clone())
     };
     match applied {
-        Ok(result) => std::ops::ControlFlow::Continue(AiActionResult {
-            action,
-            state: state.clone(),
-            events: result.events,
-            log_entries: result.log_entries,
-        }),
+        Ok(result) => {
+            session.settle_owed_steps(semantic_owner, SubmissionOutcome::Applied(&action));
+            std::ops::ControlFlow::Continue(AiActionResult {
+                action: stamped,
+                state: state.clone(),
+                events: result.events,
+                log_entries: result.log_entries,
+            })
+        }
         Err(error) => {
+            session.settle_owed_steps(semantic_owner, SubmissionOutcome::Rejected);
             tracing::error!(player = ?actor, %error, "AI action apply failed — stopping");
             std::ops::ControlFlow::Break(AiActionsStop::ApplyFailed {
                 player: actor,
-                action: Box::new(action),
+                action: Box::new(stamped),
                 error,
             })
         }

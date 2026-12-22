@@ -813,7 +813,7 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::{
     choose_action_with_issued_contract, score_candidates_for_parallel_worker,
-    select_from_worker_scores, AiSession, SessionCache,
+    select_from_worker_scores, AiSession, SessionCache, SubmissionOutcome,
 };
 thread_local! {
     /// Game state uses Cell<Option<T>> with take/set to avoid RefCell borrow poisoning.
@@ -7431,32 +7431,13 @@ mod restored_card_db_requirements_tests {
         ));
     }
 
-    /// P1's proposals after its zero-place shorten, with a hosted takeback vote opened before
-    /// proposal `vote_at` (after it is minted when `minted` holds) and closed by `close`.
-    fn answer_across_a_vote(
-        propose: Propose,
-        vote_at: usize,
-        minted: bool,
-        close: fn() -> Result<TakebackReply, String>,
-    ) -> Vec<GameAction> {
+    /// P1's proposals after its zero-place shorten, with `interrupt` run before proposal `at`.
+    fn answer_across(propose: Propose, at: usize, interrupt: impl Fn(Propose)) -> Vec<GameAction> {
         install_hosted_familiar_shortened();
         let mut proposed = Vec::new();
         while proposed.len() < 3 {
-            if proposed.len() == vote_at {
-                let stale = minted.then(|| propose(PlayerId(1)).expect("a minted step"));
-                let reply = request_takeback_inner(PlayerId(0), vec![]).expect("installed");
-                assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
-                if !minted {
-                    assert_eq!(propose(PlayerId(1)), None, "no mint during the vote");
-                }
-                let closed = close().expect("installed");
-                assert!(matches!(closed, TakebackReply::Resolved(_)), "{closed:?}");
-                if let Some((token, actor, action)) = stale {
-                    assert!(matches!(
-                        submit_ai_action_proposal_inner(&token, actor, action),
-                        AiProposalSubmission::Stale { .. }
-                    ));
-                }
+            if proposed.len() == at {
+                interrupt(propose);
             }
             let Some((token, actor, action)) = propose(PlayerId(1)) else {
                 break;
@@ -7477,12 +7458,45 @@ mod restored_card_db_requirements_tests {
         proposed
     }
 
+    /// A hosted takeback vote opened (after P1's next step is minted when `minted` holds) and
+    /// closed by `close`; a minted step's token is then stale.
+    fn close_a_vote(propose: Propose, minted: bool, close: fn() -> Result<TakebackReply, String>) {
+        let stale = minted.then(|| propose(PlayerId(1)).expect("a minted step"));
+        let reply = request_takeback_inner(PlayerId(0), vec![]).expect("installed");
+        assert!(matches!(reply, TakebackReply::Requested(_)), "{reply:?}");
+        if !minted {
+            assert_eq!(propose(PlayerId(1)), None, "no mint during the vote");
+        }
+        let closed = close().expect("installed");
+        assert!(matches!(closed, TakebackReply::Resolved(_)), "{closed:?}");
+        if let Some((token, actor, action)) = stale {
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        }
+    }
+
     fn deny() -> Result<TakebackReply, String> {
         respond_takeback_inner(PlayerId(1), false, vec![])
     }
 
     fn cancel() -> Result<TakebackReply, String> {
         cancel_takeback_inner(PlayerId(0))
+    }
+
+    fn assert_bolt_at_samwise(proposed: &[GameAction], case: &str) {
+        let state = installed_state();
+        let name = |id: &ObjectId| state.objects[id].name.clone();
+        assert!(
+            matches!(
+                proposed,
+                [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Object(target)),
+                }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
+            ),
+            "{case}: {proposed:?}"
+        );
     }
 
     /// P1's queued Bolt at Samwise Gamgee survives a hosted takeback vote that invalidates its
@@ -7496,18 +7510,39 @@ mod restored_card_db_requirements_tests {
                 (1, true, cancel as fn() -> _),
                 (1, false, deny as fn() -> _),
             ] {
-                let proposed = answer_across_a_vote(propose, vote_at, minted, close);
-                let state = installed_state();
-                let name = |id: &ObjectId| state.objects[id].name.clone();
-                assert!(
-                    matches!(
-                        proposed.as_slice(),
-                        [GameAction::CastSpell { object_id, .. }, GameAction::ChooseTarget {
-                            target: Some(engine::types::ability::TargetRef::Object(target)),
-                        }] if name(object_id) == "Lightning Bolt" && name(target) == "Samwise Gamgee"
-                    ),
-                    "vote at {vote_at}, minted {minted}: {proposed:?}"
-                );
+                let proposed = answer_across(propose, vote_at, |propose| {
+                    close_a_vote(propose, minted, close)
+                });
+                assert_bolt_at_samwise(&proposed, &format!("vote at {vote_at}, minted {minted}"));
+            }
+        }
+        set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// P1's queued Bolt at Samwise Gamgee survives P0 setting a phase stop between P1's mint and
+    /// submit, which applies an action and leaves P1's minted step stale.
+    #[test]
+    fn a_queued_zero_place_answer_survives_another_seats_preference_write() {
+        let set_a_stop = |propose: Propose| {
+            let (token, actor, action) = propose(PlayerId(1)).expect("a minted step");
+            let stops = vec![engine::types::phase::PhaseStop {
+                phase: Phase::Upkeep,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }];
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), GameAction::SetPhaseStops { stops }),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert!(matches!(
+                submit_ai_action_proposal_inner(&token, actor, action),
+                AiProposalSubmission::Stale { .. }
+            ));
+        };
+        for propose in [llm_route as Propose, heuristic_route] {
+            for write_at in 0..2 {
+                let proposed = answer_across(propose, write_at, set_a_stop);
+                assert_bolt_at_samwise(&proposed, &format!("stop set at {write_at}"));
             }
         }
         set_multiplayer_mode(false);
@@ -12831,10 +12866,19 @@ fn submit_ai_action_proposal_inner(
             action.clone(),
             submitted_at_ms,
         );
-        if let AiProposalApplication::AppliedStackPass { result }
-        | AiProposalApplication::AppliedAction { result } = &application
-        {
-            with_hosted_takeback(|hosted| hosted.ledger.observe_transition(&result.events, state));
+        let settled = match &application {
+            AiProposalApplication::AppliedStackPass { result }
+            | AiProposalApplication::AppliedAction { result } => {
+                with_hosted_takeback(|hosted| {
+                    hosted.ledger.observe_transition(&result.events, state)
+                });
+                Some(SubmissionOutcome::Applied(&action))
+            }
+            AiProposalApplication::Rejected { .. } => Some(SubmissionOutcome::Rejected),
+            AiProposalApplication::Stale => None,
+        };
+        if let Some(outcome) = settled {
+            ai_session_for(state).settle_owed_steps(proposal.contract.semantic_owner, outcome);
         }
         (application, priority_owner)
     }) {

@@ -71,4 +71,4 @@ pub use search::{
     score_candidates_for_parallel_worker, select_from_worker_scores,
     select_safe_action_from_scores, select_safe_action_index_from_scores, take_session_follow_up,
 };
-pub use session::{deck_pools_fingerprint, AiSession, SessionCache};
+pub use session::{deck_pools_fingerprint, AiSession, SessionCache, SubmissionOutcome};
