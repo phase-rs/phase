@@ -448,15 +448,14 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
         },
       })),
     );
+    const namesPermanent = (event: GameEvent) => "data" in event && "battlefield_incarnation" in event.data;
     for (const viewer of [1, 255]) {
       const { events } = await wasm.getViewerTransitionSnapshot(viewer, counterEvents);
       expect(events).toHaveLength(counterEvents.length);
       for (const [index, sent] of counterEvents.entries()) {
         const received = events[index];
         expect(received).toMatchObject(sent);
-        expect("battlefield_incarnation" in (received.data as object)).toBe(
-          "battlefield_incarnation" in (sent.data as object),
-        );
+        expect(namesPermanent(received)).toBe(namesPermanent(sent));
       }
     }
   } finally {
