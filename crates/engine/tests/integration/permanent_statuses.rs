@@ -103,8 +103,8 @@ fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
 }
 
 /// The game as the previous version saved it, restored: without the records of what everyone
-/// saw and, once a pile had been turned face down, with a blank face in place of the card's.
-fn older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) -> GameState {
+/// saw. It also replaced the stored face when a pile was turned down; nothing reads that.
+fn older_save(state: &GameState, host: ObjectId) -> GameState {
     let mut save = crate::support::save(&GameRunner::from_state(state.clone()));
     let object = save["state"]["objects"][host.0.to_string()]
         .as_object_mut()
@@ -115,10 +115,6 @@ fn older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) -> 
         "case_solved_public",
     ] {
         object.remove(field);
-    }
-    if pile_was_turned_down {
-        object["back_face"]["name"] = serde_json::json!("");
-        object["back_face"]["card_types"]["subtypes"] = serde_json::json!([]);
     }
     crate::support::restore(&save).expect("restore the older save")
 }
@@ -369,8 +365,8 @@ fn solved_case_stays_solved_when_turned_face_down() {
 }
 
 /// No pill, and no level or Case state in what an opponent or a spectator receives.
-fn assert_no_marks_in_older_save(state: &GameState, host: ObjectId, pile_was_turned_down: bool) {
-    let older = older_save(state, host, pile_was_turned_down);
+fn assert_no_marks_in_older_save(state: &GameState, host: ObjectId) {
+    let older = older_save(state, host);
     assert_rows(&older, host, &[CantBeBlocked { source_name: None }]);
     for frame in [
         filter_state_for_viewer(&older, P1),
@@ -411,9 +407,9 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         mutate_greathorn_onto(&mut runner, greathorn, host, land);
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
-        assert_no_marks_in_older_save(runner.state(), host, false);
+        assert_no_marks_in_older_save(runner.state(), host);
         turn_down(&mut runner, cyber, host);
-        assert_no_marks_in_older_save(runner.state(), host, true);
+        assert_no_marks_in_older_save(runner.state(), host);
         assert_eq!(
             runner.state().objects[&host].face_down_marks_public,
             Some(false)
@@ -509,7 +505,7 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
                 turn_down(&mut runner, cyber, host);
             }
             assert_rows(runner.state(), host, &rows);
-            let older = older_save(runner.state(), host, turned_down);
+            let older = older_save(runner.state(), host);
             assert_rows(&older, host, &rows);
             if (name, cloaked) == (CLASS, CASE) {
                 // The public level says nothing about the unsolved Case under it.
@@ -722,7 +718,7 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     mutate_greathorn_onto(&mut runner, greathorn, class, land);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
 
-    let older = older_save(runner.state(), class, false);
+    let older = older_save(runner.state(), class);
     assert_rows(&older, class, &[ClassLevel { level: 1 }]);
     // What everyone saw also outlasts turning the pile face down in the restored game.
     let mut restored = GameRunner::from_state(older);
@@ -732,7 +728,7 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     turn_down(&mut runner, second, class);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
     // The previous version then saved the same as for a Class that nobody ever saw.
-    assert_rows(&older_save(runner.state(), class, true), class, &[]);
+    assert_rows(&older_save(runner.state(), class), class, &[]);
 }
 
 #[test]
