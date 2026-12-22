@@ -358,6 +358,72 @@ fn e1_thresholds_and_e2_witnesses() {
     }
 }
 
+fn copy_land_analysis(graveyard_land: bool) -> (LandPlayFacts, Option<LandPlayFacts>) {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    if graveyard_land {
+        s.add_real_card(P1, "Island", Zone::Graveyard, db);
+    }
+    let forest = s.add_real_card(P0, "Forest", Zone::Hand, db);
+    let deeps = s.add_real_card(P0, "Echoing Deeps", Zone::Hand, db);
+    let mut r = s.build();
+    let lands = issued(r.state());
+    assert_eq!(lands.len(), 2);
+    let index = lands
+        .iter()
+        .position(
+            |c| matches!(c.action, GameAction::PlayLand { object_id, .. } if object_id == deeps),
+        )
+        .unwrap();
+    let mut a = analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).unwrap();
+    assert_eq!(a.work.entry_simulations, 2);
+    let copy = a.lands.swap_remove(index);
+    let basic = a.lands.pop().unwrap().unwrap();
+    assert_eq!(basic.land, forest);
+    assert_eq!(basic.entry, EtbTapState::Untapped);
+    // CR 707.5: the optional copy is chosen during entry, if a source exists.
+    play(&mut r, deeps);
+    if graveyard_land {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+    }
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&deeps].zone, Zone::Battlefield);
+    assert!(!r.state().objects[&deeps].tapped);
+    (basic, copy)
+}
+
+#[test]
+fn e4_copy_land_outlook() {
+    for available in [true, false] {
+        let (basic, _) = copy_land_analysis(available);
+        assert_eq!(
+            basic.tapped_left_behind, None,
+            "graveyard land: {available}"
+        );
+    }
+}
+
+#[test]
+fn e4_copy_land_first_drop() {
+    for available in [true, false] {
+        let (_, copy) = copy_land_analysis(available);
+        assert!(copy.is_none(), "graveyard land: {available}, got {copy:?}");
+    }
+}
+
 #[test]
 fn e4_outlook_and_e5_consumed_witness() {
     for (name, board) in [
@@ -608,12 +674,15 @@ fn e8_command_and_library_sources() {
         let forest = s.add_real_card(P0, "Forest", Zone::Hand, db);
         let own =
             include.then(|| s.add_real_card(P0, "Animar, Soul of Elements", Zone::Command, db));
-        let foreign = s.add_real_card(P1, "Llanowar Elves", Zone::Command, db);
+        // CR 903.3: each player designates their own legendary creature.
+        let foreign = s.add_real_card(P1, "Animar, Soul of Elements", Zone::Command, db);
         let plain = s.add_real_card(P0, "Sol Ring", Zone::Command, db);
         let mut r = s.build();
         for id in own.into_iter().chain([foreign]) {
             r.state_mut().objects.get_mut(&id).unwrap().is_commander = true;
         }
+        assert!(r.state().command_zone.contains(&foreign));
+        assert_eq!(r.state().objects[&foreign].owner, P1);
         assert!(r.state().command_zone.contains(&plain));
         let a = analyze(r.state());
         assert_eq!(a.work.cast_probes, 2);

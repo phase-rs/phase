@@ -29466,6 +29466,30 @@ mod land_root_tests {
 
     #[test]
     fn k1_only_the_ordinary_root_analyzes() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct DecisionEvents(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DecisionEvents {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let meta = event.metadata();
+                if meta.target() == "phase_ai::decision_trace"
+                    && *meta.level() == tracing::Level::DEBUG
+                    && meta.fields().field("top_policies").is_some()
+                {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
         let config = hard();
         let mut rng = ChaCha20Rng::seed_from_u64(1);
         for n in [0, LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS] {
@@ -29511,7 +29535,9 @@ mod land_root_tests {
                 .find(|c| matches!(c.action, GameAction::PlayLand { .. }))
                 .unwrap();
             LAND_ANALYSES.set(0);
-            let _ = services.tactical_score(&s, &ctx, candidate, P0, SearchDepth::Lookahead);
+            assert!(services
+                .tactical_score(&s, &ctx, candidate, P0, SearchDepth::Lookahead)
+                .is_finite());
             assert_eq!(LAND_ANALYSES.get(), 0);
             let policy = PolicyContext {
                 state: &s,
@@ -29524,10 +29550,18 @@ mod land_root_tests {
                 search_depth: SearchDepth::Root,
             };
             LAND_ANALYSES.set(0);
-            let _ = policies.verdicts(&policy);
+            assert!(policies
+                .verdicts(&policy)
+                .iter()
+                .any(|(id, _)| *id == PolicyId::LandSequencing));
             assert_eq!(LAND_ANALYSES.get(), 0);
             LAND_ANALYSES.set(0);
-            emit_trace_for_candidate(&s, &ctx, candidate, P0, &config, &services.context);
+            let events = DecisionEvents::default();
+            let subscriber = tracing_subscriber::registry().with(events.clone());
+            tracing::subscriber::with_default(subscriber, || {
+                emit_trace_for_candidate(&s, &ctx, candidate, P0, &config, &services.context);
+            });
+            assert_eq!(events.0.load(Ordering::Relaxed), 1);
             assert_eq!(LAND_ANALYSES.get(), 0);
         }
         let (s, _, _) = setup(

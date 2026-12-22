@@ -3067,6 +3067,9 @@ pub(crate) fn self_entry_tap_outlook(
             )
     };
     let defs = obj.replacement_definitions.as_slice();
+    if has_entry_copy(defs) {
+        return None;
+    }
     if defs.iter().any(|d| as_enters_choice_type(d).is_some())
         && defs.iter().any(|d| {
             self_moved(d) && d.condition.is_some() && d.execute.as_deref().is_some_and(taps)
@@ -11887,7 +11890,13 @@ fn entry_effects_deferred_to_entrant(def: &ReplacementDefinition, event: &Propos
 pub(crate) fn copy_entrant_has_own_entry_copy(
     values: &crate::types::ability::CopiableValues,
 ) -> bool {
-    values.replacement_definitions.iter().any(|def| {
+    has_entry_copy(&values.replacement_definitions)
+}
+
+/// CR 707.5: copy effects change the entrant itself. Inspect the definitions
+/// even when there is currently no legal object to copy.
+pub(crate) fn has_entry_copy(definitions: &[ReplacementDefinition]) -> bool {
+    definitions.iter().any(|def| {
         def.event == ReplacementEvent::Moved
             && def.destination_zone == Some(Zone::Battlefield)
             && def.execute.as_deref().is_some_and(ability_becomes_copy)

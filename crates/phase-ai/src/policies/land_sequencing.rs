@@ -1092,10 +1092,11 @@ mod tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
-    use crate::tactical_gate::{land_tests::setup, GateDecision};
-    use engine::ai_support::{
-        analyze_land_plays, candidate_actions, LandAnalysisLimits, LandRider, UnlessPayment,
+    use crate::tactical_gate::{
+        land_tests::{analyze_issued, setup},
+        GateDecision,
     };
+    use engine::ai_support::{LandRider, UnlessPayment};
     use engine::game::scenario::P0;
     use engine::types::{format::FormatConfig, phase::Phase};
     #[test]
@@ -1115,22 +1116,8 @@ mod gate_tests {
                 Phase::PostCombatMain,
                 FormatConfig::standard(),
             );
-            let issued = candidate_actions(&s)
-                .into_iter()
-                .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
-                .collect::<Vec<_>>();
+            let (issued, a) = analyze_issued(&s);
             assert_eq!(issued.len(), ids.len());
-            let a = analyze_land_plays(
-                &s,
-                P0,
-                &issued,
-                LandAnalysisLimits {
-                    max_lands: 4,
-                    max_spell_sources: 16,
-                },
-                engine::util::Deadline::none(),
-            )
-            .unwrap();
             let first = a.lands.iter().flatten().find(|f| f.land == ids[0]).unwrap();
             let loss = ids.len() == 3;
             assert_eq!(
@@ -1169,16 +1156,43 @@ mod gate_tests {
     }
     #[test]
     fn lexicographic_key_order() {
-        let mut keys = Vec::<LandKey>::new();
-        for bits in 0..64u32 {
-            keys.push((
-                ((bits >> 5) & 1, ((bits >> 4) & 1) as usize),
-                bits & 8 != 0,
-                -i8::from(bits & 4 == 0),
-                bits & 2 != 0,
-                (bits & 1) as usize,
-            ));
-        }
+        use engine::ai_support::LandPlayFacts;
+        use engine::types::zones::EtbTapState::{Tapped, Untapped};
+        let (state, lands, spells) = setup(
+            &["Mountain"],
+            &["Swamp", "Island", "Forest"],
+            &["Ponder", "Opt", "Rampant Growth", "Llanowar Elves"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let key = |land, entry, left, root_cast, enabled: &[ObjectId]| {
+            let facts = LandPlayFacts {
+                land,
+                entry,
+                enabled_now: Some(enabled.to_vec()),
+                tapped_left_behind: Some(left),
+                rider: LandRider::None,
+            };
+            land_key(&state, P0, &facts, root_cast).unwrap()
+        };
+        // Ascending priorities, including cases where a lower component favors the loser.
+        let mut keys = [
+            key(lands[0], Tapped, 1, false, &[]),
+            key(lands[1], Tapped, 1, false, &[]),
+            key(lands[0], Untapped, 1, false, &[]),
+            key(lands[1], Tapped, 0, true, &[]),
+            key(lands[0], Untapped, 1, true, &[]),
+            key(lands[1], Untapped, 0, false, &spells[..1]),
+            key(lands[1], Untapped, 1, false, &spells[..2]),
+            key(lands[2], Untapped, 1, false, &spells[2..3]),
+            key(lands[2], Untapped, 1, false, &spells[2..]),
+        ];
+        assert_eq!(keys[0], ((0, 0), false, -1, false, 0));
+        assert_eq!(keys[8], ((2, 2), true, -1, true, 1));
+        assert_eq!(
+            keys[8],
+            key(lands[2], Untapped, 1, false, &[spells[3], spells[2]])
+        );
         for (i, a) in keys.iter().enumerate() {
             assert_eq!(a.cmp(a), std::cmp::Ordering::Equal);
             for b in &keys[i + 1..] {

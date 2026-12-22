@@ -13012,6 +13012,115 @@ pub(crate) mod land_tests {
             assert_eq!(before, after);
         }
     }
+
+    pub(crate) fn analyze_issued(
+        s: &GameState,
+    ) -> (Vec<CandidateAction>, engine::ai_support::LandAnalysis) {
+        use engine::ai_support::{analyze_land_plays, candidate_actions, LandAnalysisLimits};
+        let issued = candidate_actions(s)
+            .into_iter()
+            .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+            .collect::<Vec<_>>();
+        let a = analyze_land_plays(
+            s,
+            P0,
+            &issued,
+            LandAnalysisLimits {
+                max_lands: 4,
+                max_spell_sources: 16,
+            },
+            engine::util::Deadline::none(),
+        )
+        .unwrap();
+        (issued, a)
+    }
+
+    fn check_enabled_competition(spells: &[&str], winner: &str) {
+        for lands in [["Forest", "Island"], ["Island", "Forest"]] {
+            let (s, ids, casts) = setup(
+                &["Mountain"],
+                &lands,
+                spells,
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let (_, analysis) = analyze_issued(&s);
+            assert!(analysis.castable_at_root.is_empty());
+            for (name, id) in lands.iter().zip(&ids) {
+                let facts = analysis
+                    .lands
+                    .iter()
+                    .flatten()
+                    .find(|f| f.land == *id)
+                    .unwrap();
+                let expected = if *name == "Forest" {
+                    &casts[..1]
+                } else {
+                    &casts[1..]
+                };
+                assert_eq!(facts.enabled_now.as_deref(), Some(expected));
+            }
+            let index = lands.iter().position(|&name| name == winner).unwrap();
+            check(&s, &hard(), &ids, &[ids[index]], true);
+        }
+    }
+
+    #[test]
+    fn land_key_maximum_mana_value() {
+        // One new spell each. Both basics cover one missing color.
+        check_enabled_competition(&["Rampant Growth", "Ponder"], "Forest");
+    }
+
+    #[test]
+    fn land_key_enabled_count() {
+        // All three spells have mana value one. Island enables two of them.
+        check_enabled_competition(&["Llanowar Elves", "Ponder", "Opt"], "Island");
+    }
+
+    #[test]
+    fn unknown_disables_ranking_between_safe_lands() {
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            let pass = phase == Phase::PreCombatMain;
+            let (s, ids, _) = setup(
+                &[],
+                &["Command Bridge", "Forest", "Temple of Enlightenment"],
+                &[],
+                phase,
+                FormatConfig::standard(),
+            );
+            // Forest and Temple are both Safe and both survive alongside the Unknown Bridge.
+            let (_, analysis) = analyze_issued(&s);
+            for (id, left) in [(ids[1], 2), (ids[2], 1)] {
+                let facts = analysis
+                    .lands
+                    .iter()
+                    .flatten()
+                    .find(|f| f.land == id)
+                    .unwrap();
+                assert_eq!(facts.rider, engine::ai_support::LandRider::None);
+                assert_eq!(facts.enabled_now.as_deref(), Some([].as_slice()));
+                assert_eq!(facts.tapped_left_behind, Some(left));
+            }
+            check(&s, &hard(), &ids, &ids, pass);
+            let (s, ids, _) = setup(
+                &[],
+                &["Forest", "Temple of Enlightenment"],
+                &[],
+                phase,
+                FormatConfig::standard(),
+            );
+            check(&s, &hard(), &ids, &ids[1..], pass);
+            let (s, ids, _) = setup(
+                &[],
+                &["Command Bridge"],
+                &[],
+                phase,
+                FormatConfig::standard(),
+            );
+            check(&s, &hard(), &ids, &ids, true);
+        }
+    }
+
     #[test]
     fn hazards_uncertainty_and_limits() {
         for (board, lands, keep) in [

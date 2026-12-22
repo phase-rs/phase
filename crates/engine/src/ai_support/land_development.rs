@@ -253,6 +253,11 @@ impl Forecast<'_> {
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
         }
+        // CR 707.5: an as-entry copy can change the entrant's abilities.
+        // Use the original definitions even if the simulation offered no choice.
+        if replacement::has_entry_copy(state.objects[&land].replacement_definitions.as_slice()) {
+            return Some(None);
+        }
         let mut named = false;
         let mut declined = false;
         for _ in 0..2 {
