@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCornerPressGuard } from "../useCornerPressGuard";
 
 const act = vi.fn();
-function Panel({ press, keys = false, confirms }: { press: string; keys?: boolean; confirms?: string }) {
+function Panel({ press, keys = false, confirmation = false }: { press: string; keys?: boolean; confirmation?: boolean }) {
   return (
     <div {...useCornerPressGuard()}>
-      <button data-corner-slot="main" data-corner-press={press} data-corner-confirms={confirms} {...(keys ? { "data-corner-guard-keys": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
+      <button data-corner-slot="main" data-corner-press={press} {...(keys ? { "data-corner-guard-keys": "" } : {})} {...(confirmation ? { "data-corner-confirmation": "" } : {})} onClick={() => act(press)}><span data-corner-label="">{press}</span></button>
     </div>
   );
 }
@@ -127,34 +127,52 @@ describe("useCornerPressGuard", () => {
     expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
-  it("takes the second click of a double click on the confirmation of the action the first one took, even mid-fade", () => {
-    const view = render(<Panel press="attackNone" />);
+  it("drops every later click of a fast run on another action that is no confirmation", () => {
+    const view = render(<Panel press="endTurn" />);
     down();
     click(1);
-    view.rerender(<Panel press="attackNoneConfirm" confirms="attackNone" />);
-    fading(0.1);
-    down();
-    click(2);
-    expect(act.mock.calls).toEqual([["attackNone"], ["attackNoneConfirm"]]);
-    // The confirmation is spent: a third fast click lands on whatever comes next.
-    view.rerender(<Panel press="pass" />);
-    fading(null);
-    down();
-    click(3);
-    expect(act).toHaveBeenCalledTimes(2);
+    view.rerender(<Panel press="stopPassing" />);
+    for (const detail of [2, 3, 4]) {
+      down();
+      click(detail);
+    }
+    expect(act).toHaveBeenCalledExactlyOnceWith("endTurn");
   });
 
-  it("drops a click on a confirmation that took the button's place while the pointer was down, or that confirms another action", () => {
+  it("spends one click of a fast run on a confirmation, and takes the next one only once its words show", () => {
     const view = render(<Panel press="attackNone" />);
     down();
     click(1);
-    down();
-    view.rerender(<Panel press="attackNoneConfirm" confirms="attackNone" />);
-    click(2);
-    view.rerender(<Panel press="blockNoneConfirm" confirms="blockNone" />);
-    down();
-    click(2);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    fading(0.1);
+    for (const detail of [2, 3]) {
+      down();
+      click(detail);
+    }
     expect(act).toHaveBeenCalledExactlyOnceWith("attackNone");
+    fading(0.5);
+    down();
+    click(4);
+    expect(act.mock.calls).toEqual([["attackNone"], ["attackNoneConfirm"]]);
+  });
+
+  it("spends a click again each time the confirmation is armed anew within one fast run", () => {
+    const view = render(<Panel press="attackNone" />);
+    const press = (detail: number) => {
+      down();
+      click(detail);
+    };
+    press(1);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    press(2);
+    // It timed out: the next click arms it again.
+    view.rerender(<Panel press="attackNone" />);
+    press(3);
+    view.rerender(<Panel press="attackNoneConfirm" confirmation />);
+    press(4);
+    expect(act.mock.calls).toEqual([["attackNone"], ["attackNone"]]);
+    press(5);
+    expect(act).toHaveBeenLastCalledWith("attackNoneConfirm");
   });
 
   it("leaves keyboard clicks alone", () => {

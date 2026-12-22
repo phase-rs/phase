@@ -566,16 +566,23 @@ test.describe("the change between button sets", () => {
     await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
   });
 
-  // At this pace the confirmation's words stay hidden far longer than the gap between the two clicks.
-  test("a double click on Attack with None declares no attackers", async ({ page }) => {
+  test("a double click on Attack with None only arms it, and the next click of the same run declares no attackers", async ({ page }) => {
     await observeEngine(page);
-    await load(page, attackerPrompt(), "en", false, 4);
-    const none = page.locator("[data-action-button-panel]").getByRole("button", { name: "Attack with None", exact: true });
+    await load(page, attackerPrompt(), "en", false, 1);
+    const panel = page.locator("[data-action-button-panel]");
+    const none = panel.getByRole("button", { name: "Attack with None", exact: true });
     await expect(none).toBeEnabled();
     await page.waitForTimeout(1500);
+    const declared = () => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"));
     const box = (await none.boundingBox())!;
     await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
-    await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
+    // The confirmation's words show in the second half of the 160 ms crossfade; it stays armed for 1,200 ms.
+    await page.waitForTimeout(250);
+    await expect(panel.getByRole("button", { name: "Tap Again: Attack with None", exact: true })).toBeVisible({ timeout: 500 });
+    expect(await declared()).toBe(false);
+    await page.mouse.down({ clickCount: 3 });
+    await page.mouse.up({ clickCount: 3 });
+    await expect.poll(declared).toBe(true);
   });
 
   const watchLabels = (page: Page) => page.evaluate(() => {

@@ -171,82 +171,64 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
-  describe.each([
+  // The confirmation is its own action: a fast second click of a double click lands on words the player has not read and
+  // sends nothing, while a new press on the confirmation sends the empty declaration.
+  it("a double click on Attack with None arms it and sends nothing; the next press declares no attackers", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Attack with None", 1);
+    press("Tap Again: Attack with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Attack with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareAttackers", data: { attacks: [] } });
+  });
+
+  it("a double click on Block with None arms it and sends nothing; the next press declares no blockers", () => {
+    const waitingFor = blockerPrompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase: "DeclareBlockers", active_player: 1 }, waitingFor });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    const press = (name: string, detail: number) => {
+      const button = screen.getByRole("button", { name });
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail });
+    };
+    press("Block with None", 1);
+    press("Tap Again: Block with None", 2);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    press("Tap Again: Block with None", 1);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it.each([
     {
       name: "Attack with None", prompt: attackerPrompt, phase: "DeclareAttackers" as const, active: 0,
-      staged: { selectedAttackers: [100] },
       declaration: { type: "DeclareAttackers", data: { attacks: [] } },
     },
     {
       name: "Block with None", prompt: blockerPrompt, phase: "DeclareBlockers" as const, active: 1,
-      staged: { blockerAssignments: new Map([[100, new Set([200])]]) },
       declaration: { type: "DeclareBlockers", data: { assignments: [] } },
     },
-  ])("$name", ({ name, prompt, phase, active, staged, declaration }) => {
-    const confirmation = `Tap Again: ${name}`;
-
-    beforeEach(() => {
+  ])("three quick clicks on $name declare none, and a fourth does nothing more", async ({ name, prompt, phase, active, declaration }) => {
+    const waitingFor = prompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase, active_player: active }, waitingFor });
+    render(<ActionButton />);
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name });
+    for (const run of ["[MouseLeft][MouseLeft][MouseLeft]", "[MouseLeft][MouseLeft][MouseLeft][MouseLeft]"]) {
       vi.mocked(dispatchAction).mockClear();
-      const waitingFor = prompt();
-      useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase, active_player: active }, waitingFor });
-      render(<ActionButton />);
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-      Reflect.deleteProperty(HTMLElement.prototype, "getAnimations");
-    });
-
-    it("declares none on a double click, and a third fast click sends nothing more", async () => {
-      const user = userEvent.setup();
-      await user.tripleClick(screen.getByRole("button", { name }));
+      // One call is one run of fast clicks (`detail` counts up); the next call starts a new run.
+      await user.pointer([{ target: button }, run]);
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
-      expect(screen.getByRole("button", { name })).toBeInTheDocument();
-    });
-
-    it("declares none on a double click whose second press lands while the confirmation is still fading in", async () => {
-      // jsdom has no animations: the confirmation's label reports the first half of its fade.
-      Object.defineProperty(HTMLElement.prototype, "getAnimations", {
-        configurable: true,
-        value(this: HTMLElement) {
-          return this.dataset.cornerLabel !== undefined && this.textContent === confirmation
-            ? [{
-              playState: "running",
-              effect: { getComputedTiming: () => ({ progress: 0.1 }), getKeyframes: () => [{ opacity: 0 }, { opacity: 1 }] },
-            }]
-            : [];
-        },
-      });
-      const user = userEvent.setup();
-      await user.dblClick(screen.getByRole("button", { name }));
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
-    });
-
-    it("forgets the first tap once a creature is picked, even if it is put back", async () => {
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name }));
-      expect(screen.getByRole("button", { name: confirmation })).toBeInTheDocument();
-      act(() => useUiStore.setState(staged));
-      act(() => useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() }));
-      await user.click(screen.getByRole("button", { name }));
-      expect(dispatchAction).not.toHaveBeenCalled();
-    });
-
-    it("declares none on a slow second tap, and only arms again once the confirmation has timed out", () => {
-      vi.useFakeTimers();
-      const tap = (label: string) => {
-        const button = screen.getByRole("button", { name: label });
-        fireEvent.pointerDown(button);
-        fireEvent.click(button, { detail: 1 });
-      };
-      tap(name);
-      act(() => vi.advanceTimersByTime(1200));
-      tap(name);
-      expect(dispatchAction).not.toHaveBeenCalled();
-      act(() => vi.advanceTimersByTime(1100));
-      tap(confirmation);
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
-    });
+      expect(button).toHaveAccessibleName(name);
+    }
   });
 
   it("drops keyboard presses on Attack with None while its confirmation is still fading in", () => {

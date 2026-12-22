@@ -39,16 +39,18 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
  * - the pointer went down in the first half of a crossfade on that button, while its old words still showed, or over a
  *   picture of an old button that is still fading out (the offer that slid into its place shows its own words already);
  * - it is the fast second click of a double click, and the first one landed on another action (End turn turns into
- *   Stop passing in the same place: the second click would act on words the player had not read).
- * A confirmation names the action it confirms in `data-corner-confirms`. When that action was
- * the panel's last accepted pointer click, a press on its confirmation repeats the same choice, so a double click on Attack
- * with None declares no attackers: neither the crossfade nor the double-click rule drops it.
+ *   Stop passing in the same place, and Attack with None into its confirmation: the second click would act on words
+ *   the player had not read). On a combat confirmation (`data-corner-confirmation`) only one click is spent this way: the
+ *   next one confirms, however fast, once the words show. Elsewhere the whole run of fast clicks is dropped, so clicking
+ *   End turn three times does not stop the passing.
  * Any other press acts at once: during the rest of the movement, and whenever no crossfade runs (the panel's first
  * buttons, a change of screen size, no animations). Actions are told apart by `data-corner-press`.
  */
 export function useCornerPressGuard() {
   const down = useRef<{ press: string | null; early: boolean } | null>(null);
   const clicked = useRef<string | null>(null);
+  /** The confirmation that already dropped a click since the last one that acted. */
+  const spent = useRef<string | null>(null);
 
   return {
     onPointerDownCapture: (event: PointerEvent) => {
@@ -68,13 +70,14 @@ export function useCornerPressGuard() {
       const press = button?.dataset.cornerPress ?? null;
       const began = down.current, previous = clicked.current;
       down.current = null;
-      const repeats = button?.dataset.cornerConfirms === previous;
-      const dropped = (began !== null && began.press !== press)
-        || (!repeats && (began?.early || (event.detail > 1 && previous !== null && previous !== press)));
+      const dropped = (began !== null && (began.early || began.press !== press))
+        || (event.detail > 1 && previous !== null && previous !== press && spent.current !== press);
       if (!dropped) {
         clicked.current = press;
+        spent.current = null;
         return;
       }
+      if (began?.press === press && button?.hasAttribute("data-corner-confirmation")) spent.current = press;
       event.preventDefault();
       event.stopPropagation();
     },
