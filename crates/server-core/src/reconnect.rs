@@ -201,16 +201,6 @@ impl ReconnectManager {
             .map(|info| info.settlement)
     }
 
-    /// Have a settled record owe its transition again.
-    pub fn reopen(&mut self, game_code: &str, player: PlayerId) {
-        if let Some(info) = self
-            .disconnected
-            .get_mut(&format!("{}:{}", game_code, player.0))
-        {
-            info.settlement = LapseSettlement::Owed;
-        }
-    }
-
     /// Erase one seat's record.
     pub fn consume(&mut self, game_code: &str, player: PlayerId) {
         self.disconnected

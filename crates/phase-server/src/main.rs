@@ -2857,7 +2857,7 @@ async fn admit_seat_return_while_session_locked(
 ) -> Result<(), String> {
     let outcome = {
         let mut registry = state.lock().await;
-        if session.is_out_of_running_game(player) || session.awaits_retiming(player) {
+        if session.is_out_of_running_game(player) {
             registry.reconnect.consume(&session.game_code, player);
         }
         registry.attempt_reconnect(&session.game_code, player, received_at)
@@ -8440,8 +8440,7 @@ fn may_announce_return(session: &GameSession, player: PlayerId) -> bool {
         })
 }
 
-/// Stops waiting for every absent seat that is out of its running game, and
-/// starts afresh the wait for one a takeback has put back in.
+/// Stops waiting for every absent seat that is out of its running game.
 ///
 /// An out seat keeps its record, its grace started over on every tick, and
 /// marked settled once the table has no wait left to raise for it. A contended
@@ -8453,49 +8452,30 @@ async fn stand_down_out_seats(state: &SharedState, connections: &SharedConnectio
         let Some(handle) = mgr.session(&game_code) else {
             continue;
         };
-        let Ok(mut session) = handle.try_lock() else {
+        let Ok(session) = handle.try_lock() else {
             continue;
         };
-        let revived = session.awaits_retiming(seat);
-        let out = session.is_out_of_running_game(seat);
-        if !revived && !out {
+        if !session.is_out_of_running_game(seat) {
             continue;
         }
-        let announce_return = out
-            && mgr.reconnect.settlement(&game_code, seat)
-                != Some(server_core::reconnect::LapseSettlement::Settled);
         mgr.reconnect
             .restart_grace(&game_code, seat, Instant::now());
-        if !revived && !announce_return {
+        if mgr.reconnect.settlement(&game_code, seat)
+            == Some(server_core::reconnect::LapseSettlement::Settled)
+        {
             continue;
         }
-        let peers = connections
-            .lock()
-            .await
-            .get(&game_code)
-            .map(|players| players.values().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
-        if revived {
-            // Drained with the first of them; every one still holds a record.
-            for seat in session.take_seats_awaiting_retiming() {
-                mgr.reconnect.reopen(&game_code, seat);
-                mgr.reconnect
-                    .restart_grace(&game_code, seat, Instant::now());
-                if let Some(absence) = mgr.reconnect.absence(&game_code, seat) {
-                    let grace = absence.lapses_at - absence.left_at;
-                    notify_full_seat_disconnect(&session, seat, grace, absence.left_at, &peers);
-                }
-            }
-        } else {
-            mgr.reconnect.settle(&game_code, seat);
-            if may_announce_return(&session, seat) {
-                let message = ServerMessage::OpponentReconnected {
-                    full_key: session.full_runtime.as_ref().map(|r| r.key.clone()),
-                    player: Some(seat),
-                };
-                for sender in &peers {
-                    let _ = sender.send(message.clone());
-                }
+        mgr.reconnect.settle(&game_code, seat);
+        if !may_announce_return(&session, seat) {
+            continue;
+        }
+        let message = ServerMessage::OpponentReconnected {
+            full_key: session.full_runtime.as_ref().map(|r| r.key.clone()),
+            player: Some(seat),
+        };
+        if let Some(players) = connections.lock().await.get(&game_code) {
+            for sender in players.values() {
+                let _ = sender.send(message.clone());
             }
         }
     }
@@ -8512,7 +8492,6 @@ fn a_seat_still_in_has_lapsed(
 ) -> bool {
     (0..session.player_count).map(PlayerId).any(|seat| {
         !session.is_out_of_running_game(seat)
-            && !session.awaits_retiming(seat)
             && matches!(
                 reconnect.reconnect_verdict(&session.game_code, seat, as_of),
                 server_core::reconnect::ReconnectResult::Expired
@@ -60960,45 +60939,41 @@ mod eliminated_seat_grace_tests {
         }
     }
 
-    /// A takeback can put a lost seat back in the game. An absent one is then
-    /// awaited like any other.
+    /// A seat that drops and is then knocked out: the others are told to stop
+    /// waiting and play on, however long it stays away.
     #[tokio::test]
-    async fn a_takeback_that_revives_an_absent_seat_times_it_again() {
-        for swept in [false, true] {
-            let mut t = table(4, 0, None).await;
-            lock_session(&t.app.sessions, &t.code)
-                .await
-                .expect("session")
-                .push_takeback_snapshot(PlayerId(0));
-            t.lose(3).await;
-            t.close(3).await;
-            if swept {
-                t.lapse(3).await;
-                t.sweep().await;
-                assert!(t.running().await, "three players are still in");
-            }
-            // Its record is old by the time the takeback lands.
-            t.lapse(3).await;
-            t.drain(0).await;
-            t.send(0, ClientMessage::RequestTakeback(None)).await;
-            t.until(|session| session.pending_takeback_message().is_some())
-                .await;
-            for seat in [1, 2] {
-                t.send(seat, ClientMessage::RespondTakeback { approve: true })
-                    .await;
-            }
-            t.until(|session| !session.state.players[3].is_eliminated)
-                .await;
-            t.sweep().await;
-            assert!(t.running().await, "the revived seat has its grace afresh");
-            assert!(names_an_absence(&t.drain(0).await), "the table is told");
-            assert!(t.has_timer(3).await);
-            assert!(!t.lapsed(3).await);
-            t.lapse(3).await;
-            t.sweep().await;
-            assert!(!t.running().await, "and is timed like any other seat");
-            t.server.abort();
+    async fn the_table_plays_on_after_a_dropped_seat_is_knocked_out() {
+        let mut t = table(4, 0, None).await;
+        t.close(2).await;
+        assert!(names_an_absence(&t.drain(0).await), "reach guard");
+        t.lose(2).await;
+        t.sweep().await;
+        for seat in [0, 1, 3] {
+            assert!(says_it_is_back(&t.drain(seat).await), "seat {seat}");
         }
+        // Three times the grace goes by.
+        for _ in 0..3 {
+            t.lapse(2).await;
+            t.sweep().await;
+            assert!(t.running().await, "three players are still in");
+        }
+        let (actor, action, before) = {
+            let session = lock_session(&t.app.sessions, &t.code)
+                .await
+                .expect("session");
+            (
+                session.state.waiting_for.acting_players()[0],
+                engine::ai_support::legal_actions(&session.state)[0].clone(),
+                session.state_revision,
+            )
+        };
+        t.send(usize::from(actor.0), ClientMessage::Action { action })
+            .await;
+        t.until(|session| session.state_revision > before).await;
+        for seat in [0, 1, 3] {
+            assert!(!names_an_absence(&t.drain(seat).await), "seat {seat}");
+        }
+        t.server.abort();
     }
 
     /// With nobody but AI left in, the grace that reclaims the game still runs.
