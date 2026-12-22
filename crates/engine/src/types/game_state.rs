@@ -30449,13 +30449,15 @@ pub enum WaitingFor {
         player: PlayerId,
         options: Vec<LifeRedistributionOption>,
     },
-    /// CR 705.1 + CR 614.1a: Krark's Thumb — the controller flipped `results.len()`
-    /// coins for one logical flip and must ignore all but `keep_count`. `results[i]`
-    /// is true for heads/won (CR 705.2).
+    /// CR 705.1 + CR 614.1a: Krark's Thumb — `player` flipped more than one coin for
+    /// at least one flip and ignores all but one coin of each. `sets` holds one set of
+    /// coins per flip of the batch, in flip order, with every coin already on the table
+    /// ("You will know the results of all simultaneous flips before choosing which to
+    /// ignore", ruling 2019-01-25). Never empty, nor is any set; a flip that needs no
+    /// choice is a set of one coin.
     CoinFlipKeepChoice {
         player: PlayerId,
-        results: Vec<bool>,
-        keep_count: usize,
+        sets: Vec<Vec<CoinFlipResult>>,
     },
     /// CR 706.6 + CR 614.1a: A die-roll replacement ("instead roll that many dice
     /// plus one and ignore the lowest roll" — Barbarian Class, Pixie Guide,

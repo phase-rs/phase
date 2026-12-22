@@ -3466,7 +3466,7 @@ export type WaitingFor =
   | { type: "DigBottomOrder"; data: { player: PlayerId; source_id: ObjectId; cards: ObjectId[] } }
   | { type: "ArrangePlanarDeckTopChoice"; data: { player: PlayerId; cards: ObjectId[]; keep_on_top: number } }
   | { type: "RedistributeLifeTotals"; data: { player: PlayerId; options: { assignment: [PlayerId, number][] }[] } }
-  | { type: "CoinFlipKeepChoice"; data: { player: PlayerId; results: boolean[]; keep_count: number } }
+  | { type: "CoinFlipKeepChoice"; data: { player: PlayerId; sets: ("Won" | "Lost")[][] } }
   | {
       type: "DieKeepChoice";
       data: {

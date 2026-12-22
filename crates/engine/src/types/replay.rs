@@ -52,7 +52,20 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// Version 13 flips every coin of one instruction before a player keeps any
+/// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
+/// flips before choosing which to ignore"), so one action answers for all of them;
+/// publishes those results together, ahead of the branches; and finishes the run
+/// after a branch that pauses. Formats 2–12 did all three one flip at a time.
+/// `ReplayPlayer` rejects such a recording at the first step with a keep choice over
+/// several flips, a paused branch above flips or rewards still owed, or a trigger
+/// order chosen after a run of several flips followed a branch. Every other recording
+/// replays: a single flip and a flip-until-you-lose run are unchanged, and the RNG
+/// draws keep their order because no printed branch of a counted run draws from it.
+pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
+
+/// First format version whose multi-coin instructions flip every coin at once.
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

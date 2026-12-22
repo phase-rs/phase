@@ -16,7 +16,8 @@ use engine::ai_support::{
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ResolvedAbility, TargetFilter,
+    TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
 use engine::types::card_type::CoreType;
@@ -2009,10 +2010,18 @@ pub fn fallback_action(
         WaitingFor::MemberOrderChoice { choices, .. } => choices
             .first()
             .map(|&id| GameAction::SelectCards { cards: vec![id] }),
-        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice — keep the first
-        // `keep_count` flips (always in range, since keep_count <= results.len()).
-        WaitingFor::CoinFlipKeepChoice { keep_count, .. } => Some(GameAction::SelectCoinFlips {
-            keep_indices: (0..*keep_count).collect(),
+        // CR 705.1 + CR 614.1a: Krark's Thumb keep choice — keep a won coin of each
+        // flip that has one, which is a combination the candidate enumerator offers.
+        WaitingFor::CoinFlipKeepChoice { sets, .. } => Some(GameAction::SelectCoinFlips {
+            keep_indices: sets
+                .iter()
+                .map(|coins| {
+                    coins
+                        .iter()
+                        .position(|coin| *coin == CoinFlipResult::Won)
+                        .unwrap_or(0)
+                })
+                .collect(),
         }),
         // CR 706.6: die-roll ignore choice — ignore the first `ignore_count`
         // offered rolls. Only `ignorable_indices` are legal, so this is always a

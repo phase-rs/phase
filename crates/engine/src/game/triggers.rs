@@ -60245,8 +60245,10 @@ pub mod tests {
         // The coin-keep prompt is the pause this helper's coin-flip caller leaves behind.
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![
+                crate::types::ability::CoinFlipResult::Won,
+                crate::types::ability::CoinFlipResult::Lost,
+            ]],
         };
         (state, events)
     }

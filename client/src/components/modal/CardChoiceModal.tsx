@@ -248,7 +248,14 @@ export function CardChoiceModal() {
       );
     case "CoinFlipKeepChoice":
       if (!canActForWaitingState) return null;
-      return <CoinFlipKeepModal data={waitingFor.data} />;
+      // Prompt-identity key: the modal seeds its picks from `data` at mount, and
+      // two prompts in a row can offer the same coins.
+      return (
+        <CoinFlipKeepModal
+          key={promptIdentity ?? JSON.stringify(waitingFor.data)}
+          data={waitingFor.data}
+        />
+      );
     case "DieKeepChoice":
       if (!canActForWaitingState) return null;
       return <DieKeepModal data={waitingFor.data} />;

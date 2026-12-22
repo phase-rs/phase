@@ -7719,24 +7719,33 @@ fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
     );
 }
 
+/// CR 705.1 + CR 614.1a: one group per flip, one coin of each, in any order.
 #[test]
-fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
+fn coin_keep_groups_take_one_coin_of_each_flip() {
+    use engine::types::ability::CoinFlipResult::{Lost, Won};
+
     let mut state = GameState::new_two_player(42);
     state.waiting_for = WaitingFor::CoinFlipKeepChoice {
         player: P0,
-        results: vec![true, false, true, false],
-        keep_count: 2,
+        sets: vec![vec![Won, Lost], vec![Won, Lost]],
     };
     bind(&mut state, "coin-multi-keep");
     let view = priority_view(&state);
     let InteractionOpportunityResponse::Schema {
-        spec: InteractionResponseSpec::Sequence { min, max, .. },
+        spec: InteractionResponseSpec::GroupedSequence { groups, .. },
         candidates,
     } = &view.opportunities[0].response
     else {
-        panic!("coin flips use a sequence schema");
+        panic!("coin flips use a grouped sequence schema");
     };
-    assert_eq!((*min, *max, candidates.len()), (2, 2, 4));
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| (group.group, group.min, group.max))
+            .collect::<Vec<_>>(),
+        [(0, 1, 1), (1, 1, 1)]
+    );
+    assert_eq!(candidates.len(), 4);
 
     let valid = preview_interaction(
         &state,
@@ -7754,25 +7763,35 @@ fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
         InteractionPreviewStatus::Rejected {
             reason: InteractionReasonCode::ReducerRejected,
         },
-        "the multi-keep response materializes before the synthetic state's missing frame rejects"
+        "one coin of each flip materializes before the synthetic state's missing frame rejects"
     );
-    let duplicate = preview_interaction(
-        &state,
-        P0,
-        &InteractionPreviewRequest {
-            request_id: PreviewRequestId("coin-duplicate".to_string()),
-            interaction_id: view.opportunities[0].interaction_id.clone(),
-            response: InteractionResponse::Sequence {
-                choice_ids: vec![candidates[0].id.clone(), candidates[0].id.clone()],
+    for (label, picks) in [
+        ("two coins of one flip", vec![0, 1]),
+        ("the same coin twice", vec![0, 0]),
+        ("a flip without a coin", vec![0]),
+    ] {
+        let refused = preview_interaction(
+            &state,
+            P0,
+            &InteractionPreviewRequest {
+                request_id: PreviewRequestId("coin-refused".to_string()),
+                interaction_id: view.opportunities[0].interaction_id.clone(),
+                response: InteractionResponse::Sequence {
+                    choice_ids: picks
+                        .into_iter()
+                        .map(|pick: usize| candidates[pick].id.clone())
+                        .collect(),
+                },
             },
-        },
-    );
-    assert_eq!(
-        duplicate.status,
-        InteractionPreviewStatus::Rejected {
-            reason: InteractionReasonCode::ConstraintUnsatisfied,
-        }
-    );
+        );
+        assert_eq!(
+            refused.status,
+            InteractionPreviewStatus::Rejected {
+                reason: InteractionReasonCode::ConstraintUnsatisfied,
+            },
+            "{label}"
+        );
+    }
 }
 
 #[test]

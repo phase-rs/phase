@@ -3017,8 +3017,14 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
             let _ =
                 crate::game::engine_payment_choices::arm_parked_opponent_may_poll(state, events);
         }
+        // CR 608.2c: a coin-flip run waits beneath a branch that paused. Once that
+        // branch has finished, the kept coins, flips and rewards still owed drain
+        // here. A run at its own keep prompt is a different resume, which
+        // `GameAction::SelectCoinFlips` takes; the drain leaves it alone.
+        ResolutionFrame::CoinFlip(_) => {
+            flip_coin::drain_active_coin_flip(state, events);
+        }
         ResolutionFrame::OptionalEffect(_)
-        | ResolutionFrame::CoinFlip(_)
         | ResolutionFrame::Proliferate(_)
         | ResolutionFrame::MutateMerge(_) => {
             // Direct-choice frames resume only through their corresponding
@@ -3156,8 +3162,9 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
 
 /// Whether a `resume_resolution_frames` step that began at `entry` left a paused
 /// parent on top, with `waiting_for` back at `Priority`: a paused post-replacement
-/// dispatch as the top frame's resident, or a die-roll frame re-parked mid-loop
-/// (`roll_die::active_die_roll_is_resumable`).
+/// dispatch as the top frame's resident, or a die-roll or coin-flip frame left
+/// mid-run beneath a branch (`roll_die::active_die_roll_is_resumable`,
+/// `flip_coin::active_coin_flip_is_resumable`).
 ///
 /// The step must have made progress (`ResolutionPosition::is_strictly_inside`),
 /// so a parent the step itself paused, which pushes rather than pops, is never
@@ -3178,6 +3185,7 @@ fn exposes_paused_parent(state: &GameState, entry: ResolutionPosition) -> bool {
                 Some(crate::types::game_state::DrainStatus::Paused)
             ),
             Some(ResolutionFrame::DieRoll(_)) => roll_die::active_die_roll_is_resumable(state),
+            Some(ResolutionFrame::CoinFlip(_)) => flip_coin::active_coin_flip_is_resumable(state),
             Some(_) | None => false,
         }
 }
@@ -37166,8 +37174,18 @@ fn resolve_chain_body(
         //     own `sub_ability` — do NOT skip, or the sub is silently dropped
         //     (issue #491: the `LoseLife→Draw` decline body would lose its
         //     `Draw` while another opponent's iteration is queued).
+        //
+        // CR 608.2c: a coin-flip run parked beneath its paused branch owns none of
+        // this effect's own later instructions either: a continuation on top of it
+        // is the branch's, and the tail still has to be placed outside the run.
+        let coin_run_parked = matches!(ability.effect, Effect::FlipCoins { .. })
+            && state
+                .resolution_stack
+                .coin_flip_run_at_child_boundary(child_stack_start)
+                .is_some();
         let continuation_installed_by_this_effect =
             !matches!(ability.effect, Effect::RollDie { .. } | Effect::Clash)
+                && !coin_run_parked
                 && state.active_ability_continuation().is_some()
                 && state.active_ability_continuation() != pending_continuation_before.as_ref();
         if continuation_installed_by_this_effect && !waits_for_resolution_choice(&state.waiting_for)
@@ -37397,7 +37415,8 @@ fn resolve_chain_body(
             if (matches!(
                 ability.effect,
                 Effect::RollDie { .. } | Effect::GiftDelivery { .. }
-            ) || sub_clone.reads_return_result.is_some()
+            ) || coin_run_parked
+                || sub_clone.reads_return_result.is_some()
                 || matches!(
                     ability.effect,
                     Effect::ChangeZone {
@@ -37425,6 +37444,8 @@ fn resolve_chain_body(
                 // a die roll parks its DieRoll frame, and a gift delivery
                 // (`gift_delivery::resolve`) its own completion, at the boundary captured
                 // before the producer, so the rest of the chain is inserted outside both.
+                // A coin-flip run whose branch paused parks its CoinFlip frame there too:
+                // the instruction after "for each flip you win, ..." follows every flip.
                 // CR 608.2c + CR 616.1g: a damage instruction reaches here only when it
                 // stashed nothing (`DamageTail::Caller`) — its last recipient's substitute
                 // left a prompt open inside the child stack (a Szadek mill after its

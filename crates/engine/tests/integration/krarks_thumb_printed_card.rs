@@ -12,12 +12,11 @@
 //!     coin, just like a "whenever you win" one.
 //!   - 2019-01-25 ruling: "this replaces each individual coin flip". Three
 //!     printed flips are three pairs, and one coin of each pair is ignored.
+//!   - The same ruling: "You will know the results of all simultaneous flips
+//!     before choosing which to ignore." The three pairs are on the table at one
+//!     prompt.
 //!   - CR 608.2c + CR 707.2: Mirror March's "that creature" is still the
 //!     entering creature after the keep choices.
-//!
-//! Not covered: the same ruling's "You will know the results of all
-//! simultaneous flips before choosing which to ignore." The engine asks for
-//! each pair's choice before it flips the next pair (issue #10187).
 //!
 //! The coins are pinned through the game's RNG; every other step is a public
 //! action.
@@ -33,7 +32,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use rand::Rng;
 
-use crate::support::shared_card_db;
+use crate::support::{coin_sets, shared_card_db};
 
 const KRARKS_THUMB: &str = "Krark's Thumb";
 
@@ -59,8 +58,8 @@ fn pin(runner: &mut GameRunner, coins: &[bool]) {
 /// What happened while the stack resolved.
 #[derive(Default)]
 struct Outcome {
-    /// The coins offered at each keep prompt.
-    offered: Vec<Vec<bool>>,
+    /// The coins offered at each keep prompt, one row per flip.
+    offered: Vec<Vec<Vec<bool>>>,
     /// Every coin flip that happened (CR 614.1a: "ignore one" leaves one per
     /// pair).
     flips: Vec<(PlayerId, bool)>,
@@ -68,29 +67,19 @@ struct Outcome {
     triggers: Vec<String>,
 }
 
-/// Resolve the stack. The `n`th keep prompt keeps a coin that shows `keep[n]`;
-/// a trigger's target is P1. Panics on any other prompt.
-fn resolve_stack(runner: &mut GameRunner, keep: &[bool]) -> Outcome {
+/// Resolve the stack. The `n`th keep prompt keeps the coin at `keep[n][i]` of its
+/// `i`th flip; a trigger's target is P1. Panics on any other prompt.
+fn resolve_stack(runner: &mut GameRunner, keep: &[&[usize]]) -> Outcome {
     let mut outcome = Outcome::default();
     for _ in 0..64 {
         let action = match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return outcome,
             WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } => {
-                assert_eq!((player, keep_count), (P0, 1), "the flipper ignores one");
-                let want = keep[outcome.offered.len()];
-                let index = results
-                    .iter()
-                    .position(|&won| won == want)
-                    .expect("reach guard: the pinned pair offers the wanted coin");
-                outcome.offered.push(results);
-                GameAction::SelectCoinFlips {
-                    keep_indices: vec![index],
-                }
+            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+                assert_eq!(player, P0, "the flipper ignores the other coin");
+                let keep_indices = keep[outcome.offered.len()].to_vec();
+                outcome.offered.push(coin_sets(&sets));
+                GameAction::SelectCoinFlips { keep_indices }
             }
             WaitingFor::TriggerTargetSelection { description, .. } => {
                 outcome
@@ -147,7 +136,7 @@ fn table(lands: &[&str]) -> GameScenario {
 #[test]
 fn win_and_lose_triggers_see_only_the_kept_coin() {
     let db = shared_card_db().expect("printed integration card database");
-    for kept in [W, L] {
+    for (index, kept) in [(0, W), (1, L)] {
         let mut scenario = table(&["Island", "Mountain", "Island"]);
         scenario.add_real_card(P0, KRARKS_THUMB, Zone::Battlefield, db);
         scenario.add_real_card(P0, "Karplusan Minotaur", Zone::Battlefield, db);
@@ -157,9 +146,9 @@ fn win_and_lose_triggers_see_only_the_kept_coin() {
         drop(runner.cast(stitch).commit());
         pin(&mut runner, &[W, L]);
 
-        let outcome = resolve_stack(&mut runner, &[kept]);
+        let outcome = resolve_stack(&mut runner, &[&[index]]);
 
-        assert_eq!(outcome.offered, [[W, L]], "one flip is one pair");
+        assert_eq!(outcome.offered, [[[W, L]]], "one flip is one pair");
         assert_eq!(outcome.flips, [(P0, kept)], "only the kept coin counts");
         let [trigger] = outcome.triggers.as_slice() else {
             panic!("exactly one trigger: {:?}", outcome.triggers);
@@ -181,16 +170,19 @@ fn win_and_lose_triggers_see_only_the_kept_coin() {
 
 /// Flock of Rabid Sheep: "Flip X coins. For each flip you win, create a 2/2
 /// green Sheep creature token named Rabid Sheep." With X = 3 there are three
-/// separate pairs, and only kept wins make a Sheep. Under an opponent's Thumb
-/// the same three flips are not replaced ("If *you* would flip a coin").
+/// separate pairs, all shown at one prompt before any coin is kept, and only kept
+/// wins make a Sheep. Each pair here holds a win, at a different place, so keeping
+/// it wins all three flips; the unreplaced coins would win only one. Under an
+/// opponent's Thumb the same three flips are not replaced ("If *you* would flip a
+/// coin").
 #[test]
-fn each_of_three_flips_is_its_own_pair_for_the_thumbs_controller_only() {
+fn three_flips_offer_all_three_pairs_at_once_to_the_thumbs_controller_only() {
     let db = shared_card_db().expect("printed integration card database");
     let coins = [W, L, L, W, W, L];
-    for (thumb_controller, offered, flips) in [
-        (P0, vec![vec![W, L], vec![L, W], vec![W, L]], [W, L, W]),
-        (P1, vec![], [W, L, L]),
-    ] {
+    let pairs = vec![vec![W, L], vec![L, W], vec![W, L]];
+    for (thumb_controller, offered, flips) in
+        [(P0, vec![pairs], [W, W, W]), (P1, vec![], [W, L, L])]
+    {
         let mut scenario = table(&["Forest"; 5]);
         scenario.add_real_card(thumb_controller, KRARKS_THUMB, Zone::Battlefield, db);
         let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
@@ -198,7 +190,7 @@ fn each_of_three_flips_is_its_own_pair_for_the_thumbs_controller_only() {
         drop(runner.cast(flock).x(3).commit());
         pin(&mut runner, &coins);
 
-        let outcome = resolve_stack(&mut runner, &[W, L, W]);
+        let outcome = resolve_stack(&mut runner, &[&[0, 1, 0]]);
 
         assert_eq!(outcome.offered, offered);
         assert_eq!(outcome.flips, flips.map(|won| (P0, won)));
@@ -222,9 +214,13 @@ fn mirror_march_copies_the_entering_creature_after_the_keep_choices() {
     drop(runner.cast(bears).commit());
     pin(&mut runner, &[W, L, L, W, W, L]);
 
-    let outcome = resolve_stack(&mut runner, &[W, W, L]);
+    let outcome = resolve_stack(&mut runner, &[&[0], &[1], &[1]]);
 
-    assert_eq!(outcome.offered, [[W, L], [L, W], [W, L]]);
+    assert_eq!(
+        outcome.offered,
+        [[[W, L]], [[L, W]], [[W, L]]],
+        "whether there is a next flip depends on the kept coin"
+    );
     assert_eq!(outcome.flips, [(P0, W), (P0, W), (P0, L)]);
     assert_eq!(tokens(&runner, "Grizzly Bears"), (2, 2));
 }

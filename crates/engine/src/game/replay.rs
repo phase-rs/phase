@@ -29,9 +29,11 @@ use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    SIMULTANEOUS_FLIP_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
-use crate::types::resolution::ResolutionFrame;
+use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
+use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -411,6 +413,7 @@ impl ReplayPlayer {
                 .then(|| state.waiting_for.acting_player())
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
+            let journal_before = state.resolved_rules_journal.entries().len();
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -471,6 +474,12 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded,
             )?;
+            reject_pre_simultaneous_flip_recording(
+                self.log.format_version,
+                &state,
+                journal_before,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -495,6 +504,7 @@ impl ReplayPlayer {
                     });
                 }
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
+                let journal_before = state.resolved_rules_journal.entries().len();
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -505,6 +515,12 @@ impl ReplayPlayer {
                     &state,
                     &fast_forward.events,
                     recorded,
+                )?;
+                reject_pre_simultaneous_flip_recording(
+                    self.log.format_version,
+                    &state,
+                    journal_before,
+                    recorded.seq,
                 )?;
             }
         }
@@ -543,6 +559,67 @@ fn reject_pre_window_combat_recording(
                 "recording predates replay format version \
                  {COMBAT_DAMAGE_WINDOW_FORMAT_VERSION}: it dealt both combat damage steps in \
                  one action, but the engine now gives priority between them (CR 510.3, CR 510.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 614.1a + CR 608.2c: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION`
+/// flipped the coins of one instruction one at a time. It asked for each keep choice
+/// before the next flip, ran each branch before the next flip, and dropped what the run
+/// still owed when a branch paused. The current engine diverges from it only if the step
+/// just replayed left one of these behind:
+///
+/// 1. a keep choice over several flips, which the recording answered one by one;
+/// 2. a run that waits beneath a paused branch and still owes work. A pause always
+///    outlives the step that opened it, so the run is found on the resolution stack; a
+///    run that owes nothing more lost nothing before, and replays;
+/// 3. an ordering choice for triggers after a run that followed the branch of a flip among
+///    several. The flips are now published together, ahead of the branches' own events, so
+///    the recorded order can name other triggers. The step's own journal entries, those
+///    from `journal_before` on, hold the position such a run installs; a flip-until-you-lose
+///    run and separate single flips publish as before and install none.
+fn reject_pre_simultaneous_flip_recording(
+    format_version: Option<u32>,
+    state: &GameState,
+    journal_before: usize,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_none_or(|version| version >= SIMULTANEOUS_FLIP_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let several_flips_offered = matches!(
+        &state.waiting_for,
+        WaitingFor::CoinFlipKeepChoice { sets, .. } if sets.len() > 1
+    );
+    let run_owes_work = state.resolution_stack.iter().any(|frame| {
+        matches!(
+            frame,
+            ResolutionFrame::CoinFlip(pending) if pending.kind.owes_work_after_branch()
+        )
+    });
+    let flip_triggers_ordered = matches!(state.waiting_for, WaitingFor::OrderTriggers { .. })
+        && state
+            .resolved_rules_journal
+            .entries_since(journal_before)
+            .iter()
+            .any(|entry| match &entry.command {
+                Some(ResolvedRulesCommand::FrameTransition(command)) => matches!(
+                    &command.transition,
+                    ResolvedFrameTransition::Push {
+                        frame: ResolutionFrame::CoinFlip(pending)
+                    } if matches!(pending.kind, PendingCoinFlipKind::Settling { .. })
+                ),
+                _ => false,
+            });
+    if several_flips_offered || run_owes_work || flip_triggers_ordered {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: it \
+                 flipped the coins of one instruction one at a time, but the engine now flips \
+                 them all before any choice"
             ),
         });
     }
@@ -1185,6 +1262,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::types::resolution::PendingCoinFlip;
 
     use crate::game::deck_loading::{DeckList, PlayerDeckList};
     use crate::game::scenario::GameScenario;
@@ -1965,6 +2043,65 @@ mod tests {
     fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
         apply(live, actor, action.clone()).expect("the live action applies");
         log.push_action(actor, action);
+    }
+
+    /// CR 603.3b: an older recording that orders triggers after a run followed the branch
+    /// of one flip among several is refused. A flip-until-you-lose run publishes its flips
+    /// as before, so an order chosen after its rewards (Okaun and Zndrsplt) replays, as does
+    /// a step without an ordering choice, a run of an earlier step, and the current format.
+    #[test]
+    fn a_trigger_order_after_a_followed_counted_run_is_rejected_in_an_older_recording() {
+        let ordering_after = |kind: PendingCoinFlipKind| {
+            let mut state = GameState::new_two_player(1);
+            state
+                .resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
+                    frame: ResolutionFrame::CoinFlip(PendingCoinFlip {
+                        source_id: ObjectId(5),
+                        controller: PlayerId(0),
+                        flipper: PlayerId(0),
+                        win_effect: None,
+                        lose_effect: None,
+                        kind,
+                        chain_root_targets: Vec::new(),
+                        branch_context: Default::default(),
+                        trigger_context: None,
+                    }),
+                })
+                .expect("a run installs its position before a branch");
+            state
+                .take_active_coin_flip_frame()
+                .expect("the branch completed");
+            state.waiting_for = WaitingFor::OrderTriggers {
+                player: PlayerId(0),
+                triggers: Vec::new(),
+            };
+            state
+        };
+        let counted = ordering_after(PendingCoinFlipKind::Settling {
+            kept: Vec::new(),
+            remaining: 0,
+            indicated: None,
+        });
+        let until_loss = ordering_after(PendingCoinFlipKind::Rewards { owed_wins: 0 });
+        let mut no_order = counted.clone();
+        no_order.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let check = |version, state: &GameState, journal_before| {
+            reject_pre_simultaneous_flip_recording(Some(version), state, journal_before, 7)
+        };
+
+        let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+        assert!(matches!(
+            check(before, &counted, 0),
+            Err(ReplayError::Desync { index: 7, message })
+                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))
+        ));
+        let step_start = counted.resolved_rules_journal.entries().len();
+        assert!(check(before, &counted, step_start).is_ok());
+        assert!(check(before, &until_loss, 0).is_ok());
+        assert!(check(before, &no_order, 0).is_ok());
+        assert!(check(REPLAY_FORMAT_VERSION, &counted, 0).is_ok());
     }
 
     /// A format 11 recording of a real game with an Auto-pass window: two players

@@ -31510,7 +31510,7 @@ mod tests {
         crate::game::effects::flip_coin::resume_after_keep(
             &mut state,
             pending,
-            vec![true],
+            vec![crate::types::ability::CoinFlipResult::Won],
             &mut events,
         )
         .expect("resuming after the keep choice must not error");

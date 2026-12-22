@@ -18,10 +18,11 @@ use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, CostPaidObjectSnapshot,
-    DieResultBranch, DieRollIgnoreRule, DieRollModifier, DiscardedCardResult, Effect, EffectKind,
-    ForwardedResultContext, ObjectScope, ParentTargetMissingReason, QuantityExpr, QuantityRef,
-    ResolvedAbility, RevealedCardsByPlayer, TargetRef,
+    AbilityDefinition, ChosenGroupId, CoinFlipResult, ContinuousEffectOnset,
+    CostPaidObjectSnapshot, DieResultBranch, DieRollIgnoreRule, DieRollModifier,
+    DiscardedCardResult, Effect, EffectKind, ForwardedResultContext, ObjectScope,
+    ParentTargetMissingReason, QuantityExpr, QuantityRef, ResolvedAbility, RevealedCardsByPlayer,
+    TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -260,11 +261,47 @@ impl OptionalEffectFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "PendingCoinFlipKindWire")]
 pub enum PendingCoinFlipKind {
-    /// CR 705.1: flips still owed after the one paused for the keep choice.
+    /// CR 705.1: waiting for a keep choice over every coin on the table. `remaining` flips
+    /// come after it: 0, except in a run split by the batch cap and in a save written before
+    /// version 27, whose prompt held one flip of the run.
     Exactly { remaining: u32 },
     /// CR 705.2 + CR 608.2c: flips won so far in this run, before the paused one. Their
     /// rewards are still owed: they are paid after the losing flip.
     UntilLoss { wins_so_far: u32 },
+    /// CR 608.2c: waiting beneath the paused branch of one flip. `kept` are the results still
+    /// owed their branch, in flip order, already published; then `remaining` flips are owed.
+    /// With nothing left in either, only the end of the run is owed.
+    Settling {
+        kept: Vec<CoinFlipResult>,
+        remaining: u32,
+        /// CR 705.3: the result indicated for the set the `remaining` flips belong to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indicated: Option<CoinFlipResult>,
+    },
+    /// CR 608.2c + CR 705.2: waiting beneath the paused lose branch, or a paused reward, of
+    /// an until-loss run; `owed_wins` rewards follow.
+    Rewards { owed_wins: u32 },
+}
+
+impl PendingCoinFlipKind {
+    /// Whether the run waits for a branch above it, rather than owning a keep prompt.
+    pub const fn follows_a_branch(&self) -> bool {
+        match self {
+            Self::Settling { .. } | Self::Rewards { .. } => true,
+            Self::Exactly { .. } | Self::UntilLoss { .. } => false,
+        }
+    }
+
+    /// Whether a branch, flip or reward is still owed once the branch above finishes.
+    pub fn owes_work_after_branch(&self) -> bool {
+        match self {
+            Self::Settling {
+                kept, remaining, ..
+            } => !kept.is_empty() || *remaining > 0,
+            Self::Rewards { owed_wins } => *owed_wins > 0,
+            Self::Exactly { .. } | Self::UntilLoss { .. } => false,
+        }
+    }
 }
 
 /// CR 608.2c: Lexical inputs to the selected coin branch, separate from its
@@ -391,6 +428,15 @@ enum PendingCoinFlipKindWire {
     UntilLoss {
         wins_so_far: u32,
     },
+    Settling {
+        kept: Vec<CoinFlipResult>,
+        remaining: u32,
+        #[serde(default)]
+        indicated: Option<CoinFlipResult>,
+    },
+    Rewards {
+        owed_wins: u32,
+    },
     /// Legacy single flip: the same resume behaviour as `Exactly { remaining: 0 }`.
     Single,
     /// Legacy N-flip run: the same meaning as `Exactly { remaining }`.
@@ -411,12 +457,22 @@ impl From<PendingCoinFlipKindWire> for PendingCoinFlipKind {
             PendingCoinFlipKindWire::Single => Self::Exactly { remaining: 0 },
             PendingCoinFlipKindWire::UntilLoss { wins_so_far }
             | PendingCoinFlipKindWire::UntilLose { wins_so_far } => Self::UntilLoss { wins_so_far },
+            PendingCoinFlipKindWire::Settling {
+                kept,
+                remaining,
+                indicated,
+            } => Self::Settling {
+                kept,
+                remaining,
+                indicated,
+            },
+            PendingCoinFlipKindWire::Rewards { owed_wins } => Self::Rewards { owed_wins },
         }
     }
 }
 
-/// CR 705.1 + CR 614.1a: Full resolution context and run position for a
-/// coin-flip run paused at a Krark's Thumb keep-one choice.
+/// CR 705.1 + CR 614.1a + CR 608.2c: Full resolution context and run position for a
+/// coin-flip run paused at a Krark's Thumb keep choice, or beneath a paused branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingCoinFlip {
     pub source_id: ObjectId,
@@ -1263,7 +1319,16 @@ impl ResolutionFrame {
                 }
                 OptionalEffectPromptOwner::ManaAbility => FrameGate::AfterChild,
             },
-            Self::CoinFlip(_) => FrameGate::DirectChoice(DirectChoiceGate::CoinFlipKeep),
+            // CR 614.1a + CR 608.2c: like the die roll below, the coin-flip frame serves
+            // two roles. At a keep position it owns the prompt it raised. Once a branch
+            // of the run has paused, the prompt is that branch's and the run waits for it.
+            Self::CoinFlip(pending) => {
+                if pending.kind.follows_a_branch() {
+                    FrameGate::AfterChild
+                } else {
+                    FrameGate::DirectChoice(DirectChoiceGate::CoinFlipKeep)
+                }
+            }
             // CR 706.6 + CR 706.3a: the die-roll frame serves two distinct
             // roles, and its cursor is what tells them apart.
             //
@@ -1617,6 +1682,22 @@ impl ResolutionStack {
     /// to [`frame_vec`] and this module is its parent, not its descendant.
     pub fn capture_child_boundary(&self) -> ChildStackDepth {
         self.frames.capture_depth()
+    }
+
+    /// CR 608.2c: the coin-flip run a producer parked at `child_stack_start` beneath a
+    /// paused branch. A run at its own keep prompt is not one: it has no branch above it.
+    pub fn coin_flip_run_at_child_boundary(
+        &self,
+        child_stack_start: ChildStackDepth,
+    ) -> Option<&PendingCoinFlip> {
+        match self
+            .frames
+            .slot_at_captured_depth(child_stack_start)
+            .and_then(|slot| self.frames.get(slot))
+        {
+            Some(ResolutionFrame::CoinFlip(frame)) if frame.kind.follows_a_branch() => Some(frame),
+            Some(_) | None => None,
+        }
     }
 
     /// The `CopyToken` owner at the captured `child_stack_start`, if that frame is one.
@@ -6040,6 +6121,24 @@ impl ResolutionStack {
 
     /// Validate stack-local structural and prompt coherence invariants.
     pub fn validate(&self, waiting_for: &WaitingFor) -> Result<(), ResolutionStackError> {
+        // CR 614.1a: a keep prompt offers a coin of every flip on the table,
+        // and an until-loss run flips one at a time.
+        if let WaitingFor::CoinFlipKeepChoice { sets, .. } = waiting_for {
+            let until_loss = matches!(
+                self.last(),
+                Some(ResolutionFrame::CoinFlip(pending))
+                    if matches!(pending.kind, PendingCoinFlipKind::UntilLoss { .. })
+            );
+            if sets.is_empty() || sets.iter().any(Vec::is_empty) || (until_loss && sets.len() != 1)
+            {
+                return Err(ResolutionStackError::InvalidPayload {
+                    frame: FrameKind::CoinFlip,
+                    message:
+                        "a coin keep prompt needs a coin for every flip, and one flip until a loss"
+                            .into(),
+                });
+            }
+        }
         let multi_draw_count = self
             .frames
             .iter()
@@ -6621,7 +6720,15 @@ impl ResolutionStack {
 /// (`damage_source`); an earlier save decodes with none.
 /// Version 26 serializes `SettledDiscardReceipt` as `{discards, ledger_binding}`;
 /// earlier writers serialize a bare array and decode with `DiscardLedgerBinding::Current`.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
+/// Version 27 offers every flip of a batch at one coin keep prompt
+/// (`CoinFlipKeepChoice.sets`) and keeps a coin-flip run beneath its paused branch
+/// (`PendingCoinFlipKind::Settling` and `Rewards`), which an older reader cannot decode.
+/// Earlier writers prompted once per flip with bare booleans, migrated to one set; the
+/// flips such a run still owes are flipped together once that prompt is answered.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+
+/// The last writer whose coin keep prompt held one flip's coins as booleans.
+const LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION: u64 = 26;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -7634,6 +7741,47 @@ fn migrate_legacy_token_batch_applied_sets(value: &mut Value, version: u64) {
     }
 }
 
+/// CR 705.1 + CR 614.1a: a coin keep prompt written up to v26 holds one flip's coins as
+/// booleans (`results`, true = won) with `keep_count: 1`; it is a prompt with one set.
+///
+/// Keyed on the old field names as well as the version, because an undeclared raw
+/// payload is dated by other evidence. Every shipped writer kept exactly one coin, so
+/// another count is refused rather than guessed at.
+fn migrate_legacy_coin_keep_prompt(value: &mut Value, version: u64) -> Result<(), String> {
+    if version > LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION {
+        return Ok(());
+    }
+    let Some(prompt) = value
+        .get_mut("waiting_for")
+        .filter(|prompt| prompt["type"] == "CoinFlipKeepChoice")
+        .and_then(|prompt| prompt.get_mut("data"))
+        .and_then(Value::as_object_mut)
+        .filter(|prompt| prompt.contains_key("results"))
+    else {
+        return Ok(());
+    };
+    if prompt.get("keep_count") != Some(&Value::from(1)) {
+        return Err("a legacy coin keep prompt must keep exactly one coin".to_string());
+    }
+    let coins = prompt
+        .get("results")
+        .cloned()
+        .map(serde_json::from_value::<Vec<bool>>)
+        .transpose()
+        .map_err(|error| format!("invalid legacy coin keep prompt: {error}"))?
+        .unwrap_or_default()
+        .into_iter()
+        .map(CoinFlipResult::from_won)
+        .collect::<Vec<_>>();
+    prompt.remove("results");
+    prompt.remove("keep_count");
+    prompt.insert(
+        "sets".to_string(),
+        serde_json::to_value([coins]).map_err(|error| error.to_string())?,
+    );
+    Ok(())
+}
+
 /// Declares the resolution-wire shape of an UNVERSIONED raw `GameState`
 /// payload. The only place in the engine permitted to infer a wire version.
 ///
@@ -8132,6 +8280,7 @@ impl ResolutionStateWire {
             | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
             | 24
             | 25
+            | LEGACY_SINGLE_FLIP_KEEP_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8197,6 +8346,7 @@ impl ResolutionStateWire {
         migrate_legacy_change_zone_member_entries(&mut value, version)?;
         migrate_legacy_change_zone_performers(&mut value, version);
         migrate_legacy_token_batch_applied_sets(&mut value, version);
+        migrate_legacy_coin_keep_prompt(&mut value, version)?;
         // `ResolutionStateWire` is a public persistence boundary in its own
         // right. Its historic-shape preparation and raw-state materialization
         // both belong to `GameStateDecode`; no wire branch gets a private
@@ -12302,8 +12452,7 @@ mod tests {
         stack
             .validate(&WaitingFor::CoinFlipKeepChoice {
                 player: PlayerId(0),
-                results: vec![true, false],
-                keep_count: 1,
+                sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
             })
             .expect("coin-flip frame owns its coin-flip prompt");
         assert_eq!(
@@ -12372,8 +12521,7 @@ mod tests {
         assert_eq!(
             optional_effect.validate(&WaitingFor::CoinFlipKeepChoice {
                 player: PlayerId(0),
-                results: vec![true, false],
-                keep_count: 1,
+                sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
             }),
             Err(ResolutionStackError::MultipleDirectChoiceOwners)
         );
@@ -12685,8 +12833,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
         };
         let pending = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -12813,8 +12960,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
         };
         let expected = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -12843,6 +12989,115 @@ mod tests {
             error.contains(LEGACY_COIN_BRANCH_BINDINGS_RESTORE_ERROR),
             "{error}"
         );
+    }
+
+    /// A v26 prompt offered the coins of one flip as booleans; it restores as one set, and
+    /// the frame keeps the flips the run still owes. A payload of the current version with
+    /// the old fields, a prompt without a set or with an empty one, and an old prompt that
+    /// keeps two coins are refused.
+    #[test]
+    fn a_v26_coin_keep_prompt_restores_as_one_set() {
+        let mut state = GameState::new_two_player(42);
+        let sets = vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]];
+        state
+            .install_direct_choice_frame(
+                ResolutionFrame::CoinFlip(PendingCoinFlip {
+                    source_id: ObjectId(5),
+                    controller: PlayerId(0),
+                    flipper: PlayerId(0),
+                    win_effect: None,
+                    lose_effect: None,
+                    kind: PendingCoinFlipKind::Exactly { remaining: 2 },
+                    chain_root_targets: Vec::new(),
+                    branch_context: FlipBranchContext::default(),
+                    trigger_context: None,
+                }),
+                WaitingFor::CoinFlipKeepChoice {
+                    player: PlayerId(0),
+                    sets: sets.clone(),
+                },
+            )
+            .expect("the prompt owns its frame");
+        let current = serde_json::to_value(ResolutionStateWire::from_game_state(state.clone()))
+            .expect("the parked run serializes");
+        let read = |wire: Value| serde_json::from_value::<ResolutionStateWire>(wire);
+        let mut v26 = current.clone();
+        v26["resolution_state_version"] = Value::from(26);
+        v26["waiting_for"]["data"] =
+            serde_json::json!({ "player": 0, "results": [true, false], "keep_count": 1 });
+
+        for wire in [current.clone(), v26.clone()] {
+            let restored = read(wire).expect("the prompt restores").into_game_state();
+            assert_eq!(restored.waiting_for, state.waiting_for);
+            assert_eq!(
+                restored
+                    .active_coin_flip_frame()
+                    .map(|frame| frame.kind.clone()),
+                Some(PendingCoinFlipKind::Exactly { remaining: 2 })
+            );
+        }
+
+        let mut mislabelled = v26.clone();
+        mislabelled["resolution_state_version"] = current["resolution_state_version"].clone();
+        let mut two_kept = v26;
+        two_kept["waiting_for"]["data"]["keep_count"] = Value::from(2);
+        let mut no_set = current.clone();
+        no_set["waiting_for"]["data"]["sets"] = serde_json::json!([]);
+        let mut empty_set = current;
+        empty_set["waiting_for"]["data"]["sets"] = serde_json::json!([["Won", "Lost"], []]);
+        for (label, wire) in [
+            ("old fields under the current version", mislabelled),
+            ("two kept coins", two_kept),
+            ("no set", no_set),
+            ("an empty set", empty_set),
+        ] {
+            assert!(read(wire).is_err(), "{label} must be refused");
+        }
+    }
+
+    /// A run beneath a paused branch waits for its child, not for a keep prompt, even when
+    /// it owes nothing but its end.
+    #[test]
+    fn a_coin_run_beneath_a_branch_waits_for_its_child() {
+        for (kind, owes_work) in [
+            (
+                PendingCoinFlipKind::Settling {
+                    kept: vec![CoinFlipResult::Won],
+                    remaining: 0,
+                    indicated: None,
+                },
+                true,
+            ),
+            (
+                PendingCoinFlipKind::Settling {
+                    kept: Vec::new(),
+                    remaining: 0,
+                    indicated: Some(CoinFlipResult::Won),
+                },
+                false,
+            ),
+            (PendingCoinFlipKind::Rewards { owed_wins: 2 }, true),
+            (PendingCoinFlipKind::Rewards { owed_wins: 0 }, false),
+        ] {
+            let written = serde_json::to_value(&kind).expect("the kind serializes");
+            assert_eq!(
+                serde_json::from_value::<PendingCoinFlipKind>(written).expect("the kind reads"),
+                kind
+            );
+            assert_eq!(kind.owes_work_after_branch(), owes_work);
+            let frame = ResolutionFrame::CoinFlip(PendingCoinFlip {
+                source_id: ObjectId(5),
+                controller: PlayerId(0),
+                flipper: PlayerId(0),
+                win_effect: None,
+                lose_effect: None,
+                kind,
+                chain_root_targets: Vec::new(),
+                branch_context: FlipBranchContext::default(),
+                trigger_context: None,
+            });
+            assert!(matches!(frame.gate(), FrameGate::AfterChild));
+        }
     }
 
     #[test]
@@ -13242,8 +13497,7 @@ mod tests {
         let mut coin = GameState::new_two_player(103);
         coin.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
         };
         let mut coin = restore_current_coin_flip_fixture(
             coin,
@@ -15298,7 +15552,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 26);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 27);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15801,7 +16055,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15818,6 +16072,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(24, 23).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(25, 24).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(27, 26).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -16280,8 +16535,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.waiting_for = WaitingFor::CoinFlipKeepChoice {
             player: PlayerId(0),
-            results: vec![true, false],
-            keep_count: 1,
+            sets: vec![vec![CoinFlipResult::Won, CoinFlipResult::Lost]],
         };
         state.push_coin_flip_frame(PendingCoinFlip {
             source_id: ObjectId(7),

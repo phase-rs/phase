@@ -4066,9 +4066,9 @@ fn drive_resolution(
                 act_collect(runner, GameAction::SelectCards { cards }, &mut events)?;
             }
             // CR 705.1 + CR 614.1a: with replacement-created multiple flip
-            // results, keep the first required result deterministically.
-            WaitingFor::CoinFlipKeepChoice { keep_count, .. } => {
-                let keep_indices = (0..*keep_count).collect();
+            // results, keep the first coin of each flip deterministically.
+            WaitingFor::CoinFlipKeepChoice { sets, .. } => {
+                let keep_indices = vec![0; sets.len()];
                 act_collect(
                     runner,
                     GameAction::SelectCoinFlips { keep_indices },

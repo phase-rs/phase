@@ -19801,9 +19801,8 @@ fn mana_commute_class(modification: &crate::types::ability::ManaModification) ->
 /// non-positive product lands on 0 in either order and 0 × anything stays 0.
 ///
 /// The coin-flip population of this class is assumed to mean "ignore all but
-/// one": `flip_coin.rs` fixes `CoinFlipKeepChoice { keep_count: 1 }` for every
-/// multi-flip run, so a count-scaling coin-flip replacement's whole effect is
-/// that count.
+/// one": `CoinFlipKeepChoice` keeps one coin of each flip's set, so a
+/// count-scaling coin-flip replacement's whole effect is that count.
 fn event_count_multiplier_commute_class(expr: &QuantityExpr) -> Option<CommuteClass> {
     match expr {
         // The shape the parser emits for "proliferate twice instead" (Tekuthal)

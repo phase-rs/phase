@@ -36,6 +36,8 @@ use rand::Rng;
 
 use super::rules::AttackTarget;
 
+use crate::support::only_coin_set;
+
 const SANDSWIMMER: &str = "{R}: Flip a coin. If you win the flip, return this creature to its owner's hand. If you lose the flip, sacrifice this creature.";
 const EFREET: &str = "Flying\n{0}: Flip a coin. If you win the flip, this creature phases out. If you lose the flip, sacrifice this creature. (While it's phased out, it's treated as though it doesn't exist. It phases in before you untap during your next untap step.)";
 const RIG: &str = "Trample\nThis creature attacks each combat if able.\nWhenever this creature is dealt damage, flip a coin. If you lose the flip, sacrifice this creature.\nWhen this creature dies, flip a coin. If you lose the flip, it deals 4 damage to each creature and each player.";
@@ -260,8 +262,7 @@ impl Run {
     fn keep(&mut self, player: PlayerId, won: bool) {
         let WaitingFor::CoinFlipKeepChoice {
             player: actor,
-            results,
-            keep_count,
+            sets,
         } = &self.runner.state().waiting_for
         else {
             panic!(
@@ -270,7 +271,7 @@ impl Run {
             );
         };
         assert_eq!(*actor, player);
-        assert_eq!(*keep_count, 1);
+        let results = only_coin_set(sets);
         assert_eq!(results.len(), 2);
         assert_ne!(
             results[0], results[1],
@@ -3068,17 +3069,11 @@ fn public_coin_keep_continuation_fixture(
         P0,
     );
     effects::resolve_ability_chain(&mut state, &coin, &mut vec![], 0).unwrap();
-    let WaitingFor::CoinFlipKeepChoice {
-        player,
-        results,
-        keep_count,
-    } = &state.waiting_for
-    else {
+    let WaitingFor::CoinFlipKeepChoice { player, sets } = &state.waiting_for else {
         panic!("Krark's Thumb must create the keep prompt");
     };
     assert_eq!(*player, P0);
-    assert_eq!(*keep_count, 1);
-    assert_eq!(results.len(), 2);
+    assert_eq!(only_coin_set(sets).len(), 2);
     let coin_frame = state.take_active_coin_flip_frame().unwrap().unwrap();
     let mut continuation = PendingContinuation::new(
         Box::new(engine::game::ability_utils::build_resolved_from_def(

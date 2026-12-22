@@ -1,0 +1,489 @@
+//! CR 608.2c: a coin-flip run whose branch waits for a player goes on afterwards.
+//!
+//! "Flip X coins. For each flip you win, ..." is one instruction. When the branch
+//! of one flip opens a prompt, the branches of the other flips, the rewards of an
+//! until-loss run, and the instructions after the run are still owed, in order.
+//! Each test saves and reloads the game at every prompt, because the owed work
+//! lives on the resolution stack.
+
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{
+    AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, QuantityExpr, TargetFilter,
+};
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaCost;
+use engine::types::phase::Phase;
+use engine::types::resolution::{PendingCoinFlipKind, ResolutionStateWire};
+use engine::types::zones::Zone;
+use rand::Rng;
+
+use crate::support::shared_card_db;
+
+const W: bool = true;
+const L: bool = false;
+const KRARKS_THUMB: &str = "If you would flip a coin, instead flip two coins and ignore one.";
+
+/// Pin the next coins to `coins`.
+fn pin(runner: &mut GameRunner, coins: &[bool]) {
+    let seed = (0..200_000)
+        .find(|&seed| {
+            let mut rng = GameRng::seed_from_u64(seed);
+            coins
+                .iter()
+                .all(|&won| rng.draw(RandomDraw::Outcome).random_bool(0.5) == won)
+        })
+        .expect("a seed produces the pinned coins");
+    let state = runner.state_mut();
+    state.rng_seed = seed;
+    state.rng = GameRng::seed_from_u64(seed);
+}
+
+/// Save the game through the resolution wire and load it again.
+fn reload(runner: &mut GameRunner) {
+    runner.state_mut().capture_rng_word_pos();
+    let wire = serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone()))
+        .expect("the paused run serializes");
+    let restored: ResolutionStateWire =
+        serde_json::from_value(wire).expect("the paused run restores");
+    *runner.state_mut() = restored.into_game_state();
+    runner.state_mut().rehydrate_rng();
+}
+
+/// One answered prompt, with what had been published before it opened.
+#[derive(Debug, PartialEq, Eq)]
+struct Pause {
+    prompt: Prompt,
+    flips: usize,
+    life: i32,
+    hand: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Prompt {
+    Keep(usize),
+    Optional,
+    Replacement,
+}
+
+struct Drive {
+    pauses: Vec<Pause>,
+    flips: Vec<bool>,
+    events: Vec<GameEvent>,
+}
+
+/// Resolve the stack, reloading at each prompt: keep the first coin of each flip,
+/// accept optional instructions, decline replacements.
+fn drive(runner: &mut GameRunner) -> Drive {
+    let mut drive = Drive {
+        pauses: Vec::new(),
+        flips: Vec::new(),
+        events: Vec::new(),
+    };
+    for _ in 0..100 {
+        let (prompt, action) = match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                assert!(runner.state().resolution_stack.is_empty());
+                return drive;
+            }
+            WaitingFor::Priority { .. } => (None, GameAction::PassPriority),
+            WaitingFor::CoinFlipKeepChoice { sets, .. } => (
+                Some(Prompt::Keep(sets.len())),
+                GameAction::SelectCoinFlips {
+                    keep_indices: vec![0; sets.len()],
+                },
+            ),
+            WaitingFor::OptionalEffectChoice { .. } => (
+                Some(Prompt::Optional),
+                GameAction::DecideOptionalEffect { accept: true },
+            ),
+            WaitingFor::ReplacementChoice { .. } => (
+                Some(Prompt::Replacement),
+                GameAction::ChooseReplacement { index: 1 },
+            ),
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        if let Some(prompt) = prompt {
+            drive.pauses.push(Pause {
+                prompt,
+                flips: drive.flips.len(),
+                life: runner.life(P0),
+                hand: runner.state().players[0].hand.len(),
+            });
+            reload(runner);
+        }
+        let events = runner.act(action).expect("the action is legal").events;
+        drive
+            .flips
+            .extend(events.iter().filter_map(|event| match event {
+                GameEvent::CoinFlipped { won, .. } => Some(*won),
+                _ => None,
+            }));
+        drive.events.extend(events);
+    }
+    panic!("the stack never emptied: {:?}", runner.state().waiting_for);
+}
+
+/// How often the run of `source` reported that it finished.
+fn finished_runs(drive: &Drive, source: ObjectId) -> usize {
+    drive
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved { kind: EffectKind::FlipCoins, source_id, .. }
+                    if *source_id == source
+            )
+        })
+        .count()
+}
+
+fn tokens(runner: &GameRunner, name: &str) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].is_token && state.objects[id].name == name)
+        .count()
+}
+
+/// Flock of Rabid Sheep, X = 3, three won flips, with Moonlit Meditation ("The first
+/// time you would create one or more tokens each turn, you may instead create that many
+/// tokens that are copies of enchanted permanent."). The first Sheep opens Moonlit's
+/// prompt; declined, all three Sheep are made. With Krark's Thumb the keep choice for
+/// all three pairs comes first.
+#[test]
+fn a_replacement_prompt_in_the_first_branch_keeps_the_other_flips() {
+    let db = shared_card_db().expect("printed integration card database");
+    for thumb in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        // The Bears are its only legal host until Krark's Thumb arrives.
+        let moonlit = scenario.add_real_card(P0, "Moonlit Meditation", Zone::Battlefield, db);
+        if thumb {
+            scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+        }
+        let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+        let mut runner = scenario.build();
+        assert_eq!(runner.state().objects[&bears].attachments, [moonlit]);
+        drop(runner.cast(flock).x(3).commit());
+        pin(
+            &mut runner,
+            if thumb {
+                &[W, L, W, L, W, L]
+            } else {
+                &[W, W, W]
+            },
+        );
+
+        let drive = drive(&mut runner);
+
+        let prompts: Vec<_> = drive
+            .pauses
+            .iter()
+            .map(|pause| (&pause.prompt, pause.flips))
+            .collect();
+        let expected: &[(&Prompt, usize)] = if thumb {
+            &[(&Prompt::Keep(3), 0), (&Prompt::Replacement, 3)]
+        } else {
+            &[(&Prompt::Replacement, 3)]
+        };
+        assert_eq!(
+            prompts, expected,
+            "thumb={thumb}: every flip is published before the first branch"
+        );
+        assert_eq!(drive.flips, [W, W, W], "thumb={thumb}");
+        assert_eq!(tokens(&runner, "Rabid Sheep"), 3, "thumb={thumb}");
+        assert_eq!(finished_runs(&drive, flock), 1, "thumb={thumb}");
+    }
+}
+
+/// "You may gain `amount` life."
+fn may_gain(amount: i32) -> Box<AbilityDefinition> {
+    let mut gain = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: amount },
+            player: TargetFilter::Controller,
+        },
+    );
+    gain.optional = true;
+    Box::new(gain)
+}
+
+/// Resolve "flip `flips`; won: `win_effect`; lost: you may gain 10 life; then draw a
+/// card" with `coins` pinned, under Krark's Thumb if `thumb`. No printed card asks at each flip of a run and
+/// then goes on, so the spell is an effect literal.
+fn resolve_asking_run(
+    flips: CoinFlipRun,
+    win_effect: Box<AbilityDefinition>,
+    thumb: bool,
+    coins: &[bool],
+) -> (Drive, i32, usize, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for card in ["Card 1", "Card 2", "Card 3"] {
+        scenario.add_card_to_library_top(P0, card);
+    }
+    if thumb {
+        scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARKS_THUMB);
+    }
+    let mut spell = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::FlipCoins {
+            flips,
+            win_effect: Some(win_effect),
+            lose_effect: Some(may_gain(10)),
+            flipper: TargetFilter::Controller,
+        },
+    );
+    spell.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        },
+    )));
+    let mut builder = scenario.add_spell_to_hand(P0, "Asking Flips", true);
+    builder.with_ability_definition(spell);
+    builder.with_mana_cost(ManaCost::zero());
+    let spell = builder.id();
+    let mut runner = scenario.build();
+    drop(runner.cast(spell).commit());
+    pin(&mut runner, coins);
+    let life = runner.life(P0);
+    let hand = runner.state().players[0].hand.len();
+    let mut drive = drive(&mut runner);
+    for pause in &mut drive.pauses {
+        pause.life -= life;
+        pause.hand -= hand;
+    }
+    let drawn = runner.state().players[0].hand.len() - hand;
+    (drive, runner.life(P0) - life, drawn, spell)
+}
+
+/// Every branch of a counted run asks; each prompt waits for the one before, and "then
+/// draw a card" waits for the last.
+#[test]
+fn every_branch_of_a_counted_run_asks_before_the_rest_of_the_spell() {
+    let flips = CoinFlipRun::Exactly {
+        count: QuantityExpr::Fixed { value: 3 },
+    };
+    let (drive, gained, drawn, spell) = resolve_asking_run(flips, may_gain(1), false, &[W, L, W]);
+    let pause = |life| Pause {
+        prompt: Prompt::Optional,
+        flips: 3,
+        life,
+        hand: 0,
+    };
+    assert_eq!(drive.pauses, [pause(0), pause(1), pause(11)]);
+    assert_eq!(drive.flips, [W, L, W]);
+    assert_eq!((gained, drawn), (12, 1));
+    assert_eq!(finished_runs(&drive, spell), 1);
+}
+
+/// "Flip a coin until you lose a flip": the lost flip's branch, then one reward per won
+/// flip, then the rest of the spell.
+#[test]
+fn the_rewards_of_an_until_loss_run_follow_its_paused_lose_branch() {
+    let (drive, gained, drawn, spell) =
+        resolve_asking_run(CoinFlipRun::UntilLoss, may_gain(1), false, &[W, W, L]);
+    let pause = |life| Pause {
+        prompt: Prompt::Optional,
+        flips: 3,
+        life,
+        hand: 0,
+    };
+    assert_eq!(drive.pauses, [pause(0), pause(10), pause(11)]);
+    assert_eq!(drive.flips, [W, W, L]);
+    assert_eq!((gained, drawn), (12, 1));
+    assert_eq!(finished_runs(&drive, spell), 1);
+}
+
+/// The same two runs under Krark's Thumb: the branches and the rest of the spell are owed
+/// from a keep prompt, not from the spell's own resolution. A counted run asks once for
+/// all its pairs; an until-loss run asks after each pair.
+#[test]
+fn asking_branches_after_a_keep_choice_run_before_the_rest_of_the_spell() {
+    let counted = CoinFlipRun::Exactly {
+        count: QuantityExpr::Fixed { value: 3 },
+    };
+    let pause = |prompt, flips, life| Pause {
+        prompt,
+        flips,
+        life,
+        hand: 0,
+    };
+    for (run, coins, pauses, kept) in [
+        (
+            counted,
+            [W, L, L, W, W, L],
+            vec![
+                pause(Prompt::Keep(3), 0, 0),
+                pause(Prompt::Optional, 3, 0),
+                pause(Prompt::Optional, 3, 1),
+                pause(Prompt::Optional, 3, 11),
+            ],
+            [W, L, W],
+        ),
+        (
+            CoinFlipRun::UntilLoss,
+            [W, L, W, W, L, W],
+            vec![
+                pause(Prompt::Keep(1), 0, 0),
+                pause(Prompt::Keep(1), 1, 0),
+                pause(Prompt::Keep(1), 2, 0),
+                pause(Prompt::Optional, 3, 0),
+                pause(Prompt::Optional, 3, 10),
+                pause(Prompt::Optional, 3, 11),
+            ],
+            [W, W, L],
+        ),
+    ] {
+        let (drive, gained, drawn, spell) = resolve_asking_run(run, may_gain(1), true, &coins);
+        assert_eq!(drive.pauses, pauses);
+        assert_eq!(drive.flips, kept);
+        assert_eq!((gained, drawn), (12, 1));
+        assert_eq!(finished_runs(&drive, spell), 1);
+    }
+}
+
+/// "Flip two coins. For each flip you win, flip two coins. For each of those flips you
+/// win, you may gain 1 life. Then draw a card": the inner run of the first branch
+/// finishes, pauses included, before the second branch flips.
+#[test]
+fn a_run_inside_a_branch_finishes_before_the_next_branch() {
+    let two = || CoinFlipRun::Exactly {
+        count: QuantityExpr::Fixed { value: 2 },
+    };
+    let inner = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::FlipCoins {
+            flips: two(),
+            win_effect: Some(may_gain(1)),
+            lose_effect: None,
+            flipper: TargetFilter::Controller,
+        },
+    );
+    let (drive, gained, drawn, spell) = resolve_asking_run(two(), Box::new(inner), false, &[W; 6]);
+    let pause = |flips, life| Pause {
+        prompt: Prompt::Optional,
+        flips,
+        life,
+        hand: 0,
+    };
+    assert_eq!(
+        drive.pauses,
+        [pause(4, 0), pause(4, 1), pause(6, 2), pause(6, 3)]
+    );
+    assert_eq!((gained, drawn), (4, 1));
+    assert_eq!(finished_runs(&drive, spell), 3);
+}
+
+/// A run past the batch cap (2,000 coins) asks once per batch, flips every coin, and
+/// never leaves a last batch of one flip. 1,001 pairs would fill the first batch with
+/// 1,000 and leave one.
+#[test]
+fn a_run_past_the_batch_cap_asks_once_per_batch() {
+    for (count, batches) in [(1_200, [1_000, 200]), (1_001, [999, 2])] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARKS_THUMB);
+        let mut builder = scenario.add_spell_to_hand(P0, "Many Flips", true);
+        builder.with_ability_definition(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    count: QuantityExpr::Fixed { value: count },
+                },
+                win_effect: None,
+                lose_effect: None,
+                flipper: TargetFilter::Controller,
+            },
+        ));
+        builder.with_mana_cost(ManaCost::zero());
+        let spell = builder.id();
+        let mut runner = scenario.build();
+        drop(runner.cast(spell).commit());
+
+        for _ in 0..4 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::CoinFlipKeepChoice { .. }
+            ) {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+        assert_eq!(
+            runner
+                .state()
+                .active_coin_flip_frame()
+                .map(|frame| frame.kind.clone()),
+            Some(PendingCoinFlipKind::Exactly {
+                remaining: batches[1] as u32
+            })
+        );
+        let drive = drive(&mut runner);
+        assert_eq!(
+            drive
+                .pauses
+                .iter()
+                .map(|pause| &pause.prompt)
+                .collect::<Vec<_>>(),
+            [&Prompt::Keep(batches[0]), &Prompt::Keep(batches[1])]
+        );
+        assert_eq!(drive.flips.len(), count as usize);
+        assert_eq!(finished_runs(&drive, spell), 1);
+    }
+}
+
+/// A keep answer names exactly one coin of each flip. Any other answer is refused and
+/// changes nothing.
+#[test]
+fn a_keep_answer_must_name_one_coin_of_each_flip() {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+    let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+    let mut runner = scenario.build();
+    drop(runner.cast(flock).x(2).commit());
+    pin(&mut runner, &[W, L, L, W]);
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    let state = |runner: &GameRunner| {
+        serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone()))
+            .expect("the parked run serializes")
+    };
+    let before = state(&runner);
+    for keep_indices in [vec![], vec![0], vec![0, 1, 0], vec![2, 0], vec![0, 2]] {
+        assert!(
+            runner
+                .act(GameAction::SelectCoinFlips {
+                    keep_indices: keep_indices.clone()
+                })
+                .is_err(),
+            "{keep_indices:?}"
+        );
+        assert_eq!(state(&runner), before, "{keep_indices:?}");
+    }
+    runner
+        .act(GameAction::SelectCoinFlips {
+            keep_indices: vec![0, 1],
+        })
+        .expect("one coin of each flip");
+    assert_eq!(tokens(&runner, "Rabid Sheep"), 2);
+}

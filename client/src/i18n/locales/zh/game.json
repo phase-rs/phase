@@ -1197,7 +1197,11 @@
     },
     "keep": {
       "heads": "正面",
-      "subtitle": "抛两枚硬币并忽略其中一枚 —— 选择要保留哪个结果。",
+      "subtitle_one": "保留其中一枚硬币，忽略其余的。",
+      "subtitle_few": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_many": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_other": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "flipLabel": "第{{number}}次抛掷",
       "tails": "反面",
       "title": "Krark's Thumb"
     }

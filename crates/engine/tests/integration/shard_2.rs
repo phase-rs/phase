@@ -338,6 +338,8 @@ mod codie_prepared_spell_trigger;
 mod codie_turn14_effect_zone_wedge;
 mod coerced_attack_punisher;
 mod coin_flip_branch_targets;
+mod coin_flip_paused_branch;
+mod coin_flip_released_writer;
 mod coin_flip_until_loss_loop;
 mod coin_of_fate;
 mod colfenor_the_last_yew;

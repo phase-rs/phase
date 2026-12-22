@@ -31,6 +31,8 @@ use engine::types::keywords::KeywordKind;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
+use crate::support::only_coin_set;
+
 const CRAZED_FIRECAT: &str = "When this creature enters, flip a coin until you lose a flip. Put a +1/+1 counter on this creature for each flip you won.";
 const MIRROR_MARCH: &str = "Whenever a nontoken creature you control enters, flip a coin until you lose a flip. For each flip you won, create a token that's a copy of that creature. Those tokens gain haste. Exile them at the beginning of the next end step.";
 const TAVERN_SCOUNDREL: &str = "Whenever you win a coin flip, create two Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")\n{1}, {T}, Sacrifice another permanent: Flip a coin.";
@@ -305,14 +307,10 @@ fn mirror_march_copying_a_flip_doubler_doubles_each_flip_only_once() {
     let mut kept_losses = 0;
     for _ in 0..60 {
         match result.waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+                let results = only_coin_set(&sets);
                 prompts += 1;
                 assert_eq!(player, P0, "the entering creature's controller flips");
-                assert_eq!(keep_count, 1, "ignore one of the two results");
                 assert_eq!(
                     results.len(),
                     2,

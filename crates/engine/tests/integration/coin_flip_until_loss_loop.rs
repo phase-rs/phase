@@ -54,6 +54,8 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use rand::Rng;
 
+use crate::support::only_coin_set;
+
 const ZNDRSPLT: &str = "Partner with Okaun, Eye of Chaos (When this creature enters, target player may put Okaun into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, draw a card.";
 const OKAUN: &str = "Partner with Zndrsplt, Eye of Wisdom (When this creature enters, target player may put Zndrsplt into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, double Okaun's power and toughness until end of turn.";
 const TOOTHY: &str = "Whenever you win a coin flip, put a +1/+1 counter on Toothy and Zndrsplt.\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhen Toothy and Zndrsplt leaves the battlefield, draw a card for each +1/+1 counter on Toothy and Zndrsplt.";
@@ -801,16 +803,11 @@ fn thumb_copy_magecraft(retarget: bool) {
 }
 
 fn keep_mixed_coin(runner: &mut GameRunner, want: bool) -> Vec<GameEvent> {
-    let WaitingFor::CoinFlipKeepChoice {
-        player,
-        results,
-        keep_count,
-    } = runner.state().waiting_for.clone()
-    else {
+    let WaitingFor::CoinFlipKeepChoice { player, sets } = runner.state().waiting_for.clone() else {
         panic!("required Thumb prompt: {:?}", runner.state().waiting_for);
     };
     assert_eq!(player, P0);
-    assert_eq!(keep_count, 1);
+    let results = only_coin_set(&sets);
     assert_eq!(results.len(), 2);
     assert_ne!(results[0], results[1], "reach guard: mixed pair");
     let events = runner
