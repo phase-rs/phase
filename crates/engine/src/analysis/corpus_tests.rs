@@ -185,7 +185,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     // The family check admits any seat's axis, so the opponents' axes are pinned per row.
     let lives =
         |seats: std::ops::Range<u8>| seats.map(|s| ResourceAxis::Life(PlayerId(s))).collect();
-    let required: [(&str, Vec<ResourceAxis>); 7] = [
+    let required: [(&str, Vec<ResourceAxis>); 10] = [
         ("Gravecrawler + Phyrexian Altar + Blood Artist", lives(1..2)),
         (
             "Phyrexian Altar + Gravecrawler + Altar of the Brood",
@@ -204,6 +204,18 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         (
             "Archaeomancer + Mnemonic Wall + Time Warp + Ghostly Flicker",
             vec![ResourceAxis::ExtraTurns],
+        ),
+        (
+            "Slimefoot, the Stowaway + Ashnod's Altar + Anointed Procession",
+            lives(0..2),
+        ),
+        (
+            "Gravecrawler + Pitiless Plunderer + Goblin Bombardment",
+            lives(1..2),
+        ),
+        (
+            "Luminous Broodmoth + Solemnity + Altar of Dementia",
+            vec![ResourceAxis::LibraryDelta(P1)],
         ),
     ];
     for (name, axes) in required {
@@ -291,6 +303,278 @@ fn judge_compares_reading_against_expectation() {
     assert!(is_deferred(&food(17, None)));
     assert!(is_failed(&food(1000, None)));
     assert!(is_failed(&food(17, Some(WinKind::LethalDamage))));
+}
+
+/// A seed card's mechanism, the bucket `data/combo-seeds.json` files it under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Role {
+    Flicker,
+    SacOutlet,
+    Mana,
+    Untap,
+    Recursion,
+    Copy,
+    Modifier,
+    Commander,
+}
+
+#[derive(serde::Deserialize)]
+struct Seed {
+    name: String,
+    role: Role,
+}
+
+#[derive(serde::Deserialize)]
+struct SeedCombo {
+    cards: Vec<String>,
+    families: Vec<corpus::ResourceFamily>,
+}
+
+#[derive(serde::Deserialize)]
+struct ComboSeeds {
+    seeds: Vec<Seed>,
+    combos: Vec<SeedCombo>,
+}
+
+/// A double-faced card's front face, the name a corpus row uses for it.
+fn front(name: &str) -> &str {
+    name.split(" // ").next().unwrap_or(name)
+}
+
+/// Every seed combo's (mechanism, family) class is played by a non-gated corpus row: the row's
+/// own cards under its family, or a seed combo inside the row's cards under that combo's families.
+#[test]
+fn every_seed_class_has_a_corpus_row() {
+    use std::collections::{HashMap, HashSet};
+    let doc: ComboSeeds =
+        serde_json::from_str(include_str!("../../../../data/combo-seeds.json")).unwrap();
+    let role: HashMap<&str, Role> = doc
+        .seeds
+        .iter()
+        .map(|seed| (front(&seed.name), seed.role))
+        .collect();
+    let classes = |cards: &[&str], families: &[corpus::ResourceFamily]| {
+        let roles: HashSet<Role> = cards
+            .iter()
+            .filter_map(|card| role.get(front(card)).copied())
+            .filter(|role| *role != Role::Commander)
+            .collect();
+        roles
+            .into_iter()
+            .flat_map(|role| families.iter().map(move |family| (role, *family)))
+            .collect::<HashSet<_>>()
+    };
+    let combos: Vec<(Vec<&str>, &[corpus::ResourceFamily])> = doc
+        .combos
+        .iter()
+        .map(|combo| {
+            (
+                combo.cards.iter().map(|card| front(card)).collect(),
+                combo.families.as_slice(),
+            )
+        })
+        .collect();
+    let named: HashSet<_> = combos
+        .iter()
+        .flat_map(|(cards, families)| classes(cards, families))
+        .collect();
+    let mut covered = HashSet::new();
+    for row in (0..corpus::corpus_len()).map(corpus::row) {
+        if matches!(row.spec, corpus::RowSpec::Gated(_)) {
+            continue;
+        }
+        let cards: Vec<&str> = row.cards.iter().map(|card| front(card)).collect();
+        covered.extend(classes(&cards, &[row.family]));
+        for (combo, families) in &combos {
+            if combo.iter().all(|card| cards.contains(card)) {
+                covered.extend(classes(combo, families));
+            }
+        }
+    }
+    assert!(
+        !named.is_empty() && !named.is_disjoint(&covered),
+        "reach-guard: the seed combos name classes the corpus covers"
+    );
+    let mut lacking: Vec<_> = named.difference(&covered).collect();
+    lacking.sort_by_key(|class| format!("{class:?}"));
+    assert!(
+        lacking.is_empty(),
+        "classes with no corpus row: {lacking:?}"
+    );
+}
+
+/// One respond leg: the offered row, P1's response, and the row's board.
+type RespondLeg = (
+    &'static str,
+    corpus::Response,
+    fn(&CardDatabase, Option<&corpus::Response>) -> Option<corpus::Board>,
+);
+
+/// Murder ("Destroy target creature.") paid by three Swamps, at `target`.
+const fn murder(target: &'static str) -> corpus::Response {
+    corpus::Response {
+        card: "Murder",
+        land: "Swamp",
+        lands: 3,
+        target,
+    }
+}
+
+/// One leg per offered family: P1 answers the row's combo piece with removal.
+const RESPOND_LEGS: &[RespondLeg] = &[
+    (
+        "Heliod, Sun-Crowned + Walking Ballista",
+        murder("Walking Ballista"),
+        corpus::heliod_ballista_board,
+    ),
+    (
+        "Kilo, Apogee Mind + Freed from the Real + Relic of Legends + Scheming Aspirant",
+        murder("Kilo, Apogee Mind"),
+        corpus::kilo_aspirant_board,
+    ),
+    (
+        "Devoted Druid + Vizier of Remedies",
+        murder("Devoted Druid"),
+        corpus::druid_vizier_board,
+    ),
+    (
+        "Niv-Mizzet, the Firemind + Curiosity",
+        murder("Niv-Mizzet, the Firemind"),
+        corpus::firemind_curiosity_board,
+    ),
+    (
+        "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
+        murder("Kiki-Jiki, Mirror Breaker"),
+        corpus::kiki_conscripts_board,
+    ),
+    (
+        "Time Sieve + Thopter Assembly",
+        // Shatter: "Destroy target artifact."
+        corpus::Response {
+            card: "Shatter",
+            land: "Mountain",
+            lands: 2,
+            target: "Time Sieve",
+        },
+        corpus::sieve_assembly_board,
+    ),
+    (
+        "Ashaya, Soul of the Wild + Quirion Ranger + Lotus Cobra",
+        murder("Ashaya, Soul of the Wild"),
+        corpus::ashaya_ranger_board,
+    ),
+    (
+        "Tidespout Tyrant + Sol Ring + Ornithopter",
+        murder("Tidespout Tyrant"),
+        corpus::tyrant_sol_ring_board,
+    ),
+    (
+        "Karmic Guide + Reveillark + Viscera Seer + Blood Artist",
+        murder("Viscera Seer"),
+        corpus::guide_reveillark_board,
+    ),
+    (
+        "Spike Feeder + Archangel of Thune",
+        murder("Archangel of Thune"),
+        corpus::spike_archangel_board,
+    ),
+    (
+        "Luminous Broodmoth + Solemnity + Altar of Dementia",
+        murder("Luminous Broodmoth"),
+        corpus::broodmoth_solemnity_dementia_board,
+    ),
+];
+
+/// A family whose leg is built on the named row's board once that row is offered.
+const LEGS_DEFERRED: &[(corpus::ResourceFamily, &str)] = &[(
+    corpus::ResourceFamily::Combat,
+    "Combat Celebrant + Helm of the Host",
+)];
+
+/// CR 117.7: on each offered family's board, P1 holding its removal still sees the offer, and P1
+/// casting it in response at the combo piece leaves nothing offered.
+#[test]
+fn every_offered_family_is_answered_by_a_response() {
+    use std::collections::HashSet;
+    let db = card_db();
+    let offered: HashSet<corpus::ResourceFamily> = (0..corpus::corpus_len())
+        .map(corpus::row)
+        .filter(|row| {
+            matches!(
+                row.spec,
+                corpus::RowSpec::Driven {
+                    expect: corpus::Expect::Offer(_),
+                    ..
+                }
+            )
+        })
+        .map(|row| row.family)
+        .collect();
+    let legs: Vec<corpus::ResourceFamily> = RESPOND_LEGS
+        .iter()
+        .map(|(name, ..)| named(name).family)
+        .collect();
+    let leg_families: HashSet<_> = legs.iter().copied().collect();
+    assert_eq!(
+        legs.len(),
+        leg_families.len(),
+        "one leg per family: {legs:?}"
+    );
+    let waiting: HashSet<_> = LEGS_DEFERRED.iter().map(|(family, _)| *family).collect();
+    assert!(leg_families.is_disjoint(&waiting));
+    assert_eq!(
+        leg_families
+            .union(&waiting)
+            .copied()
+            .collect::<HashSet<_>>(),
+        offered
+    );
+    for (family, name) in LEGS_DEFERRED {
+        let (row, expect) = declared(name);
+        assert_eq!(row.family, *family);
+        assert!(
+            !matches!(expect, corpus::Expect::Offer(_)),
+            "{name} is offered: turn its LEGS_DEFERRED entry into a leg"
+        );
+    }
+
+    let named_in = |state: &GameState, ids: &im::Vector<ObjectId>, name: &str| {
+        ids.iter().any(|id| state.objects[id].name == name)
+    };
+    for (name, response, board) in RESPOND_LEGS {
+        let (row, expect) = declared(name);
+        assert!(matches!(expect, corpus::Expect::Offer(_)), "{name}");
+
+        let (held, state) = board(db, Some(response))
+            .unwrap_or_else(|| panic!("{name}: board"))
+            .against(response, corpus::Stance::Holds);
+        let status = corpus::judge(row, expect, held);
+        assert!(
+            matches!(status, corpus::RowStatus::Confirmed { .. }),
+            "{name} held: {status:?}"
+        );
+        assert!(
+            named_in(&state, &state.players[1].hand, response.card),
+            "{name}: P1 still holds {}",
+            response.card
+        );
+
+        let (cast, state) = board(db, Some(response))
+            .unwrap_or_else(|| panic!("{name}: board"))
+            .against(response, corpus::Stance::Casts);
+        assert!(
+            !matches!(cast, Some(corpus::Driven::Offered { .. })),
+            "{name} cast: {cast:?}"
+        );
+        assert!(
+            named_in(&state, &state.players[1].graveyard, response.card)
+                && !named_in(&state, &state.battlefield, response.target),
+            "reach-guard: {name}'s {} resolved and {} left the battlefield",
+            response.card,
+            response.target
+        );
+    }
 }
 
 /// Kilo's untap loop without Scheming Aspirant proliferates nothing: refused for no progress

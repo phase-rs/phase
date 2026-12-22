@@ -63,7 +63,7 @@ pub struct ComboRow {
 
 /// The §12 unbounded-resource families, mapped to the concrete [`ResourceAxis`]
 /// the detector reports. Keeps the corpus table declarative.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 pub enum ResourceFamily {
     Mana,
     Tokens,
@@ -680,6 +680,107 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Mana,
             win_kind: WinKind::Advantage,
             spec: offer(UNBOUNDED, drive_kitten_firesinger_offer),
+        },
+        ComboRow {
+            name: "Pitiless Plunderer + Spawning Pit + Doubling Season",
+            cards: &["Pitiless Plunderer", "Spawning Pit", "Doubling Season"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_plunderer_pit_season),
+        },
+        ComboRow {
+            name: "Chulane, Teller of Tales + Selvala, Heart of the Wilds + Village Bell-Ringer",
+            cards: &[
+                "Chulane, Teller of Tales",
+                "Selvala, Heart of the Wilds",
+                "Village Bell-Ringer",
+            ],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(29, drive_chulane_selvala_bell_ringer),
+        },
+        ComboRow {
+            name: "Carrion Feeder + Karmic Guide + Abdel Adrian, Gorion's Ward",
+            cards: &[
+                "Carrion Feeder",
+                "Karmic Guide",
+                "Abdel Adrian, Gorion's Ward",
+            ],
+            family: ResourceFamily::Counters,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_feeder_guide_abdel),
+        },
+        ComboRow {
+            name: "Krenko, Mob Boss + Aggravated Assault + Phyrexian Altar",
+            cards: &["Krenko, Mob Boss", "Aggravated Assault", "Phyrexian Altar"],
+            family: ResourceFamily::Combat,
+            win_kind: WinKind::Advantage,
+            spec: deferred(
+                Deferral::NotReached(NotReached::NoSpanNamed),
+                drive_krenko_assault_altar,
+            ),
+        },
+        ComboRow {
+            name: "Kenrith, the Returned King + Phyrexian Altar + Palinchron",
+            cards: &["Kenrith, the Returned King", "Phyrexian Altar", "Palinchron"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_kenrith_altar_palinchron),
+        },
+        ComboRow {
+            name: "Slimefoot, the Stowaway + Ashnod's Altar + Anointed Procession",
+            cards: &[
+                "Slimefoot, the Stowaway",
+                "Ashnod's Altar",
+                "Anointed Procession",
+            ],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(9, drive_slimefoot_altar_procession),
+        },
+        ComboRow {
+            name: "Emiel the Blessed + Su-Chi + Kiki-Jiki, Mirror Breaker + Altar of Dementia",
+            cards: &[
+                "Emiel the Blessed",
+                "Su-Chi",
+                "Kiki-Jiki, Mirror Breaker",
+                "Altar of Dementia",
+            ],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Advantage,
+            spec: refused(Cover(ResourceRecurrence(None)), drive_emiel_suchi_kiki_dementia),
+        },
+        ComboRow {
+            name: "Breya, Etherium Shaper + Eldrazi Displacer + Krark-Clan Ironworks",
+            cards: &[
+                "Breya, Etherium Shaper",
+                "Eldrazi Displacer",
+                "Krark-Clan Ironworks",
+            ],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_breya_displacer_ironworks),
+        },
+        ComboRow {
+            name: "Gravecrawler + Pitiless Plunderer + Goblin Bombardment",
+            cards: &["Gravecrawler", "Pitiless Plunderer", "Goblin Bombardment"],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(19, drive_gravecrawler_plunderer_bombardment),
+        },
+        ComboRow {
+            name: "Luminous Broodmoth + Solemnity + Altar of Dementia",
+            cards: &["Luminous Broodmoth", "Solemnity", "Altar of Dementia"],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_broodmoth_solemnity_dementia),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane),
         },
     ]
 });
@@ -2926,6 +3027,83 @@ fn played(mut runner: GameRunner, stop: usize, play: Play, score: Score) -> Opti
     answer_to_offer(&mut runner, stop, scored(play, score))
 }
 
+/// A row's two-seat board, built and not yet played.
+pub(crate) struct Board {
+    runner: GameRunner,
+    stop: usize,
+    play: Play,
+    score: Score,
+}
+
+/// A removal spell P1 holds with the lands that pay for it, and the permanent it is cast at.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Response {
+    pub(crate) card: &'static str,
+    pub(crate) land: &'static str,
+    pub(crate) lands: usize,
+    pub(crate) target: &'static str,
+}
+
+/// Whether P1 keeps its [`Response`] in hand or casts it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Stance {
+    Holds,
+    Casts,
+}
+
+impl Board {
+    pub(crate) fn played(self) -> Option<Driven> {
+        played(self.runner, self.stop, self.play, self.score)
+    }
+
+    /// The board played with P1 armed with `response` under `stance`: the reading and the final
+    /// state.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn against(
+        mut self,
+        response: &Response,
+        stance: Stance,
+    ) -> (Option<Driven>, GameState) {
+        let answer = scored(self.play, self.score);
+        let reading = answer_to_offer(&mut self.runner, self.stop, |state| match stance {
+            Stance::Casts => response_action(state, response).unwrap_or_else(|| answer(state)),
+            Stance::Holds => answer(state),
+        });
+        (reading, self.runner.state().clone())
+    }
+}
+
+/// `armed`'s card in P1's hand and its lands on P1's battlefield.
+fn arm(sc: &mut GameScenario, db: &CardDatabase, armed: Option<&Response>) -> Option<()> {
+    let Some(response) = armed else {
+        return Some(());
+    };
+    put(sc, db, P1, response.card, Zone::Hand)?;
+    put_n(sc, db, P1, response.land, Zone::Battlefield, response.lands)
+}
+
+/// CR 117.7 + CR 601.2c: P1 casts `response` at its first priority over a nonempty stack and
+/// targets the permanent it names.
+#[cfg_attr(not(test), allow(dead_code))]
+fn response_action(state: &GameState, response: &Response) -> Option<GameAction> {
+    if state.waiting_for.acting_player()? != P1 {
+        return None;
+    }
+    match &state.waiting_for {
+        WaitingFor::Priority { .. } if !state.stack.is_empty() => state.players[1]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == response.card)
+            .map(|id| cast_id(state, id)),
+        WaitingFor::TargetSelection { .. } => crate::ai_support::legal_actions(state)
+            .into_iter()
+            .find(|action| names_card(state, action, response.target) > 0),
+        _ => None,
+    }
+}
+
 /// A negative control's reading: `Resolved` when `reached` holds of the frame it stopped at and
 /// that step named no span, the reading itself when a span is named, `None` when not reached.
 fn control(
@@ -3210,17 +3388,18 @@ fn set_plus_counters(runner: &mut GameRunner, id: ObjectId, n: u32) -> Option<()
 /// at P1, lifelinked by Heliod's "{1}{W}: Another target creature gains lifelink until end of
 /// turn", and Heliod's "Whenever you gain life, put a +1/+1 counter on target creature or
 /// enchantment you control" returns the counter: 1 damage a repetition, P1 at 19 (CR 120.3a).
-fn drive_heliod_ballista(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn heliod_ballista_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Heliod, Sun-Crowned", Zone::Battlefield)?;
     let ballista = put(&mut sc, db, P0, "Walking Ballista", Zone::Battlefield)?;
     put_n(&mut sc, db, P0, "Plains", Zone::Battlefield, 2)?;
+    arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
     set_plus_counters(&mut runner, ballista, 2)?;
-    played(
+    Some(Board {
         runner,
-        OFFER_STOP,
-        |s| {
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -3233,30 +3412,40 @@ fn drive_heliod_ballista(db: &CardDatabase) -> Option<Driven> {
             }
             ab_id(s, ballista, has("Remove"))
         },
-        |s, a| {
+        score: |s, a| {
             targets_player(a, P1) * 3
                 + names_card(s, a, "Walking Ballista")
                 + chooses_color(a, ManaType::White)
         },
-    )
+    })
+}
+
+fn drive_heliod_ballista(db: &CardDatabase) -> Option<Driven> {
+    heliod_ballista_board(db, None)?.played()
 }
 
 /// Relic of Legends "Tap an untapped legendary creature you control: Add one mana of any color"
 /// taps Kilo ("Whenever Kilo becomes tapped, proliferate") and Freed from the Real's "{U}: Untap
 /// enchanted creature" untaps it, with `payoffs` beside them, read at `stop`.
-pub(crate) fn drive_kilo(db: &CardDatabase, payoffs: &[&str], stop: usize) -> Option<Driven> {
+fn kilo_board(
+    db: &CardDatabase,
+    payoffs: &[&str],
+    stop: usize,
+    armed: Option<&Response>,
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let kilo = put(&mut sc, db, P0, "Kilo, Apogee Mind", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Relic of Legends", Zone::Battlefield)?;
+    arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
     install(&mut runner, db, "Freed from the Real", Some(kilo))?;
     for payoff in payoffs {
         install(&mut runner, db, payoff, None)?;
     }
-    played(
+    Some(Board {
         runner,
         stop,
-        |s| {
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -3267,14 +3456,24 @@ pub(crate) fn drive_kilo(db: &CardDatabase, payoffs: &[&str], stop: usize) -> Op
                 .then(|| ab(s, "Freed from the Real", has("Untap")))
                 .flatten()
         },
-        |s, a| names_card(s, a, "Kilo, Apogee Mind") * 2 + chooses_color(a, ManaType::Blue),
-    )
+        score: |s, a| names_card(s, a, "Kilo, Apogee Mind") * 2 + chooses_color(a, ManaType::Blue),
+    })
+}
+
+/// [`kilo_board`] played unarmed.
+#[cfg(test)]
+pub(crate) fn drive_kilo(db: &CardDatabase, payoffs: &[&str], stop: usize) -> Option<Driven> {
+    kilo_board(db, payoffs, stop, None)?.played()
 }
 
 /// Scheming Aspirant "Whenever you proliferate, each opponent loses 2 life and you gain 2 life"
 /// on the Kilo loop: 2 a repetition, ⌈18/2⌉ = 9.
+pub(crate) fn kilo_aspirant_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
+    kilo_board(db, &["Scheming Aspirant"], OFFER_STOP, armed)
+}
+
 fn drive_kilo_aspirant(db: &CardDatabase) -> Option<Driven> {
-    drive_kilo(db, &["Scheming Aspirant"], OFFER_STOP)
+    kilo_aspirant_board(db, None)?.played()
 }
 
 /// Aang "When Aang enters, airbend up to one other target creature or spell" and Appa "When
@@ -3439,21 +3638,26 @@ fn drive_palinchron_deadeye(db: &CardDatabase) -> Option<Driven> {
 
 /// Devoted Druid "{T}: Add {G}" and "Put a -1/-1 counter on this creature: Untap this creature",
 /// with Vizier of Remedies putting "that many -1/-1 counters minus one": +{G}, no counter.
-fn drive_druid_vizier(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn druid_vizier_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Devoted Druid", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Vizier of Remedies", Zone::Battlefield)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
             tap_for_mana(s, "Devoted Druid").or_else(|| ab(s, "Devoted Druid", nonmana))
         },
-        |s, a| names_card(s, a, "Devoted Druid"),
-    )
+        score: |s, a| names_card(s, a, "Devoted Druid"),
+    })
+}
+
+fn drive_druid_vizier(db: &CardDatabase) -> Option<Driven> {
+    druid_vizier_board(db, None)?.played()
 }
 
 /// Isochron Scepter "{2}, {T}: You may copy the exiled card" with Dramatic Reversal "Untap all
@@ -3764,7 +3968,10 @@ fn drive_blight_priest_conqueror(db: &CardDatabase) -> Option<Driven> {
 /// Niv-Mizzet "{T}: Draw a card" and "Whenever you draw a card, Niv-Mizzet deals 1 damage to any
 /// target" at P1, whose Curiosity "Whenever enchanted creature deals damage to an opponent, you may
 /// draw a card" draws again: 1 a repetition, P1 at 18, P0's 28-card library outlasting it.
-fn drive_firemind_curiosity(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn firemind_curiosity_board(
+    db: &CardDatabase,
+    armed: Option<&Response>,
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let niv = put(
         &mut sc,
@@ -3773,18 +3980,23 @@ fn drive_firemind_curiosity(db: &CardDatabase) -> Option<Driven> {
         "Niv-Mizzet, the Firemind",
         Zone::Battlefield,
     )?;
+    arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
     install(&mut runner, db, "Curiosity", Some(niv))?;
-    played(
+    Some(Board {
         runner,
-        OFFER_STOP,
-        |s| {
+        stop: OFFER_STOP,
+        play: |s| {
             (idle(s) && untapped(s, "Niv-Mizzet, the Firemind") > 0)
                 .then(|| ab(s, "Niv-Mizzet, the Firemind", nonmana))
                 .flatten()
         },
-        |_, a| accepts(a) + targets_player(a, P1),
-    )
+        score: |_, a| accepts(a) + targets_player(a, P1),
+    })
+}
+
+fn drive_firemind_curiosity(db: &CardDatabase) -> Option<Driven> {
+    firemind_curiosity_board(db, None)?.played()
 }
 
 /// Blasphemous Act "deals 13 damage to each creature" and Repercussion "deals that much damage to
@@ -3872,7 +4084,7 @@ fn chain_of_smog_score(_: &GameState, action: &GameAction) -> i32 {
 /// Kiki-Jiki "{T}: Create a token that's a copy of target nonlegendary creature you control" on
 /// Zealous Conscripts, whose "gain control of target permanent until end of turn. Untap that
 /// permanent" untaps Kiki-Jiki: a token a repetition, at no mana.
-fn drive_kiki_conscripts(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn kiki_conscripts_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(
         &mut sc,
@@ -3882,19 +4094,24 @@ fn drive_kiki_conscripts(db: &CardDatabase) -> Option<Driven> {
         Zone::Battlefield,
     )?;
     put(&mut sc, db, P0, "Zealous Conscripts", Zone::Battlefield)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             (idle(s) && untapped(s, "Kiki-Jiki, Mirror Breaker") > 0)
                 .then(|| ab(s, "Kiki-Jiki, Mirror Breaker", nonmana))
                 .flatten()
         },
-        |s, a| {
+        score: |s, a| {
             names_card(s, a, "Kiki-Jiki, Mirror Breaker") * 2
                 + names_id(a, nontoken(s, "Zealous Conscripts"))
         },
-    )
+    })
+}
+
+fn drive_kiki_conscripts(db: &CardDatabase) -> Option<Driven> {
+    kiki_conscripts_board(db, None)?.played()
 }
 
 /// Splinter Twin "{T}: Create a token that's a copy of this creature" on Deceiver Exarch, whose
@@ -4084,17 +4301,21 @@ fn drive_parun_ophidian(db: &CardDatabase) -> Option<Driven> {
 /// on Opt, doubled by Twinning Staff's "instead copy it that many times plus an additional time",
 /// with Archmage Emeritus' "Magecraft — Whenever you cast or copy an instant or sorcery spell, draw
 /// a card".
-fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn reversal_staff_emeritus_board(
+    db: &CardDatabase,
+    armed: Option<&Response>,
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Twinning Staff", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Archmage Emeritus", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Opt", Zone::Hand)?;
     put(&mut sc, db, P0, "Narset's Reversal", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 12)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             if !holds_priority(s) {
                 return None;
             }
@@ -4110,7 +4331,7 @@ fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
                 _ => None,
             }
         },
-        |s, a| {
+        score: |s, a| {
             let WaitingFor::CopyRetarget { copy_id, .. } = &s.waiting_for else {
                 return names_card(s, a, "Narset's Reversal") * 10;
             };
@@ -4135,7 +4356,11 @@ fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
                 .max()
                 .map_or(names_card(s, a, "Opt"), |id| 10 + id.0 as i32)
         },
-    )
+    })
+}
+
+fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
+    reversal_staff_emeritus_board(db, None)?.played()
 }
 
 /// Sword of Feast and Famine's "you untap all lands you control" on Grizzly Bears (4/4) pays
@@ -4171,22 +4396,32 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
 /// control and after this phase, there is an additional combat phase", copied by Helm of the
 /// Host's "At the beginning of combat on your turn, create a token that's a copy of equipped
 /// creature".
-fn drive_celebrant_helm(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn celebrant_helm_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let celebrant = put(&mut sc, db, P0, "Combat Celebrant", Zone::Battlefield)?;
     sc.with_life(P1, 200);
+    arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
     install(&mut runner, db, "Helm of the Host", Some(celebrant))?;
-    played(runner, 40, widest_attack, |s, a| match a {
-        GameAction::ChooseExert { exert } => i32::from(*exert) * 3,
-        _ => names_id(a, newest(s, "Combat Celebrant")) * 2 + accepts(a),
+    Some(Board {
+        runner,
+        stop: 40,
+        play: widest_attack,
+        score: |s, a| match a {
+            GameAction::ChooseExert { exert } => i32::from(*exert) * 3,
+            _ => names_id(a, newest(s, "Combat Celebrant")) * 2 + accepts(a),
+        },
     })
+}
+
+fn drive_celebrant_helm(db: &CardDatabase) -> Option<Driven> {
+    celebrant_helm_board(db, None)?.played()
 }
 
 /// Time Sieve "{T}, Sacrifice five artifacts: Take an extra turn after this one" paid by Thopter
 /// Assembly's "create five 1/1 colorless Thopter artifact creature tokens": one draw an extra turn
 /// over a 23-card library (CR 504.1, CR 704.5b).
-fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn sieve_assembly_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
     put_n(&mut sc, db, P0, "Island", Zone::Library, 25)?;
@@ -4194,10 +4429,11 @@ fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
     put(&mut sc, db, P0, "Time Sieve", Zone::Battlefield)?;
     put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 6)?;
     put(&mut sc, db, P0, "Thopter Assembly", Zone::Hand)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) || s.active_player != P0 || s.phase != Phase::PreCombatMain {
                 return None;
             }
@@ -4213,7 +4449,7 @@ fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Time Sieve", nonmana))
                 .flatten()
         },
-        |s, a| match a {
+        score: |s, a| match a {
             GameAction::SelectCards { cards }
                 if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
             {
@@ -4221,7 +4457,11 @@ fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
             }
             _ => 0,
         },
-    )
+    })
+}
+
+fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
+    sieve_assembly_board(db, None)?.played()
 }
 
 /// Springheart Nantuko bestowed on Dryad Arbor: its "Landfall — Whenever a land you control
@@ -4279,7 +4519,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
 /// itself, a Forest under Ashaya's "Nontoken creatures you control are Forest lands", untapping
 /// Ashaya; each recast Ranger is a new object (CR 400.7) entering as a land for Lotus Cobra's
 /// "Landfall — Whenever a land you control enters, add one mana of any color": +1 a repetition.
-fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn ashaya_ranger_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(
         &mut sc,
@@ -4290,10 +4530,11 @@ fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
     )?;
     put(&mut sc, db, P0, "Lotus Cobra", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Quirion Ranger", Zone::Hand)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) || s.phase != Phase::PreCombatMain {
                 return None;
             }
@@ -4307,7 +4548,7 @@ fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
             }
             ab(s, "Quirion Ranger", nonmana)
         },
-        |s, a| {
+        score: |s, a| {
             if matches!(s.waiting_for, WaitingFor::PayCost { .. }) {
                 names_card(s, a, "Quirion Ranger") * 5
             } else {
@@ -4316,7 +4557,11 @@ fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
                     + chooses_color(a, ManaType::Green)
             }
         },
-    )
+    })
+}
+
+fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
+    ashaya_ranger_board(db, None)?.played()
 }
 
 /// Wight of the Reliquary "{T}, Sacrifice another creature: Search your library for a land card,
@@ -4398,15 +4643,16 @@ fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
 
 /// Tidespout Tyrant "Whenever you cast a spell, return target permanent to its owner's hand"
 /// bounces Sol Ring ("{T}: Add {C}{C}", cast for {1}) and Ornithopter ({0}) in turn: +{C}.
-fn drive_tyrant_sol_ring(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn tyrant_sol_ring_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Tidespout Tyrant", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Sol Ring", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Ornithopter", Zone::Hand)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -4418,11 +4664,15 @@ fn drive_tyrant_sol_ring(db: &CardDatabase) -> Option<Driven> {
                         .flatten()
                 })
         },
-        |s, a| {
+        score: |s, a| {
             names_card(s, a, "Sol Ring") * 2 + names_card(s, a, "Ornithopter") * 2
                 - names_card(s, a, "Tidespout Tyrant") * 5
         },
-    )
+    })
+}
+
+fn drive_tyrant_sol_ring(db: &CardDatabase) -> Option<Driven> {
+    tyrant_sol_ring_board(db, None)?.played()
 }
 
 /// Sensei's Divining Top "{T}: Draw a card, then put this artifact on top of its owner's library",
@@ -4540,16 +4790,17 @@ fn drive_breach_diamond(db: &CardDatabase) -> Option<Driven> {
 /// return target creature card from your graveyard to the battlefield" and Reveillark's "When this
 /// creature leaves the battlefield, return up to two target creature cards with power 2 or less",
 /// two deaths a loop for Blood Artist's "target player loses 1 life": 2 a loop, ⌈17/2⌉ = 9.
-fn drive_guide_reveillark(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn guide_reveillark_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     for card in ["Karmic Guide", "Reveillark", "Viscera Seer", "Blood Artist"] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| idle(s).then(|| ab(s, "Viscera Seer", nonmana)).flatten(),
-        |s, a| {
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| idle(s).then(|| ab(s, "Viscera Seer", nonmana)).flatten(),
+        score: |s, a| {
             if let GameAction::SelectCards { .. } = a {
                 return if on_bf(s, "Karmic Guide").is_empty() {
                     names_card(s, a, "Reveillark")
@@ -4561,7 +4812,11 @@ fn drive_guide_reveillark(db: &CardDatabase) -> Option<Driven> {
                 + names_card(s, a, "Reveillark")
                 + targets_player(a, P1) * 5
         },
-    )
+    })
+}
+
+fn drive_guide_reveillark(db: &CardDatabase) -> Option<Driven> {
+    guide_reveillark_board(db, None)?.played()
 }
 
 /// Warren Soultrader "Pay 1 life, Sacrifice another creature: Create a Treasure token", Academy
@@ -4687,18 +4942,19 @@ fn drive_foundry_ironworks(db: &CardDatabase) -> Option<Driven> {
 /// Spike Feeder "Remove a +1/+1 counter from this creature: You gain 2 life" and Archangel of
 /// Thune's "Whenever you gain life, put a +1/+1 counter on each creature you control" returning it:
 /// +2 life a repetition.
-fn drive_spike_archangel(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn spike_archangel_board(db: &CardDatabase, armed: Option<&Response>) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     let spike = put(&mut sc, db, P0, "Spike Feeder", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Archangel of Thune", Zone::Battlefield)?;
+    arm(&mut sc, db, armed)?;
     let mut runner = finish(sc);
     if plus_counters(runner.state(), spike) == 0 {
         set_plus_counters(&mut runner, spike, 2)?;
     }
-    played(
+    Some(Board {
         runner,
-        OFFER_STOP,
-        |s| {
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -4707,8 +4963,12 @@ fn drive_spike_archangel(db: &CardDatabase) -> Option<Driven> {
                 .find(|id| plus_counters(s, *id) > 0)
                 .and_then(|id| ab_id(s, id, has("gain 2 life")))
         },
-        |s, a| names_card(s, a, "Spike Feeder"),
-    )
+        score: |s, a| names_card(s, a, "Spike Feeder"),
+    })
+}
+
+fn drive_spike_archangel(db: &CardDatabase) -> Option<Driven> {
+    spike_archangel_board(db, None)?.played()
 }
 
 /// Squirrel Nest's "{T}: Create a 1/1 green Squirrel creature token" on a Forest, untapped by
@@ -4765,5 +5025,507 @@ fn drive_grindstone_painter(db: &CardDatabase) -> Option<Driven> {
         },
         |_, a| targets_player(a, P1) * 3,
         |s| s.players[1].library.is_empty(),
+    )
+}
+
+/// Every counter on `id`.
+fn counters_on(state: &GameState, id: ObjectId) -> u32 {
+    state.objects[&id].counters(Reader::Outside).values().sum()
+}
+
+/// Spawning Pit "Sacrifice a creature: Put a charge counter on this artifact" and "{1}, Remove two
+/// charge counters from this artifact: Create a 2/2 colorless Spawn artifact creature token", with
+/// Doubling Season's "it puts twice that many of those counters" and "it creates twice that many of
+/// those tokens instead" (CR 614.1a) and Pitiless Plunderer's "Whenever another creature you
+/// control dies, create a Treasure token" paying the {1}: two Spawns for one, +1 Spawn and +1
+/// Treasure a repetition, Grizzly Bears the first sacrifice.
+fn drive_plunderer_pit_season(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Pitiless Plunderer",
+        "Spawning Pit",
+        "Doubling Season",
+        "Grizzly Bears",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            let pit = *on_bf(s, "Spawning Pit").first()?;
+            if counters_on(s, pit) < 2 {
+                return ab_id(s, pit, has("Sacrifice a creature"));
+            }
+            if pool(s) >= 1 {
+                return ab_id(s, pit, has("Remove two"));
+            }
+            ab(s, "Treasure", is_mana)
+        },
+        |s, a| {
+            if let GameAction::SelectCards { .. } = a {
+                return names_card(s, a, "Spawn") * 2 + names_card(s, a, "Grizzly Bears");
+            }
+            accepts(a)
+        },
+    )
+}
+
+/// Selvala "{G}, {T}: Add X mana in any combination of colors, where X is the greatest power among
+/// creatures you control" (Ghalta, 12), Chulane's "{3}, {T}: Return target creature you control to
+/// its owner's hand" on Village Bell-Ringer, recast for {2}{W} under Chulane's "Whenever you cast a
+/// creature spell, draw a card, then you may put a land card from your hand onto the battlefield",
+/// and Bell-Ringer's "When this creature enters, untap all creatures you control": +5 mana and a
+/// card a repetition, P0's 30-card library less the repetition before the offer, 29 (CR 121.4,
+/// CR 704.5b).
+fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Chulane, Teller of Tales",
+        "Selvala, Heart of the Wilds",
+        "Village Bell-Ringer",
+        "Ghalta, Primal Hunger",
+        "Forest",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            // A third White keeps {2}{W} payable, since generic costs spend the scarcer color
+            // first.
+            if let WaitingFor::ChooseManaColor {
+                choice: ManaChoicePrompt::AnyCombination { count, .. },
+                ..
+            } = &s.waiting_for
+            {
+                let white = *count / 3;
+                let mut colors = vec![ManaType::White; white];
+                colors.extend(std::iter::repeat_n(ManaType::Green, *count - white));
+                return Some(GameAction::ChooseManaColor {
+                    choice: ManaChoice::Combination(colors),
+                    count: 1,
+                });
+            }
+            if !idle(s) {
+                return None;
+            }
+            if untapped(s, "Selvala, Heart of the Wilds") > 0 {
+                if pool(s) == 0 {
+                    if let Some(forest) = tap_for_mana(s, "Forest") {
+                        return Some(forest);
+                    }
+                }
+                return ab(s, "Selvala, Heart of the Wilds", is_mana);
+            }
+            if in_zone(s, Zone::Hand, "Village Bell-Ringer").is_some() && pool(s) >= 3 {
+                return cast(s, Zone::Hand, "Village Bell-Ringer");
+            }
+            (untapped(s, "Chulane, Teller of Tales") > 0
+                && !on_bf(s, "Village Bell-Ringer").is_empty()
+                && pool(s) >= 3)
+                .then(|| ab(s, "Chulane, Teller of Tales", nonmana))
+                .flatten()
+        },
+        // Declines Chulane's land drop, which would grow the battlefield every repetition.
+        |s, a| names_card(s, a, "Village Bell-Ringer") * 2 - accepts(a),
+    )
+}
+
+/// Carrion Feeder "Sacrifice a creature: Put a +1/+1 counter on this creature" sacrifices Abdel
+/// Adrian, whose "exile any number of other nonland permanents you control until Abdel Adrian
+/// leaves the battlefield" returns Karmic Guide; Guide's "When this creature enters, return target
+/// creature card from your graveyard to the battlefield" returns Abdel, who exiles Guide again and
+/// "Create a 1/1 white Soldier creature token for each permanent exiled this way": +1 counter and
+/// +1 Soldier a repetition.
+fn drive_feeder_guide_abdel(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Carrion Feeder", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Karmic Guide", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Abdel Adrian, Gorion's Ward", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Plains", Zone::Battlefield, 5)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
+                let guides: Vec<ObjectId> = cards
+                    .iter()
+                    .copied()
+                    .filter(|id| s.objects[id].name == "Karmic Guide")
+                    .collect();
+                return (!guides.is_empty()).then_some(GameAction::SelectCards { cards: guides });
+            }
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Abdel Adrian, Gorion's Ward").or_else(|| {
+                (!on_bf(s, "Abdel Adrian, Gorion's Ward").is_empty()
+                    && on_bf(s, "Karmic Guide").is_empty())
+                .then(|| ab(s, "Carrion Feeder", nonmana))
+                .flatten()
+            })
+        },
+        |s, a| {
+            if let GameAction::OrderTriggers { order } = a {
+                return i32::from(order.first() == Some(&0));
+            }
+            names_card(s, a, "Abdel Adrian, Gorion's Ward") * 2
+                + names_card(s, a, "Karmic Guide")
+                + accepts(a)
+        },
+    )
+}
+
+/// Offers of a period naming no combat phase the Krenko driver declines before it reads the newest
+/// span.
+const KRENKO_DECLINES: usize = 30;
+
+/// CR 500.8: Krenko "{T}: Create X 1/1 red Goblin creature tokens, where X is the number of Goblins
+/// you control" with five Goblins, Phyrexian Altar's "Sacrifice a creature: Add one mana of any
+/// color" on the tokens, and Aggravated Assault's "{3}{R}{R}: Untap all creatures you control.
+/// After this main phase, there is an additional combat phase followed by an additional main
+/// phase": one main phase and one unattacked combat a repetition. P0 declines each offer whose
+/// period names no combat phase (CR 732.2a), and after [`KRENKO_DECLINES`] of them reads the
+/// newest span's verdict.
+fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in ["Krenko, Mob Boss", "Aggravated Assault", "Phyrexian Altar"] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Goblin Piker", Zone::Battlefield, 4)?;
+    let mut runner = finish(sc);
+    let answer = scored(
+        |s| {
+            let main = matches!(s.phase, Phase::PreCombatMain | Phase::PostCombatMain)
+                && s.active_player == P0;
+            if !(main && idle(s)) || !s.extra_phases.is_empty() {
+                return None;
+            }
+            if untapped(s, "Krenko, Mob Boss") > 0 {
+                return ab(s, "Krenko, Mob Boss", nonmana);
+            }
+            if pool(s) >= 5 {
+                return ab(s, "Aggravated Assault", nonmana);
+            }
+            (!on_bf(s, "Goblin").is_empty())
+                .then(|| ab(s, "Phyrexian Altar", is_mana))
+                .flatten()
+        },
+        |s, a| names_card(s, a, "Goblin") * 2 + chooses_color(a, ManaType::Red),
+    );
+    for _ in 0..KRENKO_DECLINES {
+        match answer_to_offer(&mut runner, OFFER_STOP, &answer)? {
+            Driven::Offered { certificate, .. }
+                if !certificate.unbounded.contains(&ResourceAxis::CombatPhases) =>
+            {
+                runner.act(GameAction::DeclineShortcut).ok()?;
+            }
+            reading => return Some(reading),
+        }
+    }
+    newest_span_verdict(runner.state())
+}
+
+/// Phyrexian Altar sacrifices Palinchron for {B}, Kenrith's "{4}{B}: Put target creature card from
+/// a graveyard onto the battlefield under its owner's control" returns it, and Palinchron's "When
+/// this creature enters, untap up to seven lands" untaps the seven Swamps: +{B}{B}{B} a repetition.
+fn drive_kenrith_altar_palinchron(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Kenrith, the Returned King",
+        "Phyrexian Altar",
+        "Palinchron",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 7)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if let Some(tap) = tap_for_mana(s, "Swamp") {
+                return Some(tap);
+            }
+            if !on_bf(s, "Palinchron").is_empty() {
+                return ab(s, "Phyrexian Altar", is_mana);
+            }
+            (pool(s) >= 5)
+                .then(|| {
+                    ab(
+                        s,
+                        "Kenrith, the Returned King",
+                        has("graveyard onto the battlefield"),
+                    )
+                })
+                .flatten()
+        },
+        |s, a| {
+            names_card(s, a, "Palinchron") * 2
+                + names_card(s, a, "Swamp")
+                + chooses_color(a, ManaType::Black)
+                + accepts(a)
+        },
+    )
+}
+
+/// Slimefoot's "{4}: Create a 1/1 green Saproling creature token", doubled by Anointed Procession's
+/// "it creates twice that many of those tokens instead" (CR 614.1a), Ashnod's Altar's "Sacrifice a
+/// creature: Add {C}{C}" on both, and Slimefoot's "Whenever a Saproling you control dies, Slimefoot
+/// deals 1 damage to each opponent and you gain 1 life" (CR 120.3a): mana even, 2 a repetition, P1
+/// at 18 after the repetition before the offer, ⌈18/2⌉ = 9 (CR 704.5a).
+fn drive_slimefoot_altar_procession(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Slimefoot, the Stowaway",
+        "Ashnod's Altar",
+        "Anointed Procession",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 4)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if !on_bf(s, "Saproling").is_empty() {
+                return ab(s, "Ashnod's Altar", is_mana);
+            }
+            if pool(s) >= 4 {
+                return ab(s, "Slimefoot, the Stowaway", nonmana);
+            }
+            tap_for_mana(s, "Wastes")
+        },
+        |s, a| names_card(s, a, "Saproling") * 2 + targets_player(a, P1),
+    )
+}
+
+/// Kiki-Jiki's "{T}: Create a token that's a copy of target nonlegendary creature you control,
+/// except it has haste. Sacrifice it at the beginning of the next end step" on Su-Chi, Altar of
+/// Dementia's "Sacrifice a creature: Target player mills cards equal to the sacrificed creature's
+/// power" on the token (CR 701.17a), Su-Chi's "When this creature dies, add {C}{C}{C}{C}", and
+/// Emiel's "{3}: Exile another target creature you control, then return it to the battlefield under
+/// its owner's control" on Kiki-Jiki: +{C} and four cards of P1's a repetition, each token's
+/// end-step sacrifice outliving the token (CR 603.7c).
+fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Emiel the Blessed",
+        "Su-Chi",
+        "Kiki-Jiki, Mirror Breaker",
+        "Altar of Dementia",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if untapped(s, "Kiki-Jiki, Mirror Breaker") > 0 {
+                return ab(s, "Kiki-Jiki, Mirror Breaker", nonmana);
+            }
+            if on_bf(s, "Su-Chi").iter().any(|id| s.objects[id].is_token) {
+                return ab(s, "Altar of Dementia", nonmana);
+            }
+            (pool(s) >= 3)
+                .then(|| ab(s, "Emiel the Blessed", nonmana))
+                .flatten()
+        },
+        |s, a| {
+            if let GameAction::SelectCards { cards } = a {
+                return cards
+                    .iter()
+                    .filter(|id| s.objects.get(id).is_some_and(|o| o.is_token))
+                    .count() as i32;
+            }
+            names_id(a, nontoken(s, "Su-Chi"))
+                + names_card(s, a, "Kiki-Jiki, Mirror Breaker") * 2
+                + targets_player(a, P1) * 3
+                - accepts(a)
+        },
+    )
+}
+
+/// Eldrazi Displacer's "{2}{C}: Exile another target creature, then return it to the battlefield
+/// tapped under its owner's control" on Breya, whose "When Breya enters, create two 1/1 blue
+/// Thopter artifact creature tokens with flying" feeds Krark-Clan Ironworks' "Sacrifice an
+/// artifact: Add {C}{C}": four against three, +{C} a repetition.
+fn drive_breya_displacer_ironworks(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Breya, Etherium Shaper",
+        "Eldrazi Displacer",
+        "Krark-Clan Ironworks",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 3)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if !on_bf(s, "Thopter").is_empty() {
+                return ab(s, "Krark-Clan Ironworks", is_mana);
+            }
+            if pool(s) >= 3 {
+                return ab(s, "Eldrazi Displacer", nonmana);
+            }
+            tap_for_mana(s, "Wastes")
+        },
+        |s, a| names_card(s, a, "Thopter") * 2 + names_card(s, a, "Breya, Etherium Shaper"),
+    )
+}
+
+/// Goblin Bombardment's "Sacrifice a creature: This enchantment deals 1 damage to any target"
+/// sacrifices Gravecrawler at P1 (CR 120.3a), Pitiless Plunderer's "Whenever another creature you
+/// control dies, create a Treasure token" pays its {B}, and Gravecrawler's "You may cast this card
+/// from your graveyard as long as you control a Zombie" with Walking Corpse the Zombie: 1 a
+/// repetition, P1 at 19 after the repetition before the offer (CR 704.5a).
+fn drive_gravecrawler_plunderer_bombardment(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Gravecrawler",
+        "Pitiless Plunderer",
+        "Goblin Bombardment",
+        "Walking Corpse",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if !on_bf(s, "Gravecrawler").is_empty() {
+                return ab(s, "Goblin Bombardment", nonmana);
+            }
+            if pool(s) >= 1 {
+                return cast(s, Zone::Graveyard, "Gravecrawler");
+            }
+            ab(s, "Treasure", is_mana)
+        },
+        |s, a| {
+            names_card(s, a, "Gravecrawler") * 2
+                + targets_player(a, P1) * 3
+                + chooses_color(a, ManaType::Black)
+        },
+    )
+}
+
+/// Altar of Dementia's "Sacrifice a creature: Target player mills cards equal to the sacrificed
+/// creature's power" on Grizzly Bears (CR 701.17a), returned by Luminous Broodmoth's "Whenever a
+/// creature you control without flying dies, return it to the battlefield under its owner's control
+/// with a flying counter on it" without that counter under Solemnity's "Counters can't be put on
+/// artifacts, creatures, enchantments, or lands": two of P1's cards a repetition, at no cost.
+pub(crate) fn broodmoth_solemnity_dementia_board(
+    db: &CardDatabase,
+    armed: Option<&Response>,
+) -> Option<Board> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Luminous Broodmoth",
+        "Solemnity",
+        "Altar of Dementia",
+        "Grizzly Bears",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    arm(&mut sc, db, armed)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
+            (idle(s) && !on_bf(s, "Grizzly Bears").is_empty())
+                .then(|| ab(s, "Altar of Dementia", nonmana))
+                .flatten()
+        },
+        score: |s, a| names_card(s, a, "Grizzly Bears") * 2 + targets_player(a, P1) * 3,
+    })
+}
+
+fn drive_broodmoth_solemnity_dementia(db: &CardDatabase) -> Option<Driven> {
+    broodmoth_solemnity_dementia_board(db, None)?.played()
+}
+
+/// How many tapped `name` permanents `action` targets.
+fn targets_tapped(state: &GameState, action: &GameAction, name: &str) -> i32 {
+    let tapped = |target: &TargetRef| {
+        matches!(target, TargetRef::Object(id)
+            if state.objects.get(id).is_some_and(|o| o.tapped && o.name == name))
+    };
+    match action {
+        GameAction::ChooseTarget {
+            target: Some(target),
+        } => i32::from(tapped(target)),
+        GameAction::SelectTargets { targets } => {
+            targets.iter().filter(|target| tapped(target)).count() as i32
+        }
+        _ => 0,
+    }
+}
+
+/// Shrieking Drake cast for {U}: Chulane's "Whenever you cast a creature spell, draw a card, then
+/// you may put a land card from your hand onto the battlefield" puts the drawn Island onto the
+/// battlefield, Earthcraft's "Tap an untapped creature you control: Untap target basic land" taps
+/// the Drake (the cost has no {T}, so CR 302.6 does not stop it) to untap the tapped Island, and
+/// the Drake's "When this creature enters, return a creature you control to its owner's hand"
+/// returns itself: +1 mana, card and land a repetition.
+fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in ["Earthcraft", "Chulane, Teller of Tales", "Island"] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
+                let drakes: Vec<ObjectId> = cards
+                    .iter()
+                    .copied()
+                    .filter(|id| s.objects[id].name == "Shrieking Drake")
+                    .collect();
+                return (!drakes.is_empty()).then_some(GameAction::SelectCards { cards: drakes });
+            }
+            if !holds_priority(s) {
+                return None;
+            }
+            if !s.stack.is_empty() {
+                return (untapped(s, "Shrieking Drake") > 0
+                    && on_bf(s, "Island").iter().any(|id| s.objects[id].tapped))
+                .then(|| ab(s, "Earthcraft", nonmana))
+                .flatten();
+            }
+            in_zone(s, Zone::Hand, "Shrieking Drake")?;
+            if pool(s) >= 1 {
+                return cast(s, Zone::Hand, "Shrieking Drake");
+            }
+            tap_for_mana(s, "Island")
+        },
+        |s, a| {
+            names_card(s, a, "Shrieking Drake") * 2
+                + accepts(a)
+                + targets_tapped(s, a, "Island") * 3
+                + names_card(s, a, "Island")
+        },
     )
 }
