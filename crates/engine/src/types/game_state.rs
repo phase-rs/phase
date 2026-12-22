@@ -15149,6 +15149,9 @@ pub struct PendingCast {
     /// Kicker/Multikicker choices in `additional_cost_flow`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_required_additional_cost: Option<AbilityCost>,
+    /// CR 601.2f–h: announced residuals awaiting the spell payment commit.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub unpaid_spell_costs: VecDeque<UnpaidSpellCost>,
     /// CR 601.2b/f + CR 113.2c: Queue of independent non-kicker additional-cost
     /// keyword instances still being announced for this cast. Kicker keeps its
     /// existing `additional_cost_flow` path because it already records
@@ -16452,6 +16455,7 @@ impl PendingCast {
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -16570,7 +16574,8 @@ impl PendingCast {
     /// at the commit, after the mana-ability window: a deferred sacrifice,
     /// hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
-        !self.deferred_sacrificed_permanents.is_empty()
+        !self.unpaid_spell_costs.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -20398,6 +20403,13 @@ pub enum SpellCostSource {
     Additional(AdditionalCostOrigin),
     Offering,
     Emerge,
+}
+
+/// CR 601.2h: one occurrence, with the provenance used by the payment handler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpaidSpellCost {
+    pub cost: AbilityCost,
+    pub source: SpellCostSource,
 }
 
 impl SpellCostSource {
@@ -81271,6 +81283,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 origin_zone: Zone::Hand,
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
+                unpaid_spell_costs: Default::default(),
                 additional_cost_queue: Vec::new(),
                 additional_cost_prompt: None,
                 paying_additional_cost: None,
@@ -82091,6 +82104,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,

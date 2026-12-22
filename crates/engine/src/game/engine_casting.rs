@@ -370,9 +370,11 @@ impl CastUndoBoundaryGuard {
         })
     }
 
-    pub(super) fn restore(self, action_boundary: std::sync::Arc<GameState>) -> GameState {
+    // Restore in place so each rejection branch in the action boundary
+    // doesn't reserve another GameState on the caller's stack.
+    pub(super) fn restore(self, state: &mut GameState, action_boundary: std::sync::Arc<GameState>) {
         drop(self);
-        super::precast_copy_shortcut::restore_action_boundary(action_boundary)
+        *state = super::precast_copy_shortcut::restore_action_boundary(action_boundary);
     }
 }
 
@@ -602,6 +604,30 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         })
 }
 
+/// CR 733.1: a failed first settlement reverses its own spends but keeps
+/// legal mana abilities. Only an earlier actual payment needs the full fold.
+pub(super) fn record_failed_spell_payment(
+    state: &mut GameState,
+    before: &GameState,
+    action_start: usize,
+    role: CastUndoAction,
+) -> Result<(), EngineError> {
+    // CR 733.1: the boundary already includes every completed mana
+    // activation, even a shuffle. Restore only this failed input, leaving
+    // the unpaid announcement for ordinary cancellation. A barrier in
+    // this input itself still forbids restoring it.
+    if before
+        .spell_cast_reversal
+        .as_deref()
+        .is_some_and(|prior| !prior.cost_mutations)
+        && !cast_has_library_barrier(state, action_start)
+    {
+        *state = super::precast_copy_shortcut::clone_action_boundary(before);
+        return Ok(());
+    }
+    record_spell_cast_undo(state, before, action_start, None, role)
+}
+
 /// CR 733.1: record the inverse of one admitted action using its existing
 /// boundary snapshot. Only changed values survive this call; no game snapshot
 /// is retained in the casting descriptor or written into a save. Only members
@@ -629,7 +655,19 @@ pub(super) fn record_spell_cast_undo(
         }
     }
     let root = state.spell_cast_reversal.as_ref().unwrap();
-    if !root.cost_mutations {
+    // CR 601.2g–h + CR 733.1: keep a provisional inverse across a mixed
+    // spell's mana window. A later payment may need the original printing,
+    // mana sources and library barrier. Until a cost actually changes,
+    // cancellation still leaves independent mana abilities in place.
+    let mixed_window = |s: &GameState| {
+        s.pending_cast.as_deref().is_some_and(|spell| {
+            spell.object_id == root.object_id
+                && !spell.unpaid_spell_costs.is_empty()
+                && matches!(s.waiting_for, WaitingFor::ManaPayment { .. })
+        })
+    };
+    if !root.cost_mutations && root.undo.is_empty() && !mixed_window(before) && !mixed_window(state)
+    {
         return Ok(());
     }
     let journal_start = root.journal_start.max(action_start);
@@ -765,7 +803,10 @@ pub(super) fn preserve_independent_cast_action(
     let Some(root) = before.spell_cast_reversal.as_ref() else {
         return Ok(());
     };
-    if state.spell_cast_reversal.is_none() || !root.cost_mutations || root.library_undo_forbidden {
+    if state.spell_cast_reversal.is_none()
+        || (!root.cost_mutations && root.undo.is_empty())
+        || root.library_undo_forbidden
+    {
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);

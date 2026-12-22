@@ -14,6 +14,7 @@
 
 use engine::ai_support::legal_actions_full;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ChooseOneOfKind, Effect, ManaContribution,
     ManaProduction, PlayerFilter, QuantityExpr, QuantityModification, ReplacementDefinition,
@@ -66,8 +67,8 @@ struct DelugeBoard {
     confluence: ObjectId,
 }
 
-/// Announces Toxic Deluge with X = `x`, paying the X life as the additional
-/// cost. Manual payment keeps the {2}{B} window open afterwards.
+/// Announces Toxic Deluge with X = `x`, leaving the life payment for the
+/// same commit as the {2}{B}.
 fn cast_toxic_deluge(
     life: i32,
     x: u32,
@@ -109,7 +110,7 @@ fn cast_toxic_deluge(
     );
     runner
         .act(GameAction::ChooseX { value: x })
-        .expect("announce X, paying X life");
+        .expect("announce X");
     DelugeBoard {
         runner,
         deluge,
@@ -147,7 +148,7 @@ fn spell_paid_down_to_zero_life_is_cast_before_the_player_loses() {
     );
 
     // CR 601.2h: Toxic Deluge is still being cast; its {2}{B} is owed.
-    assert_eq!(runner.life(P0), 0);
+    assert_eq!(runner.life(P0), 3);
     assert!(
         is_mana_payment(&runner),
         "Toxic Deluge must still be paying its mana cost, got {:?}",
@@ -171,14 +172,14 @@ fn spell_paid_down_to_zero_life_is_cast_before_the_player_loses() {
 }
 
 #[test]
-fn mana_ability_paying_the_last_life_mid_cast_does_not_end_the_game_yet() {
+fn mana_ability_leaving_exact_life_mid_cast_does_not_end_the_game_yet() {
     let DelugeBoard {
         mut runner,
         deluge,
         confluence,
         ..
     } = cast_toxic_deluge(4, 3, &[ManaType::Colorless, ManaType::Colorless], false);
-    assert_eq!(runner.life(P0), 1);
+    assert_eq!(runner.life(P0), 4);
     assert!(
         is_mana_payment(&runner),
         "Toxic Deluge must be paying its mana cost, got {:?}",
@@ -186,7 +187,7 @@ fn mana_ability_paying_the_last_life_mid_cast_does_not_end_the_game_yet() {
     );
 
     // CR 117.1d: mana abilities may be activated while paying a spell's cost.
-    // Tap Confluence for the {B} the pool is missing, paying the last life.
+    // Tap Confluence for the {B} the pool is missing, leaving exactly the announced life cost.
     let (_, _, grouped) = legal_actions_full(runner.state());
     let selection = grouped
         .get(&confluence)
@@ -209,7 +210,7 @@ fn mana_ability_paying_the_last_life_mid_cast_does_not_end_the_game_yet() {
         .expect("tap Mana Confluence for {B}");
 
     // CR 601.2h: still casting; the life payment ended no one's game.
-    assert_eq!(runner.life(P0), 0);
+    assert_eq!(runner.life(P0), 3);
     assert!(
         is_mana_payment(&runner),
         "Toxic Deluge must still be paying its mana cost, got {:?}",
@@ -232,8 +233,8 @@ fn mana_ability_paying_the_last_life_mid_cast_does_not_end_the_game_yet() {
 /// CR 605.3b: Mana Confluence activated as an ability (not a pre-selected tap)
 /// pays its life before asking which color to add. That color choice is part
 /// of activating the mana ability, so no one has priority yet.
-fn activate_confluence_paying_last_life(runner: &mut GameRunner, confluence: ObjectId) {
-    assert_eq!(runner.life(P0), 1);
+fn activate_confluence(runner: &mut GameRunner, confluence: ObjectId) {
+    let before = runner.life(P0);
     runner
         .act(GameAction::ActivateAbility {
             source_id: confluence,
@@ -241,7 +242,7 @@ fn activate_confluence_paying_last_life(runner: &mut GameRunner, confluence: Obj
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate Mana Confluence");
-    assert_eq!(runner.life(P0), 0);
+    assert_eq!(runner.life(P0), before - 1);
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -275,7 +276,7 @@ fn black_mana_added(events: &[GameEvent]) -> bool {
 }
 
 #[test]
-fn mana_ability_color_choice_after_the_last_life_mid_cast_stays_open() {
+fn mana_ability_color_choice_before_the_last_life_mid_cast_stays_open() {
     let DelugeBoard {
         mut runner,
         deluge,
@@ -285,7 +286,7 @@ fn mana_ability_color_choice_after_the_last_life_mid_cast_stays_open() {
     assert!(is_mana_payment(&runner));
 
     // CR 117.1d: activated while paying Toxic Deluge's {2}{B}.
-    activate_confluence_paying_last_life(&mut runner, confluence);
+    activate_confluence(&mut runner, confluence);
     let mut events = choose_black(&mut runner);
     assert!(black_mana_added(&events), "{events:?}");
     if is_mana_payment(&runner) {
@@ -315,7 +316,7 @@ fn mana_ability_color_choice_after_the_last_life_at_priority_stays_open() {
         .id();
     let mut runner = scenario.build();
 
-    activate_confluence_paying_last_life(&mut runner, confluence);
+    activate_confluence(&mut runner, confluence);
     let events = choose_black(&mut runner);
 
     // CR 605.3b: the mana ability finishes and adds its mana; then
@@ -778,10 +779,33 @@ fn replacement_choice_after_a_spell_cost_paid_the_last_life_stays_open() {
     // CR 601.2h + CR 616.1: the 3 life is paid, and the replacement's choice is
     // still part of paying Fumarole's cost.
     assert_rider_open_at_zero_life(&runner);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert!(runner.state().pending_deferred_life_cost_resume.is_some());
+    assert!(matches!(
+        &runner.state().stack[0].kind,
+        engine::types::game_state::StackEntryKind::Spell { ability: None, .. }
+    ));
+    assert!(
+        engine::game::visibility::filter_state_for_viewer(runner.state(), P1)
+            .pending_deferred_life_cost_resume
+            .is_none()
+    );
+    round_trip(&mut runner);
+    let Some(engine::types::game_state::DeferredLifeCostResume::Cast {
+        pending: Some(pending),
+        ..
+    }) = &runner.state().pending_deferred_life_cost_resume
+    else {
+        panic!("restore lost the replacement's spell");
+    };
+    assert_eq!(pending.prepaid_actual_mana_spent, Some(5));
+    assert!(pending.prepaid_finalization.is_some());
+    assert!(pending.unpaid_spell_costs.is_empty());
     let events = runner
         .act(GameAction::ChooseBranch { index: 0 })
         .expect("gain 1 life")
         .events;
+    assert_cast_once(&runner, &events, fumarole);
     assert_eq!(runner.life(P0), 1);
 
     assert!(
@@ -891,4 +915,422 @@ fn foretell_paid_with_the_last_life_finishes_before_the_player_loses() {
     assert!(!runner.state().objects[&foretold].foretold);
     assert!(eliminated(&runner));
     assert!(p1_won(&runner), "got {:?}", runner.state().waiting_for);
+}
+
+fn round_trip(runner: &mut GameRunner) {
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+    let save = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let state = serde_json::from_slice::<PersistedGameState>(&save)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    *runner = GameRunner::from_state(state);
+}
+
+fn manual_cast(runner: &GameRunner, spell: ObjectId) -> GameAction {
+    GameAction::CastSpell {
+        object_id: spell,
+        card_id: runner.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    }
+}
+
+fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
+    engine::ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell))
+}
+
+fn assert_cast_once(runner: &GameRunner, events: &[GameEvent], spell: ObjectId) {
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == spell))
+            .count(),
+        1
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, spell);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    assert!(runner.state().pending_cast.is_none());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+struct FumaroleBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    bears: ObjectId,
+    forest: Option<ObjectId>,
+    sources: Option<(ObjectId, ObjectId)>,
+}
+
+fn fumarole_board(life: i32, red: bool, land: bool) -> FumaroleBoard {
+    fumarole_with(life, red, land, |_| {}).0
+}
+
+fn fumarole_with<T>(
+    life: i32,
+    red: bool,
+    land: bool,
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (FumaroleBoard, T) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, life);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fumarole", false, FUMAROLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+            generic: 3,
+        })
+        .id();
+    let db = crate::support::shared_card_db().unwrap();
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    // A second legal creature keeps the engine from selecting the only pair.
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let forest = land.then(|| scenario.add_basic_land(P1, ManaColor::Green));
+    let mut mana = vec![ManaType::Colorless; 3];
+    mana.push(ManaType::Black);
+    let sources = if red {
+        mana.push(ManaType::Red);
+        None
+    } else {
+        Some((
+            scenario.add_basic_land(P0, ManaColor::Red),
+            scenario
+                .add_land_from_oracle(P0, "Mana Confluence", MANA_CONFLUENCE)
+                .id(),
+        ))
+    };
+    scenario.with_mana_pool(P0, pool(&mana));
+    let extra = setup(&mut scenario);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    (
+        FumaroleBoard {
+            runner,
+            spell,
+            bears,
+            forest,
+            sources,
+        },
+        extra,
+    )
+}
+
+fn announce_fumarole(runner: &mut GameRunner, spell: ObjectId, bears: ObjectId, land: ObjectId) {
+    assert!(offered(runner, spell));
+    runner.act(manual_cast(runner, spell)).unwrap();
+    for id in [bears, land] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            })
+            .unwrap();
+    }
+    assert!(is_mana_payment(runner));
+}
+
+#[test]
+fn funded_fumarole_keeps_life_until_pass() {
+    let FumaroleBoard { runner, spell, .. } = fumarole_board(4, true, false);
+    assert!(!offered(&runner, spell));
+    let FumaroleBoard {
+        mut runner,
+        spell,
+        bears,
+        forest,
+        ..
+    } = fumarole_board(4, true, true);
+    let forest = forest.unwrap();
+    announce_fumarole(&mut runner, spell, bears, forest);
+    assert_eq!(runner.life(P0), 4);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
+    assert_eq!(
+        runner
+            .state()
+            .pending_cast
+            .as_ref()
+            .unwrap()
+            .unpaid_spell_costs
+            .len(),
+        1
+    );
+    round_trip(&mut runner);
+    let events = runner.act(GameAction::PassPriority).unwrap().events;
+    assert_cast_once(&runner, &events, spell);
+    assert_eq!(runner.life(P0), 1);
+    runner.resolve_top();
+    for id in [spell, bears, forest] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+}
+
+// CR 733.1: even an irreversible mana activation leaves the spell
+// itself reversible. The Altar's mana must still be in the restored pool.
+#[test]
+fn failed_spell_keeps_colossus_shuffle() {
+    let db = crate::support::shared_card_db().unwrap();
+    let (board, (altar, colossus)) = fumarole_with(3, false, true, |s| {
+        s.add_real_card(P0, "Island", Zone::Library, db);
+        s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        (
+            s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db),
+            s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db),
+        )
+    });
+    let FumaroleBoard {
+        mut runner,
+        spell,
+        bears,
+        forest,
+        sources,
+    } = board;
+    announce_fumarole(&mut runner, spell, bears, forest.unwrap());
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![colossus],
+        })
+        .unwrap();
+    assert!(runner.state().players[0].library.contains(&colossus));
+    assert_eq!(runner.state().players[0].mana_pool.total(), 6);
+    fail_with_confluence(&mut runner, spell, sources.unwrap().1);
+    assert_eq!(runner.state().objects[&colossus].zone, Zone::Library);
+    assert!(runner.state().players[0].library.contains(&colossus));
+    assert!(runner.state().stack.is_empty());
+}
+
+// CR 117.5 + CR 603.3: a surviving mana ability's ordinary trigger
+// must reach the stack before priority.
+#[test]
+fn failed_spell_keeps_vilis_trigger() {
+    let (board, vilis) = fumarole_with(3, false, true, |s| {
+        s.add_card_to_library_top(P0, "Island");
+        s.add_creature_from_oracle(P0, "Vilis, Broker of Blood", 8, 8,
+            "Flying\n{B}, Pay 2 life: Target creature gets -1/-1 until end of turn.\nWhenever you lose life, draw that many cards.").id()
+    });
+    let FumaroleBoard {
+        mut runner,
+        spell,
+        bears,
+        forest,
+        sources,
+    } = board;
+    announce_fumarole(&mut runner, spell, bears, forest.unwrap());
+    fail_with_confluence(&mut runner, spell, sources.unwrap().1);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, vilis);
+    let hand = runner.state().players[0].hand.len();
+    runner.resolve_top();
+    assert_eq!(runner.state().players[0].hand.len(), hand + 1);
+}
+
+fn fail_with_confluence(runner: &mut GameRunner, spell: ObjectId, confluence: ObjectId) {
+    let (_, _, actions) = legal_actions_full(runner.state());
+    let red = actions[&confluence]
+        .iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+            if selection.mana_type == ManaType::Red)
+        })
+        .unwrap();
+    runner.act(red.clone()).unwrap();
+    assert_eq!(runner.life(P0), 2);
+    assert!(is_mana_payment(runner));
+    let mana = runner.state().players[0].mana_pool.clone();
+    assert_eq!(mana.count_color(ManaType::Red), 1);
+    let events = runner.act(GameAction::PassPriority).unwrap().events;
+    assert!(!spell_cast(&events, spell));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    assert!(runner.state().pending_cast.is_none());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(runner.life(P0), 2);
+    assert!(runner.state().objects[&confluence].tapped);
+    assert_eq!(runner.state().players[0].mana_pool, mana);
+}
+
+#[test]
+fn mixed_manual_wrong_source_reverses_announcement() {
+    let FumaroleBoard {
+        mut runner,
+        spell,
+        bears,
+        forest,
+        sources,
+    } = fumarole_board(3, false, true);
+    let forest = forest.unwrap();
+    let (mountain, confluence) = sources.unwrap();
+    announce_fumarole(&mut runner, spell, bears, forest);
+    assert!(runner.act(GameAction::PassPriority).is_err());
+    assert!(is_mana_payment(&runner));
+    assert_eq!(runner.state().players[0].mana_pool.total(), 4);
+    assert_eq!(runner.life(P0), 3);
+    for source in [mountain, confluence] {
+        let mut trial = GameRunner::from_state(runner.state().clone());
+        let (_, _, actions) = legal_actions_full(trial.state());
+        let action = actions[&source]
+            .iter()
+            .find(|action| {
+                matches!(action, GameAction::TapLandForMana { selection, .. }
+                    if selection.mana_type == ManaType::Red)
+            })
+            .expect("the chosen source can produce red")
+            .clone();
+        trial.act(action).unwrap();
+        assert_eq!(trial.state().players[0].mana_pool.total(), 5);
+        if source == mountain {
+            let events = trial.act(GameAction::PassPriority).unwrap().events;
+            assert!(spell_cast(&events, spell));
+            assert!(p1_won(&trial));
+            continue;
+        }
+        assert_eq!(trial.life(P0), 2);
+        let events = trial.act(GameAction::PassPriority).unwrap().events;
+        assert!(!spell_cast(&events, spell));
+        assert_eq!(trial.state().objects[&spell].zone, Zone::Hand);
+        assert!(trial.state().pending_cast.is_none() && trial.state().stack.is_empty());
+        for id in [bears, forest] {
+            assert_eq!(trial.state().objects[&id].zone, Zone::Battlefield);
+        }
+        assert!(trial.state().objects[&confluence].tapped);
+        assert!(!trial.state().objects[&mountain].tapped);
+        assert_eq!(
+            trial.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Red),
+            1
+        );
+        assert_eq!(trial.life(P0), 2);
+        assert_eq!(trial.state().players[0].mana_pool.total(), 5);
+    }
+}
+
+#[test]
+fn forced_discard_survives_payment_restore() {
+    let db = crate::support::shared_card_db().unwrap();
+    for count in [1, 0, 2] {
+        let mut scenario = GameScenario::new();
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, pool(&[ManaType::Colorless, ManaType::Red]));
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Thrill of Possibility",
+                true,
+                "As an additional cost to cast this spell, discard a card.\nDraw two cards.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            })
+            .id();
+        let cards: Vec<_> = (0..count)
+            .map(|_| scenario.add_real_card(P0, "Island", Zone::Hand, db))
+            .collect();
+        let draws =
+            ["Forest", "Mountain"].map(|name| scenario.add_real_card(P0, name, Zone::Library, db));
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        assert_eq!(offered(&runner, spell), count > 0);
+        if count == 0 {
+            assert!(runner.act(manual_cast(&runner, spell)).is_err());
+            continue;
+        }
+        runner.act(manual_cast(&runner, spell)).unwrap();
+        assert!(is_mana_payment(&runner));
+        assert!(cards
+            .iter()
+            .all(|id| runner.state().players[0].hand.contains(id)
+                && runner.state().objects[id].zone == Zone::Hand));
+        let view = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
+        assert!(cards
+            .iter()
+            .all(|id| !view.objects[id].display_visible_to_viewer));
+        assert!(!serde_json::to_string(&view)
+            .unwrap()
+            .contains("unpaid_spell_costs"));
+        let mut cancel = GameRunner::from_state(runner.state().clone());
+        cancel.act(GameAction::CancelCast).unwrap();
+        assert!(cancel.state().players[0].hand.contains(&cards[0]));
+        round_trip(&mut runner);
+        let events = runner.act(GameAction::PassPriority).unwrap().events;
+        if count == 2 {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost { .. }
+            ));
+            let chosen = runner
+                .act(GameAction::SelectCards {
+                    cards: vec![cards[1]],
+                })
+                .unwrap();
+            assert_cast_once(&runner, &chosen.events, spell);
+            assert_eq!(runner.state().objects[&cards[1]].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Hand);
+            continue;
+        }
+        assert_cast_once(&runner, &events, spell);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, GameEvent::Discarded { object_id, .. } if *object_id == cards[0]))
+                .count(),
+            1
+        );
+        assert_eq!(runner.state().objects[&cards[0]].zone, Zone::Graveyard);
+        runner.resolve_top();
+        assert!(runner.state().players[0].hand.iter().eq(draws.iter()));
+    }
+}
+
+#[test]
+fn confluence_at_one_life_keeps_zero_x_cast_open_until_completion() {
+    let DelugeBoard {
+        mut runner,
+        deluge,
+        confluence,
+        ..
+    } = cast_toxic_deluge(1, 0, &[ManaType::Colorless, ManaType::Colorless], false);
+    assert!(is_mana_payment(&runner));
+    // CR 704.3 + CR 119.4b: the color choice stays open at zero and paying zero is legal.
+    activate_confluence(&mut runner, confluence);
+    assert_eq!(runner.life(P0), 0);
+    assert!(!eliminated(&runner));
+    assert_eq!(
+        runner.state().pending_cast.as_ref().unwrap().object_id,
+        deluge
+    );
+    let mut events = choose_black(&mut runner);
+    assert!(black_mana_added(&events));
+    if is_mana_payment(&runner) {
+        assert!(!eliminated(&runner));
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    let loss = events
+        .iter()
+        .position(|event| matches!(event, GameEvent::PlayerLost { player_id: P0, .. }))
+        .expect("caster loses after completing the spell");
+    assert!(spell_cast(&events[..loss], deluge));
+    assert!(eliminated(&runner) && p1_won(&runner));
 }

@@ -2637,24 +2637,23 @@ fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_
         })
         .expect("Terror is a legal creature to enchant");
     assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::CollectEvidenceChoice { .. }
-        ),
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "no Defiler alongside Terror's tax at 4 life, got {:?}",
         runner.state().waiting_for
     );
-    assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: evidence.clone(),
-            })
-            .is_err(),
-        "the {{R}} can't be paid without the Defiler"
-    );
-    runner
+    let mut cancelled = GameRunner::from_state(runner.state().clone());
+    cancelled
         .act(GameAction::CancelCast)
-        .expect("the refused cast is cancelled");
+        .expect("cancel before committing the unfunded cost");
+    assert_eq!(cancelled.state().objects[&phoenix].zone, Zone::Graveyard);
+    assert_eq!(cancelled.life(P0), 4);
+    for id in &evidence {
+        assert_eq!(cancelled.state().objects[id].zone, Zone::Graveyard);
+    }
+    let refused = runner
+        .act(GameAction::PassPriority)
+        .expect("the unfunded cast reverses");
+    assert!(matches!(refused.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(runner.state().objects[&phoenix].zone, Zone::Graveyard);
     assert_eq!(runner.state().players[0].life, 4);
     for id in &evidence {

@@ -1,6 +1,6 @@
 //! Issue #9760: CR 733.1 — cancelling a cast reverses the whole action and
-//! cancels any payments already made. Toxic Deluge's X life paid as an
-//! additional cost must be refunded when the cast is cancelled at mana payment.
+//! cancels any payments already made. Toxic Deluge's X life announced as an
+//! additional cost must remain unpaid when the cast is cancelled at mana payment.
 //! No abilities trigger from the undone action, and any announcement triggers
 //! staged during cost payment must not survive the cancellation.
 
@@ -18,7 +18,7 @@ const VILIS: &str =
     "Flying\n{B}, Pay 2 life: Target creature gets -1/-1 until end of turn.\nWhenever you lose life, draw that many cards. (Damage causes loss of life.)";
 
 #[test]
-fn cancel_at_mana_payment_refunds_x_life_paid_as_additional_cost() {
+fn cancel_at_mana_payment_leaves_announced_x_life_unpaid() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
     let deluge = s
@@ -55,12 +55,12 @@ fn cancel_at_mana_payment_refunds_x_life_paid_as_additional_cost() {
         r.state().waiting_for,
         WaitingFor::ManaPayment { .. }
     ));
-    assert_eq!(r.life(P0), 7, "X life is paid on reaching mana payment");
+    assert_eq!(r.life(P0), 10, "X life is still owed at mana payment");
     r.act(GameAction::CancelCast)
         .expect("cancel at ManaPayment");
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
     // CR 733.1: "any payments already made are canceled".
-    assert_eq!(r.life(P0), 10, "life refunded back to 10");
+    assert_eq!(r.life(P0), 10, "life remains at 10");
     assert!(r.state().stack.is_empty(), "no trigger survives the cancel");
     assert!(r.state().pending_trigger.is_none());
     assert_eq!(
@@ -72,10 +72,10 @@ fn cancel_at_mana_payment_refunds_x_life_paid_as_additional_cost() {
 
 /// CR 733.1: "No abilities trigger and no effects apply as a result of an undone action."
 /// Uses printed card witness Vilis, Broker of Blood ("Whenever you lose life, draw that many cards").
-/// The test verifies trigger reach during payment in the announcement carrier, then proves
-/// cancellation cleans up the payment, drops the carrier triggers, draws zero cards, and returns to priority.
+/// The life-loss trigger waits for payment. The completed-cast control below
+/// checks the same trigger fires when the payment commits.
 #[test]
-fn cancel_at_mana_payment_drops_life_loss_triggers_from_undone_payment() {
+fn cancel_at_mana_payment_prevents_life_loss_triggers_from_unpaid_cost() {
     let mut s = GameScenario::new();
     let vilis = s.add_creature_from_oracle(P0, VILIS_NAME, 8, 8, VILIS).id();
     s.at_phase(Phase::PreCombatMain);
@@ -119,36 +119,11 @@ fn cancel_at_mana_payment_drops_life_loss_triggers_from_undone_payment() {
         r.state().waiting_for,
         WaitingFor::ManaPayment { .. }
     ));
-    assert_eq!(r.life(P0), 7, "X life is paid on reaching mana payment");
+    assert_eq!(r.life(P0), 10, "X life is still owed at mana payment");
 
-    // Establish trigger reach: Vilis's "Whenever you lose life" trigger was observed
-    // and collected into the announcement carrier during cost payment.
-    let pending_val = serde_json::to_value(
-        r.state()
-            .pending_cast
-            .as_ref()
-            .expect("pending cast present at ManaPayment"),
-    )
-    .expect("serialize pending cast");
-    let carrier = pending_val
-        .get("activation_trigger_collection")
-        .and_then(|v| v.as_object())
-        .expect("carrier collected announcement triggers during cost payment");
-    let contexts = carrier
-        .get("pending_contexts")
-        .and_then(|v| v.as_array())
-        .expect("carrier has pending_contexts array");
-    let vilis_json = serde_json::to_value(vilis).expect("serialize vilis id");
-    assert!(
-        contexts.iter().any(|ctx| {
-            let source = ctx
-                .get("pending")
-                .and_then(|p| p.get("source_id"))
-                .or_else(|| ctx.get("source_id"));
-            source == Some(&vilis_json)
-        }),
-        "Vilis trigger must be collected in the announcement carrier"
-    );
+    let pending = r.state().pending_cast.as_ref().expect("pending cast");
+    assert_eq!(pending.unpaid_spell_costs.len(), 1);
+    assert!(!r.state().stack.iter().any(|entry| entry.source_id == vilis));
 
     // Cancel the cast at ManaPayment
     r.act(GameAction::CancelCast)
@@ -156,7 +131,7 @@ fn cancel_at_mana_payment_drops_life_loss_triggers_from_undone_payment() {
 
     // CR 733.1: Action is reversed, payments are refunded, no abilities trigger.
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
-    assert_eq!(r.life(P0), 10, "paid life restored after cancel");
+    assert_eq!(r.life(P0), 10, "no life paid before cancel");
     assert!(r.state().stack.is_empty(), "no trigger survives on stack");
     assert!(r.state().pending_trigger.is_none(), "no pending trigger");
     assert_eq!(
@@ -233,4 +208,68 @@ fn completed_cast_with_life_payment_triggers_vilis() {
         initial_hand - 1 + 3,
         "Vilis draws 3 cards for the 3 life lost"
     );
+}
+
+// CR 603.2 + CR 733.1: Force pays life before the pitch selection.
+// Cancel must discard the actual collected trigger and refund the payment.
+#[test]
+fn cancelling_paid_force_removes_collected_vilis_trigger() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::CostResume;
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let vilis = s.add_creature_from_oracle(P0, VILIS_NAME, 8, 8, VILIS).id();
+    let target = s.add_real_card(P0, "Memnite", Zone::Hand, db);
+    let force = s.add_real_card(P0, "Force of Will", Zone::Hand, db);
+    let pitch = s.add_real_card(P0, "Opt", Zone::Hand, db);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let mut r = s.build();
+    for id in [target, force] {
+        r.act(GameAction::CastSpell {
+            object_id: id,
+            card_id: r.state().objects[&id].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    }
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { player: P0, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    let WaitingFor::PayCost {
+        player: P0,
+        choices,
+        resume: CostResume::SpellCost { spell, .. },
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected pitch selection")
+    };
+    assert_eq!(choices, &[pitch]);
+    assert_eq!(r.life(P0), 19);
+    let pending = serde_json::to_value(spell).unwrap();
+    let contexts = pending["activation_trigger_collection"]["pending_contexts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(
+        contexts[0]["pending"]["source_id"],
+        serde_json::json!(vilis)
+    );
+    r.act(GameAction::CancelCast).unwrap();
+    assert_eq!(r.life(P0), 20);
+    assert_eq!(r.state().objects[&force].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&pitch].zone, Zone::Hand);
+    assert!(r.state().pending_cast.is_none() && r.state().pending_trigger.is_none());
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, target);
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().players[0].library.len(), 1);
 }

@@ -6331,6 +6331,7 @@ impl AdvanceOperands for PendingCast {
             origin_zone: _,
             additional_cost_flow: _,
             deferred_required_additional_cost: _,
+            unpaid_spell_costs: _,
             additional_cost_queue: _,
             additional_cost_prompt: _,
             paying_additional_cost: _,

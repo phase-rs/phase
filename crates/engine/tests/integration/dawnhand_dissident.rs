@@ -844,7 +844,6 @@ fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
     runner
         .act(cast_action(&runner, card, CastPaymentMode::Manual))
         .expect("announce the cast");
-    pay_counters(&mut runner, blight_bearer, shield_bearer);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::ManaPayment { .. }
@@ -876,6 +875,7 @@ fn the_cast_survives_sacrificing_dawnhand_in_its_mana_window() {
     runner
         .act(GameAction::PassPriority)
         .expect("finish the committed cast");
+    pay_counters(&mut runner, blight_bearer, shield_bearer);
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
 }

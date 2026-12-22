@@ -134,10 +134,12 @@ pub(crate) fn begin_cost_payment(
     source: crate::types::game_state::SpellCostSource,
 ) -> Result<WaitingFor, EngineError> {
     if !can_collect_evidence(state, player, None, amount) {
-        return Err(EngineError::ActionNotAllowed(format!(
-            "Not enough total mana value in graveyard to collect evidence {}",
-            amount
-        )));
+        // CR 733.1: an intervening mana ability may have consumed the evidence.
+        return Err(super::super::casting_costs::unpayable_cost_leg(
+            player,
+            pending_cast,
+            &format!("Not enough total mana value in graveyard to collect evidence {amount}"),
+        ));
     }
 
     Ok(waiting_state(
@@ -259,12 +261,21 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
+    // CR 605.3b + CR 733.1: a prompted mana cost still belongs to that
+    // activation. Reversing the enclosing spell must preserve its exile.
+    let node = match &resume {
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => pending_mana_ability.rules_execution_node,
+        CollectEvidenceResume::Casting { .. }
+        | CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. } => None,
+    };
     for index in start_index..chosen.len() {
-        match zone_pipeline::move_object(
-            state,
-            ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id),
-            events,
-        ) {
+        let request = ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id);
+        match state.with_optional_rules_execution_node(node, |state| {
+            zone_pipeline::move_object(state, request, events)
+        }) {
             ZoneMoveResult::Done => {}
             ZoneMoveResult::NeedsChoice(_) => {
                 state.pending_cost_move_resume =
@@ -331,7 +342,9 @@ fn complete_cost_payment(
             // alternative cost's residual leaves the cast's other committed
             // costs on the pending (an imposed tax for a spell targeting Terror
             // of the Peaks); continue through the pending so they are paid.
-            if super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending) {
+            if pending.prepaid_finalization.is_some()
+                || super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending)
+            {
                 return super::super::casting_costs::finish_pending_cost_or_cast(
                     state, player, pending, events,
                 );
