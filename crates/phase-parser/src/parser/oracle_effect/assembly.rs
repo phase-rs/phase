@@ -4442,10 +4442,18 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         {
             def = def.target_constraint(constraint);
         }
-        if let Some(constraint) =
-            parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
-        {
-            def = def.target_constraint(constraint);
+        if !matches!(
+            &*def.effect,
+            Effect::CastCopyOfCard {
+                constraint: Some(_),
+                ..
+            }
+        ) {
+            if let Some(constraint) =
+                parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
+            {
+                def = def.target_constraint(constraint);
+            }
         }
         if let Some((constraint, up_to_one_per_type)) = parse_distinct_card_types_target_constraint(
             clause_ir.source.fragment().unwrap_or_default(),

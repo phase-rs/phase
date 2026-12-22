@@ -69484,29 +69484,13 @@ fn an_untyped_cast_target_fails_closed_and_a_typed_one_lowers() {
         );
     }
 
-    // Paired positives: a quantified copy anaphor ("any number of the copies")
-    // lowers directly to `CastCopyOfCard`, while a quantified non-copy anaphor
-    // ("any number of those cards") keeps the `CastFromZone` path without
-    // tripping the untyped-cast restriction guard above.
-    let copy_anaphor =
+    // Paired positive: a quantifier over an anaphor ("the copies") names no fresh
+    // pool, so it keeps the bare fallback instead of tripping the guard above.
+    let anaphor =
         parse_effect("you may cast any number of the copies without paying their mana costs");
     assert!(
-        matches!(
-            &copy_anaphor,
-            Effect::CastCopyOfCard {
-                count: None,
-                constraint: None,
-                ..
-            }
-        ),
-        "a quantified copy anaphor must lower to CastCopyOfCard, got {copy_anaphor:?}"
-    );
-
-    let non_copy_anaphor =
-        parse_effect("you may cast any number of those cards without paying their mana costs");
-    assert!(
-        matches!(&non_copy_anaphor, Effect::CastFromZone { .. }),
-        "a quantified non-copy anaphor must stay a CastFromZone, got {non_copy_anaphor:?}"
+        matches!(&anaphor, Effect::CastFromZone { .. }),
+        "a quantified anaphor must stay a CastFromZone, got {anaphor:?}"
     );
 
     let typed = parse_effect("you may cast target instant or sorcery card from your graveyard");
@@ -127369,6 +127353,11 @@ fn uldaros_theorix_parses_cleanly_with_zero_swallowed_clauses() {
         "expected CastCopyOfCard with TotalManaValue <= 6, got {:?}",
         cast_copy.effect
     );
+    assert!(
+        cast_copy.target_constraints.is_empty(),
+        "CastCopyOfCard must not inherit a spurious target_constraints, got {:?}",
+        cast_copy.target_constraints
+    );
 }
 
 /// CR 205.2a + CR 300.1 + CR 308: Single-authority `all_core_type_categories()`
@@ -127481,10 +127470,11 @@ fn distinct_card_types_target_constraint_strips_across_seams_and_rejects_untarge
 }
 
 /// CR 707.12a + CR 118.9: `try_parse_cast_copies_with_count` covers Baron
-/// Helmut Zemo, Bloodthirsty Adversary's copy-cast clause, and Uldaros Theorix,
-/// rejects non-copy `"from among those exiled cards"` (routing it to
-/// `CastFromZone`), fails closed on all silent-drop shapes, and never multiplies
-/// `repeat_for` onto a constrained `CastCopyOfCard`.
+/// Helmut Zemo, Spelltwine (`" if able"`), and Uldaros Theorix, keeps Branch A
+/// free of `"any number of "` (leaving `ExiledBySource` copy-cast cards on
+/// `CastFromZone`), rejects non-copy `"from among those exiled cards"` (routing
+/// it to `CastFromZone`), fails closed on all silent-drop shapes, and never
+/// multiplies `repeat_for` onto a constrained `CastCopyOfCard`.
 #[test]
 fn cast_copies_with_count_strict_grammar_and_fold_guards() {
     // Positive reach-guards.
@@ -127498,16 +127488,48 @@ fn cast_copies_with_count_strict_grammar_and_fold_guards() {
             ..
         })
     ));
-    assert!(matches!(
+    // Spelltwine regression: "Cast the copies if able without paying their mana costs."
+    // must continue lowering to `Effect::CastCopyOfCard { count: None, constraint: None, .. }`.
+    let spelltwine = parse_oracle_text(
+        "Exile target instant or sorcery card from your graveyard and target instant or sorcery card from an opponent's graveyard. Copy those cards. Cast the copies if able without paying their mana costs. Exile Spelltwine.",
+        "Spelltwine",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spelltwine_spell = spelltwine
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Spell)
+        .expect("Spelltwine spell ability");
+    let mut found_spelltwine_cast_copy = false;
+    let mut cur = Some(spelltwine_spell);
+    while let Some(node) = cur {
+        if matches!(
+            &*node.effect,
+            Effect::CastCopyOfCard {
+                count: None,
+                constraint: None,
+                ..
+            }
+        ) {
+            found_spelltwine_cast_copy = true;
+            break;
+        }
+        cur = node.sub_ability.as_deref();
+    }
+    assert!(
+        found_spelltwine_cast_copy,
+        "Spelltwine must parse its 'Cast the copies if able without paying their mana costs.' clause to Effect::CastCopyOfCard {{ count: None, constraint: None, .. }}, got {:?}",
+        spelltwine_spell
+    );
+    assert!(
         super::try_parse_cast_copies_with_count(
             "cast any number of the copies without paying their mana costs."
-        ),
-        Some(Effect::CastCopyOfCard {
-            count: None,
-            constraint: None,
-            ..
-        })
-    ));
+        )
+        .is_none(),
+        "Branch A must not consume 'any number of ' (keep it in Branch B only)"
+    );
     assert!(matches!(
         super::try_parse_cast_copies_with_count(
             "cast any number of spells with total mana value 6 or less from among the copies without paying their mana costs."

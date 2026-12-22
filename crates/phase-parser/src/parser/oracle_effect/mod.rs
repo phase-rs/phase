@@ -43174,25 +43174,16 @@ fn is_free_cast_exile_instead_rider(input: &str) -> bool {
     .is_ok()
 }
 
-/// CR 707.12 + CR 707.12a + CR 118.9: "Cast [up to N of] {the copies | those
-/// exiled cards} without paying their mana costs" — the cast half of the
-/// "Copy [those cards]. You may cast … the copies" idiom (Baron Helmut Zemo's
-/// Boast). Produces `Effect::CastCopyOfCard` directly, carrying the optional
-/// "up to N" cap as `count` (CR 707.12a: the controller may cast UP TO N of the
-/// copies). The redundant `CopySpell` from the preceding "Copy …" clause is
-/// dropped by `fold_cast_copy_of_card_defs`.
-///
-/// Scoped to the copies-specific anaphors ("the copies" / "those exiled cards")
-/// plus the free-cast rider, so the long-standing `CopySpell + CastFromZone`
-/// fold path (the 13 existing cast-a-copy cards) is left untouched.
-/// CR 118.9: Shared strict `all_consuming` free-cast rider tail (" without
-/// paying their/its mana cost(s)[.]"). Separated from the anaphor so Branch A
-/// and Branch B enforce their own allowed anaphors while both fail closed on
-/// any trailing unrecognized rider ("until end of turn", "this turn", etc.).
+/// CR 118.9: Shared strict `all_consuming` free-cast rider tail (" [if able]
+/// without paying their/its mana cost(s)[.]"). Separated from the anaphor so
+/// Branch A and Branch B enforce their own allowed anaphors while both fail
+/// closed on any trailing unrecognized rider ("until end of turn", "this
+/// turn", etc.).
 fn parse_without_paying_mana_cost_tail(input: &str) -> OracleResult<'_, ()> {
     all_consuming(value(
         (),
         (
+            opt(tag(" if able")),
             tag(" without paying "),
             alt((tag("their"), tag("its"))),
             tag(" mana cost"),
@@ -43239,23 +43230,25 @@ fn parse_total_mv_le_only(input: &str) -> OracleResult<'_, ChooseFromZoneConstra
 }
 
 /// CR 707.12 + CR 707.12a + CR 118.9: Recognize copy-cast clauses of the form:
-/// - Branch A (direct anaphor): "cast [up to N of | N of | any number of]
-///   {the copies | those exiled cards} without paying {their|its} mana cost[s][.]"
+/// - Branch A (direct anaphor): "cast [up to N of | N of] {the copies | those
+///   exiled cards} [if able] without paying {their|its} mana cost[s][.]"
 /// - Branch B (`from among` copies only): "cast [any number of | [up to ]N]
 ///   spell(s)/card(s) [with total mana value M or less] from among the copies
-///   without paying {their|its} mana cost[s][.]"
+///   [if able] without paying {their|its} mana cost[s][.]"
 ///
 /// The redundant `CopySpell` from the preceding "Copy …" clause is dropped by
 /// `fold_cast_copy_of_card_defs`. Branch B strictly requires `"the copies"` so
 /// non-copy `"from among those exiled cards"` stays on `try_parse_cast_effect`
-/// (`Effect::CastFromZone`). Both branches fail closed via `all_consuming` on
-/// any unrecognized filter, comparator, variable `X`, or trailing rider.
+/// (`Effect::CastFromZone`). `"any number of "` is accepted only in Branch B
+/// (`parse_from_among_cast_cap_prefix`), not Branch A, so `ExiledBySource`
+/// copy-cast cards stay on their existing path. Both branches fail closed via
+/// `all_consuming` on any unrecognized filter, comparator, variable `X`, or
+/// trailing rider.
 fn try_parse_cast_copies_with_count(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("cast ").parse(lower).ok()?;
 
-    // Branch A (direct anaphor): optional "[up to ]N of " / "any number of "
-    // prefix followed by "the copies" or "those exiled cards" and the strict
-    // free-cast rider tail.
+    // Branch A (direct anaphor): optional "[up to ]N of " prefix followed by
+    // "the copies" or "those exiled cards" and the strict free-cast rider tail.
     let (after_prefix, count) = parse_cast_copies_count_prefix(rest);
     if let Ok((after_anaphor, _)) = alt((
         tag::<_, _, OracleError<'_>>("the copies"),
@@ -43301,14 +43294,10 @@ fn try_parse_cast_copies_with_count(lower: &str) -> Option<Effect> {
     })
 }
 
-/// Parse an optional `"any number of "` or `"[up to ]N of "` count prefix,
-/// returning the remainder and the captured `count` (`None` when uncapped or
-/// no count prefix is present). Word and digit numbers are accepted
-/// (`nom_primitives::parse_number`: "three" → 3).
+/// Parse an optional `"[up to ]N of "` count prefix, returning the remainder
+/// and the captured `count` (`None` when no count prefix is present). Word and
+/// digit numbers are accepted (`nom_primitives::parse_number`: "three" → 3).
 fn parse_cast_copies_count_prefix(input: &str) -> (&str, Option<QuantityExpr>) {
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("any number of ").parse(input) {
-        return (rest, None);
-    }
     let after_upto = opt(tag::<_, _, OracleError<'_>>("up to "))
         .parse(input)
         .map(|(r, _)| r)
