@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { tilePictureRequest } from "../../../animation/cardTurn.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { ArtCropCard } from "../ArtCropCard.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -644,4 +646,78 @@ it("applies the foil only to the completed owner crop and clears when the back c
     cleanup();
     mockUseCardImage.mockReset();
   }
+});
+
+describe("ArtCropCard on a board tile", () => {
+  const loading = { src: null, isLoading: true, isRotated: false, isFlip: false };
+  const ready = (src: string) => ({ src, isLoading: false, isRotated: false, isFlip: false });
+  /** Each case is a new permanent: a tile remembers the faces it has shown. */
+  let incarnation = 0;
+
+  beforeEach(() => {
+    incarnation += 1;
+    const permanent = { ...transformedPermanent(), incarnation };
+    useGameStore.setState({ gameState: { objects: { [permanent.id]: permanent } } as never });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockUseCardImage.mockReturnValue(loading);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+
+  function showThenReload() {
+    mockUseCardImage.mockReturnValue(ready("old.png"));
+    const view = render(<ArtCropCard objectId={101} keepsFace />);
+    fireEvent.load(screen.getByRole("img", { name: "Kuruk, the Mastodon" }));
+    mockUseCardImage.mockReturnValue(loading);
+    view.rerender(<ArtCropCard objectId={101} keepsFace key="rebuilt" />);
+    return view;
+  }
+
+  it("keeps the dark box on a card's first load", () => {
+    mockUseCardImage.mockReturnValue(loading);
+    const { container } = render(<ArtCropCard objectId={101} keepsFace />);
+
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+    expect(screen.queryByText("Kuruk, the Mastodon")).toBeNull();
+  });
+
+  it("shows the frame and text while a later face loads, also after the tile is rebuilt", () => {
+    const { container } = showThenReload();
+
+    expect(container.querySelector(".animate-pulse")).toBeNull();
+    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    expect(screen.getAllByText("7")).toHaveLength(2);
+  });
+
+  it("keeps the text under a new picture until it has loaded", () => {
+    const view = showThenReload();
+    mockUseCardImage.mockReturnValue(ready("new.png"));
+    view.rerender(<ArtCropCard objectId={101} keepsFace key="again" />);
+
+    expect(screen.getByTestId("card-art-fallback")).toBeInTheDocument();
+    fireEvent.load(view.container.querySelector('img[src="new.png"]')!);
+    expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+  });
+
+  it("keeps the plain loading box at speed zero", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const { container } = showThenReload();
+
+    expect(container.querySelector(".animate-pulse")).not.toBeNull();
+  });
+
+  it.each(["art_crop", "full_card"] as const)("is preloaded with the lookup the %s tile makes", (display) => {
+    const permanent = { ...transformedPermanent(), incarnation };
+    const request = tilePictureRequest(permanent, display);
+
+    expect(request.options.size).toBe(display === "art_crop" ? "art_crop" : "small");
+    if (display !== "art_crop") return;
+    mockUseCardImage.mockReturnValue(loading);
+    mockUseCardImage.mockClear();
+    render(<ArtCropCard objectId={101} />);
+    expect(mockUseCardImage).toHaveBeenLastCalledWith(request.cardName, request.options);
+  });
 });

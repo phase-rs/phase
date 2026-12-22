@@ -1488,7 +1488,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} keepsFace />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (

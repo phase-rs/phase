@@ -1,0 +1,198 @@
+/**
+ * A card that transforms or is turned face up turns over on its board tile:
+ * what the tile painted before the update closes edge-on, and the tile's new
+ * face opens from the other side.
+ */
+import type { GameEvent, GameObject, GameState, ObjectId } from "../adapter/types.ts";
+import { cardImageDecoded } from "../components/card/DecodedCardImage.tsx";
+import { cardImageLookup, tokenFiltersForObject } from "../services/cardImageLookup.ts";
+import { usePreferencesStore, type BattlefieldCardDisplay } from "../stores/preferencesStore.ts";
+import { skipsDrawMotion } from "./cardFlightTiming.ts";
+
+export const TURN_CLOSE_MS = 170;
+export const TURN_OPEN_MS = 190;
+/** The longest the old side waits for the new picture, in real time. */
+export const TURN_PICTURE_WAIT_MS = 1500;
+const LIFT = "1.08";
+const PERSPECTIVE = "700px";
+
+export const TURN_COPY_CLASS = "card-turn-copy";
+/** Set on a tile while the copy lies over it; `index.css` hides what it covers. */
+export const TURNING_ATTRIBUTE = "data-card-turning";
+/** Parts that stay live during a turn: their own cards, or passing effects. */
+const LIVE_PARTS = "[data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]";
+const PILE_PART_CLASS = "card-turn-pile-part";
+
+export interface TurningObject {
+  id: ObjectId;
+  incarnation: number;
+}
+
+/** What the board tile shows of an object. Equal keys paint the same face. */
+function faceKey(object: GameObject): string {
+  if (object.face_down) return "face-down";
+  const { name, faceName, oracleId, faceIndex } = cardImageLookup(object);
+  return JSON.stringify([name, faceName, oracleId, faceIndex]);
+}
+
+/** Whether a transform changes a face everyone may see, before and after. */
+export function transformsInView(before: GameObject, after: GameObject): boolean {
+  return !before.face_down && !after.face_down && faceKey(before) !== faceKey(after);
+}
+
+/** The permanents whose shown face this update turns over. */
+export function turningObjects(
+  before: GameState,
+  after: GameState,
+  events: readonly GameEvent[],
+): TurningObject[] {
+  const turning = new Map<ObjectId, TurningObject>();
+  for (const event of events) {
+    if (event.type !== "Transformed" && event.type !== "TurnedFaceUp") continue;
+    const id = event.data.object_id;
+    const old = before.objects[id];
+    const now = after.objects[id];
+    if (old?.zone !== "Battlefield" || now?.zone !== "Battlefield") continue;
+    const incarnation = now.incarnation ?? 0;
+    if ((old.incarnation ?? 0) !== incarnation) continue;
+    if (event.type === "Transformed") {
+      if (!transformsInView(old, now)) continue;
+    } else {
+      const { zone, incarnation: named } = event.data;
+      if (!old.face_down || now.face_down) continue;
+      if ((zone !== undefined && zone !== "Battlefield") || (named !== undefined && named !== incarnation)) continue;
+    }
+    turning.set(id, { id, incarnation });
+  }
+  return [...turning.values()];
+}
+
+/** The lookup the board tile will make for this object's picture. */
+export function tilePictureRequest(object: GameObject, display: BattlefieldCardDisplay) {
+  const { name, faceIndex, oracleId, faceName, ownerPrinting } = cardImageLookup(object);
+  const isToken = object.display_source === "Token";
+  const size: "art_crop" | "normal" | "small" =
+    display === "art_crop" ? (isToken ? "normal" : "art_crop") : "small";
+  return {
+    cardName: name,
+    options: {
+      size,
+      faceIndex,
+      isToken,
+      tokenFilters: isToken ? tokenFiltersForObject(object) : undefined,
+      // The full-card tile passes the ref for any object; art crop for tokens only.
+      tokenImageRef: display === "art_crop" && !isToken ? undefined : object.token_image_ref,
+      oracleId,
+      faceName,
+      ownerPrinting,
+    },
+  };
+}
+
+export type TilePictureRequest = ReturnType<typeof tilePictureRequest>;
+
+/** How long one turn's halves last, or null when nothing may turn now. */
+export function turnTiming(): { closeMs: number; openMs: number } | null {
+  const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+  const pace = animationSpeedMultiplier * pacingMultipliers.effects;
+  if (!(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden") return null;
+  return { closeMs: TURN_CLOSE_MS * pace, openMs: TURN_OPEN_MS * pace };
+}
+
+/** The object's own tile, or the pile card standing in for it. */
+export function findTurnTile({ id, incarnation }: TurningObject): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`,
+  ) ?? document.querySelector<HTMLElement>(
+    `[data-permanent-card][data-grouped-occurrences~="${id}:${incarnation}"]`,
+  );
+}
+
+export function tileMembers(tile: HTMLElement): ObjectId[] {
+  const grouped = tile.dataset.groupedIds;
+  return grouped ? grouped.split(" ").map(Number) : [Number(tile.dataset.permanentCard)];
+}
+
+/** An inert picture of what the tile paints now. It reads only the DOM, so it
+ *  cannot hold anything that was not already on screen. */
+export function copyTileFace(tile: HTMLElement): HTMLElement {
+  const copy = document.createElement("div");
+  copy.className = TURN_COPY_CLASS;
+  copy.setAttribute("aria-hidden", "true");
+  copy.setAttribute("inert", "");
+  for (const child of tile.children) {
+    if (child.matches(LIVE_PARTS) || child.classList.contains(TURN_COPY_CLASS)) continue;
+    const clone = child.cloneNode(true) as Element;
+    for (const element of [clone, ...clone.querySelectorAll("*")]) {
+      if (element.matches("[data-pile-count], [data-pile-ring]")) element.classList.add(PILE_PART_CLASS);
+      for (const { name } of [...element.attributes]) {
+        if (name === "id" || name.startsWith("data-")) element.removeAttribute(name);
+      }
+      if (element instanceof HTMLImageElement) {
+        element.loading = "eager";
+        element.decoding = "sync";
+      }
+    }
+    copy.append(clone);
+  }
+  return copy;
+}
+
+/** A card that left its pile must not keep the pile's count and outline. */
+export function dropPileParts(copy: HTMLElement): void {
+  for (const part of copy.querySelectorAll(`.${PILE_PART_CLASS}`)) part.remove();
+}
+
+/** Whether the tile itself now paints this picture. `null` is the text fallback. */
+export function tilePaints(tile: HTMLElement, src: string | null): boolean {
+  if (src === null) return true;
+  return [...tile.querySelectorAll("img")].some((image) =>
+    image.closest("[data-permanent-card]") === tile
+    && image.closest(`.${TURN_COPY_CLASS}, [data-exile-ghost]`) === null
+    && image.getAttribute("src") === src
+    && cardImageDecoded(image));
+}
+
+/** A child's own `translate`, which `offsetLeft` and `offsetTop` leave out. */
+function ownTranslate(element: HTMLElement): [number, number] {
+  const [x = "0", y = "0"] = (window.getComputedStyle(element).translate || "").split(" ");
+  const px = (value: string, size: number) => {
+    const number = Number.parseFloat(value) || 0;
+    return value.endsWith("%") ? (number / 100) * size : number;
+  };
+  return [px(x, element.offsetWidth), px(y, element.offsetHeight)];
+}
+
+/**
+ * Animates what is inside the tile, every part around the tile's own centre.
+ * The tile's box never moves, so a resting pointer stays on the card and the
+ * board's measurements stay true. The individual `rotate` and `scale`
+ * properties compose with whatever `transform` a part already has.
+ */
+export function animateTileParts(
+  tile: HTMLElement,
+  property: "rotate" | "scale",
+  values: readonly string[],
+  options: KeyframeAnimationOptions,
+): Animation[] {
+  return Array.from(tile.children).flatMap((child) => {
+    if (!(child instanceof HTMLElement) || typeof child.animate !== "function") return [];
+    const [x, y] = ownTranslate(child);
+    const transformOrigin =
+      `${tile.offsetWidth / 2 - child.offsetLeft - x}px ${tile.offsetHeight / 2 - child.offsetTop - y}px`;
+    return [child.animate(values.map((value) => ({ [property]: value, transformOrigin })), options)];
+  });
+}
+
+export function liftTileParts(tile: HTMLElement, durationMs: number): Animation[] {
+  return animateTileParts(tile, "scale", ["1", LIFT, "1"], { duration: durationMs, easing: "ease-in-out" });
+}
+
+/** Depth for the parts' rotation; an animation, so cancelling removes it. */
+export function giveDepth(tile: HTMLElement, durationMs: number): Animation[] {
+  if (typeof tile.animate !== "function") return [];
+  return [tile.animate(
+    [{ perspective: PERSPECTIVE }, { perspective: PERSPECTIVE }],
+    { duration: durationMs },
+  )];
+}

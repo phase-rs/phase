@@ -728,6 +728,21 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
+/* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
+   top while what it covers is transparent, yet keeps focus and hits. */
+[data-card-turning] > :not(.card-turn-copy, [data-attach-peek], [data-exile-ghost], [data-attack-arrow], [data-tap-flash]) {
+  opacity: 0 !important;
+}
+
+.card-turn-copy {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  z-index: 10;
+  pointer-events: none;
+}
+
 /* Hidden tab (attribute owned by animation/hiddenDocumentMotion.ts): no CSS
    animation or transition may start. A hidden tab renders no frames, so
    Chromium holds every CSSAnimation/CSSTransition created by a forced style
