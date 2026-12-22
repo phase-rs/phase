@@ -38,6 +38,8 @@ const overByPointer = new Map<number, ObjectIncarnationRef | null>();
 
 /** One stay of a pointer on one card of a seat's still picture, from its first press there. */
 interface PictureContact {
+  /** The picture it was made on: another one, made later, can show the card at another place. */
+  picture: Element;
   /** The touchable object the picture shows where it pressed. */
   shown: ObjectIncarnationRef | null;
   /** Whether this stay has been reported as a touch, on the live card or by a replayed press. */
@@ -58,6 +60,16 @@ function leavePictureContact(pointerId: number): void {
   if (!contact) return;
   contact.left = true;
   pictureContacts.delete(pointerId);
+}
+
+/** The pointer's contact on the picture that `element` is in. One from any other picture is over. */
+function contactOn(pointerId: number, element: Element): PictureContact | undefined {
+  const contact = pictureContacts.get(pointerId);
+  if (contact && contact.picture !== pictureOf(element)) {
+    leavePictureContact(pointerId);
+    return undefined;
+  }
+  return contact;
 }
 
 /**
@@ -82,8 +94,12 @@ const positionByPointer = new Map<number, PointerPoint | null>();
 /** The mice that the card they are on has slid out from under, or been covered, by what the browser last reported. */
 const slidOff = new Set<number>();
 
+function pictureOf(element: Element | null | undefined): Element | null {
+  return element?.closest("[data-seat-hold]") ?? null;
+}
+
 function isOnPicture(element: Element | null | undefined): boolean {
-  return element?.closest("[data-seat-hold]") != null;
+  return pictureOf(element) !== null;
 }
 
 /** The element under the pointer at this event. */
@@ -278,10 +294,11 @@ function pointerOverHit(
   if (element && isOnPicture(element)) {
     const shown = touchableShown(element, clientX, clientY);
     if (shown === undefined) return;
-    const reached = pictureContacts.get(pointerId)?.reached;
+    const contact = contactOn(pointerId, element);
+    const reached = contact?.reached;
     if (shown === null && reached && cardFaceContainsPoint(reached, clientX, clientY)) return;
     if (!isSameObject(overByPointer.get(pointerId), shown)) overByPointer.set(pointerId, null);
-    if (!isSameObject(pictureContacts.get(pointerId)?.shown, shown)) leavePictureContact(pointerId);
+    if (!isSameObject(contact?.shown, shown)) leavePictureContact(pointerId);
     return;
   }
   const target = touchableAt(element, clientX, clientY);
@@ -309,8 +326,8 @@ function noteStillMouse(event: PointerEvent, element: Element | null): void {
  * Ends the contact of a pointer that moves back onto a card that had slid out from under it. If
  * the card is back where the pointer stood, with nothing over it there, the pointer never left
  * it. A card can slide unreported around the time a seat's still picture is up, so a move on the
- * picture, and the first one after it, is always checked. A press there has already settled
- * which card the pointer is on, and the picture does not move.
+ * picture, and the first one after it, is always checked. A press on that same picture has
+ * already settled which card the pointer is on, and the picture does not move.
  */
 function endSlidContact(event: PointerEvent, element: Element | null): void {
   const { pointerId } = event;
@@ -318,7 +335,7 @@ function endSlidContact(event: PointerEvent, element: Element | null): void {
   const last = positionByPointer.get(pointerId);
   const hasSlid = slidOff.delete(pointerId);
   if (!entry || !last || (!hasSlid && !last.onPicture && !isOnPicture(element))) return;
-  if (isOnPicture(element) && pictureContacts.has(pointerId)) return;
+  if (element && isOnPicture(element) && contactOn(pointerId, element)) return;
   const there = document.elementFromPoint?.(last.clientX, last.clientY) ?? element;
   const seen = touchableSeen(there, last.clientX, last.clientY);
   if (seen !== undefined && !isSameObject(seen, entry)) overByPointer.set(pointerId, null);
@@ -378,11 +395,12 @@ function onPointerDown(event: PointerEvent): void {
     rememberPosition(event, element);
     pointerOverHit(pointerId, element, event.clientX, event.clientY);
   }
-  if (!element || !isOnPicture(element)) return;
-  let contact = pictureContacts.get(pointerId);
+  const picture = pictureOf(element);
+  if (!element || !picture) return;
+  let contact = contactOn(pointerId, element);
   if (!contact) {
     const shown = touchableShown(element, event.clientX, event.clientY) ?? null;
-    contact = { shown, counted: shown !== null && isSameObject(overByPointer.get(pointerId), shown), left: false, reached: null };
+    contact = { picture, shown, counted: shown !== null && isSameObject(overByPointer.get(pointerId), shown), left: false, reached: null };
     pictureContacts.set(pointerId, contact);
   }
   contactOfPress.set(event, contact);

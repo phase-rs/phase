@@ -22,7 +22,7 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
 
 const { useFitSeatZoom } = await import("../useFitSeatZoom.ts");
 const { picturedData } = await import("../seatActivation.ts");
-const { retainTouchTracking, UN_TOUCH_ATTRIBUTE } = await import("../../../game/unTouch.ts");
+const { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } = await import("../../../game/unTouch.ts");
 
 const touchOf = (objectId: number): GameAction => ({
   type: "UnAction",
@@ -30,9 +30,9 @@ const touchOf = (objectId: number): GameAction => ({
 });
 
 /** Two touchable Vile Biles in a seat, and a third outside it; a land past its row's edge makes the seat fit itself. */
-function Seat() {
+function Seat({ cards = "1,2,3" }: { cards?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useFitSeatZoom(ref, true, "1,2,3");
+  useFitSeatZoom(ref, true, cards);
   const touchable = (id: number) => ({ "data-permanent-card": id, "data-object-incarnation": 0, [UN_TOUCH_ATTRIBUTE]: id });
   return (<>
     <div data-play-surface="0" data-rect="0,0,200,200">
@@ -82,7 +82,7 @@ describe("Un-card touches through a seat's still picture", () => {
 
   /** Mounts the seat with the first Vile Bile already touched, then puts the seat's own picture over it. */
   async function setup(beforePicture: (scene: { card: HTMLElement; still: () => void }) => void = () => {}) {
-    const { container, getByTestId } = render(<Seat />);
+    const { container, getByTestId, rerender } = render(<Seat />);
     await pass(5000);
     const live = [...getByTestId("content").querySelectorAll("button")];
     const outside = getByTestId("outside");
@@ -124,10 +124,17 @@ describe("Un-card touches through a seat's still picture", () => {
         mouse("pointermove", 10);
       },
     });
-    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
-    await pass(910);
-    expect(hold()).not.toBeNull();
-    return { hold, live, mouse, finger };
+    let pictures = 0;
+    /** Puts a new picture of the seat over it. */
+    const picture = async () => {
+      const before = hold();
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", String(pictures += 1));
+      await pass(910);
+      expect(hold()).not.toBeNull();
+      expect(hold()).not.toBe(before);
+    };
+    await picture();
+    return { hold, live, mouse, finger, picture, refit: () => rerender(<Seat cards="1,2,3,4" />) };
   }
 
   it("does not touch the card the picture uncovers under a mouse that stopped over the picture", async () => {
@@ -537,6 +544,73 @@ describe("Un-card touches through a seat's still picture", () => {
       mouse("pointerup", 10);
       mouse("click", 10);
       expect(clicked).toHaveBeenCalledOnce();
+    });
+
+    // Every way a picture ends with the press's contact still there. The touched card then slides from
+    // 60-110 to 120-170 under the still mouse, and the next picture shows it at its new place.
+    type Scene = Awaited<ReturnType<typeof setup>>;
+    const letGo = async ({ mouse }: Scene) => {
+      mouse("pointerup", 70);
+      mouse("click", 70);
+      await pass(400);
+    };
+    const ENDINGS: [string, (scene: Scene) => Promise<void> | void][] = [
+      ["its press is complete", letGo],
+      ["a key takes it down", ({ live }) => { live[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); }],
+      ["the seat is fitted again for another card", async ({ refit }) => { refit(); await pass(5000); }],
+      ["the turn changes under the press", async (scene) => { install(5, 20); await letGo(scene); }],
+      ["an undo comes under the press", async (scene) => { useGameStore.setState({ rewindCount: 1 }); await letGo(scene); }],
+    ];
+    describe.each(ENDINGS)("a card touched through a picture, when %s", (_name, end) => {
+      async function touchedThroughPicture() {
+        const scene = await setup();
+        const { mouse, hold } = scene;
+        mouse("pointerover", 70);
+        mouse("pointermove", 70);
+        mouse("pointerdown", 70);
+        await pass(60);
+        expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+        await end(scene);
+        expect(hold()).toBeNull();
+        return scene;
+      }
+
+      it.each([["reported", true], ["not reported", false]] as const)("counts once more when clicked where it slid, %s by the browser, through the next picture", async (_report, reported) => {
+        const { live, mouse, picture } = await touchedThroughPicture();
+        live[1].parentElement!.setAttribute("data-rect", "120,0,50,50");
+        if (reported) {
+          mouse("pointerover", 70);
+          mouse("pointermove", 70);
+        }
+        await picture();
+        mouse("pointerover", 130);
+        mouse("pointermove", 130);
+        for (const type of ["pointerdown", "pointerup", "click"]) mouse(type, 130);
+        await pass(400);
+        expect(dispatched).toEqual([touchOf(1), touchOf(2), touchOf(2)]);
+        mouse("pointermove", 131);
+        mouse("pointermove", 140);
+        expect(dispatched, "moving within the card").toHaveLength(3);
+      });
+
+      it("counts no more when the card stays and is clicked again through the next picture", async () => {
+        const { mouse, picture } = await touchedThroughPicture();
+        await picture();
+        for (const type of ["pointerdown", "pointerup", "click"]) mouse(type, 70);
+        await pass(400);
+        mouse("pointermove", 71);
+        expect(dispatched).toEqual([touchOf(1), touchOf(2)]);
+      });
+
+      it("counts the card that came back to the battlefield as a new one through the next picture", async () => {
+        const { live, mouse, picture } = await touchedThroughPicture();
+        live[1].parentElement!.setAttribute(UN_TOUCH_INCARNATION_ATTRIBUTE, "1");
+        await picture();
+        for (const type of ["pointerdown", "pointerup", "click"]) mouse(type, 70);
+        await pass(400);
+        expect(dispatched).toHaveLength(3);
+        expect(dispatched[2]).toMatchObject({ data: { action: { data: { target: { object_id: 2, incarnation: 1 } } } } });
+      });
     });
 
     it("still drops the press when something else changed the decision", async () => {
