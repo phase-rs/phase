@@ -618,6 +618,42 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     expect(await recordType(c, "pod-C")).toBe("absent");
   });
 
+  it("still lands an installation whose predecessor was decided again at its locator write", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const hostingB = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const predicted = hold();
+    let prediction: unknown;
+    const c = await newContext("none", (real) => ({
+      resolveDraftHostLocatorPredecessor: async (...args: Parameters<PersistenceModule["resolveDraftHostLocatorPredecessor"]>) => {
+        const result = await real.resolveDraftHostLocatorPredecessor(...args);
+        prediction = result;
+        await predicted.held;
+        return result;
+      },
+    }));
+    const hostingC = hostIn(c, "pod-C", "CCCCC");
+    await vi.waitFor(() => expect(prediction).toBeDefined());
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    releaseB();
+    await expect(hostingB).resolves.toEqual({ status: "opened" });
+    uninstallWebLocks();
+    const landed = storedLocator();
+    predicted.release();
+
+    await expect(hostingC).resolves.toEqual({ status: "opened" });
+    expect(await recordType(c, "pod-C")).toBe("admitted");
+    expect(storedLocator()?.id).toBe("pod-C");
+    // Reach: the turn read the newer locator while its record was absent, and
+    // the newer pod landed with its predecessor still recorded.
+    expect(prediction).toMatchObject({ id: "pod-A" });
+    expect(landed?.id).toBe("pod-B");
+    expect(landed?.predecessor?.pod?.id).toBe("pod-A");
+  });
+
   it("keeps a newer pod's locator when its record lands while a resume that read it absent is held before its clear", async () => {
     const releaseB = openGate();
     const b = await newContext("gate-after-publication");
