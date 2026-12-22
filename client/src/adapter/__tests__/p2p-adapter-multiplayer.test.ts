@@ -1465,8 +1465,11 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await flushPromises(30);
 
       usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      const published: string[][] = [];
       adapter.onEvent((event) => {
-        if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
+        if (event.type !== "stateChanged") return;
+        published.push(event.events.map(({ type }) => type));
+        void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
       });
       useGameStore.setState({ gameMode: "p2p-host", gameState: remoteState("before the spell"), adapter });
       const hostSocket = AuditSocket.sockets[0];
@@ -1481,7 +1484,10 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       AuditSocket.sockets[1].frame("StateUpdate", update);
       hostSocket.frame("StateUpdate", update, commandId);
       await answered;
-      await flushPromises(50);
+      // The bridge hands the revision to the host once every seat has it.
+      await vi.waitFor(() => expect(published).toEqual([["SpellCast"]]));
+      await vi.waitFor(() => expect(playSfx).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
     } finally {
