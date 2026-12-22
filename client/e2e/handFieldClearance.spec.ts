@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
 const objectContract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"));
@@ -273,7 +274,7 @@ for (const [width, height, touch] of SIZES) {
   });
 }
 
-// The hand's minimum height (--hand-band-floor) is worked out from where the plate is docked and from a hand that shows a card.
+// The hand's minimum height (--hand-band-floor) is worked out from where the plate is docked and from the height a resting card shows, with or without a card in hand.
 /** The least height the viewer's Grizzly Bears keep on the short window (44px measured with full cards at Medium). */
 const MIN_CREATURE_HEIGHT = 40;
 const bandFloor = (page: Page) => page.evaluate(() => Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0);
@@ -312,10 +313,51 @@ test.describe("the hand's minimum height", () => {
     expect(handTop).toBeGreaterThanOrEqual((await battlefieldBottom(page)) - 0.5);
   });
 
-  test("an empty hand reserves nothing", async ({ page }) => {
-    await open(page, 2, 0, false);
-    await expect.poll(() => bandFloor(page)).toBe(0);
-  });
+  for (const [width, height, touch, seats] of [[1920, 1080, false, 2], [2000, 900, false, 4], [1366, 1024, true, 6], [1024, 768, true, 2]] as const) {
+    test(`the table keeps its place with an empty hand at ${width}x${height}, ${seats} seats`, async ({ browser }) => {
+      const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
+      const page = await context.newPage();
+      // Every permanent's place, once two readings in a row agree.
+      const places = async () => {
+        let last = "";
+        let read: Record<string, number[]> = {};
+        await expect(async () => {
+          read = await page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll("[data-permanent-card]"), (card) => {
+            const box = card.getBoundingClientRect();
+            return [card.getAttribute("data-permanent-card"), [box.left, box.top, box.width, box.height].map((value) => Math.round(value * 10) / 10)];
+          })));
+          const now = JSON.stringify(read);
+          const settled = now === last;
+          last = now;
+          expect(settled).toBe(true);
+        }).toPass({ timeout: 10_000, intervals: [250] });
+        return read;
+      };
+      let full: Record<string, number[]> = {};
+      await test.step("seven cards in hand", async () => {
+        await open(page, seats, 7, false);
+        await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
+        full = await places();
+        expect(Object.keys(full).length).toBeGreaterThan(seats);
+      });
+      await test.step("loaded with an empty hand", async () => {
+        await open(page, seats, 0, false);
+        await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
+        expect(await places()).toEqual(full);
+      });
+      await test.step("the last card played", async () => {
+        await open(page, seats, 1, false);
+        await expect.poll(() => bandFloor(page)).toBeGreaterThan(0);
+        expect(await places()).toEqual(full);
+        await dblclickVisibleHandCard(page, page.locator("[data-hand-card]").first());
+        await expect(page.locator("[data-hand-card]")).toHaveCount(0);
+        const after = await places();
+        // The land that arrived may move its own row sideways; the hand moves nothing up or down.
+        for (const [id, box] of Object.entries(full)) expect([after[id][1], after[id][3]], `card ${id}`).toEqual([box[1], box[3]]);
+      });
+      await context.close();
+    });
+  }
 
   // 4K takes the minimum from the page's inline style; an upright tablet takes it from the stylesheet (the whole hand row).
   // The docked log shortens the board's grid, so a row's percentage is taken of a shorter height: the drag must follow.
