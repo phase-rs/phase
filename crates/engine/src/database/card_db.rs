@@ -976,8 +976,11 @@ impl CardDatabase {
     /// whose tiebreak sorts by recorded face order — but only when the export
     /// records the order for every face of the card. Without recorded order
     /// there is no front face to pick (older exports predate the face-order
-    /// index), so every face of the card is queried instead. Empty when `name`
-    /// does not resolve to a face at all.
+    /// index), so every face of the card is queried instead. The order check
+    /// runs on sibling storage keys: a hidden multiface face lives under a
+    /// `"name [oracle]"` key, and its order entry lives there too, so a
+    /// face-name check would misdetect ordered exports as unordered. Empty
+    /// when `name` does not resolve to a face at all.
     fn bundled_lookup_names(&self, name: &str) -> Vec<String> {
         let resolved = match self.resolve_name(name) {
             Some(resolved) => resolved,
@@ -988,10 +991,14 @@ impl CardDatabase {
             None => return Vec::new(),
         };
         let faces = self.faces_of_card(face);
-        let ordered = faces.iter().all(|card| {
-            self.face_order_index
-                .contains_key(&card.name.to_lowercase())
-        });
+        let ordered = face
+            .scryfall_oracle_id
+            .as_deref()
+            .and_then(|oracle_id| self.oracle_id_index.get(oracle_id))
+            .is_none_or(|keys| {
+                keys.iter()
+                    .all(|key| self.face_order_index.contains_key(key))
+            });
         if ordered {
             // Every face, including a lone face, has recorded order: the
             // first one is the front face.

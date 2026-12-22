@@ -1331,6 +1331,24 @@ mod tests {
             "static_abilities": [], "replacements": [], "keywords": [],
             "scryfall_oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
             "face_index": 1
+        },
+        "emeritus of woe": {
+            "name": "Emeritus of Woe", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "emeritus-test-oid",
+            "face_index": 0
+        },
+        "demonic tutor [emeritus-test-oid]": {
+            "name": "Demonic Tutor", "mana_cost": { "type": "NoCost" },
+            "card_type": { "supertypes": [], "core_types": ["Sorcery"], "subtypes": [] },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "abilities": [], "triggers": [],
+            "static_abilities": [], "replacements": [], "keywords": [],
+            "scryfall_oracle_id": "emeritus-test-oid",
+            "face_index": 1
         }
     }"#;
 
@@ -1420,6 +1438,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A back face stored under a disambiguated `"name [oracle]"` key still
+    /// carries its face order on that key: with recorded order the bundled
+    /// lookup uses the front face only, so a clean front stays clean even
+    /// when its back face is named like a listed card. Without recorded
+    /// order every face is queried, so the back face's curated status shows.
+    #[test]
+    fn collision_back_does_not_leak_into_the_front_spelling() {
+        let db = CardDatabase::from_json_str(CARD_DATA_WITHOUT_PFM_FIELD).unwrap();
+        assert!(
+            db.bracket_signals_for("Emeritus of Woe").is_clean(),
+            "recorded order queries the front face only"
+        );
+        let without_face_order = CARD_DATA_WITHOUT_PFM_FIELD
+            .replace(",\n            \"face_index\": 0\n", "\n")
+            .replace(",\n            \"face_index\": 1\n", "\n");
+        let unordered = CardDatabase::from_json_str(&without_face_order).unwrap();
+        assert!(
+            unordered
+                .bracket_signals_for("Emeritus of Woe")
+                .game_changer,
+            "without recorded order every face is queried"
+        );
     }
 
     #[test]
