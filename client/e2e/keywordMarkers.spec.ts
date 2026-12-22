@@ -653,8 +653,8 @@ for (const pointer of ["mouse", "finger"] as const) {
       });
       const touchTargets = () => page.evaluate(() => (window as unknown as TouchObservation).touchTargets);
       const bileIds = [330, 331] as const;
-      // At smaller viewports the stack's rules-text bubble can cross the mouse
-      // resting at the old count position and trigger a second touch.
+      // At smaller viewports the stack's rules-text bubble can cover the point
+      // where the mouse rests.
       await page.setViewportSize({ width: 1920, height: 1080 });
       await loadBoard(page, 2, {
         withVileBile: true,
@@ -699,12 +699,19 @@ for (const pointer of ["mouse", "finger"] as const) {
       }
       await expect(page.getByRole("button", { name: "Collapse Vile Bile group", exact: true })).toBeVisible();
       if (pointer === "mouse") {
-        // Expanding the fan slides the first face under the stationary mouse.
-        await expect.poll(touchTargets).toEqual([bileIds[0]]);
-        expect(await anchor.evaluate((el, { point: { x, y }, faceObstructions }) => {
+        const isOnFirstFace = (at: { x: number; y: number }) => anchor.evaluate((el, { at: { x, y }, faceObstructions }) => {
           const hit = document.elementFromPoint(x, y);
           return hit?.closest("[data-permanent-card]") === el && !hit.closest(faceObstructions);
-        }, { point, faceObstructions })).toBe(true);
+        }, { at, faceObstructions });
+        // Expanding the fan slides the first face under the still mouse, which touches nothing.
+        await expect.poll(() => isOnFirstFace(point)).toBe(true);
+        await page.waitForTimeout(200);
+        expect(await touchTargets()).toEqual([]);
+        // Moving the mouse there does.
+        const moved = { x: point.x + 2, y: point.y };
+        expect(await isOnFirstFace(moved)).toBe(true);
+        await page.mouse.move(moved.x, moved.y);
+        await expect.poll(touchTargets).toEqual([bileIds[0]]);
         await expect(page.getByTestId("stack-panel")).toBeVisible();
       } else {
         expect(await touchTargets()).toEqual([]);
