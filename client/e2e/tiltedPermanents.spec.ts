@@ -2894,7 +2894,7 @@ async function holdTouchResult(page: Page): Promise<void> {
     window.addEventListener("pointerdown", (event) => {
       if (gate.pointerdownAt !== null) return;
       gate.pointerdownAt = performance.now();
-      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card]") !== null;
+      gate.pointerdownOnCard = event.target instanceof Element && event.target.closest("[data-permanent-card], .permanent-count-slot") !== null;
       gate.stackAtPointerdown = document.querySelector("[data-stack-entry]") !== null;
       gate.heldAtPointerdown = gate.responseHeld && !gate.released;
     }, true);

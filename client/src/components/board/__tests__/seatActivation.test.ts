@@ -281,6 +281,31 @@ describe("seatActivation own touch", () => {
     expect(clicks).toBe(1);
   });
 
+  it.each([
+    { kind: "pile", anchor: "pile", carried: true },
+    // A fan's count belongs to no one card, so no card's touch carries its press.
+    { kind: "fan", anchor: "fan", carried: false },
+  ])("a press on a $kind count beside the touched card is carried: $carried", ({ kind, anchor, carried }) => {
+    installDecision();
+    const { control: inside } = cardSeat("counted");
+    const card = inside.closest<HTMLElement>("[data-permanent-card]")!;
+    card.dataset.permanentCountAnchor = anchor;
+    const slot = document.createElement("div");
+    slot.className = "permanent-count-slot";
+    card.replaceWith(slot);
+    const count = document.createElement("button");
+    count.dataset.permanentCount = kind;
+    slot.append(card, count);
+    let clicks = 0;
+    count.addEventListener("click", () => { clicks += 1; });
+    expect(pointer(count, "pointerdown", 22)).toBe(true);
+    changeDecision();
+    carryOwnTouch(22, TOUCH_TARGET);
+    expect(pointer(count, "pointerup", 22)).toBe(carried);
+    expect(clickControl(count)).toBe(carried);
+    expect(clicks).toBe(carried ? 1 : 0);
+  });
+
   it("refuses a press when another change alone replaced its decision", () => {
     cleanCarry(100);
     installDecision();

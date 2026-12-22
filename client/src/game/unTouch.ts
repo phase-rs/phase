@@ -1,5 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
+import { permanentOf } from "../components/board/permanentOf.ts";
 import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
@@ -39,9 +40,6 @@ const MARKER_LIST_SELECTOR = `[${MARKER_LIST_ATTRIBUTE}]`;
  * portion is part of the card face; anything beyond the edge is not.
  */
 export const STATUS_BADGE_ATTRIBUTE = "data-status-badge";
-
-/** Carried by every rendered permanent, touchable or not. */
-const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
 
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
@@ -134,8 +132,7 @@ export function cardFaceContainsPoint(
  * strip straddles the card's top-left edge; its overhanging portion is outside
  * the card face and must not register as a touch on the host, but its inboard
  * portion IS part of the card face.
- * Pile, collapse, and row-total counts belong to their slot's anchored face,
- * even if the badge renders beside it; a fan count is not part of any face.
+ * A count belongs to the face `permanentOf` names; a fan count to none.
  */
 function touchableAt(
   element: Element | null | undefined,
@@ -148,10 +145,7 @@ function touchableAt(
       .find((hit) => !hit.closest(MARKER_LIST_SELECTOR));
   }
   if (element?.closest(`[${ATTACHMENT_CONTROL_ATTRIBUTE}]`)) return null;
-  const count = element?.closest("[data-permanent-count]");
-  const card = count
-    ? count.closest(".permanent-count-slot")?.querySelector('[data-permanent-card][data-permanent-count-anchor]:not([data-permanent-count-anchor="fan"])')
-    : element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
+  const card = permanentOf(element);
   if (!card) return null;
   if (clientX !== undefined && clientY !== undefined) {
     if (card instanceof HTMLElement && !cardFaceContainsPoint(card, clientX, clientY)) {
