@@ -301,7 +301,7 @@ describe("normalizeEvents", () => {
     const tap = [
       { type: "PermanentTapped", data: { object_id: 100 } },
       { type: "AbilityActivated", data: { player_id: 0, source_id: 100, kind: "Mana" } },
-      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id: 100, tapped_for_mana: true } },
+      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id: 100, tap_state: "FromTap" } },
       { type: "ManaAbilityProduced", data: { player_id: 0, source_id: 100, produced: ["Green"] } },
       { type: "TappedForMana", data: { player_id: 0, source_id: 100, produced: ["Green"] } },
     ] as unknown as GameEvent[];
@@ -312,15 +312,18 @@ describe("normalizeEvents", () => {
   // Two Mana Confluences auto-tapped for one spell: each asks for 1 life of its own.
   it("keeps each source's life payment in its own beat", () => {
     const tap = (source_id: number, life: number) => [
-      { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: life } },
-      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id, tapped_for_mana: true } },
+      { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: { total: life } } },
+      { type: "ManaAdded", data: { player_id: 0, mana_type: "Green", source_id, tap_state: "FromTap" } },
       { type: "ManaAbilityProduced", data: { player_id: 0, source_id, produced: ["Green"] } },
       { type: "TappedForMana", data: { player_id: 0, source_id, produced: ["Green"] } },
     ];
 
     const steps = normalizeEvents([...tap(1, 19), ...tap(2, 18)] as unknown as GameEvent[]);
 
-    expect(steps.map((step) => step.effects.map(({ event }) => event.type))).toEqual([["LifeChanged"], ["LifeChanged"]]);
+    expect(steps.map((step) => step.effects.map(({ event }) => event))).toEqual([
+      [expect.objectContaining({ type: "LifeChanged", data: expect.objectContaining({ new_total: { total: 19 } }) })],
+      [expect.objectContaining({ type: "LifeChanged", data: expect.objectContaining({ new_total: { total: 18 } }) })],
+    ]);
   });
 
   describe("Melded", () => {
