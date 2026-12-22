@@ -572,6 +572,10 @@ fn chameleon_blur_prevents_creature_ability_damage_to_either_player_until_cleanu
     let second = scenario
         .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
         .id();
+    let third = scenario
+        .add_creature_from_oracle(P0, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     let blur = scenario
         .add_spell_to_hand_from_oracle(P0, "Chameleon Blur", true, CHAMELEON_BLUR)
         .id();
@@ -595,6 +599,11 @@ fn chameleon_blur_prevents_creature_ability_damage_to_either_player_until_cleanu
         }
     )));
     ping.assert_life_delta(P1, 0);
+
+    // CR 120.3e: the shield covers players only, so this ping marks damage on the Bears.
+    let creature_ping = runner.activate(third, 0).target_object(bears).resolve();
+    assert_complete(creature_ping.state());
+    assert_eq!(creature_ping.damage_marked(bears), 1);
 
     // CR 609.7b + CR 120.3a: Shock is a noncreature source and costs P1 two life.
     let hit = runner.cast(shock).target_player(P1).resolve();
