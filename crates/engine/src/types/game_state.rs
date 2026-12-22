@@ -43855,18 +43855,10 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
-/// A historical activated tap selection never announced an exact tap count.
-/// It cannot be resumed by trusting X from some other leg of its proposal.
+/// A saved tap-X prompt resumes only beside the payment authority that binds
+/// its count, and every saved tap prompt names its selection mode.
 fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
     use serde_json::Value;
-
-    fn has_legacy_tap_count(cost: &Value) -> bool {
-        crate::types::ability::is_legacy_tap_count_x(cost)
-            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
-                && cost["costs"]
-                    .as_array()
-                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
-    }
 
     /// Where a tap prompt sits, which decides the payment authority it can show.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43930,16 +43922,6 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         _ => {}
                     }
-                }
-
-                if has_legacy_tap_count(&value["activation_cost"])
-                    || (fields.contains_key("ability_snapshot")
-                        && fields.contains_key("source_id")
-                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
-                {
-                    return Err(format!(
-                        "{path}: legacy tap X activation did not lock an exact count"
-                    ));
                 }
 
                 let resolution = value

@@ -15301,7 +15301,7 @@ fn quantity_ref_from_value<E: serde::de::Error>(
 }
 
 /// const fn version-component parser for the compile-time legacy tripwires
-/// (`LEGACY_TAP_COUNT_X_2026Q4`).
+/// (`LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4` and the others below it).
 /// `env!` yields a `&'static str` at compile time; this consumes ASCII digits.
 const fn parse_version_component(s: &str) -> u32 {
     let bytes = s.as_bytes();
@@ -23602,14 +23602,7 @@ where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize as _;
-    let mut raw = serde_json::Value::deserialize(d)?;
-    let cost = if raw["type"] == "AbilityCost" {
-        &mut raw["cost"]
-    } else {
-        &mut raw
-    };
-    normalize_legacy_tap_count(cost, Some(LegacyTapCountOwner::Resolution), "PayCost.cost")
-        .map_err(serde::de::Error::custom)?;
+    let raw = serde_json::Value::deserialize(d)?;
     // Try the modern AbilityCost shape first.
     if let Ok(cost) = serde_json::from_value::<AbilityCost>(raw.clone()) {
         return Ok(cost);
@@ -23619,17 +23612,6 @@ where
         serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
     Ok(legacy.into_ability_cost())
 }
-
-// LEGACY_TAP_COUNT_X_2026Q4: the count was shared by two distinct timings.
-#[allow(dead_code)]
-const _LEGACY_TAP_COUNT_X_2026Q4: () = {
-    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
-    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
-    assert!(
-        major == 0 && minor <= 149,
-        "LEGACY_TAP_COUNT_X_2026Q4: remove contextual tap-count decoding; see docs/LEGACY-COMPAT.md"
-    );
-};
 
 // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
 // were merged into AnyProduceableBy { measure, land_filter } (#11883).
@@ -23654,61 +23636,6 @@ const _LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: () = {
         "LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: remove the legacy AssignDamageFromToughness tag decoding; see docs/LEGACY-COMPAT.md"
     );
 };
-
-/// Recognize only the two historical encodings on a TapCreatures cost leaf.
-pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
-    let max = Some(u64::from(u32::MAX));
-    value["type"] == "TapCreatures"
-        && (value["count"].as_u64() == max
-            || value["requirement"].as_u64() == max
-            || (value["requirement"]["requirement"] == "count"
-                && value["requirement"]["count"].as_u64() == max))
-}
-
-#[derive(Clone, Copy)]
-enum LegacyTapCountOwner {
-    Activation,
-    Resolution,
-}
-
-fn normalize_legacy_tap_count(
-    value: &mut serde_json::Value,
-    owner: Option<LegacyTapCountOwner>,
-    path: &str,
-) -> Result<(), String> {
-    if is_legacy_tap_count_x(value) {
-        let tag = match owner {
-            Some(LegacyTapCountOwner::Activation) => "announced_x",
-            Some(LegacyTapCountOwner::Resolution) => "resolution_x",
-            None => {
-                return Err(format!(
-                    "{path}: legacy tap X has no supported payment owner"
-                ))
-            }
-        };
-        let Some(fields) = value.as_object_mut() else {
-            return Err(format!("{path}: legacy tap X must be an object"));
-        };
-        if fields.contains_key("count") && fields.contains_key("requirement") {
-            return Err(format!("{path}: duplicate legacy tap X requirement"));
-        }
-        fields.remove("count");
-        fields.insert(
-            "requirement".into(),
-            serde_json::json!({ "requirement": tag }),
-        );
-    } else if matches!(value["type"].as_str(), Some("Composite" | "OneOf")) {
-        if let Some(legs) = value
-            .get_mut("costs")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for (index, leg) in legs.iter_mut().enumerate() {
-                normalize_legacy_tap_count(leg, owner, &format!("{path}.costs[{index}]"))?;
-            }
-        }
-    }
-    Ok(())
-}
 
 /// CR 118.1: Legacy shadow type used ONLY by `deserialize_pay_cost_compat` to
 /// accept pre-Phase-4 serialized JSON. The variants and field names mirror the
@@ -32738,7 +32665,7 @@ where
 fn validate_fixed_tap_count<E: serde::de::Error>(count: u32) -> Result<u32, E> {
     if count == u32::MAX {
         return Err(E::custom(
-            "legacy tap-X count requires a verified cost owner",
+            "legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
         ));
     }
     Ok(count)
@@ -42242,10 +42169,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         let de = AbilityDefinitionDe::deserialize(deserializer)?;
         let cost = de
             .cost
-            .map(|mut raw| {
-                let owner =
-                    (de.kind == AbilityKind::Activated).then_some(LegacyTapCountOwner::Activation);
-                normalize_legacy_tap_count(&mut raw, owner, "AbilityDefinition.cost")?;
+            .map(|raw| {
                 serde_json::from_value(raw)
                     .map_err(|error| format!("AbilityDefinition.cost: {error}"))
             })
@@ -55882,6 +55806,48 @@ mod tests {
             TapCreaturesRequirement::ResolutionX.bind_announced_x(2),
             TapCreaturesRequirement::ResolutionX
         );
+    }
+
+    /// The removed `LEGACY_TAP_COUNT_X_2026Q4` shim read a `u32::MAX` tap count
+    /// as announced X under an activated ability's cost and as resolution X
+    /// under a `PayCost` effect. Both owners now refuse it.
+    #[test]
+    fn cost_owners_refuse_legacy_tap_x_sentinel() {
+        let legacy = serde_json::json!({
+            "type": "TapCreatures",
+            "count": u32::MAX,
+            "filter": { "type": "Any" }
+        });
+        let tap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
+        };
+
+        let ability = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::PayCost {
+                cost: tap(TapCreaturesRequirement::ResolutionX),
+                scale: None,
+                payer: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![AbilityCost::Tap, tap(TapCreaturesRequirement::AnnouncedX)],
+        });
+        let current = serde_json::to_value(&ability).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AbilityDefinition>(current.clone()).unwrap(),
+            ability
+        );
+
+        let mut legacy_activation = current.clone();
+        legacy_activation["cost"]["costs"][1] = legacy.clone();
+        assert!(serde_json::from_value::<AbilityDefinition>(legacy_activation).is_err());
+
+        let mut legacy_resolution = current;
+        legacy_resolution["effect"]["cost"] = legacy;
+        assert!(serde_json::from_value::<AbilityDefinition>(legacy_resolution).is_err());
     }
 
     #[test]
