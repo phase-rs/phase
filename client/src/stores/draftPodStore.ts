@@ -77,7 +77,7 @@ export type HostedPodResumeOutcome =
   | "initializationFailure"
   | "offline"
   | "superseded"
-  /** The stored locator no longer leads to the pod the entry was bound to: nothing opened, no failure recorded. */
+  /** The entry was bound to a pod it does not open (the stored locator no longer leads to it, or this tab is installing another pod): nothing opened, no failure recorded. */
   | "moved";
 
 export interface HostedPodRecoveryFailure {

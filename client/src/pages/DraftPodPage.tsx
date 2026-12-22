@@ -2128,8 +2128,9 @@ function DraftPodPageContent() {
           shownPod: shownHostedPod ?? undefined,
         });
         if (generation.current !== routeToken) return;
-        // The stored locator no longer leads to the pod this entry was opened
-        // from: the landing page reads it again and shows where it leads now.
+        // The entry opened nothing: the stored locator no longer leads to the
+        // pod it was opened from, or this tab is installing another pod. The
+        // landing page reads the locator again and shows where it leads now.
         if (outcome === "moved") {
           navigate("/draft", { replace: true });
           return;
