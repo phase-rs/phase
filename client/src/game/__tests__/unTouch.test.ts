@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameState } from "../../adapter/types.ts";
-import { markPictured, pressPath, sendPressCancel, trackSeatActivations } from "../../components/board/seatActivation.ts";
+import { markPictured, markSeatReplay, pressPath, sendPressCancel, trackSeatActivations } from "../../components/board/seatActivation.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { KEYWORD_BADGE_ATTRIBUTE, MARKER_LIST_ATTRIBUTE } from "../unTouch.ts";
@@ -527,6 +527,64 @@ describe("Un-card touch pointer boundary", () => {
     hold.remove();
     moveTo(card, 125);
     expect(dispatched).toHaveLength(touches);
+  });
+
+  describe.each(["mouse", "touch"])("a %s press that the seat replays from its still picture", (pointerType) => {
+    let hit: Element;
+    let count: HTMLElement;
+
+    beforeEach(() => {
+      const slot = elsewhere.appendChild(document.createElement("div"));
+      slot.className = "permanent-count-slot";
+      slot.append(card);
+      card.getBoundingClientRect = () => new DOMRect(100, 100, 100, 100);
+      count = slot.appendChild(document.createElement("button"));
+      hit = elsewhere;
+      Object.defineProperty(document, "elementFromPoint", { value: () => hit, configurable: true });
+      send("pointermove", elsewhere, 20);
+    });
+
+    function setCount(kind: string) {
+      card.setAttribute("data-permanent-count-anchor", kind);
+      count.setAttribute("data-permanent-count", kind);
+      return stillPicture(card.parentElement!);
+    }
+
+    function send(type: string, target: Element, clientX: number) {
+      hit = target;
+      const event = new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType, buttons: 1, clientX, clientY: 125, screenX: clientX });
+      target.dispatchEvent(event);
+      return event;
+    }
+
+    function pressAndReplay(copy: Element, live: Element, clientX: number) {
+      const pressed = send("pointerdown", copy, clientX);
+      expect(dispatched, "the picture itself is never touched").toEqual([]);
+      const replay = new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, pointerType, clientX, clientY: 125, screenX: clientX });
+      markSeatReplay(replay, pressed);
+      live.dispatchEvent(replay);
+      expect(dispatched).toEqual([touchAction]);
+    }
+
+    it("touches a pile count's card once", () => {
+      const { hold, copyOf } = setCount("pile");
+      pressAndReplay(copyOf(count), count, 105);
+      send("pointermove", copyOf(card), 125);
+      hold.remove();
+      send("pointermove", count, 105);
+      send("pointermove", card, 125);
+      expect(dispatched, "one contact on one card is one touch").toEqual([touchAction]);
+    });
+
+    it("touches the card again after it was on the fan's count", () => {
+      const { hold, copyOf } = setCount("fan");
+      pressAndReplay(copyOf(card), card, 125);
+      send("pointermove", copyOf(count), 105);
+      send("pointermove", copyOf(card), 125);
+      hold.remove();
+      send("pointermove", card, 126);
+      expect(dispatched).toEqual([touchAction, touchAction]);
+    });
   });
 
   describe("one contact is one touch", () => {

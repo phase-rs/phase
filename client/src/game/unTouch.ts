@@ -286,6 +286,15 @@ function touchableShown(element: Element, clientX: number, clientY: number): Obj
   return markedObject((name) => picturedData(card)?.get(name));
 }
 
+/** Whether the picture shows a control there that is part of no card: a fan's count or an attachment control. */
+function showsControlOfNoCard(element: Element): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const data = picturedData(node);
+    if (data?.has(ATTACHMENT_CONTROL_ATTRIBUTE) || data?.get("data-permanent-count") === "fan") return true;
+  }
+  return false;
+}
+
 /** The touchable object at `element`, in the seat itself or in its still picture. */
 function touchableSeen(element: Element | null, clientX: number, clientY: number): ObjectIncarnationRef | null | undefined {
   return element && isOnPicture(element) ? touchableShown(element, clientX, clientY) : touchableAt(element, clientX, clientY);
@@ -309,7 +318,7 @@ function pointerOverHit(
     if (shown === undefined) return;
     const contact = contactOn(pointerId, element);
     const reached = contact?.reached;
-    if (shown === null && reached && cardFaceContainsPoint(reached, clientX, clientY)) return;
+    if (shown === null && reached && !showsControlOfNoCard(element) && cardFaceContainsPoint(reached, clientX, clientY)) return;
     if (!isSameObject(overByPointer.get(pointerId), shown)) overByPointer.set(pointerId, null);
     if (!isSameObject(contact?.shown, shown)) leavePictureContact(pointerId);
     return;
