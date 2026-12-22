@@ -76,8 +76,9 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
     // The bottom band never goes below the hand's own minimum: the drag stops there instead of saving a height nothing shows.
-    const deltaPx = side === "top" ? dragY : Math.max(-dragY, handBandFloorPx() - start.livePx);
-    setFlexBand(side, resizeBand(start.track, deltaPx, boardGridHeightPx(), DEFAULT_BANDS[side], screenScale()));
+    const floorPx = side === "bottom" ? handBandFloorPx() : 0;
+    const deltaPx = side === "top" ? dragY : Math.max(-dragY, floorPx - start.livePx);
+    setFlexBand(side, resizeBand(start.track, deltaPx, boardGridHeightPx(), DEFAULT_BANDS[side], screenScale(), floorPx));
   };
 
   // Only the pointer that owns the drag (the latest press) moves or ends it; another's release or cancel leaves it running.

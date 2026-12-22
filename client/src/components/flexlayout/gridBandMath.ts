@@ -26,6 +26,7 @@ export function resizeBand(
   viewportH: number,
   snapToDefault?: CappedTrack,
   scale = 1,
+  floorPx = 0,
 ): CappedTrack {
   // Degenerate viewport (zero / negative / NaN height — window.innerHeight can be
   // 0 transiently for a collapsed/pre-layout container): no meaningful resize is
@@ -40,7 +41,9 @@ export function resizeBand(
   // returning the default track verbatim so the home value is restored exactly.
   if (snapToDefault) {
     const defaultPx = Math.min((snapToDefault.pct / 100) * viewportH, snapToDefault.pxCap * scale);
-    if (Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) return { ...snapToDefault };
+    // A default below the live floor (the resting hand's minimum) cannot be drawn, so snapping to it
+    // would drop the drag below the floor the splitter just enforced.
+    if (defaultPx >= floorPx && Math.abs(nextPx - defaultPx) < SNAP_BAND_PX) return { ...snapToDefault };
   }
   const pct = clamp((nextPx / viewportH) * 100, MIN_PCT, MAX_PCT);
   // Round upward so the percentage cannot truncate the rounded pixel cap.

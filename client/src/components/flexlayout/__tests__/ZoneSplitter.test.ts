@@ -353,4 +353,25 @@ describe("saved grid boundary", () => {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }
   });
+
+  it("does not snap a bottom drag back below the hand's minimum", () => {
+    // At 768px tall the default bottom band (18% = 138.24px) sits below the
+    // hand's minimum (145px). A 2px drag up from the floor lands within the
+    // 12px snap window of the default, which must not pull the band below it.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+    document.documentElement.style.setProperty("--hand-band-floor", "145px");
+    try {
+      render(createElement(ZoneSplitter, { side: "bottom", top: 600 }));
+      const separator = screen.getByRole("separator");
+      Object.defineProperties(separator, {
+        setPointerCapture: { configurable: true, value: vi.fn() },
+        releasePointerCapture: { configurable: true, value: vi.fn() },
+      });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 598 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 19.2, pxCap: 147 });
+    } finally {
+      document.documentElement.style.removeProperty("--hand-band-floor");
+    }
+  });
 });
