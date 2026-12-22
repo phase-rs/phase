@@ -41,6 +41,10 @@ pub struct DepartedPlayer {
     /// in, because their side can still win (CR 104.2c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<usize>,
+    /// The life total they left with, the team's where it is shared (CR 810.9a). Absent
+    /// without a life total and where a loop made it unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<i32>,
 }
 
 /// CR 104.1: the frozen result of one finished game.
@@ -68,4 +72,8 @@ pub struct GameStanding {
     /// One more than the number of standings that did better, so ties share a place.
     pub place: usize,
     pub won: bool,
+    /// The life total when the game ended, or when its last player left. Absent like
+    /// [`DepartedPlayer::life`], and when that departure was not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<i32>,
 }

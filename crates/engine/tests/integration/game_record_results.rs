@@ -85,6 +85,14 @@ fn places(result: &FinishedGame) -> Vec<(Vec<PlayerId>, usize, bool)> {
         .collect()
 }
 
+fn lives(result: &FinishedGame) -> Vec<Option<i32>> {
+    result
+        .standings
+        .iter()
+        .map(|standing| standing.life)
+        .collect()
+}
+
 /// `(player, place, with_teammate)` per departed player.
 fn departed(departure: &GameDeparture) -> Vec<(PlayerId, Option<usize>, bool)> {
     departure
@@ -100,6 +108,7 @@ fn four_players_are_placed_by_when_they_left() {
     assert!(derive_views(runner.state(), None).game_record.is_none());
 
     runner.state_mut().turn_number = 5;
+    set_life(&mut runner, &[P3], 17);
     concede(&mut runner, P3);
     let early = record(runner.state());
     assert!(early.finished.is_empty(), "the game goes on");
@@ -128,6 +137,7 @@ fn four_players_are_placed_by_when_they_left() {
             (vec![P3], 4, false),
         ]
     );
+    assert_eq!(lives(&result), [Some(20), Some(0), Some(0), Some(17)]);
     assert_eq!(result.departures.len(), 2, "P1 and P2 left together");
     let last = &result.departures[1];
     assert_eq!(last.turn, Some(9));
@@ -147,6 +157,7 @@ fn four_players_are_placed_by_when_they_left() {
 #[test]
 fn a_two_headed_team_has_one_standing() {
     let mut runner = main_phase_game(FormatConfig::two_headed_giant(), 4);
+    set_life(&mut runner, &[P2], 10);
     concede(&mut runner, P2);
     assert_over(&runner, false);
     let result = only_result(&runner);
@@ -157,6 +168,11 @@ fn a_two_headed_team_has_one_standing() {
     assert_eq!(
         departed(&result.departures[0]),
         [(P2, Some(2), false), (P3, Some(2), true)]
+    );
+    assert_eq!(
+        lives(&result),
+        [Some(30), Some(25)],
+        "the team's total, not one head's share"
     );
 
     let mut runner = main_phase_game(FormatConfig::two_headed_giant(), 4);
@@ -263,6 +279,7 @@ fn a_beaten_horde_is_last_without_a_departure() {
         places(&result),
         [(vec![P1, P2, P3], 1, true), (vec![P0], 2, false)]
     );
+    assert_eq!(lives(&result)[1], None, "the Horde has no life total");
 }
 
 #[test]
@@ -297,7 +314,8 @@ fn every_viewer_receives_the_same_record() {
                 "player": 1,
                 "reasons": ["Conceded"],
                 "with_teammate": false,
-                "place": 3
+                "place": 3,
+                "life": 20
             }]
         }],
         "finished": []
@@ -351,4 +369,5 @@ fn a_save_keeps_the_record_and_an_older_save_is_marked() {
             (vec![P3], 4, false),
         ]
     );
+    assert_eq!(lives(&result), [Some(20), Some(20), Some(20), None]);
 }

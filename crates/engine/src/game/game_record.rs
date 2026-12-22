@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::topology;
+use super::{players, topology};
+use crate::analysis::resource::ResourceAxis;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
     DepartedPlayer, FinishedGame, GameDeparture, GameRecord, GameStanding,
@@ -53,6 +54,7 @@ pub(super) fn record_departure(
             reasons: reasons.clone(),
             with_teammate: !losses.contains_key(player),
             place: (!can_still_win(player)).then_some(place),
+            life: recorded_life(state, *player),
         })
         .collect();
     let departure = GameDeparture {
@@ -111,6 +113,25 @@ fn recorded_turn(state: &GameState) -> Option<u32> {
     (state.turn_number > 0).then_some(state.turn_number)
 }
 
+/// CR 119.3 + CR 810.9a: the life total `player` plays with, read while they are in the game.
+/// A loop that made it unbounded leaves the stored number meaningless (CR 732.2a).
+fn recorded_life(state: &GameState, player: PlayerId) -> Option<i32> {
+    let has_no_life_total = state
+        .players
+        .iter()
+        .any(|seat| seat.id == player && seat.has_no_life_total);
+    let shared_with = topology::shared_life_members(state, player);
+    let unbounded = state
+        .unbounded_resources
+        .values()
+        .flatten()
+        .any(|axis| matches!(axis, ResourceAxis::Life(seat) if shared_with.contains(seat)));
+    if has_no_life_total || unbounded {
+        return None;
+    }
+    players::displayed_life_total(state, player)
+}
+
 /// Every seat, grouped by the life total it plays with, in seat order.
 fn life_totals(state: &GameState) -> Vec<Vec<PlayerId>> {
     let mut seats: Vec<PlayerId> = state.players.iter().map(|seat| seat.id).collect();
@@ -124,6 +145,28 @@ fn life_totals(state: &GameState) -> Vec<Vec<PlayerId>> {
         }
     }
     totals.into_iter().map(|(_, members)| members).collect()
+}
+
+/// The life of one life total: what its members still in the game have, else what the last of
+/// them left with.
+fn final_life(
+    state: &GameState,
+    members: &[PlayerId],
+    departures: &[GameDeparture],
+) -> Option<i32> {
+    let still_in = state
+        .players
+        .iter()
+        .find(|seat| members.contains(&seat.id) && !seat.is_eliminated);
+    match still_in {
+        Some(seat) => recorded_life(state, seat.id),
+        None => departures
+            .iter()
+            .rev()
+            .flat_map(|departure| &departure.players)
+            .find(|departed| members.contains(&departed.player))
+            .and_then(|departed| departed.life),
+    }
 }
 
 fn departure_index(departures: &[GameDeparture], player: PlayerId) -> Option<usize> {
@@ -195,6 +238,7 @@ fn standings(
             players: members.clone(),
             place: 1 + finishes.iter().filter(|(_, other)| other > finish).count(),
             won: *finish == Finish::Won,
+            life: final_life(state, members, departures),
         })
         .collect();
     standings.sort_by_key(|standing| standing.place);
@@ -232,6 +276,22 @@ mod tests {
             places(&state),
             [(P0, 1, false), (P2, 1, false), (P1, 3, false)]
         );
+    }
+
+    #[test]
+    fn unbounded_life_is_left_out() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
+        state
+            .unbounded_resources
+            .insert(P0, BTreeSet::from([ResourceAxis::Life(P1)]));
+        end_game(&mut state, Some(P0), &mut Vec::new());
+        let record = state.game_record.as_ref().expect("a result is recorded");
+        let life: Vec<Option<i32>> = record.finished[0]
+            .standings
+            .iter()
+            .map(|standing| standing.life)
+            .collect();
+        assert_eq!(life, [Some(20), None]);
     }
 
     /// A loop can win outright, with nobody eliminated.

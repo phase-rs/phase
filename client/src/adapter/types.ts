@@ -5116,6 +5116,9 @@ export interface DepartedPlayer {
   with_teammate: boolean;
   /** Absent while a teammate is still in: their side can still win. */
   place?: number;
+  /** The life total they left with, the team's where it is shared. Absent without a life
+   *  total and where a loop made it unbounded. */
+  life?: number;
 }
 
 /** One life total's place; tied standings share a place. */
@@ -5123,6 +5126,9 @@ export interface GameStanding {
   players: PlayerId[];
   place: number;
   won: boolean;
+  /** When the game ended or the last of these players left. Absent as on `DepartedPlayer`,
+   *  and when nobody recorded that departure. */
+  life?: number;
 }
 
 export interface FinishedGame {
