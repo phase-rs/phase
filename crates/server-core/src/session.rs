@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -619,6 +619,10 @@ pub struct GameSession {
     /// Player tokens indexed by seat (0..player_count). Empty string = seat not yet claimed.
     pub player_tokens: Vec<String>,
     pub connected: Vec<bool>,
+    /// Absent seats a takeback put back into the game, whose reconnect grace
+    /// has yet to start over ([`Self::take_seats_awaiting_retiming`]). A seat's
+    /// next connection or disconnection clears it.
+    seats_awaiting_retiming: BTreeSet<PlayerId>,
     /// Private so every write is confined to this module. Production writes
     /// both arrays in lockstep: the initializer that creates them empty, the
     /// two per-seat writers, the seat renumbering that replaces both in one
@@ -1859,6 +1863,7 @@ impl GameSession {
         let takeback = takeback_ledger_for(HostingMode::Shared, state.game_number);
 
         Ok(GameSession {
+            seats_awaiting_retiming: BTreeSet::new(),
             game_code: ps.game_code,
             full_runtime: None,
             state_revision: ps.state_revision,
@@ -2241,6 +2246,7 @@ impl GameSession {
         );
 
         let ai_seats = self.ai_seat_list();
+        let eliminated_before = self.state.eliminated_players.clone();
         let takeback = self.takeback.record_human_action(
             &mut self.state,
             player,
@@ -2251,6 +2257,7 @@ impl GameSession {
         );
         if takeback == Some(TakebackResolution::Approved) {
             self.after_takeback_approved();
+            self.note_revived_seats(&eliminated_before);
             // The batches describe the discarded branch, not the restored state.
             result.events.clear();
             result.log_entries.clear();
@@ -2565,6 +2572,30 @@ impl GameSession {
             && self.human_seats().into_iter().any(|seat| !eliminated(seat))
     }
 
+    /// Notes every absent seat that was out before an approved takeback and is
+    /// back in after it.
+    pub(crate) fn note_revived_seats(&mut self, eliminated_before: &[PlayerId]) {
+        for &seat in eliminated_before {
+            if !self.state.eliminated_players.contains(&seat)
+                && !self.connected[usize::from(seat.0)]
+                && !self.ai_seats.contains(&seat)
+            {
+                self.seats_awaiting_retiming.insert(seat);
+            }
+        }
+    }
+
+    /// Whether `player`'s recorded absence predates a takeback that put them
+    /// back in, so its deadline must not be acted on.
+    pub fn awaits_retiming(&self, player: PlayerId) -> bool {
+        self.seats_awaiting_retiming.contains(&player)
+    }
+
+    /// Hands the caller, who starts their grace over, the seats awaiting it.
+    pub fn take_seats_awaiting_retiming(&mut self) -> BTreeSet<PlayerId> {
+        std::mem::take(&mut self.seats_awaiting_retiming)
+    }
+
     /// Mark a seat disconnected. The registry half — recording the grace-period
     /// entry — is `SessionManager::record_disconnect`, called by the same
     /// caller under the same held session guard.
@@ -2577,6 +2608,7 @@ impl GameSession {
         if !self.connected[player.0 as usize] {
             return;
         }
+        self.seats_awaiting_retiming.remove(&player);
         self.connected[player.0 as usize] = false;
         // Queue host-stamped presence; the admitted contest driver applies it.
         self.queue_contest_connection_at(
@@ -2598,6 +2630,7 @@ impl GameSession {
         if self.connected[player.0 as usize] {
             return;
         }
+        self.seats_awaiting_retiming.remove(&player);
         self.connected[player.0 as usize] = true;
         self.queue_contest_connection_at(
             player,
@@ -3028,6 +3061,7 @@ impl SessionManager {
 
         let takeback = takeback_ledger_for(self.hosting, state.game_number);
         let mut session = GameSession {
+            seats_awaiting_retiming: BTreeSet::new(),
             game_code: game_code.clone(),
             full_runtime: None,
             state_revision: 0,
@@ -9217,6 +9251,7 @@ mod tests {
         );
 
         let mut session = GameSession {
+            seats_awaiting_retiming: BTreeSet::new(),
             game_code: "TEST01".to_string(),
             game_log: Arc::default(),
             full_runtime: None,
