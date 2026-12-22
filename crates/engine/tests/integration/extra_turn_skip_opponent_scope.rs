@@ -88,9 +88,12 @@ fn board(
     let time_warp = scenario
         .add_spell_to_hand_from_oracle(taker, "Time Warp", true, TIME_WARP)
         .id();
+    // Naming Split second lets that line parse as a keyword, as it does in card
+    // data; unnamed, it becomes the spell's ability and control never changes.
     let seizing = with_word_of_seizing.then(|| {
         scenario
-            .add_spell_to_hand_from_oracle(taker, "Word of Seizing", true, WORD_OF_SEIZING)
+            .add_spell_to_hand(taker, "Word of Seizing", true)
+            .from_oracle_text_with_keywords(&["Split second"], WORD_OF_SEIZING)
             .id()
     });
 
