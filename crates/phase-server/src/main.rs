@@ -60650,7 +60650,7 @@ mod eliminated_seat_grace_tests {
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     let done = holds(
-                        &*lock_session(&self.app.sessions, &self.code)
+                        &lock_session(&self.app.sessions, &self.code)
                             .await
                             .expect("session"),
                     );
@@ -60864,11 +60864,27 @@ mod eliminated_seat_grace_tests {
     async fn after_a_restart_an_out_seat_ends_nothing() {
         let t = table(4, 0, None).await;
         t.lose(1).await;
+        let (persisted, runtime) = {
+            let mut session = lock_session(&t.app.sessions, &t.code)
+                .await
+                .expect("session");
+            (session.to_persisted(), session.full_runtime.take())
+        };
+        let mut restored = GameSession::from_persisted(
+            persisted,
+            &Arc::new(CardDatabase::default()),
+            &ComboTable::default(),
+        )
+        .expect("restores");
+        restored.full_runtime = runtime;
         {
             let mut mgr = t.app.sessions.lock().await;
+            *mgr = SessionManager::new();
+            mgr.restore_session(restored).expect("registers");
             let mut lobby = t.app.lobby.lock().await;
             publish_restored_full_session(&mut mgr, lobby.lobby_mut(), &t.code);
         }
+        t.app.connections.lock().await.clear();
         assert!(t.has_timer(2).await, "reach guard: the restore times seats");
         t.lapse(1).await;
         t.sweep().await;
