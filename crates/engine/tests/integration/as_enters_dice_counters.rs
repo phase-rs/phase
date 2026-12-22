@@ -5586,9 +5586,19 @@ fn a_batch_held_copy_entry_is_collected_once_and_attacks() {
         stack_frames(runner.state())
     );
     accept_replacement(&mut runner, &mut events);
-    // Reach: the copy choice, with the batch owner holding Clone's entry.
+    // Reach: the pre-delivery copy choice (CR 614.12a / CR 707.5): the batch
+    // owner is resident, and Clone has not entered the battlefield yet.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_ne!(zone(runner.state(), clone), Zone::Battlefield);
     let held = batch_owner_delivery(&mut runner).expect("the batch owner");
-    assert!(holds_entry_of(&held, clone), "{held:?}");
+    assert!(!holds_entry_of(&held, clone), "{held:?}");
     choose_copy_target(&mut runner, vanilla, &mut events);
     settle(&mut runner, &mut events, DEFAULT_ANSWERS);
     let state = runner.state();

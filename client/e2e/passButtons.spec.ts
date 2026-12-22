@@ -972,8 +972,10 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
         await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
         await expect(panel.getByRole("button", { name: actionButton.resolveAll, exact: true })).toBeEnabled();
         const mainLabels = [advance.passPriority, advance.toNextTurn, actionButton.resolve, ...Object.values<string>(advance.goTo)];
-        const problems = await panel.evaluate((panelRoot, { mainLabels, stopPassing }) => {
+        const problems = await panel.evaluate(async (panelRoot, { mainLabels, stopPassing }) => {
           const root = panelRoot as HTMLElement;
+          // Swapped outside React, a label is fitted a frame later (the fit's ResizeObserver); in the app React refits it in the same commit.
+          const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
           const main = root.querySelector<HTMLElement>("button.corner-action-primary")!;
           const [left, right] = Array.from(root.querySelectorAll<HTMLElement>(".corner-action-secondary > button"));
           const label = (button: HTMLElement) => button.querySelector<HTMLElement>("[data-corner-label]")!;
@@ -1041,13 +1043,16 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
               if (!inside(left, svg)) problems.push(`${name}: End turn arrow is outside its button`);
             }
           };
+          await frames();
           measure("rendered", true);
           const mainLabel = label(main);
           for (const text of mainLabels) {
             mainLabel.textContent = text;
+            await frames();
             measure(`main "${text}"`, true);
           }
           mainLabel.textContent = mainLabels[0];
+          await frames();
           const leftLabel = label(left);
           const textNodes: Text[] = [];
           const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
@@ -1058,6 +1063,7 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
             // Keep the End turn markup (the nowrap span and arrow); swap only its plain text nodes.
             textNodes[0].data = stopPassing;
             for (const node of textNodes.slice(1)) node.data = "";
+            await frames();
             measure(`left "${stopPassing}"`, false);
           }
           return problems;
