@@ -1035,12 +1035,12 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
             }
             const lastWord = wordRects[wordRects.length - 1];
             if (!svg || !lastWord) {
-              problems.push(`${name}: End turn arrow or last word missing`);
+              problems.push(`${name}: pass-turn arrow or last word missing`);
             } else {
               const arrow = svg.getBoundingClientRect();
               const lineHeight = parseFloat(getComputedStyle(turnLabel).lineHeight);
-              if (Math.abs(arrow.top - lastWord.top) > lineHeight / 2) problems.push(`${name}: End turn arrow is not on the last word's line`);
-              if (!inside(left, svg)) problems.push(`${name}: End turn arrow is outside its button`);
+              if (Math.abs(arrow.top - lastWord.top) > lineHeight / 2) problems.push(`${name}: pass-turn arrow is not on the last word's line`);
+              if (!inside(left, svg)) problems.push(`${name}: pass-turn arrow is outside its button`);
             }
           };
           await frames();
@@ -1054,6 +1054,14 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           mainLabel.textContent = mainLabels[0];
           await frames();
           const leftLabel = label(left);
+          // End turn in its own markup: the last word shares the nowrap span with the arrow, the words before it stand in front.
+          const turnWords = endTurn.split(" ");
+          const lastPart = leftLabel.querySelector("span")!;
+          Array.from(lastPart.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!.nodeValue = turnWords.pop()!;
+          while (lastPart.previousSibling) lastPart.previousSibling.remove();
+          if (turnWords.length > 0) lastPart.before(`${turnWords.join(" ")} `);
+          await frames();
+          measure(`left "${endTurn}"`, true);
           const textNodes: Text[] = [];
           const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n as Text);
@@ -1061,12 +1069,10 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
             problems.push("the pass-turn label has no text to swap");
           } else {
             // Keep the pass-turn markup (the nowrap span and arrow); swap only its plain text nodes.
-            for (const words of [stopPassing, endTurn]) {
-              textNodes[0].data = words;
-              for (const node of textNodes.slice(1)) node.data = "";
-              await frames();
-              measure(`left "${words}"`, false);
-            }
+            textNodes[0].data = stopPassing;
+            for (const node of textNodes.slice(1)) node.data = "";
+            await frames();
+            measure(`left "${stopPassing}"`, false);
           }
           return problems;
         }, { mainLabels, stopPassing: actionButton.stopPassing, endTurn: actionButton.endTurn });

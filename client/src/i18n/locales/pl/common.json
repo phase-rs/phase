@@ -231,7 +231,7 @@
       },
       "passToEnd": {
         "title": "Zakończ turę / Pasuj do końca",
-        "body": "„Zakończ turę” w swojej turze lub „Pasuj do końca” w turze innego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
+        "body": "„Zakończ turę” w twojej turze lub „Pasuj do końca” w turze innego gracza przekazuje priorytet aż do końca bieżącej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć."
       },
       "manaPayment": {
         "title": "Płatność many",
