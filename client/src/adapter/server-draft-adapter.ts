@@ -38,6 +38,7 @@ import {
   type SetupFrameMessage,
 } from "../services/setupConfirmation";
 import i18n from "i18next";
+import { noteAdapterEvent } from "../animation/announcedEvents";
 import { isValidWebSocketUrl } from "../services/serverDetection";
 import { captureSubmissionArtPreferences, submitDeckList } from "../services/deckSubmission";
 import {
@@ -1029,6 +1030,7 @@ export class ServerDraftAdapter implements EngineAdapter {
   }
 
   private emit(event: ServerDraftAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -2322,7 +2324,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       events: data.events ?? [],
       log_entries: data.log_entries,
       // A reply older than the applied revision is not applied: the board read is a newer one.
-      ...(regresses ? { delivery: "advanced" as const } : {}),
+      ...(regresses ? { delivery: "advanced" as const, stale: true as const } : {}),
     });
     this.emit({ type: "actionPendingChanged", pending: false });
   }
@@ -3133,7 +3135,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           const stale = this.takeSubmission(sourceSocket, msg.command_id);
           if (stale) {
             // The cached board is newer than this frame's: not this command's pair.
-            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced" });
+            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced", stale: true });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
           break;
