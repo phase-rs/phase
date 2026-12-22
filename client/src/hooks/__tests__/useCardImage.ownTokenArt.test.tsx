@@ -5,7 +5,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The token lookup, with the Scryfall search answering as `search` does. */
-async function renderToken(name: string, search: () => Promise<string>) {
+async function renderToken(name: string, search: () => Promise<string>, hasAbilities?: boolean) {
   const fetchTokenImageUrl = vi.fn(search);
   vi.doMock("../../services/scryfall.ts", () => ({
     deriveImageUrl: (url: string) => url,
@@ -28,7 +28,8 @@ async function renderToken(name: string, search: () => Promise<string>) {
     resolvePrintingImageUrl: vi.fn(),
   }));
   const { useCardImage } = await import("../useCardImage");
-  const hook = renderHook(() => useCardImage(name, { isToken: true }));
+  const tokenFilters = hasAbilities === undefined ? undefined : { hasAbilities };
+  const hook = renderHook(() => useCardImage(name, { isToken: true, tokenFilters }));
   await waitFor(() => expect(fetchTokenImageUrl).toHaveBeenCalled());
   await waitFor(() => expect(hook.result.current.isLoading).toBe(false));
   return hook.result;
@@ -65,15 +66,22 @@ describe("a token with no official printing", () => {
   it("leaves a creature that only shares the name as a text tile", async () => {
     const { ownTokenArt } = await import("../../services/ownTokenArt.ts");
 
-    expect(ownTokenArt("Banana", null)).toBe("/token-art/banana.webp");
-    expect(ownTokenArt("Banana", 1)).toBeNull();
+    expect(ownTokenArt("Banana", null, true)).toBe("/token-art/banana.webp");
+    expect(ownTokenArt("Banana", 1, true)).toBeNull();
   });
 
   // A token may be named anything, an object property's name included.
   it("finds nothing for a token named Constructor", async () => {
     const { ownTokenArt } = await import("../../services/ownTokenArt.ts");
 
-    expect(ownTokenArt("Constructor", null)).toBeNull();
+    expect(ownTokenArt("Constructor", null, true)).toBeNull();
+  });
+
+  // A custom artifact named Banana with no rules of its own is not Kibo's.
+  it("leaves a plain artifact that only shares the name as a text tile", async () => {
+    const result = await renderToken("Banana", noPrinting, false);
+
+    expect(result.current.src).toBeNull();
   });
 
   it("stays a text tile when we have drawn nothing for it", async () => {

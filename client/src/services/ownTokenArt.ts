@@ -11,11 +11,16 @@ const OWN_TOKEN_ART = new Map([
 ]);
 
 /**
- * `power` is the token's, from the engine. Our pictures carry a card's type and
- * rules text, and each is of a token that is no creature: a creature that only
- * shares the name keeps the text tile.
+ * `power` and `hasAbilities` are the token's, from the engine. Our pictures carry
+ * a card's type and rules text, and each is of a noncreature token with rules of
+ * its own: a creature, or a plain artifact, that only shares the name keeps the
+ * text tile. A surface that knows neither shows the picture.
  */
-export function ownTokenArt(tokenName: string, power: number | null | undefined): string | null {
-  if (power != null) return null;
+export function ownTokenArt(
+  tokenName: string,
+  power: number | null | undefined,
+  hasAbilities: boolean | null | undefined,
+): string | null {
+  if (power != null || hasAbilities === false) return null;
   return OWN_TOKEN_ART.get(tokenName.toLowerCase()) ?? null;
 }
