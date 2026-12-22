@@ -15,7 +15,7 @@ use std::{
 };
 
 use minisign_verify::{PublicKey, Signature};
-use reqwest::{Client, ClientBuilder};
+use reqwest::{Client, ClientBuilder, Response};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -60,6 +60,11 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 /// as a whole has no deadline: a slow connection that keeps delivering is fine.
 const ARTIFACT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BYTES_PER_MEGABYTE: u64 = 1_000_000;
+/// The most one response may deliver. Bodies are held in memory and verified
+/// only once complete, so without this a server that never stops sending would
+/// exhaust memory. The signed manifests carry hashes but no sizes; the largest
+/// file, the Windows server, is about 270 MB, so this leaves room to grow.
+const MAX_DOWNLOAD_BYTES: u64 = 1_000 * BYTES_PER_MEGABYTE;
 
 impl NativeEngineKey {
     fn channel(&self) -> &'static str {
@@ -158,7 +163,7 @@ impl NativeEngineError {
 enum FetchKind {
     /// A manifest or signature, bounded by [`METADATA_TIMEOUT`].
     Metadata,
-    /// A large file, bounded only by [`ARTIFACT_STALL_TIMEOUT`]. Its received
+    /// A large file, limited in time only by [`ARTIFACT_STALL_TIMEOUT`]. Its received
     /// size is reported under the carried phase.
     Artifact(NativeEngineProgressPhase),
 }
@@ -593,10 +598,15 @@ impl Default for NativeEngineState {
     }
 }
 
-/// Serializes the operations that provision, start, or stop an engine. Taken
+/// Serializes the operations that provision or start a server, and explicit
+/// stops of the solo engine. App exit and LAN stops do not wait for it. Taken
 /// before `ENGINE_STATE`, which provisioning releases while it downloads the
 /// binary and data files.
 static LIFECYCLE: Mutex<()> = Mutex::new(());
+/// Counts requests to stop LAN hosting, so a start that has no server to stop
+/// yet can tell it was cancelled. Kept outside `ENGINE_STATE` so that a stop
+/// counts even while it waits for that lock.
+static LAN_STOPS: AtomicU64 = AtomicU64::new(0);
 static ENGINE_STATE: OnceLock<Mutex<NativeEngineState>> = OnceLock::new();
 static LATEST_PROGRESS: OnceLock<Mutex<Option<NativeEngineProgress>>> = OnceLock::new();
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -775,7 +785,7 @@ fn ensure_native_engine_sync(
     let files = NativeEngineFiles::from_app(app)?;
     let clients = HttpClients::new(METADATA_TIMEOUT, ARTIFACT_STALL_TIMEOUT)?;
     let client = &clients.metadata;
-    let fetch = fetcher(app, &clients);
+    let fetch = fetcher(app, &clients, || Ok(()));
     let _lifecycle = lock_lifecycle()?;
     let mut state = engine_state()
         .lock()
@@ -991,10 +1001,13 @@ fn stop_native_engine_sync(app: &AppHandle) -> Result<(), NativeEngineError> {
     }
 }
 
+/// `require_wanted` fails once the page session that approved hosting is gone or
+/// hosting was stopped. It is checked throughout, last just before advertising.
 pub(crate) fn start_lan_server_sync(
     app: &AppHandle,
     key: NativeEngineKey,
     intent: NativeEngineIntent,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
 ) -> Result<LanServerStatus, NativeEngineError> {
     key.validate()?;
     if intent == NativeEngineIntent::PrepareForOffline {
@@ -1006,6 +1019,7 @@ pub(crate) fn start_lan_server_sync(
     let clients = HttpClients::new(METADATA_TIMEOUT, ARTIFACT_STALL_TIMEOUT)?;
     let client = &clients.metadata;
     let _lifecycle = lock_lifecycle()?;
+    require_wanted()?;
     let mut state = engine_state().lock().map_err(lan::lan_error)?;
     clear_exited_lan(&mut state)?;
     if let Some(running) = &state.lan {
@@ -1020,7 +1034,7 @@ pub(crate) fn start_lan_server_sync(
     let ips = lan::private_addresses()?;
     fs::create_dir_all(&files.base).map_err(NativeEngineError::storage)?;
     check_release_ratchet(&files, &key)?;
-    let fetch = fetcher(app, &clients);
+    let fetch = fetcher(app, &clients, &require_wanted);
     let resolved = resolve_artifact(app, &fetch, &files, &key, intent)?;
     // Both runtimes share verified artifacts; never repair files a live solo
     // process (including a persisted/adoptable child) could still be reading.
@@ -1032,7 +1046,7 @@ pub(crate) fn start_lan_server_sync(
         && !record
             .as_ref()
             .is_some_and(|record| record.key == key && health_passes(client, record.port));
-    let (mut state, plan) = with_engine_state_released(state, || {
+    let (mut state, plan) = provision_lan(state, &require_wanted, || {
         provision_resolved_artifact(
             Some(app),
             &fetch,
@@ -1063,21 +1077,60 @@ pub(crate) fn start_lan_server_sync(
         ServerMode::Lan(port),
         &arguments,
     )?;
-    let mut running = RunningLan {
+    let mut starting = RunningLan {
         key: key.clone(),
         child,
         stdin: Some(stdin),
         addresses,
         advertisement: None,
     };
-    wait_for_health(client, port, &mut running.child)?;
-    running.advertisement = Some(lan::advertise(&ips, port, key.channel())?);
+    wait_for_health(client, port, &mut starting.child)?;
+    let running = advertise_lan(starting, &require_wanted, || {
+        lan::advertise(&ips, port, key.channel())
+    })?;
     persist_release_ratchet(&files, &key)?;
     let status = running.status();
     state.lan = Some(running);
     // Solo GC retains the LAN key; LAN startup doesn't evict a persisted solo
     // owner's files, whose liveness can outlast the in-memory running slot.
     Ok(status)
+}
+
+/// Provisions for a LAN start with the engine state released, then refuses to
+/// go on if the start is no longer wanted.
+fn provision_lan<T>(
+    state: MutexGuard<'static, NativeEngineState>,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
+    provision: impl FnOnce() -> Result<T, NativeEngineError>,
+) -> Result<(MutexGuard<'static, NativeEngineState>, T), NativeEngineError> {
+    let (state, value) = with_engine_state_released(state, provision)?;
+    require_wanted()?;
+    Ok((state, value))
+}
+
+/// Advertises a started server, or ends it if the start is no longer wanted.
+fn advertise_lan(
+    mut starting: RunningLan,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError>,
+    advertise: impl FnOnce() -> Result<lan::Advertisement, NativeEngineError>,
+) -> Result<RunningLan, NativeEngineError> {
+    require_wanted()?;
+    starting.advertisement = Some(advertise()?);
+    Ok(starting)
+}
+
+pub(crate) fn lan_stops() -> u64 {
+    LAN_STOPS.load(Ordering::SeqCst)
+}
+
+pub(crate) fn require_no_lan_stop_since(stops: u64) -> Result<(), NativeEngineError> {
+    if lan_stops() == stops {
+        Ok(())
+    } else {
+        Err(lan::lan_error(
+            "LAN hosting was stopped before the server started",
+        ))
+    }
 }
 
 fn lan_server_arguments(origin: &str, intent: NativeEngineIntent, public_url: &str) -> Vec<String> {
@@ -1116,6 +1169,7 @@ pub(crate) fn lan_server_status_sync() -> Result<LanServerStatus, NativeEngineEr
 }
 
 pub(crate) fn stop_lan_server_sync() -> Result<(), NativeEngineError> {
+    LAN_STOPS.fetch_add(1, Ordering::SeqCst);
     engine_state().lock().map_err(lan::lan_error)?.lan.take();
     Ok(())
 }
@@ -1149,20 +1203,30 @@ impl HttpClients {
     }
 }
 
+/// `require_wanted` is checked before each request and as each megabyte arrives,
+/// so an unwanted download ends without running to completion.
 fn fetcher<'a>(
     app: &'a AppHandle,
     clients: &'a HttpClients,
+    require_wanted: impl Fn() -> Result<(), NativeEngineError> + 'a,
 ) -> impl Fn(&str, FetchKind) -> Result<Vec<u8>, NativeEngineError> + 'a {
     move |url, kind| {
-        fetch_bytes(clients.for_kind(&kind), url, |received, total| {
-            if let FetchKind::Artifact(phase) = &kind {
-                emit_progress(
-                    app,
-                    phase.clone(),
-                    Some(download_progress_detail(received, total)),
-                );
-            }
-        })
+        require_wanted()?;
+        fetch_bytes(
+            clients.for_kind(&kind),
+            url,
+            MAX_DOWNLOAD_BYTES,
+            |received, total| {
+                if let FetchKind::Artifact(phase) = &kind {
+                    emit_progress(
+                        app,
+                        phase.clone(),
+                        Some(download_progress_detail(received, total)),
+                    );
+                }
+                require_wanted()
+            },
+        )
     }
 }
 
@@ -1430,27 +1494,43 @@ fn cached_binary_is_verified_with_key(
 
 /// Downloads a response body, reporting the bytes received so far and the total
 /// (when the server declares one) each time another whole megabyte arrives.
+/// Fails before buffering more than `max_bytes`, whatever length was declared,
+/// or as soon as `on_progress` does.
 fn fetch_bytes(
     client: &Client,
     url: &str,
-    on_progress: impl Fn(u64, Option<u64>),
+    max_bytes: u64,
+    on_progress: impl Fn(u64, Option<u64>) -> Result<(), NativeEngineError>,
 ) -> Result<Vec<u8>, NativeEngineError> {
     tauri::async_runtime::block_on(async {
-        let mut response = client.get(url).send().await?.error_for_status()?;
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .and_then(Response::error_for_status)
+            .map_err(|error| NativeEngineError::download(url, error))?;
         let total = response.content_length();
         let mut bytes = Vec::new();
         let mut reported_megabytes = 0;
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| NativeEngineError::download(url, error))?
+        {
+            let received = (bytes.len() + chunk.len()) as u64;
+            if received > max_bytes {
+                return Err(NativeEngineError::Download {
+                    detail: format!("{url}: response is larger than the {max_bytes} byte limit"),
+                });
+            }
             bytes.extend_from_slice(&chunk);
-            let received = bytes.len() as u64;
             if received / BYTES_PER_MEGABYTE > reported_megabytes {
                 reported_megabytes = received / BYTES_PER_MEGABYTE;
-                on_progress(received, total);
+                on_progress(received, total)?;
             }
         }
         Ok(bytes)
     })
-    .map_err(|error| NativeEngineError::download(url, error))
 }
 
 fn download_progress_detail(received: u64, total: Option<u64>) -> String {
@@ -2387,7 +2467,13 @@ fn emit_progress(app: &AppHandle, phase: NativeEngineProgressPhase, detail: Opti
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, fs, io::Read, sync::mpsc, time::Duration};
+    use std::{
+        cell::{Cell, RefCell},
+        fs,
+        io::Read,
+        sync::mpsc,
+        time::Duration,
+    };
 
     use tokio::sync::mpsc::error::TryRecvError;
     use tokio_tungstenite::tungstenite::Message;
@@ -3180,12 +3266,23 @@ mod tests {
         };
 
         let started = Instant::now();
-        let bytes = fetch_bytes(clients.for_kind(&download), &serve(), |_, _| {}).unwrap();
+        let bytes = fetch_bytes(
+            clients.for_kind(&download),
+            &serve(),
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
+        )
+        .unwrap();
         assert_eq!(bytes, vec![7; 15]);
         assert!(started.elapsed() > limit);
 
-        let error =
-            fetch_bytes(clients.for_kind(&FetchKind::Metadata), &serve(), |_, _| {}).unwrap_err();
+        let error = fetch_bytes(
+            clients.for_kind(&FetchKind::Metadata),
+            &serve(),
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
         assert!(matches!(&error, NativeEngineError::Download { .. }));
         assert!(error.detail().contains("timed out"), "{}", error.detail());
     }
@@ -3199,7 +3296,8 @@ mod tests {
                 .unwrap()
                 .artifact,
             &url,
-            |_, _| {},
+            MAX_DOWNLOAD_BYTES,
+            |_, _| Ok(()),
         )
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -3216,7 +3314,8 @@ mod tests {
                     .unwrap()
                     .artifact,
                 &url,
-                |_, _| {}
+                MAX_DOWNLOAD_BYTES,
+                |_, _| Ok(())
             ),
             Err(NativeEngineError::Download { .. })
         ));
@@ -3236,10 +3335,12 @@ mod tests {
                 .unwrap()
                 .artifact,
             &url,
+            MAX_DOWNLOAD_BYTES,
             |received, total| {
                 reports
                     .borrow_mut()
-                    .push(download_progress_detail(received, total))
+                    .push(download_progress_detail(received, total));
+                Ok(())
             },
         )
         .unwrap();
@@ -3305,6 +3406,127 @@ mod tests {
             ]
         );
         fs::remove_dir_all(files.app_directory).unwrap();
+    }
+
+    #[test]
+    fn a_download_fails_at_the_byte_limit_whatever_length_it_declared() {
+        // No Content-Length: the body runs until the server closes, so only
+        // counting received bytes can stop it.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/server", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 1024]).unwrap();
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(&[7; 1000]);
+            }
+        });
+        let clients = HttpClients::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+
+        let error = fetch_bytes(&clients.artifact, &url, 999, |_, _| Ok(())).unwrap_err();
+        assert!(matches!(&error, NativeEngineError::Download { .. }));
+        assert!(error.detail().contains("limit"), "{}", error.detail());
+        assert_eq!(
+            fetch_bytes(&clients.artifact, &url, 1000, |_, _| Ok(())).unwrap(),
+            [7; 1000]
+        );
+    }
+
+    #[test]
+    fn a_download_ends_as_soon_as_it_is_no_longer_wanted() {
+        // Without the check this would wait out the held connection and then
+        // fail on the missing bytes instead.
+        let url = serve_slowly(
+            3_000_000,
+            vec![vec![7; 1_500_000]],
+            Duration::ZERO,
+            Duration::from_secs(1),
+        );
+        let clients = HttpClients::new(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let error = fetch_bytes(&clients.artifact, &url, MAX_DOWNLOAD_BYTES, |_, _| {
+            Err(lan::lan_error("not wanted"))
+        })
+        .unwrap_err();
+        assert_eq!(error.detail(), "not wanted");
+    }
+
+    // The only test that stops LAN hosting, so the global count is its own.
+    #[test]
+    fn a_lan_stop_cancels_a_start_without_waiting_for_its_download() {
+        let stops = lan_stops();
+        let require_wanted = || require_no_lan_stop_since(stops);
+        let state = engine_state().lock().unwrap();
+        let (state, ()) = provision_lan(state, require_wanted, || Ok(())).unwrap();
+
+        let (done, stopped) = mpsc::channel();
+        let Err(error) = provision_lan(state, require_wanted, || {
+            thread::spawn(move || done.send(stop_lan_server_sync().is_ok()).unwrap());
+            assert!(stopped.recv_timeout(Duration::from_secs(5)).unwrap());
+            Ok(())
+        }) else {
+            panic!("a stopped start must not go on");
+        };
+        assert!(error.detail().contains("stopped"), "{}", error.detail());
+
+        // A stop still counts while it waits for the engine state.
+        let stops = lan_stops();
+        let state = engine_state().lock().unwrap();
+        let stop = thread::spawn(stop_lan_server_sync);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lan_stops() == stops && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(require_no_lan_stop_since(stops).is_err());
+        drop(state);
+        stop.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_lan_start_is_refused_when_its_approval_ends_during_provisioning() {
+        let approved = Cell::new(true);
+        let require_wanted = || {
+            approved
+                .get()
+                .then_some(())
+                .ok_or_else(|| lan::lan_error("approval ended"))
+        };
+        require_wanted().unwrap();
+
+        let state = engine_state().lock().unwrap();
+        let Err(error) = provision_lan(state, require_wanted, || {
+            approved.set(false);
+            Ok(())
+        }) else {
+            panic!("a start without a current approval must not go on");
+        };
+        assert_eq!(error.detail(), "approval ended");
+    }
+
+    #[test]
+    fn a_started_lan_server_is_not_advertised_once_unwanted() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let starting = RunningLan {
+            key: release_key("1.0.0"),
+            child,
+            stdin,
+            addresses: vec![],
+            advertisement: None,
+        };
+        let Err(error) = advertise_lan(
+            starting,
+            || Err(lan::lan_error("approval ended")),
+            || panic!("an unwanted server must not be advertised"),
+        ) else {
+            panic!("an unwanted start must not go on");
+        };
+        assert_eq!(error.detail(), "approval ended");
     }
 
     #[test]

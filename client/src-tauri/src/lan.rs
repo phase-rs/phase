@@ -165,11 +165,14 @@ pub async fn start_lan_server(
     let approval = authorize_lan_operation(&window, LanOperation::StartHosting)
         .await
         .map_err(|error| lan_error(format!("{error:?}")))?;
+    let stops = native_engine::lan_stops();
     tauri::async_runtime::spawn_blocking(move || {
-        approval
-            .require_current()
-            .map_err(|error| lan_error(format!("{error:?}")))?;
-        native_engine::start_lan_server_sync(&app, key, intent)
+        native_engine::start_lan_server_sync(&app, key, intent, || {
+            approval
+                .require_current()
+                .map_err(|error| lan_error(format!("{error:?}")))?;
+            native_engine::require_no_lan_stop_since(stops)
+        })
     })
     .await
     .map_err(lan_error)?
