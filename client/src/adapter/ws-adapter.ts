@@ -34,6 +34,7 @@ import type {
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "./generated/interaction";
+import { noteAdapterEvent } from "../animation/announcedEvents";
 import { SubmissionSlot } from "./submissionSlot";
 import { AdapterError, AdapterErrorCode, EMPTY_LEGAL_ACTIONS, actionRejectionError, isActionRejection, isCustomGameFormat, nextSnapshotSeq } from "./types";
 import {
@@ -2230,6 +2231,7 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   private emit(event: WsAdapterEvent): void {
+    noteAdapterEvent(event);
     if (event.type === "sessionChanged") {
       this.setSessionLifecycleListeners(event.session !== null && !this.disposed);
     }

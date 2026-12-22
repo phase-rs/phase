@@ -296,8 +296,9 @@ export function isObjectReportableToViewer(
  *
  * The other `ChooseTarget` variants carry `ObjectId[]` and therefore cannot name
  * a player — `CopyTargetChoice.valid_targets`, `ExploreChoice.choosable`,
- * `PopulateChoice.valid_tokens` (the engine's populate arm matches
- * `TargetRef::Object` outright). They stay in `getWaitingForObjectChoiceIds`.
+ * `PopulateChoice.valid_tokens`, `EntryBlockingAttackerChoice.valid_attackers`
+ * (their engine arms match `TargetRef::Object` outright). They stay in
+ * `getWaitingForObjectChoiceIds`.
  *
  * Prompts answered by a DIFFERENT action are dialog-only by design and stay out.
  * Each already renders its player rows in its own modal, so nothing is
@@ -419,6 +420,11 @@ export function getWaitingForObjectChoiceIds(
       return waitingFor.data.choosable;
     case "PopulateChoice":
       return waitingFor.data.valid_tokens;
+    case "EntryBlockingAttackerChoice":
+      // CR 509.4: the live legal attackers for a token put onto the battlefield
+      // blocking — the board highlights exactly these objects; the chooser
+      // answers with the existing `ChooseTarget` object pick.
+      return waitingFor.data.valid_attackers;
     case "ReturnAsAuraTarget":
       // CR 303.4 / CR 115.1: `legal_targets` is a TargetRef[] of object hosts
       // *and* players (Curse / enchant-player Auras). Only object hosts glow on
