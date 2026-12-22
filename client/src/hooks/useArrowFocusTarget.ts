@@ -132,6 +132,7 @@ function emit(): void {
 function enterSession(): void {
   if (restedSession === currentSession()) return;
   restedSession = currentSession();
+  spot = null;
   pointerTarget = null;
   keyboardTarget = null;
 }
@@ -198,6 +199,7 @@ function near(from: { x: number; y: number }, event: PointerEvent): boolean {
 }
 
 function restAt(event: PointerEvent): void {
+  enterSession();
   const touch = event.pointerType === "touch";
   // The element a finger landed on goes on receiving its events wherever it slides.
   const over = anchorOf(touch ? document.elementFromPoint(event.clientX, event.clientY) : event.target);

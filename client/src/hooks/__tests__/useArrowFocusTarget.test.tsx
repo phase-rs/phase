@@ -468,6 +468,19 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toBeNull();
   });
 
+  it("starts afresh in another game, however little the mouse moves", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover", { x: 100 });
+    wait(ARROW_FOCUS_REST_MS / 2);
+    act(() => {
+      useGameStore.setState((state) => ({ gameSessionGeneration: state.gameSessionGeneration + 1 }));
+    });
+    dispatchPointer(card, "pointermove", { x: 101 });
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
   it("follows focus moved with the keyboard, but not the focus a click or tap leaves behind", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
