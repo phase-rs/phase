@@ -799,6 +799,13 @@ export interface MatchScore {
   draws: number;
 }
 
+/** A match decided outside its games: a forfeit, or a settlement by the organized event. */
+export interface MatchForfeitResult {
+  winner: PlayerId;
+  forfeiting_player: PlayerId;
+  cause: "MatchConcede" | "HostKick" | "DisconnectedForfeit" | "EventSettlement";
+}
+
 /** Mirrors the engine's `DeckSection`: the deck-list field a printing annotates.
  *  `"unknown"` is a section a newer peer sent that this build does not know. */
 export type DeckSection =
@@ -5135,8 +5142,8 @@ export interface FinishedGame {
 export interface GameRecord {
   /** The game on the board: who has left it so far, in order. */
   departures: GameDeparture[];
-  /** Finished games of this match, oldest first. A match forfeit adds none, so with
-   *  `match_forfeit_result` set the last entry is not the match's result. */
+  /** Finished games of this match, oldest first. A match forfeit or settlement adds none,
+   *  so the last entry can be an earlier game than the one on the board. */
   finished: FinishedGame[];
 }
 
@@ -5729,6 +5736,8 @@ export interface GameState {
   match_config?: MatchConfig;
   match_phase?: MatchPhase;
   match_score?: MatchScore;
+  /** Absent when the event settled the match without a winner. */
+  match_forfeit_result?: MatchForfeitResult;
   game_number?: number;
   current_starting_player?: PlayerId;
   next_game_chooser?: PlayerId | null;
