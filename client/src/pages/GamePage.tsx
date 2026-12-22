@@ -276,6 +276,17 @@ import {
 import { gameButtonClass } from "../components/ui/buttonStyles.ts";
 import { GAME_Z, GAME_Z_LAYER } from "../constants/ui.ts";
 
+/** A failure still waiting for its commit when one of these arrives is no
+ *  longer announced, even if the connection is back before the next render. */
+const CONNECTION_LOSS_EVENTS: ReadonlySet<string> = new Set<WsAdapterEvent["type"] | P2PAdapterEvent["type"]>([
+  "opponentDisconnected",
+  "opponentDisconnectedWithChoice",
+  "playerDisconnected",
+  "gamePaused",
+  "reconnecting",
+  "reconnectFailed",
+]);
+
 type ZoneRailStyle = CSSProperties & {
   "--card-w": string;
   "--card-h": string;
@@ -526,6 +537,7 @@ export function GamePage() {
   }, [t]);
 
   const handleWsEvent = useCallback((event: WsAdapterEvent) => {
+    if (CONNECTION_LOSS_EVENTS.has(event.type)) cutTargetsIllegalAnnouncements();
     switch (event.type) {
       case "gameCreated":
         setHostGameCode(event.gameCode);
@@ -698,6 +710,7 @@ export function GamePage() {
         // Native engine sockets emit an error before close; the provider disposes
         // that terminal adapter, so no reconnectFailed event follows.
         if (!isOnlineMode && !isGameOver()) {
+          cutTargetsIllegalAnnouncements();
           setReconnectState({ status: "failed" });
         }
         break;
@@ -717,6 +730,7 @@ export function GamePage() {
   }, [gameId, navigate, joinCode, serverParam, isOnlineMode, t, handleTakebackEvent, markGameOver, isGameOver]);
 
   const handleP2PEvent = useCallback((event: P2PAdapterEvent) => {
+    if (CONNECTION_LOSS_EVENTS.has(event.type)) cutTargetsIllegalAnnouncements();
     switch (event.type) {
       case "takebackRequested":
       case "takebackResolved":
@@ -871,6 +885,7 @@ export function GamePage() {
       case "error":
         useMultiplayerStore.getState().showToast(event.message);
         if (!isGameOver()) {
+          cutTargetsIllegalAnnouncements();
           setReconnectState({ status: "failed" });
         }
         break;
@@ -1914,6 +1929,8 @@ function GamePageContent({
 
   const isReconnecting = reconnectState.status !== "idle";
   const connectionLost = isReconnecting || opponentDisconnected || pauseReason !== null;
+  // The event handlers cut as the event arrives, before this render; this
+  // covers a native draft match's loss, which reaches the page only as a prop.
   useEffect(() => {
     if (connectionLost) cutTargetsIllegalAnnouncements();
   }, [connectionLost]);

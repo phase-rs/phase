@@ -8,6 +8,11 @@ export interface EventArrival {
   stale?: boolean;
 }
 
+/** An update's events and the board they lead to. */
+export interface UpdateArrival extends EventArrival {
+  seq: number;
+}
+
 let cuts = 0;
 
 /** Rises when a lost connection or an undo overtakes the game. A skip or a

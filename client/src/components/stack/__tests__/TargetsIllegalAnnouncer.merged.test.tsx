@@ -221,6 +221,42 @@ describe("TargetsIllegalAnnouncer across remote updates", () => {
     expect(lines()).toEqual(spoken);
   });
 
+  it("keeps an overtaken failure unspoken when a newer update merges with it", async () => {
+    const initial = state([boltEntry, kavuEntry]);
+    await receive(initial);
+    render(<TargetsIllegalAnnouncer />);
+    const first = processRemoteUpdate(snapshot(initial), [
+      { type: "LifeChanged", data: { player_id: 1, amount: -1 } },
+    ], []);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    const restoreHidden = hideDocument(true);
+    let merged: Promise<unknown>;
+    try {
+      const overtaken = processRemoteUpdate(snapshot(state([kavuEntry])), [boltExit, resolved(BOLT)], []);
+      // A direct reply shows a newer board while the update waits.
+      act(() => { useGameStore.getState().commitEngineSnapshot(snapshot(state([kavuEntry]))); });
+      merged = Promise.all([overtaken, processRemoteUpdate(snapshot(state([])), [resolved(KAVU)], [])]);
+    } finally {
+      restoreHidden();
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    await act(async () => { await Promise.all([first, merged]); });
+
+    expect(useGameStore.getState().eventHistory).toEqual(expect.arrayContaining([resolved(BOLT), resolved(KAVU)]));
+    expect(lines()).toEqual(["Flametongue Kavu: all targets illegal"]);
+  });
+
+  it("speaks a reply once when a resumed native game also delivers it as an update", async () => {
+    await receive(state([boltEntry]));
+    render(<TargetsIllegalAnnouncer />);
+    const events = [resolved(BOLT)];
+    const board = snapshot(state([]));
+    act(() => { useGameStore.getState().commitEngineSnapshot(board, { events }); });
+    await act(async () => { await processRemoteUpdate(board, events); });
+    expect(lines()).toEqual(["Lightning Bolt: all targets illegal"]);
+  });
+
   it("after a disconnect, a merged catch-up speaks only the failure that arrived later", async () => {
     const initial = state([boltEntry, kavuEntry]);
     await receive(initial);

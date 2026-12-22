@@ -24,6 +24,7 @@ type NativeAdapterEvent =
   | { type: "reconnectFailed" }
   | { type: "error"; message: string }
   | { type: "operationFailed"; message: string }
+  | { type: "reconnecting"; attempt: number; maxAttempts: number }
   | { type: "reconnected"; inGame: boolean }
   | { type: "stateDelivery"; withheld: { revision: number; reason: string } | null }
   | { type: "stateChanged"; snapshot: unknown; events: unknown[] }
@@ -382,6 +383,7 @@ import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { clearPromptOverlayState } from "../../game/sessionCleanup";
 import { createGameLoopController } from "../../game/controllers/gameLoopController";
 import { loadGame } from "../../stores/gameStore";
+import { announcementCuts } from "../../animation/announcedEvents";
 import { processRemoteUpdate } from "../../game/dispatch";
 
 const UNAVAILABLE = "This draft run is unavailable. End Run to draft again.";
@@ -2456,6 +2458,17 @@ describe("GameProvider native AI routing", () => {
     expect(setContext).not.toHaveBeenCalledWith("battlefield");
     act(() => nativeAdapters[0]!.emit({ type: "reconnected", inGame: true }));
     expect(setContext).toHaveBeenCalledWith("battlefield");
+  });
+
+  it("cuts waiting announcements when a native game's socket drops", async () => {
+    render(<GameProvider gameId="native-drop" mode="ai"><div /></GameProvider>);
+    await waitFor(() => {
+      expect(nativeAdapters).toHaveLength(1);
+      expect(gameStoreState.adapter).toBe(nativeAdapters[0]);
+    });
+    const cuts = announcementCuts();
+    act(() => nativeAdapters[0]!.emit({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(announcementCuts()).toBe(cuts + 1);
   });
 
   it.each(["ai", "online"] as const)("copies the adapter's withheld status into the store for %s", async (mode) => {

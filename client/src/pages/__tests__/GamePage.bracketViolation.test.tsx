@@ -646,9 +646,21 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     showTargetsIllegalCue({ key: "slot-a", objectId: 1, mode: "slot" });
     const cuts = announcementCuts();
     expect(capturedOnP2PEvent).toBeDefined();
-    act(() => capturedOnP2PEvent?.(event));
+    act(() => {
+      capturedOnP2PEvent?.(event);
+      expect(announcementCuts(), "failures waiting for their commit are cut before the next render").toBe(cuts + 1);
+    });
     expect(getTargetsIllegalCuesSnapshot()).toEqual([]);
-    expect(announcementCuts(), "failures still waiting for their commit stay unspoken").toBe(cuts + 1);
+  });
+
+  it("cuts waiting announcements when our connection drops and returns before a render", () => {
+    renderGamePage();
+    const cuts = announcementCuts();
+    act(() => {
+      capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 });
+      capturedOnWsEvent?.({ type: "reconnected", inGame: true });
+    });
+    expect(announcementCuts()).toBe(cuts + 1);
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {

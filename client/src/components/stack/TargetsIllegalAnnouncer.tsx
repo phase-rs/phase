@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameState, ObjectId } from "../../adapter/types.ts";
+import type { GameEvent, GameState, ObjectId } from "../../adapter/types.ts";
 import { subscribeTargetsIllegalClears } from "../../animation/targetsIllegalCues.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 
@@ -38,6 +38,8 @@ export function TargetsIllegalAnnouncer() {
   const [lines, setLines] = useState<AnnouncedLine[]>(EMPTY_LINES);
   const [timers] = useState(() => new Map<number, ReturnType<typeof setTimeout>>());
   const nextKey = useRef(0);
+  // A resumed native game delivers one reply both to its caller and as an update.
+  const [spoken] = useState(() => new WeakSet<GameEvent>());
 
   useLayoutEffect(() => {
     const clear = () => {
@@ -61,6 +63,8 @@ export function TargetsIllegalAnnouncer() {
       let created: AnnouncedLine[] | undefined;
       for (const event of events) {
         if (event.type !== "StackResolved" || event.data.outcome !== "AllTargetsIllegal") continue;
+        if (spoken.has(event)) continue;
+        spoken.add(event);
         const name = previousEntryName(event.data.object_id, previous.gameState);
         const text = name
           ? t("stack.allTargetsIllegalAnnouncement", { name })
@@ -82,7 +86,7 @@ export function TargetsIllegalAnnouncer() {
       unsubscribeGame();
       unsubscribeClears();
     };
-  }, [t, timers]);
+  }, [spoken, t, timers]);
 
   useLayoutEffect(() => () => {
     for (const timer of timers.values()) clearTimeout(timer);

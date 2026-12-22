@@ -10,7 +10,7 @@ import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
-import { announcedSince, arrivedNow, type EventArrival } from "../animation/announcedEvents";
+import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
@@ -195,8 +195,8 @@ interface PendingRemoteUpdate {
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
-  /** Each caller's events with the announcement cuts seen when they arrived. */
-  arrivals: EventArrival[];
+  /** Each caller's events, with what was known when they arrived. */
+  arrivals: UpdateArrival[];
   onlyPriorityPasses: boolean;
   /** Newest source sequence per cue type for foreground catch-up. */
   summonCues?: Map<SummonCue, number>;
@@ -1748,7 +1748,7 @@ async function processRemoteUpdateInner(
   queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues" | "arrivals">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
-  const arrivals = queued?.arrivals ?? [arrivedNow(events)];
+  const arrivals = queued?.arrivals ?? [{ ...arrivedNow(events), seq: snapshot.seq }];
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
@@ -1823,7 +1823,9 @@ async function processRemoteUpdateInner(
     events,
     presentEvents: !skipAnimation,
     presentedEvents: skipAnimation ? undefined : events,
-    announcedEvents: announcedSince(...arrivals),
+    // Merged with a newer board, an update already overtaken by the shown one is
+    // still only history, as it would be alone.
+    announcedEvents: announcedSince(...arrivals.filter((arrival) => arrival.seq >= committedSeqBefore)),
     logEntries,
     extraState: { restoredStackAutomation: null },
   });
@@ -1935,7 +1937,7 @@ function enqueueRemoteUpdate(
         rewindPublication,
         merged: false,
         hiddenAtArrival,
-        arrivals: [arrivedNow(events)],
+        arrivals: [{ ...arrivedNow(events), seq: snapshot.seq }],
         onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
@@ -1967,7 +1969,7 @@ function enqueueRemoteUpdate(
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
     for (const event of events) last.events.push(event);
-    last.arrivals.push(arrivedNow(events));
+    last.arrivals.push({ ...arrivedNow(events), seq: snapshot.seq });
     if (logEntries && logEntries.length > 0) {
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);
