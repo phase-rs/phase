@@ -55,12 +55,14 @@ function boardFlightZIndex(layer: BoardFlightLayer | undefined): number {
   return 46;
 }
 
-export function CastCardImage({ snapshot, sleeve }: { snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation }) {
+export function CastCardImage({ snapshot, sleeve, size = "normal" }: {
+  snapshot: AnimationImageSnapshot | null; sleeve?: BackPresentation; size?: "normal" | "art_crop";
+}) {
   if (!snapshot) return <CardBackFallback sleeve={sleeve} style={fill} />;
   return (
     <ResolvedAnimationImage
       snapshot={snapshot}
-      size="normal"
+      size={size}
       alt={snapshot.cardName}
       fallback={<CardTileFallback cardName={snapshot.cardName} />}
       style={fill}
@@ -129,7 +131,7 @@ export function CastArcAnimation({
       const elapsed = Math.max(0, now - began);
       paint(destination, elapsed, now);
       lastDestination = destination;
-      if (elapsed >= duration + pressMs) onComplete();
+      if (elapsed >= duration + pressMs && board.holdLanding?.() !== true) onComplete();
       else frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -147,10 +149,10 @@ export function CastArcAnimation({
       <div style={fill}>
       {/* The stack face leaves upright; only the face that arrives turns as the resting cards do. */}
       <div ref={arrivalRef} style={{ position: "absolute", inset: 0, visibility: "hidden", transform: turn }}>
-        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} />
+        <CastCardImage snapshot={board.endFace} sleeve={board.endBack} size={board.imageSize} />
       </div>
       <div ref={departureRef} style={{ position: "absolute", inset: 0 }}>
-        <CastCardImage snapshot={snapshot} sleeve={board.startBack} />
+        <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />
       </div>
       </div>
     </div>
@@ -175,7 +177,7 @@ export function BoardFlightStill({
       borderRadius: 8, overflow: "hidden",
       transform: `translate(${pose.x - pose.w / 2}px, ${pose.y - pose.h / 2}px) rotate(${pose.angleDeg}deg)`,
     }}>
-      <CastCardImage snapshot={snapshot} sleeve={board.startBack} />
+      <CastCardImage snapshot={snapshot} sleeve={board.startBack} size={board.imageSize} />
     </div>, document.body,
   );
 }

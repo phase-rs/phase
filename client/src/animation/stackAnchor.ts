@@ -6,6 +6,7 @@ import {
   stackNameTagPillHeightPx, stackNameTagPillOffsetPx, STACK_CORNER_BADGE_RIGHT_REACH_PX,
   STACK_NAME_TAG_CARD_WIDTH_SHARE,
 } from "../components/stack/stackLayout.ts";
+import { cardImageDecoded } from "../components/card/DecodedCardImage.tsx";
 
 export const PENDING_CAST_HOLD_STYLE = { left: "clamp(16px, 5vw, 96px)", top: "38vh", width: 80, height: 112 } as const;
 /** Smallest readable fitted card width before the copy falls back to the side pose. */
@@ -323,6 +324,15 @@ export function pendingCastHoldPose(id?: ObjectId): CardPose | null {
 
 function pose(rect: DOMRect, w = rect.width, h = rect.height): CardPose {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, w, h, angleDeg: 0 };
+}
+
+/** Whether an entry the open stack shows still has no picture to paint. */
+export function stackEntryPicturePending(id: ObjectId): boolean {
+  const tab = document.querySelector('[data-testid="stack-collapsed-tab"]')?.getBoundingClientRect();
+  const entry = tab && tab.width > 0 ? null : stackEntryElement(id);
+  if (!entry) return false;
+  const picture = entry.querySelector("img");
+  return picture === null || !cardImageDecoded(picture);
 }
 
 /** A clipped or collapsed stack's control is a better anchor than its offscreen entries:

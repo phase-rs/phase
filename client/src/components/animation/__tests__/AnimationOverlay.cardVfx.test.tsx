@@ -6,7 +6,8 @@ import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchInteraction } from "../../../game/dispatch.ts";
-import { discardPresentationTail } from "../../../animation/presentationTail.ts";
+import { cancelPresentationTails, discardPresentationTail } from "../../../animation/presentationTail.ts";
+import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
 import { cancelDrawFlights } from "../../../animation/director.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "../../../animation/quietRemoval.ts";
 import {
@@ -182,6 +183,7 @@ beforeEach(() => {
     vfxQuality: "full",
     stackDockSide: "right",
     animationSpeedMultiplier: 1,
+    battlefieldCardDisplay: "art_crop",
   });
 });
 
@@ -195,6 +197,62 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("activation copy", () => {
+  const ENTRY = 70;
+  const activated: GameEvent = { type: "AbilityActivated", data: { player_id: 0, source_id: X, kind: "Normal", stack_entry: ENTRY } };
+  const withStack = (onStack: boolean): GameState => ({
+    ...stateWith(elves.onBattlefield().build()),
+    stack: onStack ? [buildStackEntry({
+      id: ENTRY, source_id: X, controller: 0,
+      kind: { type: "ActivatedAbility", data: { source_id: X, ability: { targets: [] } } },
+    })] : [],
+  });
+  const veiled = () => flightVeilCovers(useAnimationStore.getState(), ENTRY, "Stack");
+
+  /** The copy after its commit, still in flight. */
+  function fly() {
+    // The arc itself is mocked away, so nothing but the overlay can end it.
+    const { container } = render(<div />);
+    mountAnchor(container, "data-permanent-card", X, 200, 300);
+    act(() => {
+      useGameStore.setState({ gameState: withStack(false) });
+      useAnimationStore.getState().setAnimationNewState(withStack(true));
+      useAnimationStore.getState().enqueueSteps(normalizeEvents([activated]), 1);
+    });
+    renderOverlay();
+    commitPresentedState([activated]);
+  }
+
+  it("stays Classic under the New style, and keeps flying while its entry is on the stack", () => {
+    layer.supported = true;
+    fly();
+    expect(castArcs().at(-1)).toMatchObject({ mode: "activation-copy", board: { objectId: ENTRY, imageSize: "art_crop" } });
+    expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+    act(() => useGameStore.setState({ gameState: withStack(true), lastCommittedSeq: 2 }));
+    expect(veiled()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(true);
+    act(() => castArcs().at(-1)!.onComplete());
+    expect(veiled()).toBe(false);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    ["its entry leaves the stack", () => useGameStore.setState({ gameState: withStack(false), lastCommittedSeq: 2 })],
+    ["the player undoes it", () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }))],
+    ["another game starts", () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }))],
+    ["the animation is skipped", () => cancelPresentationTails()],
+    ["the overlay goes away", () => cleanup()],
+  ])("shows the entry and lets the game pass on when %s", (_, interrupt) => {
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    fly();
+    expect(veiled()).toBe(true);
+    expect(isAutomaticPassHeld()).toBe(true);
+    act(interrupt);
+    expect(veiled()).toBe(false);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
 });
 
 describe("commit-owned cast and arrival", () => {

@@ -139,10 +139,15 @@ export interface BoardArcRequest {
    *  or holds at the origin before there is one (e.g., a drawer destination
    *  still sliding in). Otherwise a null `aim` completes the flight. */
   waitForAim?: () => boolean;
+  /** While this answers true, a flight that has arrived rests on its destination
+   *  instead of handing over to it. */
+  holdLanding?: () => boolean;
   /** The face each endpoint is allowed to show. `null` is a card back. */
   endFace: AnimationImageSnapshot | null;
   startBack?: BackPresentation;
   endBack?: BackPresentation;
+  /** The picture a DOM flight shows; the full card by default. */
+  imageSize?: "normal" | "art_crop";
   /** Rules-event travel can use WebGL; a cancelled payment's return is DOM. */
   flight?: CardFlightSpec;
   /** Called once, when this request's flight settles or is never started. */

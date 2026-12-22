@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameEvent, GameState, ObjectId, Zone } from "../../../adapter/types.ts";
+import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { ACTIVATION_COPY_MS, boardFlightMs } from "../../boardMotion.ts";
+import { normalizeEvents } from "../../eventNormalizer.ts";
+import type { BoardArcRequest, ChoreographyContext } from "../../presenters/types.ts";
+import { presentActivationCopy } from "../activationCopy.ts";
+
+const GRIST = 100;
+const ENTRY = 70;
+
+interface Copy { face: string | null; mode: string; pace: number; board: BoardArcRequest }
+let copies: Copy[];
+
+function context(overrides: Partial<ChoreographyContext> = {}): ChoreographyContext {
+  return {
+    stepEffects: [], snapshotSeq: 5, pace: 1, vfxQuality: "full", reduceMotion: false,
+    classic: {
+      spawnCastArc: (snapshot: { cardName: string } | null, mode: string, pace: number, board: BoardArcRequest) =>
+        copies.push({ face: snapshot?.cardName ?? null, mode, pace, board }),
+    },
+    ...overrides,
+  } as unknown as ChoreographyContext;
+}
+
+const grist = (zone: Zone = "Battlefield", extra: { face_down?: boolean; incarnation?: number } = {}) =>
+  gameObjectFactory.withId(GRIST).named("Grist, the Hunger Tide")
+    .params({ zone, incarnation: 2, display_visible_to_viewer: true, ...extra }).build();
+const entry = (id: ObjectId = ENTRY, announced: number | undefined = 2) => buildStackEntry({
+  id, source_id: GRIST, controller: 0,
+  kind: { type: "ActivatedAbility", data: { source_id: GRIST, ability: { targets: [], announced_source_incarnation: announced } } },
+});
+const activated = (data: Partial<Extract<GameEvent, { type: "AbilityActivated" }>["data"]> = {}): GameEvent =>
+  ({ type: "AbilityActivated", data: { player_id: 0, source_id: GRIST, kind: "Normal", stack_entry: ENTRY, ...data } });
+
+function present(event: GameEvent, pre: GameState, post: GameState, overrides?: Partial<ChoreographyContext>): void {
+  useGameStore.setState({ gameState: pre });
+  useAnimationStore.getState().setAnimationNewState(post);
+  for (const effect of normalizeEvents([event]).flatMap((step) => step.effects)) presentActivationCopy(effect, context(overrides));
+}
+const state = (objects: ReturnType<typeof grist>[], stack: ReturnType<typeof entry>[] = []) =>
+  buildGameState({ objects: buildObjectMap(...objects), stack });
+
+function placePermanent(rect = new DOMRect(300, 500, 90, 64)): HTMLElement {
+  const el = document.createElement("div");
+  el.setAttribute("data-permanent-card", String(GRIST));
+  el.getBoundingClientRect = () => rect;
+  Object.defineProperty(el, "offsetWidth", { value: rect.width });
+  Object.defineProperty(el, "offsetHeight", { value: rect.height });
+  document.body.append(el);
+  return el;
+}
+
+beforeEach(() => {
+  copies = [];
+  useGameStore.getState().reset();
+  usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+  placePermanent();
+});
+
+afterEach(() => {
+  for (const { board } of copies) board.onSettled?.();
+  document.body.replaceChildren();
+  useAnimationStore.getState().clearQueue();
+  useGameStore.getState().reset();
+  vi.restoreAllMocks();
+});
+
+describe("activation copy", () => {
+  it("sends the permanent's own picture to the ability's entry in 264 ms", () => {
+    const post = state([grist()], [entry()]);
+    const event = activated();
+    present(event, state([grist()]), post);
+
+    expect(copies).toHaveLength(1);
+    const [{ face, mode, board }] = copies;
+    expect(face).toBe("Grist, the Hunger Tide");
+    expect(boardFlightMs(mode as "activation-copy")).toBe(ACTIVATION_COPY_MS);
+    expect(ACTIVATION_COPY_MS).toBe(264);
+    expect(board).toMatchObject({ objectId: ENTRY, from: { x: 345, y: 532, w: 90, h: 64 }, imageSize: "art_crop" });
+    expect(board.accepts(post, new Set([event]))).toBe(true);
+    expect(board.accepts({ ...post }, new Set([event]))).toBe(false);
+    expect(board.accepts(post, new Set())).toBe(false);
+    expect(board.stillThere(state([grist()]))).toBe(false);
+  });
+
+  it("follows a source that its own cost removes", () => {
+    present(activated(), state([grist()]), state([grist("Graveyard", { incarnation: 3 })], [entry()]));
+    expect(copies).toHaveLength(1);
+  });
+
+  it("holds the automatic pass until the copy settles", () => {
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    expect(isAutomaticPassHeld()).toBe(true);
+    copies[0].board.onSettled?.();
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it("covers its entry until the entry's picture can be painted, for at most 400 ms", async () => {
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    const { holdLanding } = copies[0].board;
+    expect(holdLanding?.(), "no entry to wait for").toBe(false);
+
+    const row = document.createElement("div");
+    row.setAttribute("data-stack-entry", String(ENTRY));
+    document.body.append(row);
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    expect(holdLanding?.(), "the entry is still a loading tile").toBe(true);
+    now.mockReturnValue(1_399);
+    expect(holdLanding?.()).toBe(true);
+    now.mockReturnValue(1_400);
+    expect(holdLanding?.(), "a picture that never comes").toBe(false);
+
+    now.mockReturnValue(1_100);
+    const picture = document.createElement("img");
+    Object.defineProperties(picture, { complete: { value: true }, naturalWidth: { value: 488 } });
+    picture.decode = () => Promise.resolve();
+    row.append(picture);
+    expect(holdLanding?.(), "loaded, not yet decoded").toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(holdLanding?.()).toBe(false);
+  });
+
+  it("shows only the back of a face-down source, even to the player who may look at it", () => {
+    present(activated(), state([grist("Battlefield", { face_down: true })]), state([grist("Battlefield", { face_down: true })], [entry()]));
+    expect(copies[0]).toMatchObject({ face: null, board: { endFace: null } });
+  });
+
+  it("uses the full card where the board shows full cards", () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    expect(copies[0].board.imageSize).toBe("normal");
+  });
+
+  it.each<[string, GameEvent, GameState, GameState]>([
+    ["an ability activated from hand", activated(), state([grist("Hand")]), state([grist("Graveyard")], [entry()])],
+    ["a mana ability", activated({ kind: "Mana", stack_entry: undefined }), state([grist()]), state([grist()])],
+    ["an activation with no entry named", activated({ stack_entry: undefined }), state([grist()]), state([grist()], [entry()])],
+    ["an ability that already left the stack", activated(), state([grist()]), state([grist()])],
+    ["another occurrence of the source", activated(), state([grist("Battlefield", { incarnation: 1 })]), state([grist()], [entry()])],
+  ])("makes no copy for %s", (_, event, pre, post) => {
+    present(event, pre, post);
+    expect(copies).toEqual([]);
+  });
+
+  it.each<[string, Partial<ChoreographyContext>]>([
+    ["reduced motion", { reduceMotion: true }],
+    ["minimal effects", { vfxQuality: "minimal" }],
+    ["a stopped pace", { pace: 0 }],
+  ])("makes no copy and holds no pass under %s", (_, overrides) => {
+    present(activated(), state([grist()]), state([grist()], [entry()]), overrides);
+    expect(copies).toEqual([]);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it("makes no copy and holds no pass from an open drawer, which covers the stack", () => {
+    const drawer = document.createElement("div");
+    drawer.setAttribute("role", "dialog");
+    document.body.append(drawer);
+    drawer.append(placePermanent(new DOMRect(900, 200, 90, 64)));
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    expect(copies).toEqual([]);
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it("gives each of two activations in one commit its own copy", () => {
+    const post = state([grist()], [entry(), entry(ENTRY + 1)]);
+    present(activated(), state([grist()]), post);
+    present(activated({ stack_entry: ENTRY + 1 }), state([grist()]), post);
+    expect(copies.map(({ board }) => board.objectId)).toEqual([ENTRY, ENTRY + 1]);
+    copies[0].board.onSettled?.();
+    expect(isAutomaticPassHeld()).toBe(true);
+    copies[1].board.onSettled?.();
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it("makes no copy for a source scrolled off the screen", () => {
+    document.body.replaceChildren();
+    placePermanent(new DOMRect(-400, 500, 90, 64));
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    expect(copies).toEqual([]);
+  });
+});

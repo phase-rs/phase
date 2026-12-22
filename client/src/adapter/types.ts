@@ -2662,6 +2662,8 @@ export interface ResolvedAbility {
    * `skip_serializing_if`).
    */
   source_card_id?: CardId;
+  /** CR 602.2a: the source's incarnation when its ability was announced, before any cost moved it. */
+  announced_source_incarnation?: number;
 }
 
 // ── Stack ────────────────────────────────────────────────────────────────
@@ -4364,7 +4366,7 @@ export type GameEvent =
   // omitted by legacy payloads, which mean "Normal". `departed_source_lki`,
   // `trigger_state`, `stack_entry` and `activation_cost` are engine-internal
   // trigger authority the UI never renders.
-  | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number } }
+  | { type: "AbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; kind?: ActivatedAbilityKind; loyalty_counters_removed?: number; stack_entry?: ObjectId } }
   | { type: "ExhaustAbilityActivated"; data: { player_id: PlayerId; source_id: ObjectId; is_mana_ability: boolean } }
   // `from` is null for an object that enters from no zone (a created token).
   | {

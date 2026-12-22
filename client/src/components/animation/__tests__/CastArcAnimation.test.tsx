@@ -5,7 +5,7 @@ import type { BoardArcRequest } from "../../../animation/presenters/types.ts";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 
 vi.mock("../../card/CardBackFallback.tsx", () => ({ CardBackFallback: () => <span>Card back</span> }));
-vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: () => <span>Card face</span> }));
+vi.mock("../ResolvedAnimationImage.tsx", () => ({ ResolvedAnimationImage: ({ size }: { size: string }) => <span data-size={size}>Card face</span> }));
 
 afterEach(() => {
   cleanup();
@@ -81,4 +81,51 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
   expect(shell.parentElement!.style.clipPath).toBe("");
   expect(shell.parentElement!.parentElement!.style.clipPath).toBe("");
   expect((shell.firstElementChild as HTMLElement).style.transform).toBe("");
+});
+
+it.each(["art_crop", undefined] as const)("shows both faces in the picture its request asks for (%s)", (imageSize) => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const face = {} as NonNullable<BoardArcRequest["endFace"]>;
+  render(<CastArcAnimation snapshot={face} mode="activation-copy" onComplete={vi.fn()} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: face, imageSize,
+  }} />);
+  advance(0);
+  const sizes = Array.from(document.querySelectorAll<HTMLElement>("[data-size]"), (el) => el.dataset.size);
+  expect(new Set(sizes)).toEqual(new Set([imageSize ?? "normal"]));
+});
+
+it("holds an activation copy at its permanent until the entry shows, and gives up when it never does", () => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const onComplete = vi.fn();
+  render(<CastArcAnimation snapshot={null} mode="activation-copy" onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => null, waitForAim: () => performance.now() < 1_500,
+    accepts: () => true, stillThere: () => true, endFace: null,
+  }} />);
+  advance(0);
+  vi.mocked(performance.now).mockReturnValue(1_400);
+  advance(1_400);
+  expect(onComplete).not.toHaveBeenCalled();
+  vi.mocked(performance.now).mockReturnValue(1_600);
+  advance(1_600);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("rests a landed copy on its entry until the entry can take over", () => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const onComplete = vi.fn();
+  let holding = true;
+  render(<CastArcAnimation snapshot={null} mode="activation-copy" onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ x: 250, y: 100, w: 90, h: 125, angleDeg: 0 }), holdLanding: () => holding,
+    accepts: () => true, stillThere: () => true, endFace: null,
+  }} />);
+  advance(0);
+  advance(400);
+  expect(onComplete).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLElement>("[data-board-card-flight]")!.style.transform).toContain("translate(205px, 37.5px)");
+  holding = false;
+  advance(416);
+  expect(onComplete).toHaveBeenCalledTimes(1);
 });
