@@ -45147,6 +45147,29 @@ fn parse_controls_permanent_object_core() {
     }
     assert_eq!(remainder.trim_start(), "draws a card");
 
+    // "who controls fewer <type> than you" → the same shape with `LT`. Voice of
+    // Many prints "each opponent who controls fewer creatures than you"; the
+    // trailing verb is unprinted and checks the remainder.
+    let mut ctx = ParseContext::default();
+    assert_eq!(
+        parse_controls_permanent_object(
+            "who controls fewer creatures than you draws a card",
+            &mut ctx,
+        ),
+        Some((
+            Comparator::LT,
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::You)
+                    ),
+                },
+            },
+            TargetFilter::Typed(TypedFilter::creature()),
+            " draws a card",
+        ))
+    );
+
     // No object after "control" → the all-matching `TargetFilter::Any` is
     // rejected so callers never count every permanent/opponent.
     let mut ctx = ParseContext::default();

@@ -13066,7 +13066,7 @@ fn parse_most_property_tail(input: &str) -> OracleResult<'_, nom_quantity::Playe
     .parse(input)
 }
 
-/// CR 119.1 + CR 109.5 + CR 810.9a: "who has more life than you" as a
+/// CR 119.1 + CR 109.5 + CR 810.9a: "who has <more|less> life than you" as a
 /// per-candidate player predicate. Consumes its OWN `who ` prefix, matching the
 /// convention of [`lower::parse_controls_permanent_object`] so that every arm of
 /// [`parse_player_relative_clause`] starts from the same input
@@ -13077,15 +13077,21 @@ fn parse_most_property_tail(input: &str) -> OracleResult<'_, nom_quantity::Playe
 /// CR 109.5 "you" is the trigger source's controller, which is not necessarily
 /// the attacking player. Sibling of [`parse_opponent_most_life_restriction`],
 /// which parses the superlative form of the same CR 119.1 axis.
-pub(crate) fn parse_has_more_life_than_you(
+pub(crate) fn parse_has_life_comparison_than_you(
     input: &str,
     relation: PlayerRelation,
 ) -> OracleResult<'_, PlayerFilter> {
     // Nested prefix dispatch (who -> has -> comparative), not one flat tag over
     // the whole sentence.
-    let (input, _) = preceded(
+    let (input, comparator) = preceded(
         tag("who "),
-        preceded(tag("has "), tag("more life than you")),
+        preceded(
+            tag("has "),
+            alt((
+                value(Comparator::GT, tag("more life than you")),
+                value(Comparator::LT, tag("less life than you")),
+            )),
+        ),
     )
     .parse(input)?;
     // CR 608.2c consume-on-success: without a trailing clause boundary the tag
@@ -13106,7 +13112,7 @@ pub(crate) fn parse_has_more_life_than_you(
             attr: Box::new(QuantityRef::LifeTotal {
                 player: PlayerScope::ScopedPlayer,
             }),
-            comparator: Comparator::GT,
+            comparator,
             value: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::LifeTotal {
                     player: PlayerScope::Controller,
@@ -13216,8 +13222,12 @@ fn controls_clause_player_filter<'a>(
 /// Composed by axis — one arm per predicate family — so a new predicate costs
 /// one arm, never a full-sentence `tag`.
 ///
+/// `oracle_quantity::parse_for_each_player_comparison_clause` also calls it for
+/// the "for each opponent who … than you" count (CR 608.2h), where each counted
+/// player is the candidate instead of the trigger-event player.
+///
 /// The `who ` token is consumed by the ARMS, exactly once each, never by this
-/// dispatcher: `parse_has_more_life_than_you` opens with `tag("who ")`, and
+/// dispatcher: `parse_has_life_comparison_than_you` opens with `tag("who ")`, and
 /// `controls_clause_player_filter`'s delegate opens all of its branches with
 /// `tag("who ")`. Stripping `who ` here would break the delegate.
 ///
@@ -13233,7 +13243,7 @@ pub(crate) fn parse_player_relative_clause<'a>(
     relation: PlayerRelation,
     ctx: &mut ParseContext,
 ) -> OracleResult<'a, PlayerFilter> {
-    if let Ok((rest, filter)) = parse_has_more_life_than_you(input, relation) {
+    if let Ok((rest, filter)) = parse_has_life_comparison_than_you(input, relation) {
         return Ok((rest, filter));
     }
     // Threshold form BEFORE the shared core: the core's bare-presence arm would

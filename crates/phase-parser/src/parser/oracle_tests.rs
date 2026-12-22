@@ -36944,7 +36944,7 @@ fn attack_trigger_tails_that_are_not_player_predicates_are_untouched() {
 ///
 /// Revert-failing: delete the `peek_clause_terminator` filter in
 /// `oracle_trigger`'s predicate hook (and/or the one inside
-/// `parse_has_more_life_than_you`) and both rows below bind
+/// `parse_has_life_comparison_than_you`) and both rows below bind
 /// `PlayerMatching { PlayerAttribute { .. } }` while the conjunct / trailing
 /// verb vanishes.
 #[test]

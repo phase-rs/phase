@@ -516,6 +516,7 @@ mod visitor_two_type_cast_trigger;
 mod vivien_invocation_reflexive_power;
 mod vizier_of_many_faces_embalm_copy_panic_5278;
 mod vohar_discard_drain;
+mod voice_of_many_comparative_for_each;
 mod volatile_fault_that_player_search;
 mod vorinclex_loyalty_actor_scope;
 mod vote_outcome_prompt_suspension;
