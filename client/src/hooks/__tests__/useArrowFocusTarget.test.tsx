@@ -12,9 +12,17 @@ const ARROWS: readonly ArrowEndpoints[] = [
   { objectIds: [8, 9] },
 ];
 
-function dispatchPointer(target: EventTarget, type: string, { related, pointerType = "mouse", x = 0 }: { related?: Element; pointerType?: string; x?: number } = {}) {
+/** What is under the pointer. A capturing element still gets the event when the
+ *  finger has slid off it, so a test can set the two apart with `hit`. */
+let under: Element | null = null;
+
+interface PointerInit { related?: Element; pointerType?: string; pointerId?: number; x?: number; hit?: Element | null }
+
+function dispatchPointer(target: Element, type: string, { related, pointerType = "mouse", pointerId = 1, x = 0, hit }: PointerInit = {}) {
+  if (hit !== undefined) under = hit;
+  else under = type === "pointerout" ? related ?? null : target;
   act(() => {
-    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, clientX: x, relatedTarget: related ?? null }));
+    target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, pointerId, clientX: x, relatedTarget: related ?? null }));
   });
 }
 
@@ -48,6 +56,8 @@ const renderFocus = (arrows = ARROWS) => renderHook(() => useArrowFocusTarget(ar
 describe("useArrowFocusTarget", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    under = null;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => under);
     const gameState = buildGameState();
     useGameStore.setState({ gameMode: "local", gameState, waitingFor: { type: "Priority", data: { player: 0 } } });
   });
@@ -237,22 +247,47 @@ describe("useArrowFocusTarget", () => {
   it("ignores a tap, and answers a finger that holds until it lifts or is cancelled", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
+    const touch = { pointerType: "touch", pointerId: 5 };
 
-    dispatchPointer(card, "pointerover", { pointerType: "touch" });
+    dispatchPointer(card, "pointerdown", touch);
     wait(ARROW_FOCUS_REST_MS / 2);
-    dispatchPointer(card, "pointerup", { pointerType: "touch" });
+    dispatchPointer(card, "pointerup", touch);
     wait(1000);
     expect(result.current).toBeNull();
 
     for (const end of ["pointerup", "pointercancel"]) {
-      dispatchPointer(card, "pointerover", { pointerType: "touch" });
+      dispatchPointer(card, "pointerdown", touch);
       rest();
       expect(result.current).toEqual({ kind: "object", id: "7" });
       // The card may be gone before any pointerout.
-      dispatchPointer(document.body, end, { pointerType: "touch" });
+      dispatchPointer(document.body, end, touch);
       rest();
       expect(result.current).toBeNull();
     }
+  });
+
+  it("lets go of a card the finger has slid off, though the card still captures it", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerdown", { pointerType: "touch" });
+    rest();
+
+    dispatchPointer(card, "pointermove", { pointerType: "touch", x: 200, hit: document.body });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("keeps the first finger's card when a second one taps", () => {
+    const card = mountCard("7");
+    const other = mountCard("8");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerdown", { pointerType: "touch", pointerId: 5 });
+    rest();
+
+    dispatchPointer(other, "pointerdown", { pointerType: "touch", pointerId: 6, x: 90, hit: card });
+    dispatchPointer(other, "pointerup", { pointerType: "touch", pointerId: 6, x: 90, hit: card });
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
   it("ignores the hover a browser reports when the board slides under a lifted finger", () => {
@@ -260,16 +295,55 @@ describe("useArrowFocusTarget", () => {
     const card = mountCard("7");
     const { result } = renderFocus();
 
-    dispatchPointer(button, "pointerdown", { pointerType: "touch" });
-    dispatchPointer(button, "pointerup", { pointerType: "touch" });
-    dispatchPointer(card, "pointerover");
+    dispatchPointer(button, "pointerdown", { pointerType: "touch", x: 100 });
+    dispatchPointer(button, "pointerup", { pointerType: "touch", x: 100 });
+    dispatchPointer(card, "pointerover", { x: 100 });
     wait(1000);
     expect(result.current).toBeNull();
 
     // A mouse that really moves counts again.
-    dispatchPointer(card, "pointermove");
+    dispatchPointer(card, "pointermove", { x: 140 });
     rest();
     expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("measures a trembling hand from where its rest began", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+
+    dispatchPointer(card, "pointerover", { x: 100 });
+    wait(ARROW_FOCUS_REST_MS - 10);
+    dispatchPointer(card, "pointermove", { x: 103 });
+    wait(10 + FRAME_MS);
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+  });
+
+  it("lets go when the card under a still mouse disappears", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover", { x: 100 });
+    rest();
+
+    card.remove();
+    dispatchPointer(document.body, "pointerover", { x: 100 });
+    rest();
+    expect(result.current).toBeNull();
+  });
+
+  it("forgets what was rested on when another game takes the board's place", () => {
+    const card = mountCard("7");
+    const { result } = renderFocus();
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current).not.toBeNull();
+
+    act(() => {
+      useGameStore.setState((state) => ({
+        gameSessionGeneration: state.gameSessionGeneration + 1,
+        waitingFor: { type: "Priority", data: { player: 0 } },
+      }));
+    });
+    expect(result.current).toBeNull();
   });
 
   it("follows focus moved with the keyboard, but not the focus a click or tap leaves behind", () => {
@@ -287,6 +361,22 @@ describe("useArrowFocusTarget", () => {
     dispatchFocus(card, "focusout");
     rest();
     expect(result.current).toBeNull();
+  });
+
+  it("answers keyboard focus while the mouse keeps moving, or rests on a card without arrows", () => {
+    const focused = mountCard("7");
+    const plain = mountCard("30");
+    const { result } = renderFocus();
+
+    dispatchFocus(focused, "focusin");
+    for (let x = 0; x < 300; x += 30) {
+      dispatchPointer(plain, "pointermove", { x });
+      wait(ARROW_FOCUS_REST_MS / 4);
+    }
+    expect(result.current).toEqual({ kind: "object", id: "7" });
+
+    rest();
+    expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
   it("returns to the keyboard's card when the pointer leaves another", () => {

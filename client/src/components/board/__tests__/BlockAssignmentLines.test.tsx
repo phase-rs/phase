@@ -121,6 +121,17 @@ describe("BlockAssignmentLines", () => {
     // One head per arrow, on its foreground line only (the under-stroke is
     // wider, so a marker there would draw a larger duplicate head).
     expect(document.querySelectorAll('path[marker-end="url(#block-arrow-head)"]')).toHaveLength(2);
+
+    // Resting on one blocked attacker steps the other block back.
+    vi.useFakeTimers();
+    act(() => { useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 0 } } }); });
+    const attacker = document.querySelector('[data-object-id="100"]')!;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(attacker);
+    attacker.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+    act(() => { vi.advanceTimersByTime(1000); });
+    vi.useRealTimers();
+    const opacity = (key: string) => document.querySelector(`[data-arrow-key="${key}"]`)!.getAttribute("opacity");
+    expect([opacity("20:100"), opacity("20:101")]).toEqual([null, "0.3"]);
   });
 
   it("draws an off-screen blocker's block from its seat plate", () => {

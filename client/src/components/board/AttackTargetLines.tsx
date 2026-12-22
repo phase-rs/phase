@@ -177,10 +177,14 @@ export function AttackTargetLines() {
   }, [combat, isMultiplayer, perspectivePlayerId, objects, attackTargets]);
 
   const positions = useAttackerArrowPositions(arrows);
-  const endpoints = useMemo<ArrowEndpoints[]>(
-    () => arrows.map((arrow) => ({ objectIds: arrow.attachedObjectIds, playerIds: arrow.attachedPlayerIds })),
-    [arrows],
-  );
+  // Positions change every frame a card moves; the arrows on screen rarely do.
+  const drawnKeys = positions.map((position) => position.key).join(" ");
+  const endpoints = useMemo<ArrowEndpoints[]>(() => {
+    const onScreen = new Set(drawnKeys.split(" "));
+    return arrows
+      .filter((arrow) => onScreen.has(attackerArrowKey(arrow.attackerId, arrow.target)))
+      .map((arrow) => ({ objectIds: arrow.attachedObjectIds, playerIds: arrow.attachedPlayerIds }));
+  }, [arrows, drawnKeys]);
   const focus = useArrowFocusTarget(endpoints);
 
   const arrowData = useMemo<AttackArrowData[]>(

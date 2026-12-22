@@ -107,7 +107,12 @@ export function BlockAssignmentLines() {
     }])),
     [pairs, objects],
   );
-  const endpointList = useMemo(() => Array.from(endpoints.values()), [endpoints]);
+  // Positions change every frame a card moves; the arrows on screen rarely do.
+  const drawnKeys = Array.from(positions.keys()).join(" ");
+  const endpointList = useMemo(
+    () => drawnKeys.split(" ").flatMap((key) => endpoints.get(key) ?? []),
+    [endpoints, drawnKeys],
+  );
   const focus = useArrowFocusTarget(endpointList);
 
   const isVisible = combatMode === "blockers" || pairs.length > 0;

@@ -73,158 +73,191 @@ function anchorOf(node: EventTarget | null): ArrowFocusTarget | null {
   return null;
 }
 
+/** Where the mouse or the held finger is, and what its last event named there. */
+interface PointerSpot {
+  id: number;
+  touch: boolean;
+  x: number;
+  y: number;
+  over: ArrowFocusTarget | null;
+}
+
 /** The arrows each mounted layer draws, by layer. */
 const drawn = new Map<string, readonly ArrowEndpoints[]>();
 const listeners = new Set<() => void>();
+let spot: PointerSpot | null = null;
+/** Where the last finger lifted. The browser can report a mouse there, over
+ *  whatever the layout slid under it: nobody's hover until a mouse moves. */
+let liftedAt: { x: number; y: number } | null = null;
+/** What the pointer, and separately keyboard focus, has rested on, and the game
+ *  session that was in. */
 let pointerTarget: ArrowFocusTarget | null = null;
 let keyboardTarget: ArrowFocusTarget | null = null;
-/** What has been rested on for long enough. */
-let rested: ArrowFocusTarget | null = null;
-let restTimer: number | null = null;
-let restFrame: number | null = null;
-/** Where the pointer was when the running rest began. */
-let restingAt = { x: 0, y: 0 };
-/** After a touch the browser can report a mouse over whatever the layout slid
- *  under the lifted finger. That is nobody's hover until a mouse really moves. */
-let mouseGone = false;
+let restedSession = 0;
+let pointerTimer: number | null = null;
+let pointerFrame: number | null = null;
+let keyboardTimer: number | null = null;
+
+const currentSession = () => useGameStore.getState().gameSessionGeneration;
+
+function hasArrow(target: ArrowFocusTarget): boolean {
+  for (const arrows of drawn.values()) {
+    if (arrows.some((arrow) => arrowAttachedToFocus(target, arrow))) return true;
+  }
+  return false;
+}
+
+/** What has been rested on, or null when no drawn arrow belongs to it: a card
+ *  without arrows says nothing about the others. The pointer goes first. */
+function restedOnArrow(): ArrowFocusTarget | null {
+  if (restedSession !== currentSession()) return null;
+  if (pointerTarget && hasArrow(pointerTarget)) return pointerTarget;
+  if (keyboardTarget && hasArrow(keyboardTarget)) return keyboardTarget;
+  return null;
+}
 
 function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function cancelRest(): void {
-  if (restTimer !== null) window.clearTimeout(restTimer);
-  if (restFrame !== null) window.cancelAnimationFrame(restFrame);
-  restTimer = null;
-  restFrame = null;
+/** Object ids start over in another game, so nothing rested on carries across. */
+function enterSession(): void {
+  if (restedSession === currentSession()) return;
+  restedSession = currentSession();
+  pointerTarget = null;
+  keyboardTarget = null;
+}
+
+function cancelPointerRest(): void {
+  if (pointerTimer !== null) window.clearTimeout(pointerTimer);
+  if (pointerFrame !== null) window.cancelAnimationFrame(pointerFrame);
+  pointerTimer = null;
+  pointerFrame = null;
 }
 
 /** Leaving counts the same as arriving, so moving from one card to the next
  *  does not bring every arrow back in between. */
-function targetChanged(): void {
-  cancelRest();
-  if (!sameFocus(rested, pointerTarget ?? keyboardTarget)) startRest();
-}
-
-function startRest(): void {
-  cancelRest();
-  restTimer = window.setTimeout(() => {
-    restTimer = null;
+function startPointerRest(): void {
+  cancelPointerRest();
+  // An arrow born on a card the pointer has since left must not light it up.
+  if (pointerTarget && !hasArrow(pointerTarget)) pointerTarget = null;
+  pointerTimer = window.setTimeout(() => {
+    pointerTimer = null;
     // A busy page delivers pointer moves late, but always before the next
     // frame, so a rest counts only once that frame has come.
-    restFrame = window.requestAnimationFrame(() => {
-      restFrame = null;
-      rested = pointerTarget ?? keyboardTarget;
+    pointerFrame = window.requestAnimationFrame(() => {
+      pointerFrame = null;
+      enterSession();
+      // Events can name a card that has gone, or that merely captured the
+      // finger, so ask what is under the pointer now.
+      pointerTarget = spot && anchorOf(document.elementFromPoint(spot.x, spot.y));
       emit();
     });
   }, ARROW_FOCUS_REST_MS);
 }
 
-function setPointer(next: ArrowFocusTarget | null): void {
-  if (sameFocus(pointerTarget, next)) return;
-  pointerTarget = next;
-  targetChanged();
+function near(from: { x: number; y: number }, event: PointerEvent): boolean {
+  return Math.hypot(event.clientX - from.x, event.clientY - from.y) < REST_SLOP_PX;
 }
 
-function setKeyboard(next: ArrowFocusTarget | null): void {
-  if (sameFocus(keyboardTarget, next)) return;
-  keyboardTarget = next;
-  targetChanged();
+function restAt(event: PointerEvent): void {
+  const over = anchorOf(event.target);
+  if (spot && near(spot, event) && sameFocus(spot.over, over)) return;
+  spot = { id: event.pointerId, touch: event.pointerType === "touch", x: event.clientX, y: event.clientY, over };
+  startPointerRest();
 }
 
 function onPointerDown(event: PointerEvent): void {
-  mouseGone = event.pointerType === "touch";
+  // A second finger does not take over from the one that is resting.
+  if (event.pointerType === "touch" && spot?.touch) return;
+  liftedAt = null;
+  restAt(event);
 }
 
 function onPointerMove(event: PointerEvent): void {
-  if (mouseGone && event.pointerType !== "touch") {
-    mouseGone = false;
-    onPointerOver(event);
+  if (event.pointerType === "touch" || spot?.touch) {
+    if (spot?.id === event.pointerId) restAt(event);
+    return;
   }
-  // Crossing a wide card slowly takes longer than a rest, so moving starts it over.
-  if (restTimer === null && restFrame === null) return;
-  if (Math.hypot(event.clientX - restingAt.x, event.clientY - restingAt.y) < REST_SLOP_PX) return;
-  restingAt = { x: event.clientX, y: event.clientY };
-  startRest();
+  if (liftedAt && near(liftedAt, event)) return;
+  liftedAt = null;
+  restAt(event);
 }
 
-function onPointerOver(event: PointerEvent): void {
-  if (mouseGone && event.pointerType !== "touch") return;
-  const next = anchorOf(event.target);
-  if (next != null) setPointer(next);
+function endPointer(): void {
+  spot = null;
+  startPointerRest();
 }
 
+/** Only the window's edge is left without arriving anywhere else. */
 function onPointerOut(event: PointerEvent): void {
-  const leaving = anchorOf(event.target);
-  if (leaving == null) return;
-  // Moving between children of the same card is still that card's hover.
-  if (sameFocus(leaving, anchorOf(event.relatedTarget))) return;
-  setPointer(null);
+  if (event.pointerType !== "touch" && !spot?.touch && event.relatedTarget === null) endPointer();
 }
 
-// Touch has no hover-out, and the touched card may leave the board before the
-// browser reports one, so the finger's own lift ends its rest.
-function onPointerUp(event: PointerEvent): void {
-  if (event.pointerType === "touch") setPointer(null);
+// Touch has no hover-out, so the finger's own lift ends its rest.
+function onPointerEnd(event: PointerEvent): void {
+  if (event.pointerType !== "touch") return;
+  liftedAt = { x: event.clientX, y: event.clientY };
+  if (spot?.id === event.pointerId) endPointer();
 }
 
-function onPointerCancel(): void {
-  setPointer(null);
+function cancelKeyboardRest(): void {
+  if (keyboardTimer !== null) window.clearTimeout(keyboardTimer);
+  keyboardTimer = null;
+}
+
+function restKeyboard(next: ArrowFocusTarget | null): void {
+  cancelKeyboardRest();
+  keyboardTimer = window.setTimeout(() => {
+    keyboardTimer = null;
+    enterSession();
+    keyboardTarget = next;
+    emit();
+  }, ARROW_FOCUS_REST_MS);
 }
 
 // A click or tap also focuses the control it lands on, and that focus stays
 // behind. Only focus the player moved with the keyboard counts.
 function onFocusIn(event: FocusEvent): void {
   const element = event.target;
-  setKeyboard(element instanceof Element && element.matches(":focus-visible") ? anchorOf(element) : null);
+  restKeyboard(element instanceof Element && element.matches(":focus-visible") ? anchorOf(element) : null);
 }
 
 function onFocusOut(): void {
-  setKeyboard(null);
+  restKeyboard(null);
 }
+
+const EVENTS: readonly (readonly [string, (event: never) => void])[] = [
+  ["pointerdown", onPointerDown],
+  ["pointermove", onPointerMove],
+  ["pointerover", onPointerMove],
+  ["pointerout", onPointerOut],
+  ["pointerup", onPointerEnd],
+  ["pointercancel", onPointerEnd],
+  ["focusin", onFocusIn],
+  ["focusout", onFocusOut],
+];
 
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("pointermove", onPointerMove, true);
-    document.addEventListener("pointerover", onPointerOver, true);
-    document.addEventListener("pointerout", onPointerOut, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-    document.addEventListener("pointercancel", onPointerCancel, true);
-    document.addEventListener("focusin", onFocusIn, true);
-    document.addEventListener("focusout", onFocusOut, true);
+    for (const [type, handler] of EVENTS) document.addEventListener(type, handler as EventListener, true);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
-    document.removeEventListener("pointerdown", onPointerDown, true);
-    document.removeEventListener("pointermove", onPointerMove, true);
-    document.removeEventListener("pointerover", onPointerOver, true);
-    document.removeEventListener("pointerout", onPointerOut, true);
-    document.removeEventListener("pointerup", onPointerUp, true);
-    document.removeEventListener("pointercancel", onPointerCancel, true);
-    document.removeEventListener("focusin", onFocusIn, true);
-    document.removeEventListener("focusout", onFocusOut, true);
-    cancelRest();
+    for (const [type, handler] of EVENTS) document.removeEventListener(type, handler as EventListener, true);
+    cancelPointerRest();
+    cancelKeyboardRest();
+    spot = null;
+    liftedAt = null;
     pointerTarget = null;
     keyboardTarget = null;
-    rested = null;
-    mouseGone = false;
   };
 }
 
 function subscribeToNothing(): () => void {
   return () => {};
-}
-
-/** The rested-on target, or null when no drawn arrow belongs to it: a card
- *  without arrows says nothing about the others. */
-function restedOnArrow(): ArrowFocusTarget | null {
-  for (const arrows of drawn.values()) {
-    if (arrows.some((arrow) => arrowAttachedToFocus(rested, arrow))) return rested;
-  }
-  return null;
 }
 
 /**
@@ -240,7 +273,7 @@ function restedOnArrow(): ArrowFocusTarget | null {
  * decisions, and listens in the capture phase so interactive cards that stop
  * propagation still report their hover.
  *
- * `arrows` are the ends of the arrows the calling layer draws. All layers share
+ * `arrows` are the ends of the arrows the calling layer has on screen. All layers share
  * one target, so resting on a blocker also steps the attack arrows back.
  */
 export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFocusTarget | null {

@@ -278,7 +278,9 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   await load(page, 4, "attack", false, "art_crop", true);
   await point(page, card(page, 100));
   await point(page, card(page, 101));
-  await point(page, page.getByRole("button", { name: "Confirm Attackers (2)", exact: true }));
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (2)", exact: true });
+  await settledCornerButton(page, confirm);
+  await point(page, confirm);
   await point(page, page.getByRole("button", { name: "Distribute", exact: true }));
   await point(page, page.getByRole("button", { name: "Even Split All", exact: true }));
   await point(page, page.getByRole("button", { name: "Declare 2 Attackers", exact: true }));
@@ -297,11 +299,13 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   expect(stops).toHaveLength(9);
   await page.mouse.move(5, 540);
   await page.evaluate(() => {
-    const seen = { lowest: 1, cards: new Set<string>(), stop: false };
+    const seen = { lowest: 1, cards: new Set<string>(), stop: false, lastMove: 0, longestPause: 0 };
     (window as unknown as { __crossing: typeof seen }).__crossing = seen;
     document.addEventListener("pointerover", (event) => {
       const id = (event.target as Element).closest("[data-object-id]")?.getAttribute("data-object-id");
       if (id) seen.cards.add(id);
+      if (seen.lastMove) seen.longestPause = Math.max(seen.longestPause, event.timeStamp - seen.lastMove);
+      seen.lastMove = event.timeStamp;
     }, true);
     const read = () => {
       for (const element of document.querySelectorAll("[data-arrow-key]")) {
@@ -311,9 +315,18 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
     };
     read();
   });
-  for (const stop of stops) await page.mouse.move(stop.x, stop.y);
-  await page.mouse.move(5, 540);
-  await page.waitForTimeout(600);
+  // A slow machine can hold the mouse on a card long enough to be a real rest; cross again then.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await page.evaluate(() => {
+      const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; lastMove: number; longestPause: number } }).__crossing;
+      Object.assign(seen, { lowest: 1, lastMove: 0, longestPause: 0 });
+      seen.cards.clear();
+    });
+    for (const stop of stops) await page.mouse.move(stop.x, stop.y);
+    await page.mouse.move(5, 540);
+    await page.waitForTimeout(600);
+    if (await page.evaluate(() => (window as unknown as { __crossing: { longestPause: number } }).__crossing.longestPause) < 150) break;
+  }
   const crossing = await page.evaluate(() => {
     const seen = (window as unknown as { __crossing: { lowest: number; cards: Set<string>; stop: boolean } }).__crossing;
     seen.stop = true;

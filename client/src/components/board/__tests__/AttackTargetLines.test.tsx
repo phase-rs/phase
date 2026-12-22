@@ -151,7 +151,7 @@ describe("AttackTargetLines", () => {
     expect(portal).not.toHaveClass(GAME_Z_LAYER.dialogHost);
   });
 
-  it("draws a concerning attack in orange at the concerning weight and dims it while another card is hovered", () => {
+  it("draws a concerning attack in orange at the concerning weight, undimmed by a card without arrows", () => {
     usePreferencesStore.setState({ vfxQuality: "full" });
     const attacker = buildGameObject({ name: "Arrow Test Permanent", id: 100, controller: 1 });
     const gameState = buildGameState({
@@ -203,13 +203,52 @@ describe("AttackTargetLines", () => {
     expect(line?.closest("svg")).toHaveClass("pointer-events-none");
 
     vi.useFakeTimers();
+    const under = vi.spyOn(document, "elementFromPoint").mockReturnValue(unrelated);
     fireEvent.pointerOver(unrelated);
     act(() => { vi.advanceTimersByTime(1000); });
     expect(arrow()).not.toHaveAttribute("opacity");
 
+    under.mockReturnValue(attackerAnchor);
     fireEvent.pointerOver(attackerAnchor);
     act(() => { vi.advanceTimersByTime(1000); });
     expect(arrow()).not.toHaveAttribute("opacity");
+  });
+
+  it("steps only the other attack back while the mouse rests on an attacker", () => {
+    const attack = (id: number) => ({ object_id: id, defending_player: 0, attack_target: { type: "Player" as const, data: 0 } });
+    const gameState = buildGameState({
+      players: buildPlayers([0, 1, 2]), seat_order: [0, 1, 2],
+      objects: buildObjectMap(
+        buildGameObject({ name: "Grizzly Bears", id: 100, controller: 1 }),
+        buildGameObject({ name: "Hill Giant", id: 101, controller: 1 }),
+      ),
+      derived: { attack_targets: { "100": { type: "Player", data: 0 }, "101": { type: "Player", data: 0 } } },
+      combat: { attackers: [attack(100), attack(101)],
+        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+        pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+        damage_step_index: null, pending_damage: [], regular_damage_done: false },
+    });
+    useGameStore.setState({ gameState, waitingFor: { type: "Priority", data: { player: 0 } } });
+    const anchors = [100, 101].map((id) => {
+      const card = document.createElement("div");
+      card.dataset.objectId = String(id);
+      return card;
+    });
+    const plate = document.createElement("div");
+    plate.dataset.playerHud = "0";
+    document.body.append(...anchors, plate);
+    render(<AttackTargetLines />);
+    act(() => {
+      rafCallbacks.shift()?.(0);
+    });
+    const opacity = (id: number) => document.querySelector(`[data-arrow-key^="${id}->"]`)!.getAttribute("opacity");
+    expect([opacity(100), opacity(101)]).toEqual([null, null]);
+
+    vi.useFakeTimers();
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(anchors[0]);
+    fireEvent.pointerOver(anchors[0]);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect([opacity(100), opacity(101)]).toEqual([null, "0.3"]);
   });
 
   it("dashes a blocked attack 9 7 at 60% line opacity", () => {
