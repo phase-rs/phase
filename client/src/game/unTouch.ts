@@ -3,7 +3,7 @@ import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
 import { carryOwnTouch } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
-import { hasRested, isMovingCalloutContact } from "../components/stack/calloutPress.ts";
+import { hasCalloutCome, isMovingCalloutContact } from "../components/stack/calloutPress.ts";
 
 /**
  * Carried by a permanent while the local player's pointer entering it would be
@@ -217,7 +217,7 @@ function trackPointer(event: Event): void {
   if (contactTypes.includes(pointer.type)) {
     if (isMovingCalloutContact(pointer)) {
       const last = barePoints.get(pointerId);
-      if (pointer.pointerType !== "mouse" && !(last && hasRested(last, pointer))) pointerOverTouchable(pointerId, null);
+      if (pointer.pointerType !== "mouse" && !(last && hasCalloutCome(last, pointer))) pointerOverTouchable(pointerId, null);
       return;
     }
     if (pointer.pointerType !== "mouse") barePoints.set(pointerId, { clientX, clientY });

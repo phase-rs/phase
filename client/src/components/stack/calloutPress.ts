@@ -37,27 +37,41 @@ export function isOnMovingCallout(clientX: number, clientY: number): boolean {
   return false;
 }
 
-interface SwallowedPress {
+/**
+ * Any pointer's press while a swallowed one is remembered. As in the seat's press guard
+ * (seatActivation.ts), an event that does not name its pointer goes to the press that can
+ * have sent it, and a released press is forgotten once nothing more of it is to come.
+ */
+interface Press {
+  id: number;
+  /** Whether it landed on a moving bubble, so that its events stop here. */
+  swallowed: boolean;
+  /** What was under it, or under the bubble it landed on: its click goes there. */
+  target: EventTarget | null;
   /** Where it was pressed, then where it was let go: its click and context menu come there. */
   clientX: number;
   clientY: number;
   /** Only the main button's press ends in a click. */
-  button: number;
+  mainButton: boolean;
+  /** A right-click, a Mac's control-click or a finger's long press opens a context menu. */
+  opensMenu: boolean;
+  isFinger: boolean;
   down: boolean;
-  /** Its click has come, or it was called off: no context menu follows. */
-  finished: boolean;
+  /** Whether it has been dragged away from where it was pressed, even if it is back there. */
+  slid: boolean;
+  clicked: boolean;
+  menuSent: boolean;
+  expiry: number;
 }
 
-/**
- * The presses a moving bubble took, by pointer. The click and context menu that belong to a
- * press can come after its release, after other presses, and after the bubble has come to
- * rest or unmounted, so each is kept here until they have come and something presses again.
- */
-const swallowed = new Map<number, SwallowedPress>();
-/** Who has just asked for a context menu that is not a swallowed press's: a key, or another pointer's right button. */
-let nextMenu: "key" | "pointer" | null = null;
+/** By pointer, in the order they were let go after those still down. */
+const presses = new Map<number, Press>();
+/** Whether a key has just asked for a context menu: the next one is the keyboard's. */
+let menuKeyPressed = false;
 let listening: AbortController | null = null;
 
+/** How long after a release its click can come. */
+const LATE_CLICK_MS = 1000;
 /** How far from its press or release, in px, a finger's click or context menu can come. */
 const SAME_PLACE_PX = 10;
 /** How far a finger that rests may stray, in px: beyond this it slides. */
@@ -72,30 +86,52 @@ function isWithin(px: number, a: ClientPoint, b: ClientPoint): boolean {
   return Math.abs(a.clientX - b.clientX) <= px && Math.abs(a.clientY - b.clientY) <= px;
 }
 
-/** Whether a finger last at `from` has rested there until now, and not slid. */
-export function hasRested(from: ClientPoint, now: ClientPoint): boolean {
-  return isWithin(RESTING_PX, from, now);
+/** Whether `press` can have sent an event of this type that does not name its pointer. */
+function canSend(press: Press, type: string): boolean {
+  switch (type) {
+    case "mousedown": return !press.clicked;
+    case "click": return press.mainButton && !press.down && !press.clicked;
+    case "auxclick": return !press.mainButton && !press.down;
+    case "dblclick": return press.clicked;
+    default: return press.opensMenu && !press.menuSent;
+  }
 }
 
-/** The swallowed press this click or context menu belongs to, if any. */
-function pressOf(event: MouseEvent): SwallowedPress | undefined {
+/** The press this event belongs to, if it is one of those remembered. */
+function pressOf(event: MouseEvent): Press | undefined {
   // A click with detail 0 is the keyboard's (Enter/Space).
   if (event.type === "click" && event.detail === 0) return undefined;
-  const pointerId = "pointerId" in event ? (event as PointerEvent).pointerId : null;
-  for (const [id, press] of swallowed) {
-    if (pointerId !== null && pointerId !== id) continue;
-    // Browsers that send these as plain mouse events do not name the pointer, and a keyboard's
-    // context menu may carry the mouse's id: the key and the place tell whose they are.
-    if (event.type === "contextmenu") {
-      const isAnothers = nextMenu === "key" || (nextMenu === "pointer" && pointerId === null);
-      if (!isAnothers && isWithin(SAME_PLACE_PX, press, event) && !press.finished) return press;
-      continue;
-    }
-    if (pointerId !== null) return press;
-    // A click comes only after its press was let go.
-    if (isWithin(SAME_PLACE_PX, press, event) && !(event.type === "click" && press.down)) return press;
+  if (event.type === "contextmenu" && menuKeyPressed) return undefined;
+  if ("pointerId" in event) return presses.get((event as PointerEvent).pointerId);
+  const candidates = [...presses.values()].filter((press) => canSend(press, event.type) && isWithin(SAME_PLACE_PX, press, event));
+  // A mousedown follows the latest press at once. Late clicks can come in any order: each goes
+  // to what its press was on, and on one target in the order of the releases. A menu says whether a button asked for it or a finger's long press did.
+  if (event.type === "mousedown") return candidates.at(-1);
+  if (event.type === "contextmenu") {
+    const byButton = event.button === 2 || event.ctrlKey;
+    return candidates.find((press) => press.isFinger !== byButton) ?? candidates[0];
   }
-  return undefined;
+  return candidates.find(({ target }) => target === event.target) ?? candidates[0];
+}
+
+function forget(press: Press) {
+  window.clearTimeout(press.expiry);
+  if (presses.get(press.id) === press) presses.delete(press.id);
+  if ([...presses.values()].some(({ swallowed }) => swallowed)) return;
+  for (const other of presses.values()) window.clearTimeout(other.expiry);
+  presses.clear();
+  menuKeyPressed = false;
+  listening?.abort();
+  listening = null;
+}
+
+function remember(event: PointerEvent, swallowed: boolean) {
+  const { pointerId: id, clientX, clientY, button, pointerType, ctrlKey } = event;
+  const isFinger = pointerType === "touch";
+  presses.set(id, {
+    id, swallowed, target: event.target, clientX, clientY, mainButton: button === 0, opensMenu: button === 2 || ctrlKey || isFinger, isFinger,
+    down: true, slid: false, clicked: false, menuSent: false, expiry: 0,
+  });
 }
 
 function listen() {
@@ -103,39 +139,42 @@ function listen() {
   listening = new AbortController();
   const options = { capture: true, signal: listening.signal };
   window.addEventListener("pointerdown", (event) => {
-    nextMenu = event.button === 2 ? "pointer" : null;
-    // A pointer's next press begins a new interaction. Another pointer's leaves this one's
-    // alone unless nothing more of it is to come.
-    for (const [id, press] of swallowed) {
-      if (id === event.pointerId || (!press.down && (press.finished || press.button !== 0))) swallowed.delete(id);
-    }
-    if (swallowed.size > 0) return;
-    listening?.abort();
-    listening = null;
+    menuKeyPressed = false;
+    // A pointer's next press begins a new interaction.
+    const before = presses.get(event.pointerId);
+    if (before) forget(before);
+    if (listening) remember(event, false);
   }, options);
   const letGo = (event: PointerEvent) => {
-    const press = swallowed.get(event.pointerId);
-    if (!press?.down) return;
+    // A pointer that was down before any press was swallowed is remembered from its release.
+    if (!presses.has(event.pointerId)) remember(event, false);
+    const press = presses.get(event.pointerId)!;
+    if (!press.down) return;
     press.down = false;
-    if (event.type === "pointercancel") {
-      press.finished = true;
-      return;
-    }
-    press.clientX = event.clientX;
-    press.clientY = event.clientY;
+    if (event.type === "pointercancel") press.clicked = true;
+    else [press.clientX, press.clientY] = [event.clientX, event.clientY];
+    presses.delete(press.id);
+    presses.set(press.id, press);
+    press.expiry = window.setTimeout(() => forget(press), LATE_CLICK_MS);
   };
+  window.addEventListener("pointermove", (event) => {
+    const press = presses.get(event.pointerId);
+    if (press?.down && !isWithin(RESTING_PX, press, event)) press.slid = true;
+  }, options);
   window.addEventListener("pointerup", letGo, options);
   window.addEventListener("pointercancel", letGo, options);
   window.addEventListener("keydown", (event) => {
-    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) nextMenu = "key";
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) menuKeyPressed = true;
   }, options);
   const stop = (event: MouseEvent) => {
     const press = pressOf(event);
-    if (event.type === "contextmenu") nextMenu = null;
+    if (event.type === "contextmenu") menuKeyPressed = false;
     if (!press) return;
+    if (event.type === "click") press.clicked = true;
+    if (event.type === "contextmenu") press.menuSent = true;
+    if (!press.swallowed) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.type === "click") press.finished = true;
   };
   for (const type of ["mousedown", "click", "auxclick", "dblclick", "contextmenu"] as const) {
     window.addEventListener(type, stop, options);
@@ -151,9 +190,8 @@ function listen() {
 export function swallowPress(event: PointerEvent): void {
   event.preventDefault();
   event.stopPropagation();
-  const { pointerId, clientX, clientY, button } = event;
-  swallowed.set(pointerId, { clientX, clientY, button, down: true, finished: false });
-  nextMenu = null;
+  remember(event, true);
+  menuKeyPressed = false;
   listen();
 }
 
@@ -173,6 +211,16 @@ function isOnCallout(clientX: number, clientY: number): boolean {
 export function isMovingCalloutContact(event: PointerEvent): boolean {
   if (event.pointerType === "mouse" && event.type !== "pointerdown") return false;
   if (isOnMovingCallout(event.clientX, event.clientY)) return true;
-  const press = swallowed.get(event.pointerId);
-  return press?.down === true && hasRested(press, event) && !isOnCallout(press.clientX, press.clientY);
+  const press = presses.get(event.pointerId);
+  return press?.swallowed === true && press.down && !press.slid && isWithin(RESTING_PX, press, event)
+    && !isOnCallout(press.clientX, press.clientY);
+}
+
+/**
+ * Whether a moving bubble has slid over a finger that rests, last seen at `from` with no
+ * bubble there and now under one: the bubble covers that point as well, and the finger has
+ * not slid.
+ */
+export function hasCalloutCome(from: ClientPoint, now: ClientPoint): boolean {
+  return isWithin(RESTING_PX, from, now) && isOnMovingCallout(from.clientX, from.clientY);
 }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
@@ -105,7 +105,8 @@ export function StackCallout({
   // Whether its entrance has played: until then it is still growing, whatever its place does.
   const enteredRef = useRef(false);
   const [takesPointer, setTakesPointer] = useState(false);
-  const pointerInsideRef = useRef(false);
+  // The pointers inside it: a finger that lifts does not take the mouse out.
+  const pointersInsideRef = useRef(new Set<number>());
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -136,14 +137,14 @@ export function StackCallout({
   // Leaving never takes one.
   const syncTakesPointer = () => {
     const atRest = enteredRef.current && pointerHeldFramesRef.current >= POINTER_REST_FRAMES;
-    setTakesPointer(isPresent && (pointerInsideRef.current || atRest));
+    setTakesPointer(isPresent && (pointersInsideRef.current.size > 0 || atRest));
   };
-  const pointerEnter = () => {
-    pointerInsideRef.current = true;
+  const pointerEnter = (event: ReactPointerEvent) => {
+    pointersInsideRef.current.add(event.pointerId);
     syncTakesPointer();
   };
-  const pointerLeave = () => {
-    pointerInsideRef.current = false;
+  const pointerLeave = (event: ReactPointerEvent) => {
+    pointersInsideRef.current.delete(event.pointerId);
     syncTakesPointer();
   };
 
@@ -164,7 +165,7 @@ export function StackCallout({
     let frame = 0;
     let stableFrames = 0;
     if (!isPresent) {
-      pointerInsideRef.current = false;
+      pointersInsideRef.current.clear();
       enteredRef.current = false;
     }
     // Follow the card while it moves (entrance, fan and panel springs, drag, scroll), then

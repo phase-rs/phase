@@ -419,9 +419,9 @@ describe("StackCallout pointer", () => {
     [-1]: { clientX: 60, clientY: 60 },
   };
 
-  function dispatchPointer(type: "pointerdown" | "pointerup", target: Element, pointerId: number, pointerType: "mouse" | "touch") {
+  function dispatchPointer(type: "pointerdown" | "pointerup", target: Element, pointerId: number, pointerType: "mouse" | "touch", button = 0) {
     target.dispatchEvent(new PointerEvent(type, {
-      bubbles: true, cancelable: true, button: 0, ...PLACE[pointerId], pointerId, pointerType, isPrimary: true,
+      bubbles: true, cancelable: true, button, ...PLACE[pointerId], pointerId, pointerType, isPrimary: true,
     }));
   }
 
@@ -501,6 +501,29 @@ describe("StackCallout pointer", () => {
       expect(bubble).not.toHaveClass("pointer-events-none");
     }
     expect(onMouseLeave).not.toHaveBeenCalled();
+  });
+
+  it("keeps the mouse's hold when a finger taps the bubble and lifts, until the mouse leaves", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    const mouse = { pointerId: 1, pointerType: "mouse" };
+    const finger = { pointerId: 7, pointerType: "touch" };
+    const moveCard = () => {
+      cardRect = new DOMRect(1216, cardRect.top - 8, 168, 232);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(16);
+      });
+    };
+    fireEvent.pointerEnter(bubble, mouse);
+    fireEvent.pointerEnter(bubble, finger);
+    fireEvent.pointerLeave(bubble, finger);
+    moveCard();
+    expect(bubble).not.toHaveClass("pointer-events-none");
+    fireEvent.pointerLeave(bubble, mouse);
+    moveCard();
+    expect(bubble).toHaveClass("pointer-events-none");
   });
 
   it("keeps taking the pointer while the pointer moves elsewhere and its card stands still", async () => {
@@ -885,34 +908,128 @@ describe("StackCallout pointer", () => {
     expect(events).toContain("react:click");
   });
 
-  it.each(CLICK_FORMS)("keeps a swallowed press's context menu from the button, but not the keyboard's (%s)", (_browser, form) => {
-    setUp();
-    const { events } = renderScene();
-    const button = screen.getByRole("button", { name: "land" });
-    const bubble = screen.getByTestId("stack-callout");
-    pointInsideBubble(bubble);
-    button.focus();
-    const menus: Event[] = [];
-    button.addEventListener("contextmenu", (event) => { menus.push(event); });
+  it.each(CLICK_FORMS.flatMap(([browser, form]) => (["press", "release"] as const).map((moment) => [browser, form, moment] as const)))(
+    "keeps a swallowed right-click's context menu from the button, but not the keyboard's (%s, on %s, menu at the %s)",
+    (_browser, form, moment) => {
+      setUp();
+      const { events } = renderScene();
+      const button = screen.getByRole("button", { name: "land" });
+      pointInsideBubble(screen.getByTestId("stack-callout"));
+      const menus: Event[] = [];
+      button.addEventListener("contextmenu", (event) => { menus.push(event); });
 
-    dispatchPress(button, 1, "mouse");
-    expect(events).toEqual([]);
-    const beforeRelease = dispatchContextMenu(button, form, 1, 2);
-    expect(beforeRelease.defaultPrevented).toBe(true);
-    expect(menus).toEqual([]);
+      dispatchPointer("pointerdown", button, 1, "mouse", 2);
+      if (moment === "release") dispatchPointer("pointerup", button, 1, "mouse", 2);
+      expect(dispatchContextMenu(button, form, 1, 2).defaultPrevented).toBe(true);
+      if (moment === "press") dispatchPointer("pointerup", button, 1, "mouse", 2);
+      expect(menus).toEqual([]);
+      expect(events).toEqual(["native:pointerup"]);
 
-    dispatchRelease(button, 1, "mouse");
-    const afterRelease = dispatchContextMenu(button, form, 1, 2);
-    expect(afterRelease.defaultPrevented).toBe(true);
-    expect(menus).toEqual([]);
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
+      const keyboardMenu = dispatchContextMenu(button, form, -1, 0);
+      expect(menus).toEqual([keyboardMenu]);
+      expect(keyboardMenu.defaultPrevented).toBe(false);
+    },
+  );
 
-    dispatchClick(button, form, 1);
-    expect(events).not.toContain("native:click");
+  // Browsers that do not name the pointer on a click or menu, with both pointers at one place.
+  describe("two pointers at the same place, in a browser that does not name them", () => {
+    const here = { bubbles: true, cancelable: true, ...PLACE[1] };
+    const pointer = (target: Element, type: string, pointerId: number, pointerType: string, button = 0) => {
+      target.dispatchEvent(new PointerEvent(type, { ...here, pointerId, pointerType, button }));
+    };
+    const plain = (target: Element, type: string, button = 0) => {
+      target.dispatchEvent(new MouseEvent(type, { ...here, button, detail: type === "contextmenu" ? 0 : 1 }));
+    };
+    const scene = () => {
+      setUp();
+      const { events } = renderScene();
+      const button = screen.getByRole("button", { name: "land" });
+      pointInsideBubble(screen.getByTestId("stack-callout"));
+      return { events, button, bubbleGone: () => { hitElement = button; }, clicks: () => events.filter((event) => event === "native:click").length };
+    };
 
-    button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true }));
-    const keyboardMenu = dispatchContextMenu(button, form, -1, 0);
-    expect(menus).toEqual([keyboardMenu]);
-    expect(keyboardMenu.defaultPrevented).toBe(false);
+    it.each([["main", 0], ["right", 2], ["middle", 1]] as const)("lets a finger tap after the mouse's swallowed %s-button press", (_name, pressed) => {
+      const { button, bubbleGone, clicks } = scene();
+      pointer(button, "pointerdown", 1, "mouse", pressed);
+      pointer(button, "pointerup", 1, "mouse", pressed);
+      plain(button, pressed === 0 ? "click" : "auxclick", pressed);
+      expect(clicks()).toBe(0);
+      bubbleGone();
+      pointer(button, "pointerdown", 7, "touch");
+      pointer(button, "pointerup", 7, "touch");
+      plain(button, "click");
+      expect(clicks()).toBe(1);
+    });
+
+    it("gives each of two late clicks to its own press", () => {
+      const { button, bubbleGone, clicks } = scene();
+      pointer(button, "pointerdown", 1, "touch");
+      pointer(button, "pointerup", 1, "touch");
+      bubbleGone();
+      pointer(button, "pointerdown", 7, "touch");
+      pointer(button, "pointerup", 7, "touch");
+      plain(button, "click");
+      expect(clicks(), "the swallowed tap's").toBe(0);
+      plain(button, "click");
+      expect(clicks(), "the other's").toBe(1);
+    });
+
+    it.each(["in the order of the taps", "the other one first"])("keeps a late swallowed click from the land when the board beside it is clicked too: %s", (order) => {
+      const { button, bubbleGone, clicks } = scene();
+      const board = document.body;
+      const boardClicks = vi.fn();
+      board.addEventListener("click", boardClicks);
+      pointer(button, "pointerdown", 7, "touch");
+      pointer(button, "pointerup", 7, "touch");
+      bubbleGone();
+      pointer(board, "pointerdown", 1, "mouse");
+      pointer(board, "pointerup", 1, "mouse");
+      const targets = order === "the other one first" ? [board, button] : [button, board];
+      for (const target of targets) plain(target, "click");
+      board.removeEventListener("click", boardClicks);
+      expect(clicks()).toBe(0);
+      expect(boardClicks).toHaveBeenCalledOnce();
+    });
+
+    it("lets a tap through that began before the press on the bubble", () => {
+      const { button, clicks } = scene();
+      const bubble = hitElement;
+      hitElement = button;
+      pointer(button, "pointerdown", 7, "touch");
+      hitElement = bubble;
+      pointer(button, "pointerdown", 1, "mouse");
+      pointer(button, "pointerup", 7, "touch");
+      plain(button, "click");
+      expect(clicks()).toBe(1);
+      pointer(button, "pointerup", 1, "mouse");
+      plain(button, "click");
+      expect(clicks()).toBe(1);
+    });
+
+    it.each([["before", 0], ["after", 1]] as const)("tells a held finger's menu from the mouse's when it comes %s the mouse's", (_name, position) => {
+      const { button, bubbleGone } = scene();
+      const menus: number[] = [];
+      button.addEventListener("contextmenu", (event) => { menus.push((event as MouseEvent).button); });
+      pointer(button, "pointerdown", 7, "touch");
+      bubbleGone();
+      pointer(button, "pointerdown", 1, "mouse", 2);
+      const order = position === 0 ? [0, 2] : [2, 0];
+      for (const by of order) plain(button, "contextmenu", by);
+      expect(menus, "only the mouse's right button").toEqual([2]);
+    });
+
+    it("remembers a press that never clicks for a second only", () => {
+      const { button, bubbleGone, clicks } = scene();
+      pointer(button, "pointerdown", 1, "mouse");
+      pointer(button, "pointerup", 1, "mouse");
+      act(() => { vi.advanceTimersByTime(1000); });
+      bubbleGone();
+      pointer(button, "pointerdown", 7, "touch");
+      pointer(button, "pointerup", 7, "touch");
+      plain(button, "click");
+      expect(clicks()).toBe(1);
+    });
   });
 
   it.each(CLICK_FORMS)("still lets a keyboard context menu through after the bubble unmounted (%s)", (_browser, form) => {
