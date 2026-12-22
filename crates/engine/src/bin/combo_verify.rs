@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::process;
 
-use engine::analysis::{drive_row, DeferralBucket, RowStatus};
+use engine::analysis::{drive_row, Deferral, NotReached, RowStatus};
 use engine::database::CardDatabase;
 
 fn main() {
@@ -74,9 +74,9 @@ fn main() {
                 gated += 1;
                 ("·", "gated", format!("gated on {card}"))
             }
-            RowStatus::Deferred { bucket } => {
+            RowStatus::Deferred { deferral } => {
                 deferred += 1;
-                ("–", "deferred", deferral_label(*bucket).to_string())
+                ("–", "deferred", deferral_label(deferral))
             }
             RowStatus::Failed { detail } => {
                 failed += 1;
@@ -123,14 +123,15 @@ fn main() {
     process::exit(if failed > 0 { 1 } else { 0 });
 }
 
-/// Human-readable label for a deferral bucket (the measured structural reason a
-/// non-gated row is not yet driven on today's in-place loop model).
-fn deferral_label(b: DeferralBucket) -> &'static str {
-    match b {
-        DeferralBucket::ObjectReentry => "new object each cycle (token mint or leave-and-return)",
-        DeferralBucket::ExtraTurnOrCombat => "extra-turn / extra-combat re-entry",
-        DeferralBucket::ColorConverting => "color-converting per-color net-progress",
-        DeferralBucket::Other => "no bespoke driver on today's in-place loop model",
+/// What a deferred row's driver read in place of its offer.
+fn deferral_label(deferral: &Deferral) -> String {
+    match deferral {
+        Deferral::Refused(refusal) => format!("refused {refusal:?}"),
+        Deferral::NotReached(NotReached::NoSpanNamed) => "no span named".to_string(),
+        Deferral::OfferedOther { count, win_kind } => {
+            format!("offered {count:?} {win_kind:?}")
+        }
+        Deferral::NotALoop => "not a loop".to_string(),
     }
 }
 

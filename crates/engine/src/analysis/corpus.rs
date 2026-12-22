@@ -4,27 +4,34 @@
 //! implementation. Gated `#[cfg(any(test, feature = "combo-verify"))]`, so it is
 //! excluded from the shipped lib / WASM surface (no game behavior change).
 //!
-//! Zero game logic lives here: every loop is confirmed by the EXISTING detector
-//! (`detect_loop` for offline combos, the per-beat `apply(PassPriority)` reducer +
-//! `live_mandatory_loop_winner` §3 shortcut for the two live drain cascades). The
-//! CLI is a thin formatter over [`drive_row`]; the engine owns all detection.
+//! Zero game logic lives here: each row's driver plays its cards through `apply()` and
+//! reads what the engine decided (its loop offer, its game end, or the confirmer's verdict
+//! on the newest named span). The CLI is a thin formatter over [`drive_row`].
 //!
 //! The single test-only dependency the old `#[cfg(test)] mod corpus_tests` carried
 //! (`card_db()` → `test_support::shared_card_db()`, a `#![cfg(test)]` module) is
 //! removed here by threading `db: &CardDatabase` through every driver. The
 //! `#[cfg(test)]` tests pass the committed fixture; the CLI passes the full export.
 
-use crate::analysis::resource::ResourceAxis;
-use crate::analysis::{detect_loop, LoopCertificate, LoopProbe, WinKind};
+use std::sync::LazyLock;
+
+use crate::analysis::resource::{FodderCoverRefusal, ObjectGrowthVerdict, ResourceAxis};
+#[cfg(test)]
+use crate::analysis::{detect_loop, LoopProbe};
+use crate::analysis::{IterationCount, LoopCertificate, WinKind};
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
+use crate::game::period_confirm::OfferRefusal;
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::game::scenario_db::GameScenarioDbExt;
-use crate::types::ability::TargetRef;
+use crate::types::ability::{AbilityDefinition, AbilityKind, TargetRef};
 use crate::types::actions::{GameAction, PrecastCopyShortcutResponse};
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::counter::CounterType;
+use crate::types::game_state::{
+    CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, ManaChoicePrompt, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
-use crate::types::mana::{ManaType, ManaUnit};
+use crate::types::mana::{ManaColor, ManaType};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -34,8 +41,7 @@ use crate::types::zones::Zone;
 // ===========================================================================
 
 /// One row of the acceptance corpus: a combo, its documented unbounded resource
-/// family, the expected [`WinKind`], and (for a card-gated combo) the card
-/// whose completion unblocks it.
+/// family, the expected [`WinKind`], and its driver or the card that gates it.
 ///
 /// Fields are `pub(crate)` so the `#[cfg(test)]` meta-tests can read them
 /// directly; the external (CLI) consumer reads a derived [`RowReport`], never a
@@ -52,14 +58,7 @@ pub struct ComboRow {
     pub(crate) family: ResourceFamily,
     /// The expected `WinKind` once the loop is driven.
     pub(crate) win_kind: WinKind,
-    /// `Some(card)` if this row is gated on an unimplemented card — kept as a
-    /// card-presence-only data row, not driven; `None` otherwise.
-    pub(crate) gated_on: Option<&'static str>,
-    /// `Some(bucket)` for a row that is neither driven nor gated: the measured
-    /// structural class that keeps it off today's in-place loop model. Mutually
-    /// exclusive with `gated_on` and the driven set (locked by the partition
-    /// shape-test). `None` for a driven or gated row.
-    pub(crate) deferral: Option<DeferralBucket>,
+    pub(crate) spec: RowSpec,
 }
 
 /// The §12 unbounded-resource families, mapped to the concrete [`ResourceAxis`]
@@ -82,615 +81,629 @@ pub enum ResourceFamily {
     Engine,
 }
 
-/// The measured structural reason a non-gated corpus row is not yet driven on
-/// today's net-progress loop model. Declarative typed data on every deferred
-/// [`ComboRow`] (NOT a per-index `match`), sourced from the "Remaining corpus
-/// rows" analysis — see the named-bucket enumerations there. `Other` is the
-/// honest catch-all for a deferred row not in one of the three explicitly
-/// measured structural classes (no bespoke driver on the current in-place model).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeferralBucket {
-    /// Tokens / blink / persist / undying / recur engines: every cycle makes a new
-    /// object. A token mint (CR 111.1) allocates a fresh `ObjectId`; a permanent that
-    /// leaves the battlefield and returns is a new object (CR 400.7) that the zone
-    /// mover keeps under its storage `ObjectId` with a new incarnation.
-    ObjectReentry,
-    /// Extra-turn / extra-combat re-entry: each cycle advances `turn_number` /
-    /// combat count, so the loop point is a different turn/phase — not board-
-    /// identical.
-    ExtraTurnOrCombat,
-    /// Color-converting net-progress the per-color rule rejects (a producer that
-    /// gains one color while a different, unreplaceable color is consumed).
-    ColorConverting,
-    /// Deferred but not among the three explicitly measured structural classes;
-    /// no bespoke driver on today's in-place loop model.
-    Other,
+/// A row's driver and what it must read, or the unimplemented card that gates the row.
+pub(crate) enum RowSpec {
+    Driven {
+        expect: Expect,
+        driver: fn(&CardDatabase) -> Option<Driven>,
+    },
+    Gated(&'static str),
 }
 
-/// The full acceptance corpus: the driving combos + the card-disjoint corpus
-/// combos. The `gated_on`-nonempty rows correspond to the cards with
-/// Unimplemented parts; the `deferral`-nonempty rows are the non-driven,
-/// non-gated combos with a measured structural deferral reason.
-pub(crate) const CORPUS: &[ComboRow] = &[
-    // ---- driving combos ----
-    ComboRow {
-        name: "Heliod, Sun-Crowned + Walking Ballista",
-        cards: &["Heliod, Sun-Crowned", "Walking Ballista"],
-        family: ResourceFamily::Damage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Kilo, Apogee Mind + Freed from the Real + Relic of Legends",
-        cards: &[
-            "Kilo, Apogee Mind",
-            "Freed from the Real",
-            "Relic of Legends",
-        ],
-        family: ResourceFamily::Proliferate,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Doc Aurlock, Grizzled Genius + Aang, Swift Savior + Appa, Steadfast Guardian",
-        cards: &[
-            "Doc Aurlock, Grizzled Genius",
-            "Aang, Swift Savior",
-            "Appa, Steadfast Guardian",
-        ],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: Some("Doc Aurlock, Grizzled Genius"),
-        deferral: None,
-    },
-    // ---- corpus combos (§12) ----
-    ComboRow {
-        name: "Basalt Monolith + Rings of Brighthearth",
-        cards: &["Basalt Monolith", "Rings of Brighthearth"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Grim Monolith + Power Artifact",
-        cards: &["Grim Monolith", "Power Artifact"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Palinchron + Deadeye Navigator",
-        cards: &["Palinchron", "Deadeye Navigator"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Devoted Druid + Vizier of Remedies",
-        cards: &["Devoted Druid", "Vizier of Remedies"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Dramatic Reversal + Isochron Scepter",
-        cards: &["Dramatic Reversal", "Isochron Scepter"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Pili-Pala + Grand Architect",
-        cards: &["Pili-Pala", "Grand Architect"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ColorConverting),
-    },
-    ComboRow {
-        name: "Bloom Tender + Freed from the Real",
-        cards: &["Bloom Tender", "Freed from the Real"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Priest of Titania + Umbral Mantle",
-        cards: &["Priest of Titania", "Umbral Mantle"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Dockside Extortionist + Temur Sabertooth",
-        cards: &["Dockside Extortionist", "Temur Sabertooth"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Selvala, Heart of the Wilds + Staff of Domination",
-        cards: &["Selvala, Heart of the Wilds", "Staff of Domination"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Faeburrow Elder + Pemmin's Aura",
-        cards: &["Faeburrow Elder", "Pemmin's Aura"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Marwyn, the Nurturer + Sword of the Paruns",
-        cards: &["Marwyn, the Nurturer", "Sword of the Paruns"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Heliod, Sun-Crowned + Walking Ballista [#13]",
-        cards: &["Heliod, Sun-Crowned", "Walking Ballista"],
-        family: ResourceFamily::Damage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Mikaeus, the Unhallowed + Triskelion",
-        cards: &["Mikaeus, the Unhallowed", "Triskelion"],
-        family: ResourceFamily::Damage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Sanguine Bond + Exquisite Blood",
-        cards: &["Sanguine Bond", "Exquisite Blood"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Marauding Blight-Priest + Bloodthirsty Conqueror",
-        cards: &["Marauding Blight-Priest", "Bloodthirsty Conqueror"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Niv-Mizzet, the Firemind + Curiosity",
-        cards: &["Niv-Mizzet, the Firemind", "Curiosity"],
-        family: ResourceFamily::DrawDamage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Blasphemous Act + Repercussion",
-        cards: &["Blasphemous Act", "Repercussion"],
-        family: ResourceFamily::Damage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Professor Onyx + Chain of Smog",
-        cards: &["Professor Onyx", "Chain of Smog"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: Some("Professor Onyx"),
-        deferral: None,
-    },
-    ComboRow {
-        name: "Witherbloom Apprentice + Chain of Smog",
-        cards: &["Witherbloom Apprentice", "Chain of Smog"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
-        cards: &["Kiki-Jiki, Mirror Breaker", "Zealous Conscripts"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Splinter Twin + Deceiver Exarch",
-        cards: &["Splinter Twin", "Deceiver Exarch"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Midnight Guard + Presence of Gond",
-        cards: &["Midnight Guard", "Presence of Gond"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Scurry Oak + Ivy Lane Denizen",
-        cards: &["Scurry Oak", "Ivy Lane Denizen"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Dualcaster Mage + Twinflame",
-        cards: &["Dualcaster Mage", "Twinflame"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Felidar Guardian + Saheeli Rai",
-        cards: &["Felidar Guardian", "Saheeli Rai"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Basking Broodscale + Rosie Cotton of South Lane",
-        cards: &["Basking Broodscale", "Rosie Cotton of South Lane"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Ratadrabik of Urborg + Boromir, Warden of the Tower",
-        cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Niv-Mizzet, Parun + Ophidian Eye",
-        cards: &["Niv-Mizzet, Parun", "Ophidian Eye"],
-        family: ResourceFamily::Draw,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Narset's Reversal + Twinning Staff",
-        cards: &["Narset's Reversal", "Twinning Staff"],
-        family: ResourceFamily::Draw,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Aggravated Assault + Sword of Feast and Famine",
-        cards: &["Aggravated Assault", "Sword of Feast and Famine"],
-        family: ResourceFamily::Combat,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ExtraTurnOrCombat),
-    },
-    ComboRow {
-        name: "Combat Celebrant + Helm of the Host",
-        cards: &["Combat Celebrant", "Helm of the Host"],
-        family: ResourceFamily::Combat,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ExtraTurnOrCombat),
-    },
-    ComboRow {
-        name: "Time Sieve + Thopter Assembly",
-        cards: &["Time Sieve", "Thopter Assembly"],
-        family: ResourceFamily::Turns,
-        win_kind: WinKind::ExtraTurns,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ExtraTurnOrCombat),
-    },
-    ComboRow {
-        name: "Lotus Cobra + Springheart Nantuko",
-        cards: &["Lotus Cobra", "Springheart Nantuko"],
-        family: ResourceFamily::Landfall,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Ashaya, Soul of the Wild + Quirion Ranger",
-        cards: &["Ashaya, Soul of the Wild", "Quirion Ranger"],
-        family: ResourceFamily::Landfall,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Scute Swarm + Retreat to Coralhelm",
-        cards: &["Scute Swarm", "Retreat to Coralhelm"],
-        family: ResourceFamily::Landfall,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Worldgorger Dragon + Animate Dead",
-        cards: &["Worldgorger Dragon", "Animate Dead"],
-        family: ResourceFamily::Engine,
-        win_kind: WinKind::Advantage,
-        gated_on: Some("Animate Dead"),
-        deferral: None,
-    },
-    ComboRow {
-        name: "Food Chain + Eternal Scourge",
-        cards: &["Food Chain", "Eternal Scourge"],
-        family: ResourceFamily::Engine,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Tidespout Tyrant + Sol Ring",
-        cards: &["Tidespout Tyrant", "Sol Ring"],
-        family: ResourceFamily::Engine,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Aetherflux Reservoir + Bolas's Citadel + Sensei's Divining Top",
-        cards: &[
-            "Aetherflux Reservoir",
-            "Bolas's Citadel",
-            "Sensei's Divining Top",
-        ],
-        family: ResourceFamily::Damage,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Abdel Adrian + Restoration Angel + Ephemerate",
-        cards: &[
-            "Abdel Adrian, Gorion's Ward",
-            "Restoration Angel",
-            "Ephemerate",
-        ],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Underworld Breach + Lion's Eye Diamond + Brain Freeze",
-        cards: &["Underworld Breach", "Lion's Eye Diamond", "Brain Freeze"],
-        family: ResourceFamily::Mill,
-        win_kind: WinKind::Decking,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Gravecrawler + Phyrexian Altar + Blood Artist",
-        cards: &["Gravecrawler", "Phyrexian Altar", "Blood Artist"],
-        family: ResourceFamily::Death,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Karmic Guide + Reveillark + Viscera Seer",
-        cards: &["Karmic Guide", "Reveillark", "Viscera Seer"],
-        family: ResourceFamily::Death,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Chatterfang + Warren Soultrader + Academy Manufactor",
-        cards: &[
-            "Chatterfang, Squirrel General",
-            "Warren Soultrader",
-            "Academy Manufactor",
-        ],
-        family: ResourceFamily::Death,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Reassembling Skeleton + Ashnod's Altar + Nim Deathmantle",
-        cards: &["Reassembling Skeleton", "Ashnod's Altar", "Nim Deathmantle"],
-        family: ResourceFamily::Death,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Thopter Foundry + Sword of the Meek + Krark-Clan Ironworks",
-        cards: &[
-            "Thopter Foundry",
-            "Sword of the Meek",
-            "Krark-Clan Ironworks",
-        ],
-        family: ResourceFamily::Engine,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::Other),
-    },
-    ComboRow {
-        name: "Spike Feeder + Archangel of Thune",
-        cards: &["Spike Feeder", "Archangel of Thune"],
-        family: ResourceFamily::Counters,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Earthcraft + Squirrel Nest",
-        cards: &["Earthcraft", "Squirrel Nest"],
-        family: ResourceFamily::Tokens,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: Some(DeferralBucket::ObjectReentry),
-    },
-    ComboRow {
-        name: "Grindstone + Painter's Servant",
-        cards: &["Grindstone", "Painter's Servant"],
-        family: ResourceFamily::Mill,
-        win_kind: WinKind::Decking,
-        gated_on: Some("Grindstone"),
-        deferral: None,
-    },
-    ComboRow {
-        name: "Helm of Obedience + Rest in Peace",
-        cards: &["Helm of Obedience", "Rest in Peace"],
-        family: ResourceFamily::Mill,
-        win_kind: WinKind::Decking,
-        gated_on: Some("Helm of Obedience"),
-        deferral: None,
-    },
-    ComboRow {
-        name: "Food Chain + Squee, the Immortal",
-        cards: &["Food Chain", "Squee, the Immortal"],
-        family: ResourceFamily::Engine,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Phyrexian Altar + Gravecrawler + Altar of the Brood",
-        cards: &["Phyrexian Altar", "Gravecrawler", "Altar of the Brood"],
-        family: ResourceFamily::Mill,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Phyrexian Altar + Gravecrawler + Zulaport Cutthroat",
-        cards: &["Phyrexian Altar", "Gravecrawler", "Zulaport Cutthroat"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Grove of the Burnwillows + Tainted Remedy + Marvin, Murderous Mimic + Pili-Pala + Nature's Revolt",
-        cards: &[
-            "Grove of the Burnwillows",
-            "Tainted Remedy",
-            "Marvin, Murderous Mimic",
-            "Pili-Pala",
-            "Nature's Revolt",
-        ],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Hellkite Charger + Bear Umbra",
-        cards: &["Hellkite Charger", "Bear Umbra"],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Najeela, the Blade-Blossom + Urtet, Remnant of Memnarch + Sinister Monolith",
-        cards: &[
-            "Najeela, the Blade-Blossom",
-            "Urtet, Remnant of Memnarch",
-            "Sinister Monolith",
-        ],
-        family: ResourceFamily::Drain,
-        win_kind: WinKind::LethalDamage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Archaeomancer + Mnemonic Wall + Time Warp + Ghostly Flicker",
-        cards: &[
-            "Archaeomancer",
-            "Mnemonic Wall",
-            "Time Warp",
-            "Ghostly Flicker",
-        ],
-        family: ResourceFamily::Turns,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-    ComboRow {
-        name: "Displacer Kitten + Blazing Firesinger",
-        cards: &["Displacer Kitten", "Blazing Firesinger"],
-        family: ResourceFamily::Mana,
-        win_kind: WinKind::Advantage,
-        gated_on: None,
-        deferral: None,
-    },
-];
+/// What a row's driver must read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// CR 732.2a: the loop offered at the count its cards bound it at.
+    Offer(IterationCount),
+    /// A mandatory drain the engine plays out to the opponent's loss (CR 704.5a).
+    Drain,
+    /// What the driver reads in place of that offer.
+    Deferred(Deferral),
+}
 
-#[cfg(test)]
-impl ResourceFamily {
-    /// The concrete [`ResourceAxis`] (against opponent `P1` where the family is
-    /// directed at an opponent) this family is expected to name. The shape-lock
-    /// meta-test asserts it is total over the enum; only the test build needs it.
-    pub(crate) fn expected_axis(self) -> ResourceAxis {
+/// What a deferred row's driver reads in place of its card-derived offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deferral {
+    Refused(OfferRefusal),
+    NotReached(NotReached),
+    OfferedOther {
+        count: IterationCount,
+        win_kind: Option<WinKind>,
+    },
+    NotALoop,
+}
+
+/// Why a driver read no confirmer verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotReached {
+    NoSpanNamed,
+}
+
+/// What a driver read at its last frame.
+#[derive(Debug, Clone)]
+pub enum Driven {
+    Offered {
+        certificate: Box<LoopCertificate>,
+        count: IterationCount,
+    },
+    Refused(OfferRefusal),
+    NoSpanNamed,
+    /// A control's cards resolved (its reach guard holds) and its step named no span.
+    Resolved,
+    GameOver {
+        winner: Option<PlayerId>,
+    },
+}
+
+impl Deferral {
+    /// Whether `driven` is the reading this deferral declares.
+    pub(crate) fn measured_by(&self, driven: &Driven) -> bool {
         match self {
-            ResourceFamily::Mana => ResourceAxis::Mana(ManaType::Colorless),
-            ResourceFamily::Tokens => ResourceAxis::TokensCreated,
-            ResourceFamily::Damage => ResourceAxis::DamageDealt(P1),
-            ResourceFamily::Drain => ResourceAxis::Life(P1),
-            ResourceFamily::Mill => ResourceAxis::LibraryDelta(P1),
-            ResourceFamily::Death => ResourceAxis::DeathTriggers,
-            ResourceFamily::Landfall => ResourceAxis::LandfallTriggers,
-            ResourceFamily::Draw => ResourceAxis::CardsDrawn,
-            ResourceFamily::DrawDamage => ResourceAxis::DamageDealt(P1),
-            ResourceFamily::Combat => ResourceAxis::CombatPhases,
-            ResourceFamily::Turns => ResourceAxis::ExtraTurns,
-            ResourceFamily::Counters => ResourceAxis::Counter(
-                crate::analysis::resource::CounterClass::Plus1Plus1,
-                crate::analysis::resource::ObjectClass::Creature,
-            ),
-            ResourceFamily::Proliferate => {
-                ResourceAxis::Trigger(crate::analysis::resource::TriggerKind::Proliferate)
+            Deferral::Refused(refusal) => {
+                matches!(driven, Driven::Refused(read) if read == refusal)
             }
-            ResourceFamily::Engine => ResourceAxis::Mana(ManaType::Colorless),
+            Deferral::NotReached(NotReached::NoSpanNamed) => {
+                matches!(driven, Driven::NoSpanNamed)
+            }
+            Deferral::OfferedOther { count, win_kind } => matches!(
+                driven,
+                Driven::Offered { certificate, count: read } if read == count && certificate.win_kind == *win_kind
+            ),
+            Deferral::NotALoop => matches!(driven, Driven::Resolved),
         }
     }
 }
 
-/// Whether `axis` belongs to `family` (color/opponent/counter-class agnostic).
-/// Shared single authority: the CLI classifier ([`classify_status`]) and the
-/// `#[cfg(test)]` `assert_combo` both use it to decide whether a driven
-/// certificate names a documented-family axis.
-pub(crate) fn family_matches_axis(family: ResourceFamily, axis: &ResourceAxis) -> bool {
+fn offer(count: u32, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    RowSpec::Driven {
+        expect: Expect::Offer(IterationCount::Fixed(count)),
+        driver,
+    }
+}
+
+fn deferred(deferral: Deferral, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    RowSpec::Driven {
+        expect: Expect::Deferred(deferral),
+        driver,
+    }
+}
+
+fn refused(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    deferred(Deferral::Refused(refusal), driver)
+}
+
+fn drained(driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    RowSpec::Driven {
+        expect: Expect::Drain,
+        driver,
+    }
+}
+
+/// The count of a loop none of whose cards bounds its repetitions.
+const UNBOUNDED: u32 = 1000;
+
+/// The full acceptance corpus.
+pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
+    use FodderCoverRefusal::{GrownNotInert, NonObjectRemainder, StackEntryRead};
+    use ObjectGrowthVerdict::{FodderGrowth, ResourceRecurrence};
+    use OfferRefusal::{Cover, IllegalReplayedPlay, NoRecurrence, UnanswerablePrompt};
+    vec![
+        ComboRow {
+            name: "Heliod, Sun-Crowned + Walking Ballista",
+            cards: &["Heliod, Sun-Crowned", "Walking Ballista"],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(19, drive_heliod_ballista),
+        },
+        ComboRow {
+            name: "Kilo, Apogee Mind + Freed from the Real + Relic of Legends + Scheming Aspirant",
+            cards: &[
+                "Kilo, Apogee Mind",
+                "Freed from the Real",
+                "Relic of Legends",
+                "Scheming Aspirant",
+            ],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(9, drive_kilo_aspirant),
+        },
+        ComboRow {
+            name: "Doc Aurlock, Grizzled Genius + Aang, Swift Savior + Appa, Steadfast Guardian",
+            cards: &[
+                "Doc Aurlock, Grizzled Genius",
+                "Aang, Swift Savior",
+                "Appa, Steadfast Guardian",
+            ],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_doc_aang_appa),
+        },
+        ComboRow {
+            name: "Basalt Monolith + Rings of Brighthearth",
+            cards: &["Basalt Monolith", "Rings of Brighthearth"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_basalt_rings_offer),
+        },
+        ComboRow {
+            name: "Grim Monolith + Power Artifact",
+            cards: &["Grim Monolith", "Power Artifact"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_grim_power),
+        },
+        ComboRow {
+            name: "Palinchron + Deadeye Navigator",
+            cards: &["Palinchron", "Deadeye Navigator"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_palinchron_deadeye),
+        },
+        ComboRow {
+            name: "Devoted Druid + Vizier of Remedies",
+            cards: &["Devoted Druid", "Vizier of Remedies"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_druid_vizier),
+        },
+        ComboRow {
+            name: "Dramatic Reversal + Isochron Scepter",
+            cards: &["Dramatic Reversal", "Isochron Scepter"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_scepter_reversal),
+        },
+        ComboRow {
+            name: "Pili-Pala + Grand Architect",
+            cards: &["Pili-Pala", "Grand Architect"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_pili_architect),
+        },
+        ComboRow {
+            name: "Bloom Tender + Freed from the Real",
+            cards: &["Bloom Tender", "Freed from the Real"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_bloom_freed),
+        },
+        ComboRow {
+            name: "Priest of Titania + Umbral Mantle",
+            cards: &["Priest of Titania", "Umbral Mantle"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_priest_mantle),
+        },
+        ComboRow {
+            name: "Dockside Extortionist + Temur Sabertooth",
+            cards: &["Dockside Extortionist", "Temur Sabertooth"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_dockside_sabertooth),
+        },
+        ComboRow {
+            name: "Selvala, Heart of the Wilds + Staff of Domination",
+            cards: &["Selvala, Heart of the Wilds", "Staff of Domination"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_selvala_staff),
+        },
+        ComboRow {
+            name: "Faeburrow Elder + Pemmin's Aura",
+            cards: &["Faeburrow Elder", "Pemmin's Aura"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_faeburrow_pemmin),
+        },
+        ComboRow {
+            name: "Marwyn, the Nurturer + Sword of the Paruns",
+            cards: &["Marwyn, the Nurturer", "Sword of the Paruns"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_marwyn_sword),
+        },
+        ComboRow {
+            name: "Mikaeus, the Unhallowed + Triskelion",
+            cards: &["Mikaeus, the Unhallowed", "Triskelion"],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: refused(Cover(ResourceRecurrence(None)), drive_mikaeus_triskelion),
+        },
+        ComboRow {
+            name: "Sanguine Bond + Exquisite Blood",
+            cards: &["Sanguine Bond", "Exquisite Blood"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: drained(drive_sanguine_exquisite),
+        },
+        ComboRow {
+            name: "Marauding Blight-Priest + Bloodthirsty Conqueror",
+            cards: &["Marauding Blight-Priest", "Bloodthirsty Conqueror"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: drained(drive_blight_priest_conqueror),
+        },
+        ComboRow {
+            name: "Niv-Mizzet, the Firemind + Curiosity",
+            cards: &["Niv-Mizzet, the Firemind", "Curiosity"],
+            family: ResourceFamily::DrawDamage,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(18, drive_firemind_curiosity),
+        },
+        ComboRow {
+            name: "Blasphemous Act + Repercussion",
+            cards: &["Blasphemous Act", "Repercussion"],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: deferred(Deferral::NotALoop, drive_blasphemous_repercussion),
+        },
+        ComboRow {
+            name: "Professor Onyx + Chain of Smog",
+            cards: &["Professor Onyx", "Chain of Smog"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: refused(Cover(ResourceRecurrence(None)), drive_onyx_smog),
+        },
+        ComboRow {
+            name: "Witherbloom Apprentice + Chain of Smog",
+            cards: &["Witherbloom Apprentice", "Chain of Smog"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: refused(UnanswerablePrompt, drive_witherbloom_smog),
+        },
+        ComboRow {
+            name: "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
+            cards: &["Kiki-Jiki, Mirror Breaker", "Zealous Conscripts"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_kiki_conscripts),
+        },
+        ComboRow {
+            name: "Splinter Twin + Deceiver Exarch",
+            cards: &["Splinter Twin", "Deceiver Exarch"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_twin_exarch),
+        },
+        ComboRow {
+            name: "Midnight Guard + Presence of Gond",
+            cards: &["Midnight Guard", "Presence of Gond"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_guard_gond),
+        },
+        ComboRow {
+            name: "Scurry Oak + Ivy Lane Denizen",
+            cards: &["Scurry Oak", "Ivy Lane Denizen"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_oak_denizen),
+        },
+        ComboRow {
+            name: "Dualcaster Mage + Twinflame",
+            cards: &["Dualcaster Mage", "Twinflame"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: refused(
+                Cover(FodderGrowth([
+                    vec![StackEntryRead, NonObjectRemainder],
+                    vec![StackEntryRead, NonObjectRemainder],
+                ])),
+                drive_dualcaster_twinflame,
+            ),
+        },
+        ComboRow {
+            name: "Felidar Guardian + Saheeli Rai",
+            cards: &["Felidar Guardian", "Saheeli Rai"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_felidar_saheeli),
+        },
+        ComboRow {
+            name: "Basking Broodscale + Rosie Cotton of South Lane",
+            cards: &["Basking Broodscale", "Rosie Cotton of South Lane"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: refused(
+                Cover(FodderGrowth([vec![GrownNotInert], vec![GrownNotInert]])),
+                drive_broodscale_rosie,
+            ),
+        },
+        ComboRow {
+            name: "Ratadrabik of Urborg + Boromir, Warden of the Tower",
+            cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: refused(IllegalReplayedPlay, drive_ratadrabik_boromir),
+        },
+        ComboRow {
+            name: "Niv-Mizzet, Parun + Ophidian Eye",
+            cards: &["Niv-Mizzet, Parun", "Ophidian Eye"],
+            family: ResourceFamily::DrawDamage,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(18, drive_parun_ophidian),
+        },
+        ComboRow {
+            name: "Narset's Reversal + Twinning Staff + Archmage Emeritus",
+            cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: refused(NoRecurrence, drive_reversal_staff_emeritus),
+        },
+        ComboRow {
+            name: "Aggravated Assault + Sword of Feast and Famine",
+            cards: &["Aggravated Assault", "Sword of Feast and Famine"],
+            family: ResourceFamily::Combat,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(3, drive_assault_sword),
+        },
+        ComboRow {
+            name: "Combat Celebrant + Helm of the Host",
+            cards: &["Combat Celebrant", "Helm of the Host"],
+            family: ResourceFamily::Combat,
+            win_kind: WinKind::Advantage,
+            spec: deferred(
+                Deferral::NotReached(NotReached::NoSpanNamed),
+                drive_celebrant_helm,
+            ),
+        },
+        ComboRow {
+            name: "Time Sieve + Thopter Assembly",
+            cards: &["Time Sieve", "Thopter Assembly"],
+            family: ResourceFamily::Turns,
+            win_kind: WinKind::Advantage,
+            spec: offer(23, drive_sieve_assembly),
+        },
+        ComboRow {
+            name: "Springheart Nantuko + Dryad Arbor + Lotus Cobra + Tireless Provisioner",
+            cards: &[
+                "Springheart Nantuko",
+                "Dryad Arbor",
+                "Lotus Cobra",
+                "Tireless Provisioner",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(UnanswerablePrompt, drive_nantuko_arbor),
+        },
+        ComboRow {
+            name: "Ashaya, Soul of the Wild + Quirion Ranger + Lotus Cobra",
+            cards: &["Ashaya, Soul of the Wild", "Quirion Ranger", "Lotus Cobra"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_ashaya_ranger),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(NoRecurrence, drive_scute_coralhelm),
+        },
+        ComboRow {
+            name: "Worldgorger Dragon + Animate Dead",
+            cards: &["Worldgorger Dragon", "Animate Dead"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: refused(Cover(ResourceRecurrence(None)), drive_worldgorger_animate),
+        },
+        ComboRow {
+            name: "Food Chain + Eternal Scourge",
+            cards: &["Food Chain", "Eternal Scourge"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_food_chain_scourge_offer),
+        },
+        ComboRow {
+            name: "Tidespout Tyrant + Sol Ring + Ornithopter",
+            cards: &["Tidespout Tyrant", "Sol Ring", "Ornithopter"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_tyrant_sol_ring),
+        },
+        ComboRow {
+            name: "Aetherflux Reservoir + Bolas's Citadel + Sensei's Divining Top",
+            cards: &[
+                "Aetherflux Reservoir",
+                "Bolas's Citadel",
+                "Sensei's Divining Top",
+            ],
+            family: ResourceFamily::Damage,
+            win_kind: WinKind::LethalDamage,
+            spec: refused(Cover(ResourceRecurrence(None)), drive_aetherflux_citadel),
+        },
+        ComboRow {
+            name: "Abdel Adrian + Restoration Angel + Ephemerate",
+            cards: &[
+                "Abdel Adrian, Gorion's Ward",
+                "Restoration Angel",
+                "Ephemerate",
+            ],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: refused(UnanswerablePrompt, drive_abdel_restoration),
+        },
+        ComboRow {
+            name: "Underworld Breach + Lion's Eye Diamond + Brain Freeze",
+            cards: &["Underworld Breach", "Lion's Eye Diamond", "Brain Freeze"],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Decking,
+            spec: refused(UnanswerablePrompt, drive_breach_diamond),
+        },
+        ComboRow {
+            name: "Gravecrawler + Phyrexian Altar + Blood Artist",
+            cards: &["Gravecrawler", "Phyrexian Altar", "Blood Artist"],
+            family: ResourceFamily::Death,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(59, drive_altar_blood_artist_offer),
+        },
+        ComboRow {
+            name: "Karmic Guide + Reveillark + Viscera Seer + Blood Artist",
+            cards: &[
+                "Karmic Guide",
+                "Reveillark",
+                "Viscera Seer",
+                "Blood Artist",
+            ],
+            family: ResourceFamily::Death,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(9, drive_guide_reveillark),
+        },
+        ComboRow {
+            name: "Chatterfang + Warren Soultrader + Academy Manufactor",
+            cards: &[
+                "Chatterfang, Squirrel General",
+                "Warren Soultrader",
+                "Academy Manufactor",
+            ],
+            family: ResourceFamily::Death,
+            win_kind: WinKind::Advantage,
+            spec: refused(IllegalReplayedPlay, drive_chatterfang_soultrader),
+        },
+        ComboRow {
+            name: "Nim Deathmantle + Ashnod's Altar + Cathodion",
+            cards: &["Nim Deathmantle", "Ashnod's Altar", "Cathodion"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_nim_cathodion),
+        },
+        ComboRow {
+            name: "Thopter Foundry + Sword of the Meek + Krark-Clan Ironworks",
+            cards: &[
+                "Thopter Foundry",
+                "Sword of the Meek",
+                "Krark-Clan Ironworks",
+            ],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_foundry_ironworks),
+        },
+        ComboRow {
+            name: "Spike Feeder + Archangel of Thune",
+            cards: &["Spike Feeder", "Archangel of Thune"],
+            family: ResourceFamily::Counters,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_spike_archangel),
+        },
+        ComboRow {
+            name: "Earthcraft + Squirrel Nest",
+            cards: &["Earthcraft", "Squirrel Nest"],
+            family: ResourceFamily::Tokens,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_earthcraft_nest),
+        },
+        ComboRow {
+            name: "Grindstone + Painter's Servant",
+            cards: &["Grindstone", "Painter's Servant"],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Decking,
+            spec: deferred(Deferral::NotALoop, drive_grindstone_painter),
+        },
+        ComboRow {
+            name: "Helm of Obedience + Rest in Peace",
+            cards: &["Helm of Obedience", "Rest in Peace"],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Decking,
+            spec: RowSpec::Gated("Helm of Obedience"),
+        },
+        ComboRow {
+            name: "Food Chain + Squee, the Immortal",
+            cards: &["Food Chain", "Squee, the Immortal"],
+            family: ResourceFamily::Engine,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_food_chain_squee_offer),
+        },
+        ComboRow {
+            name: "Phyrexian Altar + Gravecrawler + Altar of the Brood",
+            cards: &["Phyrexian Altar", "Gravecrawler", "Altar of the Brood"],
+            family: ResourceFamily::Mill,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_altar_brood_offer),
+        },
+        ComboRow {
+            name: "Phyrexian Altar + Gravecrawler + Zulaport Cutthroat",
+            cards: &["Phyrexian Altar", "Gravecrawler", "Zulaport Cutthroat"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(19, drive_altar_zulaport_offer),
+        },
+        ComboRow {
+            name: "Grove of the Burnwillows + Tainted Remedy + Marvin, Murderous Mimic + Pili-Pala + Nature's Revolt",
+            cards: &[
+                "Grove of the Burnwillows",
+                "Tainted Remedy",
+                "Marvin, Murderous Mimic",
+                "Pili-Pala",
+                "Nature's Revolt",
+            ],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(19, drive_grove_marvin_offer),
+        },
+        ComboRow {
+            name: "Hellkite Charger + Bear Umbra",
+            cards: &["Hellkite Charger", "Bear Umbra"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(4, drive_charger_umbra_offer),
+        },
+        ComboRow {
+            name: "Najeela, the Blade-Blossom + Urtet, Remnant of Memnarch + Sinister Monolith",
+            cards: &[
+                "Najeela, the Blade-Blossom",
+                "Urtet, Remnant of Memnarch",
+                "Sinister Monolith",
+            ],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: offer(18, drive_najeela_urtet_offer),
+        },
+        ComboRow {
+            name: "Archaeomancer + Mnemonic Wall + Time Warp + Ghostly Flicker",
+            cards: &[
+                "Archaeomancer",
+                "Mnemonic Wall",
+                "Time Warp",
+                "Ghostly Flicker",
+            ],
+            family: ResourceFamily::Turns,
+            win_kind: WinKind::Advantage,
+            spec: offer(24, drive_archaeomancer_time_warp_offer),
+        },
+        ComboRow {
+            name: "Displacer Kitten + Blazing Firesinger",
+            cards: &["Displacer Kitten", "Blazing Firesinger"],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: offer(UNBOUNDED, drive_kitten_firesinger_offer),
+        },
+    ]
+});
+
+/// Whether `axis` belongs to `family` (color/opponent/counter-class agnostic) for a loop
+/// `proposer` proposes. Shared single authority: the CLI classifier ([`classify_status`]) and the
+/// `#[cfg(test)]` `assert_combo` both use it to decide whether a driven certificate names a
+/// documented-family axis.
+pub(crate) fn family_matches_axis(
+    family: ResourceFamily,
+    axis: &ResourceAxis,
+    proposer: PlayerId,
+) -> bool {
     use ResourceFamily as F;
     match family {
         F::Mana => matches!(axis, ResourceAxis::Mana(_)),
         F::Tokens => matches!(axis, ResourceAxis::TokensCreated),
-        F::Damage | F::DrawDamage => matches!(axis, ResourceAxis::DamageDealt(_)),
+        // CR 120.3a: damage dealt to a player without infect causes that player to lose that
+        // much life, so an opponent's falling life is the damage family's axis too.
+        F::Damage | F::DrawDamage => match axis {
+            ResourceAxis::DamageDealt(_) => true,
+            ResourceAxis::Life(seat) => *seat != proposer,
+            _ => false,
+        },
         F::Drain => matches!(axis, ResourceAxis::Life(_) | ResourceAxis::DamageDealt(_)),
         F::Mill => matches!(axis, ResourceAxis::LibraryDelta(_)),
         F::Death => matches!(
@@ -725,17 +738,17 @@ pub(crate) fn family_matches_axis(family: ResourceFamily, axis: &ResourceAxis) -
 /// Per-row classification result of [`drive_row`].
 #[derive(Debug)]
 pub enum RowStatus {
-    /// Driven through the existing detector; cert/family/win_kind match the row.
+    /// Driven to an offer or a game end whose cert/family/win_kind match the row.
     Confirmed {
         unbounded: Vec<ResourceAxis>,
         win_kind: WinKind,
     },
-    /// Driver ran but produced no/mismatched confirmation — a regression.
+    /// The driver's reading disagrees with its row — a regression.
     Failed { detail: String },
-    /// Card-gated on an unimplemented card (a `gated_on`-nonempty row).
+    /// Card-gated on an unimplemented card.
     Gated { card: &'static str },
-    /// Testable but no driver yet (measured structural bucket).
-    Deferred { bucket: DeferralBucket },
+    /// The driver read the deferral its row declares.
+    Deferred { deferral: Deferral },
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -747,53 +760,6 @@ pub struct RowReport {
     pub status: RowStatus,
 }
 
-/// Confirmation mechanism for a driven row.
-///
-/// `Offline` drives the combo's bespoke action cycle and classifies the offline
-/// [`detect_loop`] certificate; `LiveDrain` drives the two drain cascades through
-/// the per-beat `apply(PassPriority)` reducer and classifies the live `GameOver`.
-/// `PrecastShortcut` uses the separate finite reducer route, proving nonlethal
-/// priority, life drain, and copy lineage without requiring a `GameOver` endpoint.
-pub(crate) enum ComboDriver {
-    Offline(fn(&CardDatabase) -> Option<LoopCertificate>),
-    LiveDrain,
-    PrecastShortcut,
-}
-
-/// Static map `idx -> driver` for the confirmable rows. The single source of
-/// truth for "which rows are driven" (the `#[cfg(test)]` meta/partition tests read
-/// it, so adding a driver here is automatically reflected — no hand-listed index
-/// array to drift).
-pub(crate) const DRIVERS: &[(usize, ComboDriver)] = &[
-    (0, ComboDriver::Offline(drive_offline_heliod_ballista)),
-    (1, ComboDriver::Offline(drive_offline_kilo_freed_relic)),
-    (3, ComboDriver::Offline(drive_offline_basalt_rings)),
-    (4, ComboDriver::Offline(drive_offline_grim_power)),
-    (6, ComboDriver::Offline(drive_offline_devoted_vizier)),
-    (9, ComboDriver::Offline(drive_offline_bloom_freed)),
-    (10, ComboDriver::Offline(drive_offline_priest_umbral)),
-    (12, ComboDriver::Offline(drive_offline_selvala_staff)),
-    (13, ComboDriver::Offline(drive_offline_faeburrow_pemmin)),
-    (14, ComboDriver::Offline(drive_offline_marwyn_sword)),
-    (17, ComboDriver::LiveDrain),
-    (18, ComboDriver::LiveDrain),
-    (22, ComboDriver::PrecastShortcut),
-    (40, ComboDriver::Offline(drive_food_chain_scourge_offer)),
-    (45, ComboDriver::Offline(drive_altar_blood_artist_offer)),
-    (50, ComboDriver::Offline(drive_offline_spike_archangel)),
-    (54, ComboDriver::Offline(drive_food_chain_squee_offer)),
-    (55, ComboDriver::Offline(drive_altar_brood_offer)),
-    (56, ComboDriver::Offline(drive_altar_zulaport_offer)),
-    (57, ComboDriver::Offline(drive_grove_marvin_offer)),
-    (58, ComboDriver::Offline(drive_charger_umbra_offer)),
-    (59, ComboDriver::Offline(drive_najeela_urtet_offer)),
-    (
-        60,
-        ComboDriver::Offline(drive_archaeomancer_time_warp_offer),
-    ),
-    (61, ComboDriver::Offline(drive_kitten_firesinger_offer)),
-];
-
 /// Number of rows in the corpus.
 pub fn corpus_len() -> usize {
     CORPUS.len()
@@ -804,7 +770,7 @@ pub fn row(idx: usize) -> &'static ComboRow {
     &CORPUS[idx]
 }
 
-/// Classify an OFFLINE driver outcome against the row's spec.
+/// Classify an offered certificate against the row's spec.
 ///
 /// A certificate confirms the row ONLY when its `win_kind` matches AND it names ≥1
 /// axis of the documented family. A `None` outcome (no certificate) or any spec
@@ -819,7 +785,7 @@ pub(crate) fn classify_status(row: &ComboRow, outcome: Option<LoopCertificate>) 
                 && cert
                     .unbounded
                     .iter()
-                    .any(|a| family_matches_axis(row.family, a)) =>
+                    .any(|a| family_matches_axis(row.family, a, P0)) =>
         {
             RowStatus::Confirmed {
                 unbounded: cert.unbounded,
@@ -838,114 +804,45 @@ pub(crate) fn classify_status(row: &ComboRow, outcome: Option<LoopCertificate>) 
     }
 }
 
-/// Classify a LIVE drain outcome: the per-beat drive must reach `GameOver` with the
-/// loop's controller (P0) as winner, and the row must be a `LethalDamage` drain.
-/// A wrong winner or a `None` (no `GameOver`) is a `Failed` — the
-/// `classify_live_compares_winner_not_rubber_stamp` revert-probe pins this so a
-/// reverted `Some(_) => Confirmed` rubber-stamp fails a test.
-pub(crate) fn classify_live(row: &ComboRow, outcome: Option<(usize, PlayerId)>) -> RowStatus {
-    match outcome {
-        // CR 704.5a: the live drain cascade eliminates the victim opponent; the
-        // surviving controller P0 is the winner. The axis is the opponent's life.
-        Some((_beat, winner)) if winner == P0 && row.win_kind == WinKind::LethalDamage => {
-            RowStatus::Confirmed {
-                unbounded: vec![ResourceAxis::Life(P1)],
-                win_kind: WinKind::LethalDamage,
-            }
+/// Whether a driver's reading agrees with its row's expectation.
+pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> RowStatus {
+    let Some(driven) = driven else {
+        return RowStatus::Failed {
+            detail: "the driver could not play its cards".to_string(),
+        };
+    };
+    match (expect, driven) {
+        (Expect::Offer(expected), Driven::Offered { certificate, count }) if count == *expected => {
+            classify_status(row, Some(*certificate))
         }
-        Some((_beat, winner)) => RowStatus::Failed {
-            detail: format!(
-                "live drain winner {winner:?}/win_kind {:?} mismatched expected P0/{:?}",
-                WinKind::LethalDamage,
-                row.win_kind
-            ),
-        },
-        None => RowStatus::Failed {
-            detail: "live drain produced no GameOver within the driven window".to_string(),
-        },
-    }
-}
-
-struct PrecastShortcutOutcome {
-    original_chain_id: ObjectId,
-    copy_lineage: Vec<(ObjectId, ObjectId)>,
-    drained_opponent: bool,
-    ended_at_nonlethal_priority: bool,
-}
-
-/// Classify the finite Witherbloom route without treating a nonlethal shortcut
-/// as a live `GameOver`. The pre-cast engine route proves one fixed, terminating
-/// copy lineage; the corpus records the combo's documented drain / lethal family
-/// while the runtime assertion keeps the actual driven state nonlethal.
-fn classify_precast_shortcut(row: &ComboRow, outcome: Option<PrecastShortcutOutcome>) -> RowStatus {
-    let Some(outcome) = outcome else {
-        return RowStatus::Failed {
-            detail: "pre-cast shortcut driver did not reach its finite route".to_string(),
-        };
-    };
-    let Some((first_original_id, _)) = outcome.copy_lineage.first() else {
-        return RowStatus::Failed {
-            detail: "pre-cast shortcut produced no copied-spell lineage".to_string(),
-        };
-    };
-    let lineage_is_exact = outcome.copy_lineage.len() == 3
-        && *first_original_id == outcome.original_chain_id
-        && outcome
-            .copy_lineage
-            .iter()
-            .enumerate()
-            .all(|(index, (original, copy))| {
-                *original
-                    == if index == 0 {
-                        outcome.original_chain_id
-                    } else {
-                        outcome.copy_lineage[index - 1].1
-                    }
-                    && original != copy
-            });
-    if outcome.drained_opponent
-        && outcome.ended_at_nonlethal_priority
-        && lineage_is_exact
-        && row.family == ResourceFamily::Drain
-        && row.win_kind == WinKind::LethalDamage
-    {
-        RowStatus::Confirmed {
+        // CR 704.5a: the drain played out leaves P1 at 0 life, so P0 wins.
+        (
+            Expect::Drain,
+            Driven::GameOver {
+                winner: Some(winner),
+            },
+        ) if winner == P0 && row.win_kind == WinKind::LethalDamage => RowStatus::Confirmed {
             unbounded: vec![ResourceAxis::Life(P1)],
             win_kind: WinKind::LethalDamage,
+        },
+        (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
+            RowStatus::Deferred {
+                deferral: deferral.clone(),
+            }
         }
-    } else {
-        RowStatus::Failed {
-            detail:
-                "pre-cast shortcut did not prove drain, nonlethal priority, and exact copy lineage"
-                    .to_string(),
-        }
+        (expect, driven) => RowStatus::Failed {
+            detail: format!("read {driven:?}, expected {expect:?}"),
+        },
     }
 }
 
-/// THE shared entry point both the `#[cfg(test)]` tests and the CLI call. Pure
-/// dispatch (no game logic): gated → `Gated`; a driven row → run its driver and
-/// classify; otherwise → `Deferred` with the row's declared structural bucket.
+/// THE shared entry point both the `#[cfg(test)]` tests and the CLI call: a gated row reports
+/// its card; a driven row is judged on its driver's reading.
 pub fn drive_row(db: &CardDatabase, idx: usize) -> RowReport {
     let row = &CORPUS[idx];
-    let status = if let Some(card) = row.gated_on {
-        RowStatus::Gated { card }
-    } else if let Some(driver) = DRIVERS.iter().find(|(i, _)| *i == idx).map(|(_, d)| d) {
-        match driver {
-            ComboDriver::Offline(f) => classify_status(row, f(db)),
-            ComboDriver::LiveDrain => classify_live(row, drive_live_drain(db, idx)),
-            ComboDriver::PrecastShortcut => {
-                classify_precast_shortcut(row, drive_precast_shortcut(db))
-            }
-        }
-    } else {
-        match row.deferral {
-            Some(bucket) => RowStatus::Deferred { bucket },
-            // Unreachable while the partition shape-lock holds; defensive so a data
-            // gap surfaces as a FAIL rather than a silent miss.
-            None => RowStatus::Failed {
-                detail: "row is neither driven, gated, nor deferred".to_string(),
-            },
-        }
+    let status = match &row.spec {
+        RowSpec::Gated(card) => RowStatus::Gated { card },
+        RowSpec::Driven { expect, driver } => judge(row, expect, driver(db)),
     };
     RowReport {
         name: row.name,
@@ -953,101 +850,6 @@ pub fn drive_row(db: &CardDatabase, idx: usize) -> RowReport {
         expected_win_kind: row.win_kind,
         status,
     }
-}
-
-/// Drive the fixed, nonlethal Witherbloom Apprentice + Chain of Smog route
-/// through the actual cast and pre-cast reducer protocol. The test starts with
-/// enough life to make the engine's three-copy route finite and nonlethal; it
-/// never infers life totals in a consumer layer or waits for a `GameOver`.
-fn drive_precast_shortcut(db: &CardDatabase) -> Option<PrecastShortcutOutcome> {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.with_life(P1, 20);
-    scenario.add_real_card(P0, "Witherbloom Apprentice", Zone::Battlefield, db);
-    let chain = scenario.add_real_card(P0, "Chain of Smog", Zone::Hand, db);
-    scenario.with_mana_pool(
-        P0,
-        vec![
-            ManaUnit::new(ManaType::Colorless, ObjectId(9_900), false, Vec::new()),
-            ManaUnit::new(ManaType::Black, ObjectId(9_901), false, Vec::new()),
-        ],
-    );
-    let mut runner = scenario.build();
-    let chain_card_id = runner.state().objects.get(&chain)?.card_id;
-
-    runner
-        .act(GameAction::CastSpell {
-            object_id: chain,
-            card_id: chain_card_id,
-            targets: Vec::new(),
-            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
-        })
-        .ok()?;
-    for _ in 0..8 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P0)),
-                    })
-                    .ok()?;
-            }
-            WaitingFor::ManaPayment { .. } => {
-                runner.act(GameAction::PassPriority).ok()?;
-            }
-            WaitingFor::PrecastCopyShortcutOffer { .. } => break,
-            _ => return None,
-        }
-    }
-
-    let epoch = match &runner.state().waiting_for {
-        WaitingFor::PrecastCopyShortcutOffer { epoch, .. } => *epoch,
-        _ => return None,
-    };
-    if runner.state().stack.len() != 2 {
-        return None;
-    }
-    runner
-        .act(GameAction::PrecastCopyShortcut {
-            epoch,
-            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
-        })
-        .ok()?;
-    let response_epoch = match &runner.state().waiting_for {
-        WaitingFor::RespondToPrecastCopyShortcut { player, epoch, .. } if *player == P1 => *epoch,
-        _ => return None,
-    };
-    let result = runner
-        .act(GameAction::PrecastCopyShortcut {
-            epoch: response_epoch,
-            response: PrecastCopyShortcutResponse::Accept,
-        })
-        .ok()?;
-    let copy_lineage = result
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            crate::types::events::GameEvent::SpellCopied {
-                original_id,
-                object_id,
-                ..
-            } => Some((*original_id, *object_id)),
-            _ => None,
-        })
-        .collect();
-    let opponent = runner
-        .state()
-        .players
-        .iter()
-        .find(|player| player.id == P1)?;
-    Some(PrecastShortcutOutcome {
-        original_chain_id: chain,
-        copy_lineage,
-        drained_opponent: opponent.life < 20,
-        ended_at_nonlethal_priority: !opponent.is_eliminated
-            && runner.state().stack.is_empty()
-            && matches!(&runner.state().waiting_for, WaitingFor::Priority { .. }),
-    })
 }
 
 // ===========================================================================
@@ -1098,6 +900,7 @@ pub(crate) fn install_on_battlefield(
 /// order their card names were given.
 pub(crate) struct ComboBoard {
     pub(crate) runner: GameRunner,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) ids: Vec<ObjectId>,
 }
 
@@ -1106,6 +909,7 @@ pub(crate) struct ComboBoard {
 /// axis is still measurable — not `unbounded_resources`), and layers settled.
 /// `None` if any name is missing from `db`. Auras are installed but NOT
 /// auto-attached (each driver attaches them to the correct host).
+#[cfg(test)]
 pub(crate) fn build_board(db: &CardDatabase, cards: &[&str]) -> Option<ComboBoard> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -1136,6 +940,7 @@ pub(crate) fn build_board(db: &CardDatabase, cards: &[&str]) -> Option<ComboBoar
 /// generic costs and never replenished (these producers can't make colorless),
 /// reading as a spurious per-color deficit the detector's `is_progress` rightly
 /// rejects. Same trick `build_board_with_vanilla` uses for Selvala.
+#[cfg(test)]
 pub(crate) fn build_board_green(db: &CardDatabase, cards: &[&str]) -> Option<ComboBoard> {
     let mut board = build_board(db, cards)?;
     {
@@ -1154,6 +959,7 @@ pub(crate) fn build_board_green(db: &CardDatabase, cards: &[&str]) -> Option<Com
 /// X). The vanilla creature is installed BEFORE the named combo cards, so the
 /// combo-card ids are still `ids[0..]` in card order. Returns the board plus the
 /// vanilla creature's id appended LAST in `ids`. `None` if any name is missing.
+#[cfg(test)]
 pub(crate) fn build_board_with_vanilla(
     db: &CardDatabase,
     cards: &[&str],
@@ -1195,6 +1001,7 @@ pub(crate) fn build_board_with_vanilla(
 /// Used by combos whose producer makes a specific color and whose costs are
 /// generic, so paying generic from the same color avoids a spurious per-color
 /// deficit (the detector's `is_progress` rejects any net-negative color).
+#[cfg(test)]
 fn float_single_color(state: &mut GameState, color: ManaType, n: usize) {
     for _ in 0..n {
         state.players[0]
@@ -1209,6 +1016,7 @@ fn float_single_color(state: &mut GameState, color: ManaType, n: usize) {
 }
 
 /// Float `n` of each WUBRG+C mana into P0's pool from a sentinel source.
+#[cfg(test)]
 fn float_mana(state: &mut GameState, n: usize) {
     for color in [
         ManaType::White,
@@ -1240,6 +1048,7 @@ pub(crate) fn settle_layers(state: &mut GameState) {
 
 /// Attach `aura` to `host` (CR 303.4): set both sides of the relationship and
 /// re-settle layers so the aura's static/granted effects apply.
+#[cfg(test)]
 pub(crate) fn attach_aura(state: &mut GameState, aura: ObjectId, host: ObjectId) {
     if let Some(o) = state.objects.get_mut(&aura) {
         o.attached_to = Some(crate::game::game_object::AttachTarget::Object(host));
@@ -1254,6 +1063,7 @@ pub(crate) fn attach_aura(state: &mut GameState, aura: ObjectId, host: ObjectId)
 
 /// Index of `source`'s first ability whose effect matches `pred`. Reads the live
 /// (post-layer) ability list so a granted ability is found too.
+#[cfg(test)]
 pub(crate) fn ability_index_where(
     state: &GameState,
     source: ObjectId,
@@ -1270,6 +1080,7 @@ pub(crate) fn ability_index_where(
 /// Activate `source`'s ability `index`, then resolve the whole stack to a clean
 /// priority window, answering any prompt by choosing `prefer_target` (or the
 /// first legal target). Returns `false` if the activation is rejected.
+#[cfg(test)]
 pub(crate) fn activate_and_resolve(
     probe: &mut LoopProbe,
     source: ObjectId,
@@ -1293,6 +1104,7 @@ pub(crate) fn activate_and_resolve(
 /// Drive the stack to a clean priority window, auto-answering target / X prompts.
 /// Prefers `prefer_target` when it is a currently-legal target; otherwise the
 /// first legal target. Bounded so a stuck state can't hang the test.
+#[cfg(test)]
 pub(crate) fn resolve_to_priority(probe: &mut LoopProbe, prefer_target: Option<TargetRef>) {
     for _ in 0..32 {
         match &probe.runner().state().waiting_for {
@@ -1450,6 +1262,7 @@ pub(crate) fn resolve_to_priority(probe: &mut LoopProbe, prefer_target: Option<T
 /// Run a combo driver: `step` drives exactly one loop iteration's actions. The
 /// harness warms up `WARMUP` cycles, then measures up to `STEADY` steady cycles,
 /// returning the first confirmed certificate.
+#[cfg(test)]
 pub(crate) fn run_combo<S>(board: ComboBoard, mut step: S) -> Option<LoopCertificate>
 where
     S: FnMut(&mut LoopProbe),
@@ -1480,9 +1293,11 @@ where
 }
 
 // Effect predicates shared by drivers.
+#[cfg(test)]
 pub(crate) fn is_mana_effect(e: &crate::types::ability::Effect) -> bool {
     matches!(e, crate::types::ability::Effect::Mana { .. })
 }
+#[cfg(test)]
 pub(crate) fn is_untap_effect(e: &crate::types::ability::Effect) -> bool {
     use crate::types::ability::{Effect, TapStateChange};
     matches!(
@@ -1495,6 +1310,7 @@ pub(crate) fn is_untap_effect(e: &crate::types::ability::Effect) -> bool {
 }
 /// An untap effect that untaps the SOURCE itself (`SelfRef`) — e.g. Staff of
 /// Domination's "{1}: Untap this artifact".
+#[cfg(test)]
 fn is_self_untap_effect(e: &crate::types::ability::Effect) -> bool {
     use crate::types::ability::{Effect, TapStateChange, TargetFilter};
     matches!(
@@ -1508,6 +1324,7 @@ fn is_self_untap_effect(e: &crate::types::ability::Effect) -> bool {
 }
 /// An untap effect that untaps a *targeted* creature (a non-`SelfRef` filter) —
 /// e.g. Staff of Domination's "{3}, {T}: Untap target creature".
+#[cfg(test)]
 fn is_target_creature_untap_effect(e: &crate::types::ability::Effect) -> bool {
     use crate::types::ability::{Effect, TapStateChange, TargetFilter};
     matches!(
@@ -1524,6 +1341,7 @@ fn is_target_creature_untap_effect(e: &crate::types::ability::Effect) -> bool {
 /// the subtype is what a subtype-counting filter matches). Seeded directly onto
 /// the post-`build()` board (no enters trigger). Settles layers so the count is
 /// live.
+#[cfg(test)]
 pub(crate) fn seed_subtype_creatures(state: &mut GameState, subtype: &str, count: usize) {
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::CardId;
@@ -1563,6 +1381,7 @@ pub(crate) fn seed_subtype_creatures(state: &mut GameState, subtype: &str, count
 /// abilities. The repeating cycle: Ballista removes a +1/+1 counter to deal 1 to
 /// the opponent → lifelink gains 1 life → Heliod returns the counter; board
 /// identical, +1 damage and +1 life per cycle.
+#[cfg(test)]
 pub(crate) fn drive_offline_heliod_ballista(db: &CardDatabase) -> Option<LoopCertificate> {
     use crate::types::ability::Effect;
 
@@ -1636,6 +1455,7 @@ pub(crate) fn drive_offline_heliod_ballista(db: &CardDatabase) -> Option<LoopCer
 /// Drive one Walking Ballista "remove a +1/+1 counter: deal 1 to any target"
 /// activation at the opponent, then resolve everything on the stack (the ping AND
 /// the Heliod lifegain trigger that returns the counter).
+#[cfg(test)]
 fn drive_ballista_ping(probe: &mut LoopProbe, ballista: ObjectId, ability_index: usize) {
     let activated = probe
         .act(GameAction::ActivateAbility {
@@ -1688,8 +1508,9 @@ fn drive_ballista_ping(probe: &mut LoopProbe, ballista: ObjectId, ability_index:
 
 /// #4 DEVOTED DRUID + VIZIER OF REMEDIES — infinite green mana. Untap Druid (free
 /// under Vizier's -1/-1 replacement), tap for {G}; board identical, +1 {G}/cycle.
+#[cfg(test)]
 pub(crate) fn drive_offline_devoted_vizier(db: &CardDatabase) -> Option<LoopCertificate> {
-    let board = build_board(db, CORPUS[6].cards)?;
+    let board = build_board(db, &["Devoted Druid", "Vizier of Remedies"])?;
     let druid = board.ids[0];
     let untap_idx = ability_index_where(board.runner.state(), druid, is_untap_effect)?;
     run_combo(board, |probe| {
@@ -1703,8 +1524,9 @@ pub(crate) fn drive_offline_devoted_vizier(db: &CardDatabase) -> Option<LoopCert
 /// #2 GRIM MONOLITH + POWER ARTIFACT — infinite colorless mana. Power Artifact
 /// reduces Grim's {4} untap to {2}; tap for {C}{C}{C} (+3), untap for {2} (−2) →
 /// net +1/cycle, board identical.
+#[cfg(test)]
 pub(crate) fn drive_offline_grim_power(db: &CardDatabase) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[4].cards)?;
+    let mut board = build_board(db, &["Grim Monolith", "Power Artifact"])?;
     let grim = board.ids[0];
     let power_artifact = board.ids[1];
     attach_aura(board.runner.state_mut(), power_artifact, grim);
@@ -1725,12 +1547,14 @@ pub(crate) fn drive_offline_grim_power(db: &CardDatabase) -> Option<LoopCertific
 /// waits on the stack (CR 605.3a: a mana ability is activated whenever its controller has
 /// priority), and the original then untaps it once more. A steady cycle starts and ends with
 /// Monolith tapped: two taps for {C}x6 in, {3} + {2} out, +{C} net.
+#[cfg(test)]
 pub(crate) fn drive_offline_basalt_rings(db: &CardDatabase) -> Option<LoopCertificate> {
     drive_basalt_rings(db, true)
 }
 
 /// [`drive_offline_basalt_rings`] answering Rings' "you may pay {2}" with `copy`. Declining
 /// leaves one tap per {3} untap, so no loop stands.
+#[cfg(test)]
 pub(crate) fn drive_basalt_rings(db: &CardDatabase, copy: bool) -> Option<LoopCertificate> {
     let (board, cycle) = basalt_rings_board(db)?;
     run_combo(board, |probe| {
@@ -1739,8 +1563,9 @@ pub(crate) fn drive_basalt_rings(db: &CardDatabase, copy: bool) -> Option<LoopCe
 }
 
 /// The Basalt Monolith + Rings of Brighthearth board and the cycle that drives it.
+#[cfg(test)]
 pub(crate) fn basalt_rings_board(db: &CardDatabase) -> Option<(ComboBoard, BasaltRingsCycle)> {
-    let board = build_board(db, CORPUS[3].cards)?;
+    let board = build_board(db, &["Basalt Monolith", "Rings of Brighthearth"])?;
     let monolith = board.ids[0];
     let untap_idx = ability_index_where(board.runner.state(), monolith, is_untap_effect)?;
     let tap_idx = ability_index_where(board.runner.state(), monolith, is_mana_effect)?;
@@ -1757,12 +1582,14 @@ pub(crate) fn basalt_rings_board(db: &CardDatabase) -> Option<(ComboBoard, Basal
 /// One Basalt Monolith + Rings of Brighthearth cycle: tap Monolith if it is untapped, activate
 /// its untap, answer Rings' "you may pay {2}", and tap Monolith whenever it is untapped while P0
 /// holds priority, until the stack is empty.
+#[cfg(test)]
 pub(crate) struct BasaltRingsCycle {
     pub(crate) monolith: ObjectId,
     untap_idx: usize,
     tap_idx: usize,
 }
 
+#[cfg(test)]
 impl BasaltRingsCycle {
     /// Drives one cycle, answering Rings' prompt with `copy`. `Some(answered)` when the cycle
     /// reached an empty-stack priority window, `answered` saying whether Rings' prompt came;
@@ -1820,8 +1647,9 @@ impl BasaltRingsCycle {
 /// #47 SPIKE FEEDER + ARCHANGEL OF THUNE — infinite +1/+1 counters + life. Spike
 /// removes a counter to gain 2 life; Archangel returns a counter to each creature.
 /// Board identical modulo counters; unbounded axes are counters + life.
+#[cfg(test)]
 pub(crate) fn drive_offline_spike_archangel(db: &CardDatabase) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[50].cards)?;
+    let mut board = build_board(db, &["Spike Feeder", "Archangel of Thune"])?;
     let spike = board.ids[0];
     {
         // CR 122: Spike Feeder "enters with two +1/+1 counters" — seed them (the
@@ -1844,8 +1672,9 @@ pub(crate) fn drive_offline_spike_archangel(db: &CardDatabase) -> Option<LoopCer
 /// #7 BLOOM TENDER + FREED FROM THE REAL — infinite mana. Freed grants "{U}: untap
 /// enchanted creature"; Bloom Tender taps for green+blue (2). Tap (+2), untap for
 /// {U} (−1) → net +1/cycle.
+#[cfg(test)]
 pub(crate) fn drive_offline_bloom_freed(db: &CardDatabase) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[9].cards)?;
+    let mut board = build_board(db, &["Bloom Tender", "Freed from the Real"])?;
     let bloom = board.ids[0];
     let freed = board.ids[1];
     attach_aura(board.runner.state_mut(), freed, bloom);
@@ -1861,8 +1690,9 @@ pub(crate) fn drive_offline_bloom_freed(db: &CardDatabase) -> Option<LoopCertifi
 /// #11 FAEBURROW ELDER + PEMMIN'S AURA — infinite mana. Pemmin's Aura grants
 /// "{U}: untap enchanted creature"; Faeburrow taps for one mana of each color
 /// among your permanents (≥ 2). Tap (+N), untap for {U} (−1) → net (N−1)/cycle.
+#[cfg(test)]
 pub(crate) fn drive_offline_faeburrow_pemmin(db: &CardDatabase) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[13].cards)?;
+    let mut board = build_board(db, &["Faeburrow Elder", "Pemmin's Aura"])?;
     let faeburrow = board.ids[0];
     let pemmin = board.ids[1];
     attach_aura(board.runner.state_mut(), pemmin, faeburrow);
@@ -1886,9 +1716,15 @@ pub(crate) fn drive_offline_faeburrow_pemmin(db: &CardDatabase) -> Option<LoopCe
 /// multi-permanent untap chain. Staff's "{3}, {T}: untap target creature" untaps
 /// Selvala and "{1}: untap this artifact" untaps the Staff; with a high-power
 /// creature present, Selvala's X-mana tap is net mana-positive each cycle.
+#[cfg(test)]
 pub(crate) fn drive_offline_selvala_staff(db: &CardDatabase) -> Option<LoopCertificate> {
     // 7/7 vanilla ⇒ greatest power = 7 ⇒ Selvala adds 7 mana, net +2/cycle.
-    let board = build_board_with_vanilla(db, CORPUS[12].cards, 7, 7)?;
+    let board = build_board_with_vanilla(
+        db,
+        &["Selvala, Heart of the Wilds", "Staff of Domination"],
+        7,
+        7,
+    )?;
     let selvala = board.ids[0];
     let staff = board.ids[1];
     let selvala_tap = ability_index_where(board.runner.state(), selvala, is_mana_effect)?;
@@ -1909,17 +1745,26 @@ pub(crate) fn drive_offline_selvala_staff(db: &CardDatabase) -> Option<LoopCerti
     })
 }
 
+#[cfg(test)]
+const KILO_FREED_RELIC: &[&str] = &[
+    "Kilo, Apogee Mind",
+    "Freed from the Real",
+    "Relic of Legends",
+];
+
 /// D2 KILO, APOGEE MIND + FREED FROM THE REAL + RELIC OF LEGENDS — infinite
 /// proliferate triggers (mana-NEUTRAL). Relic taps Kilo to add 1 mana; Kilo's
 /// "becomes tapped → proliferate" fires; Freed untaps Kilo for {U}. Mana nets to
 /// zero; +1 proliferate trigger/cycle, board identical.
+#[cfg(test)]
 pub(crate) fn drive_offline_kilo_freed_relic(db: &CardDatabase) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[1].cards)?;
+    let mut board = build_board(db, KILO_FREED_RELIC)?;
     attach_aura(board.runner.state_mut(), board.ids[1], board.ids[0]);
     run_kilo_freed_relic(board)
 }
 
-/// The Kilo/Freed/Relic cycle over the CORPUS[1] board once Freed enchants Kilo.
+/// The Kilo/Freed/Relic cycle over its board once Freed enchants Kilo.
+#[cfg(test)]
 fn run_kilo_freed_relic(board: ComboBoard) -> Option<LoopCertificate> {
     let kilo = board.ids[0];
     let freed = board.ids[1];
@@ -1953,12 +1798,13 @@ fn run_kilo_freed_relic(board: ComboBoard) -> Option<LoopCertificate> {
 /// The Kilo/Freed/Relic engine with Scheming Aspirant ("Whenever you proliferate, each opponent
 /// loses 2 life and you gain 2 life.") for P0, P1 starting at `life` with `poison` counters:
 /// each cycle costs P1 2 life and, from one poison counter on, adds one (CR 701.34a).
+#[cfg(test)]
 pub(crate) fn drive_offline_kilo_freed_relic_aspirant(
     db: &CardDatabase,
     life: i32,
     poison: u32,
 ) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[1].cards)?;
+    let mut board = build_board(db, KILO_FREED_RELIC)?;
     attach_aura(board.runner.state_mut(), board.ids[1], board.ids[0]);
     let state = board.runner.state_mut();
     install_on_battlefield(state, db, "Scheming Aspirant", P0)?;
@@ -1977,6 +1823,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_aspirant(
 /// via `loop_states_cover_modulo_counter_growth` (the constant-depth equality path
 /// fails on the growing charge). Certificate classifies `WinKind::Advantage`
 /// (CR 104.4b optional loop), naming the counter axis `Counter(Other, Other)`.
+#[cfg(test)]
 pub(crate) fn drive_offline_pentad_prism(db: &CardDatabase) -> Option<LoopCertificate> {
     drive_offline_pentad_prism_seeded(db, 1)
 }
@@ -1987,11 +1834,12 @@ pub(crate) fn drive_offline_pentad_prism(db: &CardDatabase) -> Option<LoopCertif
 /// with zero). `seed_charge == 0` is the dead-loop CONTROL: proliferate finds no eligible
 /// counter to grow, so the cycle degrades to the pure Kilo proliferate loop (board
 /// identical, cert carries the proliferate trigger axis but NO counter axis).
+#[cfg(test)]
 pub(crate) fn drive_offline_pentad_prism_seeded(
     db: &CardDatabase,
     seed_charge: u32,
 ) -> Option<LoopCertificate> {
-    let mut board = build_board(db, CORPUS[1].cards)?;
+    let mut board = build_board(db, KILO_FREED_RELIC)?;
     let kilo = board.ids[0];
     let freed = board.ids[1];
     let relic = board.ids[2];
@@ -2054,6 +1902,7 @@ pub(crate) fn drive_offline_pentad_prism_seeded(
 ///
 /// `victim` is the ping's target; `equipment` names a card installed for P0 and attached to
 /// Ballista.
+#[cfg(test)]
 pub(crate) fn drive_offline_kilo_freed_relic_ballista(
     db: &CardDatabase,
     seed_counters: u32,
@@ -2062,7 +1911,7 @@ pub(crate) fn drive_offline_kilo_freed_relic_ballista(
 ) -> Option<LoopCertificate> {
     use crate::types::ability::{AbilityCost, Effect};
 
-    let mut board = build_board(db, CORPUS[1].cards)?;
+    let mut board = build_board(db, KILO_FREED_RELIC)?;
     let kilo = board.ids[0];
     let freed = board.ids[1];
     let relic = board.ids[2];
@@ -2140,13 +1989,14 @@ pub(crate) fn drive_offline_kilo_freed_relic_ballista(
 /// `Some(Advantage)` (board identical, equality path) but names NO counter axis.
 /// Standalone (NOT in `DRIVERS`, no `CORPUS` row) — the Counter/Advantage family is
 /// already the 53rd Pentad row; no new row is warranted.
+#[cfg(test)]
 pub(crate) fn drive_offline_kilo_freed_relic_one_ring(
     db: &CardDatabase,
     seed_burden: u32,
 ) -> Option<LoopCertificate> {
     use crate::types::ability::AbilityCost;
 
-    let mut board = build_board(db, CORPUS[1].cards)?; // Kilo/Freed/Relic on P0
+    let mut board = build_board(db, KILO_FREED_RELIC)?; // Kilo/Freed/Relic on P0
     let kilo = board.ids[0];
     let freed = board.ids[1];
     let relic = board.ids[2];
@@ -2189,9 +2039,10 @@ pub(crate) fn drive_offline_kilo_freed_relic_one_ring(
 /// #10 PRIEST OF TITANIA + UMBRAL MANTLE — infinite green mana. Priest taps for
 /// {G} per Elf; Umbral Mantle's "{3}, {Q}" pump untaps Priest. With ≥4 Elves one
 /// cycle is net mana-positive after the {3} untap cost (paid from green).
+#[cfg(test)]
 pub(crate) fn drive_offline_priest_umbral(db: &CardDatabase) -> Option<LoopCertificate> {
     use crate::types::ability::Effect;
-    let mut board = build_board_green(db, CORPUS[10].cards)?;
+    let mut board = build_board_green(db, &["Priest of Titania", "Umbral Mantle"])?;
     let priest = board.ids[0];
     let umbral = board.ids[1];
     // 4 seeded Elves + Priest (itself an Elf) ⇒ Priest taps for 5 green; net +2 a
@@ -2214,9 +2065,10 @@ pub(crate) fn drive_offline_priest_umbral(db: &CardDatabase) -> Option<LoopCerti
 /// taps for {G} equal to her power; Sword's "{3}: You may tap or untap equipped
 /// creature" untaps her (auto-answered "may" + untap branch). With enough counters
 /// that her power exceeds {3}, one cycle is net mana-positive.
+#[cfg(test)]
 pub(crate) fn drive_offline_marwyn_sword(db: &CardDatabase) -> Option<LoopCertificate> {
     use crate::types::ability::Effect;
-    let mut board = build_board_green(db, CORPUS[14].cards)?;
+    let mut board = build_board_green(db, &["Marwyn, the Nurturer", "Sword of the Paruns"])?;
     let marwyn = board.ids[0];
     let sword = board.ids[1];
     // CR 122: Marwyn's base power is 1; seed 6 +1/+1 counters (power 7) so a cycle
@@ -2350,6 +2202,7 @@ impl BeatTrace {
     /// Lowest life among the opponents (every seat except the controller P0). Lets the
     /// multiplayer drain regressions assert "an opponent is draining toward 0" without
     /// hard-coding which seat or how many. `i32::MAX` if there are no opponents.
+    #[cfg(test)]
     pub(crate) fn min_opponent_life(&self) -> i32 {
         self.lives.iter().skip(1).copied().min().unwrap_or(i32::MAX)
     }
@@ -2395,6 +2248,7 @@ pub(crate) fn drive_pass_priority(board: &mut ComboBoard, max_beats: usize) -> V
 /// `GameOver` is recorded like `drive_pass_priority`, so [`first_gameover_beat`] works.
 /// `drive_pass_priority` errors out at an `OrderTriggers` window, so a self-refilling
 /// MULTI-trigger loop needs this driver instead.
+#[cfg(test)]
 pub(crate) fn drive_with_trigger_ordering(
     board: &mut ComboBoard,
     max_beats: usize,
@@ -2447,6 +2301,7 @@ pub(crate) fn first_gameover_beat(trace: &[BeatTrace]) -> Option<(usize, PlayerI
 }
 
 /// The certificate of the loop shortcut the engine offers at `runner`'s current state.
+#[cfg(test)]
 pub(crate) fn offered_certificate(runner: &GameRunner) -> Option<LoopCertificate> {
     match &runner.state().waiting_for {
         WaitingFor::LoopShortcut { certificate, .. } => Some(certificate.clone()),
@@ -2454,15 +2309,42 @@ pub(crate) fn offered_certificate(runner: &GameRunner) -> Option<LoopCertificate
     }
 }
 
+/// The engine's loop offer or the game's end, if `state` is either.
+fn offered_or_over(state: &GameState) -> Option<Driven> {
+    match &state.waiting_for {
+        WaitingFor::LoopShortcut {
+            certificate,
+            schema,
+            ..
+        } => Some(Driven::Offered {
+            certificate: Box::new(certificate.clone()),
+            count: schema.iteration_count.clone(),
+        }),
+        WaitingFor::GameOver { winner } => Some(Driven::GameOver { winner: *winner }),
+        _ => None,
+    }
+}
+
+/// The confirmer's verdict on the newest span the current window's trace names; `None` for a
+/// span it confirms, which the engine would have offered.
+fn newest_span_verdict(state: &GameState) -> Option<Driven> {
+    match crate::game::play_trace::current_named(state).last() {
+        None => Some(Driven::NoSpanNamed),
+        Some(span) => crate::game::period_confirm::confirm(state, *span)
+            .err()
+            .map(Driven::Refused),
+    }
+}
+
 /// CR 405.5: passes until the stack is empty or the engine offers the loop, answering each
-/// trigger's target prompt with `trigger_target`; the offer's certificate, if one stands.
+/// trigger's target prompt with `trigger_target`; the offer or game end, if one stands.
 fn settle_to_offer(
     runner: &mut GameRunner,
     trigger_target: Option<&TargetRef>,
-) -> Result<Option<LoopCertificate>, crate::game::engine::EngineError> {
+) -> Result<Option<Driven>, crate::game::engine::EngineError> {
     for _ in 0..16 {
-        if let Some(certificate) = offered_certificate(runner) {
-            return Ok(Some(certificate));
+        if let Some(reading) = offered_or_over(runner.state()) {
+            return Ok(Some(reading));
         }
         let action = match (&runner.state().waiting_for, trigger_target) {
             (WaitingFor::TriggerTargetSelection { .. }, Some(target)) => GameAction::ChooseTarget {
@@ -2473,13 +2355,13 @@ fn settle_to_offer(
         };
         runner.act(action)?;
     }
-    Ok(offered_certificate(runner))
+    Ok(offered_or_over(runner.state()))
 }
 
 /// CR 732.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
 /// cast from where that cost put it, then that cast, cycle by cycle through `apply()` on a
-/// four-seat board with `beside` until the engine offers the loop; the offer's certificate.
-/// `trigger_target` answers a payoff trigger's target (CR 117.1a: the cast waits for the stack
+/// four-seat board with `beside` until the engine offers the loop; the offer, or after four
+/// cycles the newest span's verdict. `trigger_target` answers a payoff trigger's target (CR 117.1a: the cast waits for the stack
 /// to empty).
 fn drive_mana_outlet_offer(
     db: &CardDatabase,
@@ -2489,7 +2371,7 @@ fn drive_mana_outlet_offer(
     land: &str,
     color: ManaType,
     trigger_target: Option<TargetRef>,
-) -> Option<LoopCertificate> {
+) -> Option<Driven> {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let outlet = scenario.add_real_card(P0, outlet, Zone::Battlefield, db);
@@ -2523,8 +2405,8 @@ fn drive_mana_outlet_offer(
                 count: 1,
             })
             .ok()?;
-        if let Some(certificate) = settle_to_offer(&mut runner, trigger_target.as_ref()).ok()? {
-            return Some(certificate);
+        if let Some(reading) = settle_to_offer(&mut runner, trigger_target.as_ref()).ok()? {
+            return Some(reading);
         }
         let card_id = runner.state().objects.get(&creature)?.card_id;
         runner
@@ -2535,15 +2417,15 @@ fn drive_mana_outlet_offer(
                 payment_mode: Default::default(),
             })
             .ok()?;
-        if let Some(certificate) = settle_to_offer(&mut runner, trigger_target.as_ref()).ok()? {
-            return Some(certificate);
+        if let Some(reading) = settle_to_offer(&mut runner, trigger_target.as_ref()).ok()? {
+            return Some(reading);
         }
     }
-    None
+    newest_span_verdict(runner.state())
 }
 
 /// C1: Eternal Scourge ("You may cast this card from exile. …").
-pub(crate) fn drive_food_chain_scourge_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_food_chain_scourge_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
         "Food Chain",
@@ -2556,7 +2438,7 @@ pub(crate) fn drive_food_chain_scourge_offer(db: &CardDatabase) -> Option<LoopCe
 }
 
 /// C2: Squee, the Immortal ("You may cast this card from your graveyard or from exile.").
-pub(crate) fn drive_food_chain_squee_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_food_chain_squee_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
         "Food Chain",
@@ -2572,7 +2454,7 @@ pub(crate) fn drive_food_chain_squee_offer(db: &CardDatabase) -> Option<LoopCert
 /// cast back from the graveyard beside the Zombie Walking Corpse, while Altar of the Brood
 /// ("Whenever another permanent you control enters, each opponent mills a card.") mills each
 /// opponent once a cycle.
-pub(crate) fn drive_altar_brood_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_altar_brood_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
         "Phyrexian Altar",
@@ -2587,7 +2469,7 @@ pub(crate) fn drive_altar_brood_offer(db: &CardDatabase) -> Option<LoopCertifica
 /// Phyrexian Altar sacrificing Gravecrawler beside Walking Corpse, while Blood Artist ("Whenever
 /// this creature or another creature dies, target player loses 1 life and you gain 1 life.")
 /// drains P1 once a cycle.
-pub(crate) fn drive_altar_blood_artist_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_altar_blood_artist_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
         "Phyrexian Altar",
@@ -2602,7 +2484,7 @@ pub(crate) fn drive_altar_blood_artist_offer(db: &CardDatabase) -> Option<LoopCe
 /// Phyrexian Altar sacrificing Gravecrawler beside Walking Corpse, while Zulaport Cutthroat
 /// ("Whenever this creature or another creature you control dies, each opponent loses 1 life and
 /// you gain 1 life.") drains every opponent once a cycle.
-pub(crate) fn drive_altar_zulaport_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_altar_zulaport_offer(db: &CardDatabase) -> Option<Driven> {
     drive_mana_outlet_offer(
         db,
         "Phyrexian Altar",
@@ -2621,7 +2503,7 @@ pub(crate) fn drive_altar_zulaport_offer(db: &CardDatabase) -> Option<LoopCertif
 /// any color."), while Tainted Remedy ("If an opponent would gain life, that player loses that
 /// much life instead.") turns each opponent's gain into a loss: one Mountain's {R} floats, then
 /// Marvin taps and untaps, cycle by cycle on a four-seat board, until the engine offers the loop.
-pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let marvin = scenario.add_real_card(P0, "Marvin, Murderous Mimic", Zone::Battlefield, db);
@@ -2669,7 +2551,7 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<LoopCertific
                 count: 1,
             })?;
         }
-        Ok::<_, crate::game::engine::EngineError>(offered_certificate(runner))
+        Ok::<_, crate::game::engine::EngineError>(offered_or_over(runner.state()))
     };
     activate(&mut runner, mountain, 0).ok()?;
     // CR 613.1f: Marvin has the abilities it copies once the continuous effects are applied.
@@ -2677,29 +2559,38 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<LoopCertific
     let untap = described(&runner, "{2}, {Q}")?;
     for _ in 0..5 {
         for ability in [tap, untap] {
-            if let Some(certificate) = activate(&mut runner, marvin, ability).ok()? {
-                return Some(certificate);
+            if let Some(reading) = activate(&mut runner, marvin, ability).ok()? {
+                return Some(reading);
             }
         }
     }
-    None
+    newest_span_verdict(runner.state())
 }
 
-/// CR 732.2a: answers every prompt with `answer` until the engine offers the loop; the offer's
-/// certificate, if one stands within `beats` actions.
+/// Actions past a driver's stop within which P0 must get priority again.
+const STOP_TAIL: usize = 400;
+
+/// CR 732.2a: answers every frame with `answer` until the engine offers the loop or the game
+/// ends; after `stop` actions, the newest span's verdict at P0's next priority.
 fn answer_to_offer(
     runner: &mut GameRunner,
-    beats: usize,
+    stop: usize,
     answer: impl Fn(&GameState) -> GameAction,
-) -> Option<LoopCertificate> {
-    for _ in 0..beats {
-        if let Some(certificate) = offered_certificate(runner) {
-            return Some(certificate);
+) -> Option<Driven> {
+    for acted in 0..stop + STOP_TAIL {
+        let state = runner.state();
+        if let Some(reading) = offered_or_over(state) {
+            return Some(reading);
         }
-        let action = answer(runner.state());
+        if acted >= stop
+            && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+        {
+            return newest_span_verdict(state);
+        }
+        let action = answer(state);
         runner.act(action).ok()?;
     }
-    offered_certificate(runner)
+    None
 }
 
 /// No attack, no block, triggers in the order put, and every other priority passed.
@@ -2729,7 +2620,7 @@ fn named_on(state: &GameState, ids: &im::Vector<ObjectId>, name: &str) -> Option
 /// untap all attacking creatures and after this phase, there is an additional combat phase.")
 /// wearing Bear Umbra, whose granted attack trigger untaps the seven Mountains that pay it,
 /// attacks each combat until the engine offers the period.
-pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P1, 30);
@@ -2764,7 +2655,7 @@ pub(crate) fn drive_charger_umbra_offer(db: &CardDatabase) -> Option<LoopCertifi
 /// CR 500.8 + CR 302.6: Najeela, the Blade-Blossom's "{W}{U}{B}{R}{G}: ... After this phase, there
 /// is an additional combat phase. Activate only during combat.", paid by five Myr that Urtet,
 /// Remnant of Memnarch untaps at each beginning of combat, while Sinister Monolith drains P1 there.
-pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<Driven> {
     const MYR: [&str; 5] = [
         "Gold Myr",
         "Silver Myr",
@@ -2820,7 +2711,7 @@ pub(crate) fn drive_najeela_urtet_offer(db: &CardDatabase) -> Option<LoopCertifi
 
 /// CR 500.7: Time Warp on its caster each precombat main, with Ghostly Flicker blinking
 /// Archaeomancer (returning Time Warp) and Mnemonic Wall (returning Flicker), on eight Islands.
-pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["Island"; 25]);
@@ -2916,7 +2807,7 @@ pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<L
 /// re-enters prepared as a new object with a new copy in exile, cycle by cycle until the engine
 /// offers the loop. Firesinger is cast from hand onto six Mountains, so it enters prepared through
 /// its own replacement.
-pub(crate) fn drive_kitten_firesinger_offer(db: &CardDatabase) -> Option<LoopCertificate> {
+pub(crate) fn drive_kitten_firesinger_offer(db: &CardDatabase) -> Option<Driven> {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Displacer Kitten", Zone::Battlefield, db);
@@ -2953,13 +2844,1926 @@ pub(crate) fn drive_kitten_firesinger_offer(db: &CardDatabase) -> Option<LoopCer
     })
 }
 
-/// Drive one live drain cascade (idx 17 / idx 18) to its first `GameOver`. The two
-/// rows differ only by `CORPUS[idx].cards` (targeted vs untargeted drain) and share
-/// this body. P1 starts at 200 life so the win is the detector's shortcut, not the
-/// ~400-beat natural CR 704.5a death.
-fn drive_live_drain(db: &CardDatabase, idx: usize) -> Option<(usize, PlayerId)> {
-    let mut board = build_drain_board(db, CORPUS[idx].cards, 200)?;
+/// Drive one live drain cascade of `cards` to its first `GameOver`. P1 starts at 200 life so the
+/// win is the detector's shortcut, not the ~400-beat natural CR 704.5a death.
+fn drive_live_drain(db: &CardDatabase, cards: &[&str]) -> Option<Driven> {
+    let mut board = build_drain_board(db, cards, 200)?;
     seed_lifegain_cascade(&mut board);
     let trace = drive_pass_priority(&mut board, 40);
-    first_gameover_beat(&trace)
+    first_gameover_beat(&trace).map(|(_, winner)| Driven::GameOver {
+        winner: Some(winner),
+    })
+}
+
+// ===========================================================================
+// Live drivers: each row's cards played through `apply()` by [`scored`].
+// ===========================================================================
+
+/// What a driver does at P0's priority, or at the one prompt it answers itself.
+type Play = fn(&GameState) -> Option<GameAction>;
+/// How a driver ranks the legal answers to a prompt it does not answer itself.
+type Score = fn(&GameState, &GameAction) -> i32;
+
+/// The stop of a driver whose row is offered, past every frame its offer stands at.
+const OFFER_STOP: usize = 400;
+
+/// `play` first; otherwise pass priority, declare no attack or block, pay a cost with its
+/// best-scored choices, take the first zone cards offered, and answer any other prompt with its
+/// best-scored legal action (earliest on ties). It never declines, cancels or proposes.
+fn scored(play: Play, score: Score) -> impl Fn(&GameState) -> GameAction {
+    move |state| {
+        if let Some(action) = play(state) {
+            return action;
+        }
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            WaitingFor::PayCost { choices, count, .. } => {
+                let mut ranked = choices.clone();
+                ranked.sort_by_key(|&choice| {
+                    std::cmp::Reverse(score(
+                        state,
+                        &GameAction::SelectCards {
+                            cards: vec![choice],
+                        },
+                    ))
+                });
+                ranked.truncate(*count);
+                GameAction::SelectCards { cards: ranked }
+            }
+            WaitingFor::EffectZoneChoice { cards, count, .. } => GameAction::SelectCards {
+                cards: cards.iter().copied().take(*count).collect(),
+            },
+            _ => crate::ai_support::legal_actions(state)
+                .into_iter()
+                .filter(|action| {
+                    !matches!(
+                        action,
+                        GameAction::PassPriority
+                            | GameAction::CancelCast
+                            | GameAction::DeclineShortcut
+                            | GameAction::DeclareShortcut { .. }
+                            | GameAction::UntapLandForMana { .. }
+                            | GameAction::UnspendPoolMana { .. }
+                            | GameAction::BackToManaPayment
+                            | GameAction::Concede { .. }
+                    )
+                })
+                .enumerate()
+                .max_by_key(|(at, action)| (score(state, action), std::cmp::Reverse(*at)))
+                .map_or(GameAction::PassPriority, |(_, action)| action),
+        }
+    }
+}
+
+/// Plays `runner` with [`scored`] to `stop`.
+fn played(mut runner: GameRunner, stop: usize, play: Play, score: Score) -> Option<Driven> {
+    answer_to_offer(&mut runner, stop, scored(play, score))
+}
+
+/// A negative control's reading: `Resolved` when `reached` holds of the frame it stopped at and
+/// that step named no span, the reading itself when a span is named, `None` when not reached.
+fn control(
+    mut runner: GameRunner,
+    stop: usize,
+    play: Play,
+    score: Score,
+    reached: fn(&GameState) -> bool,
+) -> Option<Driven> {
+    let reading = answer_to_offer(&mut runner, stop, scored(play, score))?;
+    if !reached(runner.state()) {
+        return None;
+    }
+    Some(match reading {
+        Driven::NoSpanNamed => Driven::Resolved,
+        other => other,
+    })
+}
+
+fn holds_priority(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+}
+
+/// P0 holds priority on an empty stack.
+fn idle(state: &GameState) -> bool {
+    holds_priority(state) && state.stack.is_empty()
+}
+
+fn on_bf(state: &GameState, name: &str) -> Vec<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].name == name)
+        .collect()
+}
+
+fn untapped_ids(state: &GameState, name: &str) -> Vec<ObjectId> {
+    on_bf(state, name)
+        .into_iter()
+        .filter(|id| !state.objects[id].tapped)
+        .collect()
+}
+
+fn untapped(state: &GameState, name: &str) -> usize {
+    untapped_ids(state, name).len()
+}
+
+/// P0's `name` card in `zone`.
+fn in_zone(state: &GameState, zone: Zone, name: &str) -> Option<ObjectId> {
+    let player = &state.players[0];
+    let ids = match zone {
+        Zone::Hand => &player.hand,
+        Zone::Graveyard => &player.graveyard,
+        Zone::Library => &player.library,
+        _ => &state.exile,
+    };
+    ids.iter()
+        .copied()
+        .find(|id| state.objects[id].name == name && state.objects[id].owner == P0)
+}
+
+fn pool(state: &GameState) -> usize {
+    state.players[0].mana_pool.total()
+}
+
+fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn is_mana(ability: &AbilityDefinition) -> bool {
+    ability.kind == AbilityKind::Activated && crate::game::mana_abilities::is_mana_ability(ability)
+}
+
+fn nonmana(ability: &AbilityDefinition) -> bool {
+    ability.kind == AbilityKind::Activated && !crate::game::mana_abilities::is_mana_ability(ability)
+}
+
+/// An activated ability whose rules text contains `text`.
+fn has(text: &'static str) -> impl Fn(&AbilityDefinition) -> bool + Copy {
+    move |ability| {
+        ability.kind == AbilityKind::Activated
+            && ability
+                .description
+                .as_deref()
+                .is_some_and(|description| description.contains(text))
+    }
+}
+
+fn ab_id(
+    state: &GameState,
+    id: ObjectId,
+    which: impl Fn(&AbilityDefinition) -> bool,
+) -> Option<GameAction> {
+    let ability_index = state.objects.get(&id)?.abilities.iter().position(which)?;
+    Some(GameAction::ActivateAbility {
+        source_id: id,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    })
+}
+
+/// The ability `which` admits on the first `name` permanent that has one, untapped ones first.
+fn ab(
+    state: &GameState,
+    name: &str,
+    which: impl Fn(&AbilityDefinition) -> bool + Copy,
+) -> Option<GameAction> {
+    let mut ids = on_bf(state, name);
+    ids.sort_by_key(|id| state.objects[id].tapped);
+    ids.into_iter().find_map(|id| ab_id(state, id, which))
+}
+
+fn cast_id(state: &GameState, id: ObjectId) -> GameAction {
+    GameAction::CastSpell {
+        object_id: id,
+        card_id: state.objects[&id].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+fn cast(state: &GameState, zone: Zone, name: &str) -> Option<GameAction> {
+    in_zone(state, zone, name).map(|id| cast_id(state, id))
+}
+
+fn tap_for_mana(state: &GameState, name: &str) -> Option<GameAction> {
+    untapped_ids(state, name)
+        .first()
+        .and_then(|id| ab_id(state, *id, is_mana))
+}
+
+fn names_card(state: &GameState, action: &GameAction, name: &str) -> i32 {
+    action
+        .related_object_ids()
+        .iter()
+        .filter(|id| state.objects.get(id).is_some_and(|o| o.name == name))
+        .count() as i32
+}
+
+fn names_id(action: &GameAction, id: Option<ObjectId>) -> i32 {
+    id.map_or(0, |id| i32::from(action.related_object_ids().contains(&id)))
+}
+
+fn targets_player(action: &GameAction, player: PlayerId) -> i32 {
+    let target = TargetRef::Player(player);
+    i32::from(match action {
+        GameAction::ChooseTarget { target: chosen } => chosen.as_ref() == Some(&target),
+        GameAction::SelectTargets { targets } => targets.contains(&target),
+        _ => false,
+    })
+}
+
+fn chooses_color(action: &GameAction, color: ManaType) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::ChooseManaColor { choice: ManaChoice::SingleColor(chosen), .. } if *chosen == color
+    ))
+}
+
+fn accepts(action: &GameAction) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::DecideOptionalEffect { accept: true }
+    ))
+}
+
+fn top_name(state: &GameState) -> Option<&str> {
+    state
+        .stack
+        .last()
+        .and_then(|entry| state.objects.get(&entry.id))
+        .map(|object| object.name.as_str())
+}
+
+fn newest(state: &GameState, name: &str) -> Option<ObjectId> {
+    on_bf(state, name).into_iter().max()
+}
+
+fn nontoken(state: &GameState, name: &str) -> Option<ObjectId> {
+    on_bf(state, name)
+        .into_iter()
+        .find(|id| !state.objects[id].is_token)
+}
+
+/// The legal attack declaration with the most attackers.
+fn widest_attack(state: &GameState) -> Option<GameAction> {
+    if !matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+        return None;
+    }
+    crate::ai_support::legal_actions(state)
+        .into_iter()
+        .filter(|action| matches!(action, GameAction::DeclareAttackers { .. }))
+        .enumerate()
+        .max_by_key(|(at, action)| match action {
+            GameAction::DeclareAttackers { attacks, .. } => (attacks.len(), std::cmp::Reverse(*at)),
+            _ => (0, std::cmp::Reverse(*at)),
+        })
+        .map(|(_, action)| action)
+}
+
+/// A two-seat board at P0's precombat main, each library `library` Islands deep.
+fn scenario(db: &CardDatabase, library: usize) -> Option<GameScenario> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1] {
+        put_n(&mut sc, db, seat, "Island", Zone::Library, library)?;
+    }
+    Some(sc)
+}
+
+/// `name` from `db` in `player`'s `zone`, or `None` when `db` lacks it.
+fn put(
+    sc: &mut GameScenario,
+    db: &CardDatabase,
+    player: PlayerId,
+    name: &str,
+    zone: Zone,
+) -> Option<ObjectId> {
+    db.get_face_by_name(name)?;
+    Some(sc.add_real_card(player, name, zone, db))
+}
+
+fn put_n(
+    sc: &mut GameScenario,
+    db: &CardDatabase,
+    player: PlayerId,
+    name: &str,
+    zone: Zone,
+    n: usize,
+) -> Option<()> {
+    for _ in 0..n {
+        put(sc, db, player, name, zone)?;
+    }
+    Some(())
+}
+
+/// CR 302.6: every permanent has been under its controller's control since the turn began.
+fn finish(sc: GameScenario) -> GameRunner {
+    let mut runner = sc.build();
+    let state = runner.state_mut();
+    state.loop_detection = LoopDetectionMode::Interactive;
+    let turn = state.turn_number;
+    let ids: Vec<ObjectId> = state.battlefield.iter().copied().collect();
+    for id in ids {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object.summoning_sick = false;
+            object.entered_battlefield_turn = Some(turn.saturating_sub(1));
+        }
+    }
+    crate::game::layers::mark_layers_full(state);
+    crate::game::public_state::finalize_public_state(state);
+    runner
+}
+
+/// `name` onto P0's battlefield outside an action, attached to `host` when given.
+fn install(
+    runner: &mut GameRunner,
+    db: &CardDatabase,
+    name: &str,
+    host: Option<ObjectId>,
+) -> Option<ObjectId> {
+    let state = runner.state_mut();
+    let id = install_on_battlefield(state, db, name, P0)?;
+    if let Some(host) = host {
+        crate::game::effects::attach::attach_to(state, id, host);
+    }
+    crate::game::layers::mark_layers_full(state);
+    crate::game::public_state::finalize_public_state(state);
+    Some(id)
+}
+
+fn set_plus_counters(runner: &mut GameRunner, id: ObjectId, n: u32) -> Option<()> {
+    let state = runner.state_mut();
+    state
+        .objects
+        .get_mut(&id)?
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Plus1Plus1, n);
+    crate::game::layers::mark_layers_full(state);
+    Some(())
+}
+
+/// Walking Ballista "Remove a +1/+1 counter from this creature: It deals 1 damage to any target"
+/// at P1, lifelinked by Heliod's "{1}{W}: Another target creature gains lifelink until end of
+/// turn", and Heliod's "Whenever you gain life, put a +1/+1 counter on target creature or
+/// enchantment you control" returns the counter: 1 damage a repetition, P1 at 19 (CR 120.3a).
+fn drive_heliod_ballista(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Heliod, Sun-Crowned", Zone::Battlefield)?;
+    let ballista = put(&mut sc, db, P0, "Walking Ballista", Zone::Battlefield)?;
+    put_n(&mut sc, db, P0, "Plains", Zone::Battlefield, 2)?;
+    let mut runner = finish(sc);
+    set_plus_counters(&mut runner, ballista, 2)?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            let ballista = *on_bf(s, "Walking Ballista").first()?;
+            if !s.objects[&ballista]
+                .keywords
+                .contains(&crate::types::keywords::Keyword::Lifelink)
+            {
+                return tap_for_mana(s, "Plains").or_else(|| ab(s, "Heliod, Sun-Crowned", nonmana));
+            }
+            ab_id(s, ballista, has("Remove"))
+        },
+        |s, a| {
+            targets_player(a, P1) * 3
+                + names_card(s, a, "Walking Ballista")
+                + chooses_color(a, ManaType::White)
+        },
+    )
+}
+
+/// Relic of Legends "Tap an untapped legendary creature you control: Add one mana of any color"
+/// taps Kilo ("Whenever Kilo becomes tapped, proliferate") and Freed from the Real's "{U}: Untap
+/// enchanted creature" untaps it, with `payoffs` beside them, read at `stop`.
+pub(crate) fn drive_kilo(db: &CardDatabase, payoffs: &[&str], stop: usize) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let kilo = put(&mut sc, db, P0, "Kilo, Apogee Mind", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Relic of Legends", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Freed from the Real", Some(kilo))?;
+    for payoff in payoffs {
+        install(&mut runner, db, payoff, None)?;
+    }
+    played(
+        runner,
+        stop,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if untapped(s, "Kilo, Apogee Mind") > 0 {
+                return ab(s, "Relic of Legends", has("legendary"));
+            }
+            (pool(s) >= 1)
+                .then(|| ab(s, "Freed from the Real", has("Untap")))
+                .flatten()
+        },
+        |s, a| names_card(s, a, "Kilo, Apogee Mind") * 2 + chooses_color(a, ManaType::Blue),
+    )
+}
+
+/// Scheming Aspirant "Whenever you proliferate, each opponent loses 2 life and you gain 2 life"
+/// on the Kilo loop: 2 a repetition, ⌈18/2⌉ = 9.
+fn drive_kilo_aspirant(db: &CardDatabase) -> Option<Driven> {
+    drive_kilo(db, &["Scheming Aspirant"], OFFER_STOP)
+}
+
+/// Aang "When Aang enters, airbend up to one other target creature or spell" and Appa "When
+/// Appa enters, airbend any number of other target nonland permanents you control" exile each
+/// other to be cast "for {2}", which Doc Aurlock's "Spells you cast from your graveyard or from
+/// exile cost {2} less to cast" makes free, and Appa's "Whenever you cast a spell from exile,
+/// create a 1/1 white Ally creature token" makes a token each cast with nothing bounding it.
+fn drive_doc_aang_appa(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Doc Aurlock, Grizzled Genius",
+        Zone::Battlefield,
+    )?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Appa, Steadfast Guardian",
+        Zone::Battlefield,
+    )?;
+    put(&mut sc, db, P0, "Aang, Swift Savior", Zone::Hand)?;
+    for land in ["Plains", "Island", "Island"] {
+        put(&mut sc, db, P0, land, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Aang, Swift Savior")
+                .or_else(|| cast(s, Zone::Exile, "Aang, Swift Savior"))
+                .or_else(|| cast(s, Zone::Exile, "Appa, Steadfast Guardian"))
+        },
+        |s, a| {
+            if matches!(
+                s.waiting_for,
+                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
+            ) {
+                // Doc Aurlock's cost reduction must stay on the battlefield.
+                if names_card(s, a, "Doc Aurlock, Grizzled Genius") > 0 {
+                    return -9;
+                }
+                let aang_entering = !on_bf(s, "Aang, Swift Savior").is_empty()
+                    && on_bf(s, "Appa, Steadfast Guardian").len() == 1
+                    && top_name(s) == Some("Aang, Swift Savior");
+                return if aang_entering {
+                    names_card(s, a, "Appa, Steadfast Guardian") * 3
+                } else {
+                    names_card(s, a, "Aang, Swift Savior") * 3
+                        + names_card(s, a, "Appa, Steadfast Guardian")
+                };
+            }
+            accepts(a)
+                + names_card(s, a, "Appa, Steadfast Guardian")
+                + names_card(s, a, "Aang, Swift Savior")
+        },
+    )
+}
+
+/// Basalt Monolith "{T}: Add {C}{C}{C}" and "{3}: Untap this artifact", copied by Rings of
+/// Brighthearth's "you may pay {2}. If you do, copy that ability": two taps' {C}{C}{C}{C}{C}{C}
+/// against {3} + {2} nets {C} a repetition.
+fn drive_basalt_rings_offer(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
+    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !holds_priority(s) {
+                return None;
+            }
+            if untapped(s, "Basalt Monolith") > 0 {
+                return ab(s, "Basalt Monolith", is_mana);
+            }
+            if !s.stack.is_empty() {
+                return None;
+            }
+            if pool(s) < 5 {
+                if let Some(wastes) = tap_for_mana(s, "Wastes") {
+                    return Some(wastes);
+                }
+            }
+            (pool(s) >= 3)
+                .then(|| ab(s, "Basalt Monolith", nonmana))
+                .flatten()
+        },
+        |s, a| accepts(a) + names_card(s, a, "Basalt Monolith"),
+    )
+}
+
+/// Grim Monolith "{T}: Add {C}{C}{C}" and "{4}: Untap this artifact", which Power Artifact's
+/// "Enchanted artifact's activated abilities cost {2} less to activate" makes {2}: +{C}.
+fn drive_grim_power(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let grim = put(&mut sc, db, P0, "Grim Monolith", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Power Artifact", Some(grim))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Grim Monolith").or_else(|| {
+                (pool(s) >= 2)
+                    .then(|| ab(s, "Grim Monolith", nonmana))
+                    .flatten()
+            })
+        },
+        |s, a| names_card(s, a, "Grim Monolith"),
+    )
+}
+
+/// Palinchron "When this creature enters, untap up to seven lands" and Deadeye Navigator's "{1}{U}:
+/// Exile this creature, then return it to the battlefield under your control" on seven Islands:
+/// seven {U} against {1}{U} nets five.
+fn drive_palinchron_deadeye(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Deadeye Navigator", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Palinchron", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 7)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Palinchron")
+                .or_else(|| tap_for_mana(s, "Island"))
+                .or_else(|| {
+                    (pool(s) >= 2)
+                        .then(|| {
+                            ab(s, "Palinchron", |a| {
+                                nonmana(a)
+                                    && !a
+                                        .description
+                                        .as_deref()
+                                        .is_some_and(|d| d.contains("owner's hand"))
+                            })
+                        })
+                        .flatten()
+                })
+        },
+        |s, a| {
+            names_card(s, a, "Island")
+                + names_card(s, a, "Palinchron")
+                + chooses_color(a, ManaType::Blue)
+                + accepts(a)
+        },
+    )
+}
+
+/// Devoted Druid "{T}: Add {G}" and "Put a -1/-1 counter on this creature: Untap this creature",
+/// with Vizier of Remedies putting "that many -1/-1 counters minus one": +{G}, no counter.
+fn drive_druid_vizier(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Devoted Druid", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Vizier of Remedies", Zone::Battlefield)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Devoted Druid").or_else(|| ab(s, "Devoted Druid", nonmana))
+        },
+        |s, a| names_card(s, a, "Devoted Druid"),
+    )
+}
+
+/// Isochron Scepter "{2}, {T}: You may copy the exiled card" with Dramatic Reversal "Untap all
+/// nonland permanents you control" over two Sol Rings ("{T}: Add {C}{C}"): {C}{C}{C}{C} against {2}.
+fn drive_scepter_reversal(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Isochron Scepter", Zone::Hand)?;
+    put(&mut sc, db, P0, "Dramatic Reversal", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Sol Ring", Zone::Battlefield, 2)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Isochron Scepter")
+                .or_else(|| tap_for_mana(s, "Sol Ring"))
+                .or_else(|| {
+                    (pool(s) >= 2 && untapped(s, "Isochron Scepter") > 0)
+                        .then(|| ab(s, "Isochron Scepter", nonmana))
+                        .flatten()
+                })
+        },
+        |s, a| accepts(a) + names_card(s, a, "Dramatic Reversal"),
+    )
+}
+
+/// Grand Architect "Tap an untapped blue creature you control: Add {C}{C}" taps Pili-Pala, made
+/// blue by "{U}: Target artifact creature becomes blue until end of turn", whose "{2}, {Q}: Add one
+/// mana of any color" untaps it: +1 colored.
+fn drive_pili_architect(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Grand Architect", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Pili-Pala", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Island", Zone::Battlefield)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            let pili = *on_bf(s, "Pili-Pala").first()?;
+            if !s.objects[&pili].color.contains(&ManaColor::Blue) {
+                if untapped(s, "Island") > 0 {
+                    return ab(s, "Island", is_mana);
+                }
+                return ab(s, "Grand Architect", |a| {
+                    nonmana(a)
+                        && a.description
+                            .as_deref()
+                            .is_some_and(|d| d.contains("becomes blue"))
+                });
+            }
+            if !s.objects[&pili].tapped {
+                return ab(s, "Grand Architect", is_mana);
+            }
+            (pool(s) >= 2)
+                .then(|| ab(s, "Pili-Pala", is_mana))
+                .flatten()
+        },
+        |s, a| names_card(s, a, "Pili-Pala") * 2 + chooses_color(a, ManaType::Blue),
+    )
+}
+
+/// Bloom Tender "{T}: For each color among permanents you control, add one mana of that color"
+/// with Freed from the Real (blue) on it: {G}{U} against Freed's "{U}: Untap enchanted creature".
+fn drive_bloom_freed(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let bloom = put(&mut sc, db, P0, "Bloom Tender", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Freed from the Real", Some(bloom))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Bloom Tender").or_else(|| {
+                (pool(s) >= 1)
+                    .then(|| ab(s, "Freed from the Real", has("Untap")))
+                    .flatten()
+            })
+        },
+        |s, a| names_card(s, a, "Bloom Tender") + chooses_color(a, ManaType::Blue),
+    )
+}
+
+/// Priest of Titania "{T}: Add {G} for each Elf on the battlefield" (five) against Umbral Mantle's
+/// "{3}, {Q}: This creature gets +2/+2 until end of turn": +{G}{G}.
+fn drive_priest_mantle(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let priest = put(&mut sc, db, P0, "Priest of Titania", Zone::Battlefield)?;
+    put_n(&mut sc, db, P0, "Llanowar Elves", Zone::Battlefield, 4)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Umbral Mantle", Some(priest))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Priest of Titania").or_else(|| {
+                (pool(s) >= 3)
+                    .then(|| ab(s, "Priest of Titania", nonmana))
+                    .flatten()
+            })
+        },
+        |s, a| names_card(s, a, "Priest of Titania"),
+    )
+}
+
+/// Dockside Extortionist "create X Treasure tokens, where X is the number of artifacts and
+/// enchantments your opponents control" (six Ornithopters) bounced by Temur Sabertooth's "{1}{G}:
+/// You may return another creature you control to its owner's hand" and recast for {1}{R}: six
+/// Treasures against four mana (CR 111.10a).
+fn drive_dockside_sabertooth(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    put(&mut sc, db, P0, "Temur Sabertooth", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Dockside Extortionist", Zone::Battlefield)?;
+    for land in ["Forest", "Forest", "Mountain", "Mountain"] {
+        put(&mut sc, db, P0, land, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P1, "Ornithopter", Zone::Battlefield, 6)?;
+    for seat in [P0, P1] {
+        put_n(&mut sc, db, seat, "Forest", Zone::Library, 10)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Dockside Extortionist")
+                .or_else(|| ab(s, "Temur Sabertooth", nonmana))
+        },
+        |s, a| names_card(s, a, "Dockside Extortionist") * 2 + accepts(a),
+    )
+}
+
+/// Selvala "{G}, {T}: Add X mana in any combination of colors, where X is the greatest power among
+/// creatures you control" (Ancient Brontodon, 9) against Staff of Domination's "{3}, {T}: Untap
+/// target creature" and "{1}: Untap this artifact": nine against five, +4.
+fn drive_selvala_staff(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Selvala, Heart of the Wilds",
+        "Staff of Domination",
+        "Ancient Brontodon",
+        "Forest",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if let WaitingFor::ChooseManaColor {
+                choice: ManaChoicePrompt::AnyCombination { count, .. },
+                ..
+            } = &s.waiting_for
+            {
+                return Some(GameAction::ChooseManaColor {
+                    choice: ManaChoice::Combination(vec![ManaType::Green; *count]),
+                    count: 1,
+                });
+            }
+            if !idle(s) {
+                return None;
+            }
+            if untapped(s, "Selvala, Heart of the Wilds") > 0 {
+                if pool(s) == 0 {
+                    if let Some(forest) = tap_for_mana(s, "Forest") {
+                        return Some(forest);
+                    }
+                }
+                return ab(s, "Selvala, Heart of the Wilds", is_mana);
+            }
+            let staff_untapped = untapped(s, "Staff of Domination") > 0;
+            if staff_untapped && pool(s) >= 3 {
+                return ab(s, "Staff of Domination", has("{3}"));
+            }
+            if !staff_untapped && pool(s) >= 1 {
+                return ab(s, "Staff of Domination", has("{1}"));
+            }
+            None
+        },
+        |s, a| names_card(s, a, "Selvala, Heart of the Wilds") + chooses_color(a, ManaType::Green),
+    )
+}
+
+/// Faeburrow Elder "{T}: For each color among permanents you control, add one mana of that color"
+/// with Pemmin's Aura (blue) on it: {G}{W}{U} against "{U}: Untap enchanted creature".
+fn drive_faeburrow_pemmin(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let elder = put(&mut sc, db, P0, "Faeburrow Elder", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Pemmin's Aura", Some(elder))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Faeburrow Elder").or_else(|| {
+                (pool(s) >= 1)
+                    .then(|| ab(s, "Pemmin's Aura", has("Untap")))
+                    .flatten()
+            })
+        },
+        |s, a| names_card(s, a, "Faeburrow Elder") + chooses_color(a, ManaType::Blue),
+    )
+}
+
+/// Marwyn "{T}: Add an amount of {G} equal to Marwyn's power" (seven) against Sword of the Paruns'
+/// "{3}: You may tap or untap equipped creature": +{G}{G}{G}{G}.
+fn drive_marwyn_sword(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let marwyn = put(&mut sc, db, P0, "Marwyn, the Nurturer", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    set_plus_counters(&mut runner, marwyn, 6)?;
+    install(&mut runner, db, "Sword of the Paruns", Some(marwyn))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Marwyn, the Nurturer").or_else(|| {
+                (pool(s) >= 3)
+                    .then(|| ab(s, "Sword of the Paruns", has("{3}")))
+                    .flatten()
+            })
+        },
+        |s, a| {
+            names_card(s, a, "Marwyn, the Nurturer")
+                + accepts(a)
+                + match a {
+                    GameAction::ChooseBranch { index } => *index as i32,
+                    _ => 0,
+                }
+        },
+    )
+}
+
+/// Triskelion "Remove a +1/+1 counter from this creature: It deals 1 damage to any target" under
+/// Mikaeus' undying, cast from hand.
+fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Mikaeus, the Unhallowed",
+        Zone::Battlefield,
+    )?;
+    put(&mut sc, db, P0, "Triskelion", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 6)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Triskelion").or_else(|| {
+                on_bf(s, "Triskelion")
+                    .into_iter()
+                    .find(|id| plus_counters(s, *id) > 0)
+                    .and_then(|id| ab_id(s, id, nonmana))
+            })
+        },
+        |s, a| {
+            let counters = on_bf(s, "Triskelion")
+                .first()
+                .map_or(0, |id| plus_counters(s, *id));
+            if counters >= 3 {
+                targets_player(a, P1)
+            } else {
+                names_card(s, a, "Triskelion")
+            }
+        },
+    )
+}
+
+/// Sanguine Bond's lose and Exquisite Blood's gain trigger each other with no choice to stop.
+fn drive_sanguine_exquisite(db: &CardDatabase) -> Option<Driven> {
+    drive_live_drain(db, &["Sanguine Bond", "Exquisite Blood"])
+}
+
+/// Marauding Blight-Priest's lose and Bloodthirsty Conqueror's gain trigger each other with no
+/// choice to stop.
+fn drive_blight_priest_conqueror(db: &CardDatabase) -> Option<Driven> {
+    drive_live_drain(db, &["Marauding Blight-Priest", "Bloodthirsty Conqueror"])
+}
+
+/// Niv-Mizzet "{T}: Draw a card" and "Whenever you draw a card, Niv-Mizzet deals 1 damage to any
+/// target" at P1, whose Curiosity "Whenever enchanted creature deals damage to an opponent, you may
+/// draw a card" draws again: 1 a repetition, P1 at 18, P0's 28-card library outlasting it.
+fn drive_firemind_curiosity(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let niv = put(
+        &mut sc,
+        db,
+        P0,
+        "Niv-Mizzet, the Firemind",
+        Zone::Battlefield,
+    )?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Curiosity", Some(niv))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            (idle(s) && untapped(s, "Niv-Mizzet, the Firemind") > 0)
+                .then(|| ab(s, "Niv-Mizzet, the Firemind", nonmana))
+                .flatten()
+        },
+        |_, a| accepts(a) + targets_player(a, P1),
+    )
+}
+
+/// Blasphemous Act "deals 13 damage to each creature" and Repercussion "deals that much damage to
+/// that creature's controller" resolve once and repeat nothing.
+fn drive_blasphemous_repercussion(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Repercussion", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Blasphemous Act", Zone::Hand)?;
+    put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
+    put_n(&mut sc, db, P1, "Grizzly Bears", Zone::Battlefield, 2)?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 6)?;
+    sc.with_life(P0, 40);
+    sc.with_life(P1, 40);
+    control(
+        finish(sc),
+        10,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Blasphemous Act")
+        },
+        |_, _| 0,
+        |s| {
+            let in_graveyard = |name: &str| {
+                s.players
+                    .iter()
+                    .flat_map(|player| player.graveyard.iter())
+                    .filter(|id| s.objects[id].name == name)
+                    .count()
+            };
+            in_graveyard("Blasphemous Act") == 1 && in_graveyard("Grizzly Bears") == 3
+        },
+    )
+}
+
+/// Chain of Smog "Target player discards two cards. That player may copy this spell and may choose
+/// a new target for that copy", aimed at P0's empty hand, each copy firing Professor Onyx's
+/// "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 2 life".
+fn drive_onyx_smog(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Professor Onyx", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Chain of Smog", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
+    played(finish(sc), 40, cast_chain_of_smog, chain_of_smog_score)
+}
+
+/// Chain of Smog's copies aimed at P0's empty hand, each firing Witherbloom Apprentice's
+/// "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 1 life",
+/// declining every precast copy offer.
+fn drive_witherbloom_smog(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Witherbloom Apprentice", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Chain of Smog", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
+    played(finish(sc), 40, cast_chain_of_smog, |s, a| {
+        chain_of_smog_score(s, a)
+            + 9 * i32::from(matches!(
+                a,
+                GameAction::PrecastCopyShortcut {
+                    response: PrecastCopyShortcutResponse::Decline,
+                    ..
+                }
+            ))
+    })
+}
+
+fn cast_chain_of_smog(state: &GameState) -> Option<GameAction> {
+    if !idle(state) {
+        return None;
+    }
+    cast(state, Zone::Hand, "Chain of Smog")
+}
+
+/// Copy each time, targeting P0.
+fn chain_of_smog_score(_: &GameState, action: &GameAction) -> i32 {
+    accepts(action) * 3
+        + targets_player(action, P0) * 2
+        + 2 * i32::from(matches!(
+            action,
+            GameAction::ChooseTarget { target: Some(TargetRef::Player(player)) } if *player == P0
+        ))
+}
+
+/// Kiki-Jiki "{T}: Create a token that's a copy of target nonlegendary creature you control" on
+/// Zealous Conscripts, whose "gain control of target permanent until end of turn. Untap that
+/// permanent" untaps Kiki-Jiki: a token a repetition, at no mana.
+fn drive_kiki_conscripts(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Kiki-Jiki, Mirror Breaker",
+        Zone::Battlefield,
+    )?;
+    put(&mut sc, db, P0, "Zealous Conscripts", Zone::Battlefield)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            (idle(s) && untapped(s, "Kiki-Jiki, Mirror Breaker") > 0)
+                .then(|| ab(s, "Kiki-Jiki, Mirror Breaker", nonmana))
+                .flatten()
+        },
+        |s, a| {
+            names_card(s, a, "Kiki-Jiki, Mirror Breaker") * 2
+                + names_id(a, nontoken(s, "Zealous Conscripts"))
+        },
+    )
+}
+
+/// Splinter Twin "{T}: Create a token that's a copy of this creature" on Deceiver Exarch, whose
+/// "Untap target permanent you control" untaps the original: a token a repetition.
+fn drive_twin_exarch(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let exarch = put(&mut sc, db, P0, "Deceiver Exarch", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Splinter Twin", Some(exarch))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            let exarch = nontoken(s, "Deceiver Exarch")?;
+            (idle(s) && !s.objects[&exarch].tapped)
+                .then(|| ab_id(s, exarch, nonmana))
+                .flatten()
+        },
+        |s, a| {
+            if let GameAction::SelectModes { indices } = a {
+                return i32::from(indices.as_slice() == [0]);
+            }
+            names_id(a, nontoken(s, "Deceiver Exarch"))
+        },
+    )
+}
+
+/// Presence of Gond's "{T}: Create a 1/1 green Elf Warrior creature token" on Midnight Guard,
+/// whose "Whenever another creature enters, untap this creature" untaps it: a token a repetition.
+fn drive_guard_gond(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let guard = put(&mut sc, db, P0, "Midnight Guard", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Presence of Gond", Some(guard))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            (idle(s) && untapped(s, "Midnight Guard") > 0)
+                .then(|| ab(s, "Midnight Guard", nonmana))
+                .flatten()
+        },
+        |_, _| 0,
+    )
+}
+
+/// Ivy Lane Denizen "put a +1/+1 counter on target creature" onto Scurry Oak, whose "Whenever one
+/// or more +1/+1 counters are put on this creature, you may create a 1/1 green Squirrel creature
+/// token" enters a green creature that triggers Denizen again: a token a repetition.
+fn drive_oak_denizen(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Ivy Lane Denizen", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Scurry Oak", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, 3)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| idle(s).then(|| cast(s, Zone::Hand, "Scurry Oak")).flatten(),
+        |s, a| accepts(a) + names_card(s, a, "Scurry Oak"),
+    )
+}
+
+/// Twinflame on Grizzly Bears held on the stack while Dualcaster Mage's "When this creature enters,
+/// copy target instant or sorcery spell" copies it onto each new Dualcaster.
+fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Twinflame", Zone::Hand)?;
+    put(&mut sc, db, P0, "Dualcaster Mage", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !holds_priority(s) {
+                return None;
+            }
+            if s.stack.is_empty() {
+                cast(s, Zone::Hand, "Twinflame")
+            } else if top_name(s) == Some("Twinflame") {
+                cast(s, Zone::Hand, "Dualcaster Mage")
+            } else {
+                None
+            }
+        },
+        |s, a| {
+            names_id(a, newest(s, "Dualcaster Mage")) * 4
+                + names_card(s, a, "Twinflame") * 2
+                + names_card(s, a, "Grizzly Bears")
+                + accepts(a)
+        },
+    )
+}
+
+/// Saheeli Rai's "[−2]: Create a token that's a copy of target artifact or creature you control"
+/// on Felidar Guardian, whose "you may exile another target permanent you control, then return
+/// that card" returns Saheeli as a new object with fresh loyalty (CR 400.7, CR 306.5b).
+fn drive_felidar_saheeli(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Felidar Guardian", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Saheeli Rai", Zone::Hand)?;
+    for land in ["Island", "Mountain", "Mountain"] {
+        put(&mut sc, db, P0, land, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Saheeli Rai")
+                .or_else(|| ab(s, "Saheeli Rai", has("Create a token")))
+        },
+        |s, a| {
+            accepts(a)
+                + names_id(a, nontoken(s, "Felidar Guardian"))
+                + names_card(s, a, "Saheeli Rai") * 2
+        },
+    )
+}
+
+/// Rosie Cotton's "Whenever you create a token, put a +1/+1 counter on target creature you
+/// control" onto Basking Broodscale, whose "Whenever one or more +1/+1 counters are put on this
+/// creature, you may create a 0/1 colorless Eldrazi Spawn creature token" feeds Rosie again.
+fn drive_broodscale_rosie(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Basking Broodscale", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Rosie Cotton of South Lane", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Plains", Zone::Battlefield, 3)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            idle(s)
+                .then(|| cast(s, Zone::Hand, "Rosie Cotton of South Lane"))
+                .flatten()
+        },
+        |s, a| accepts(a) + names_card(s, a, "Basking Broodscale"),
+    )
+}
+
+/// Boromir's "Sacrifice Boromir" under Ratadrabik's "Whenever another legendary creature you
+/// control dies, create a token that's a copy of that creature, except it's not legendary".
+fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Ratadrabik of Urborg", Zone::Battlefield)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Boromir, Warden of the Tower",
+        Zone::Battlefield,
+    )?;
+    played(
+        finish(sc),
+        11,
+        |s| {
+            let boromir = newest(s, "Boromir, Warden of the Tower")?;
+            idle(s)
+                .then(|| ab_id(s, boromir, has("Sacrifice")))
+                .flatten()
+        },
+        |s, a| names_id(a, newest(s, "Boromir, Warden of the Tower")),
+    )
+}
+
+/// Opt's draw fires Niv-Mizzet, Parun's "Whenever you draw a card, Niv-Mizzet deals 1 damage to
+/// any target" at P1, whose Ophidian Eye "Whenever enchanted creature deals damage to an opponent,
+/// you may draw a card" draws again: 1 a repetition, P1 at 18, P0's 28-card library outlasting it.
+fn drive_parun_ophidian(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let niv = put(&mut sc, db, P0, "Niv-Mizzet, Parun", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Opt", Zone::Hand)?;
+    put(&mut sc, db, P0, "Island", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Ophidian Eye", Some(niv))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| idle(s).then(|| cast(s, Zone::Hand, "Opt")).flatten(),
+        |_, a| accepts(a) + targets_player(a, P1),
+    )
+}
+
+/// Narset's Reversal "Copy target instant or sorcery spell, then return it to its owner's hand"
+/// on Opt, doubled by Twinning Staff's "instead copy it that many times plus an additional time",
+/// with Archmage Emeritus' "Magecraft — Whenever you cast or copy an instant or sorcery spell, draw
+/// a card".
+fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Twinning Staff", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Archmage Emeritus", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Opt", Zone::Hand)?;
+    put(&mut sc, db, P0, "Narset's Reversal", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 12)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !holds_priority(s) {
+                return None;
+            }
+            if s.stack.is_empty() {
+                return cast(s, Zone::Hand, "Opt");
+            }
+            let staff_ready = untapped(s, "Twinning Staff") > 0;
+            match top_name(s) {
+                Some("Opt") if staff_ready => cast(s, Zone::Hand, "Narset's Reversal"),
+                Some("Narset's Reversal") if s.stack.len() == 2 && staff_ready => {
+                    ab(s, "Twinning Staff", nonmana)
+                }
+                _ => None,
+            }
+        },
+        |s, a| {
+            let WaitingFor::CopyRetarget { copy_id, .. } = &s.waiting_for else {
+                return names_card(s, a, "Narset's Reversal") * 10;
+            };
+            // Retarget each copy at the newest Reversal that is neither it nor already a target.
+            let top = s.stack.last();
+            let mut taken: Vec<ObjectId> = top.map(|entry| entry.id).into_iter().collect();
+            if let Some(ability) = top.and_then(|entry| entry.ability()) {
+                taken.extend(ability.targets.iter().filter_map(|target| match target {
+                    TargetRef::Object(id) => Some(*id),
+                    _ => None,
+                }));
+            }
+            a.related_object_ids()
+                .into_iter()
+                .filter(|id| {
+                    s.objects
+                        .get(id)
+                        .is_some_and(|o| o.name == "Narset's Reversal")
+                        && id != copy_id
+                        && !taken.contains(id)
+                })
+                .max()
+                .map_or(names_card(s, a, "Opt"), |id| 10 + id.0 as i32)
+        },
+    )
+}
+
+/// Sword of Feast and Famine's "you untap all lands you control" on Grizzly Bears (4/4) pays
+/// Aggravated Assault's "{3}{R}{R}: Untap all creatures you control. After this main phase, there
+/// is an additional combat phase": 4 a combat, P1 at 12, ⌈12/4⌉ = 3.
+fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let bears = put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Aggravated Assault", Zone::Battlefield)?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
+    put_n(&mut sc, db, P1, "Island", Zone::Hand, 7)?;
+    sc.with_life(P1, 40);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Sword of Feast and Famine", Some(bears))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if let Some(attack) = widest_attack(s) {
+                return Some(attack);
+            }
+            let main = matches!(s.phase, Phase::PreCombatMain | Phase::PostCombatMain)
+                && s.active_player == P0;
+            (main && idle(s) && untapped(s, "Mountain") >= 5)
+                .then(|| ab(s, "Aggravated Assault", nonmana))
+                .flatten()
+        },
+        |_, _| 0,
+    )
+}
+
+/// Combat Celebrant's "you may exert it as it attacks. When you do, untap all other creatures you
+/// control and after this phase, there is an additional combat phase", copied by Helm of the
+/// Host's "At the beginning of combat on your turn, create a token that's a copy of equipped
+/// creature".
+fn drive_celebrant_helm(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let celebrant = put(&mut sc, db, P0, "Combat Celebrant", Zone::Battlefield)?;
+    sc.with_life(P1, 200);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Helm of the Host", Some(celebrant))?;
+    played(runner, 40, widest_attack, |s, a| match a {
+        GameAction::ChooseExert { exert } => i32::from(*exert) * 3,
+        _ => names_id(a, newest(s, "Combat Celebrant")) * 2 + accepts(a),
+    })
+}
+
+/// Time Sieve "{T}, Sacrifice five artifacts: Take an extra turn after this one" paid by Thopter
+/// Assembly's "create five 1/1 colorless Thopter artifact creature tokens": one draw an extra turn
+/// over a 23-card library (CR 504.1, CR 704.5b).
+fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    put_n(&mut sc, db, P0, "Island", Zone::Library, 25)?;
+    sc.with_library_top(P1, &["Island"; 25]);
+    put(&mut sc, db, P0, "Time Sieve", Zone::Battlefield)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 6)?;
+    put(&mut sc, db, P0, "Thopter Assembly", Zone::Hand)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) || s.active_player != P0 || s.phase != Phase::PreCombatMain {
+                return None;
+            }
+            if in_zone(s, Zone::Hand, "Thopter Assembly").is_some() && untapped(s, "Island") >= 6 {
+                return cast(s, Zone::Hand, "Thopter Assembly");
+            }
+            let thopters = s
+                .battlefield
+                .iter()
+                .filter(|id| s.objects[id].is_token)
+                .count();
+            (thopters >= 5 && untapped(s, "Time Sieve") > 0)
+                .then(|| ab(s, "Time Sieve", nonmana))
+                .flatten()
+        },
+        |s, a| match a {
+            GameAction::SelectCards { cards }
+                if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
+            {
+                cards.iter().filter(|id| s.objects[id].is_token).count() as i32
+            }
+            _ => 0,
+        },
+    )
+}
+
+/// Springheart Nantuko bestowed on Dryad Arbor: its "Landfall — Whenever a land you control
+/// enters, you may pay {1}{G} if this permanent is attached to a creature you control. If you do,
+/// create a token that's a copy of that creature" copies the Arbor, a land entering again, paid
+/// by Lotus Cobra's landfall mana and Tireless Provisioner's Treasure.
+fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Lotus Cobra",
+        "Tireless Provisioner",
+        "Dryad Arbor",
+        "Forest",
+        "Forest",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put(&mut sc, db, P0, "Springheart Nantuko", Zone::Hand)?;
+    put(&mut sc, db, P0, "Forest", Zone::Hand)?;
+    played(
+        finish(sc),
+        20,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if in_zone(s, Zone::Hand, "Springheart Nantuko").is_some() {
+                return tap_for_mana(s, "Forest")
+                    .filter(|_| pool(s) < 2)
+                    .or_else(|| cast(s, Zone::Hand, "Springheart Nantuko"));
+            }
+            let forest = in_zone(s, Zone::Hand, "Forest")?;
+            Some(GameAction::PlayLand {
+                object_id: forest,
+                card_id: s.objects[&forest].card_id,
+            })
+        },
+        |s, a| {
+            i32::from(matches!(
+                a,
+                GameAction::ChooseAlternativeCast {
+                    choice: crate::types::actions::AlternativeCastDecision::Alternative
+                }
+            )) * 20
+                + i32::from(matches!(a, GameAction::ChooseBranch { index: 1 })) * 3
+                + names_card(s, a, "Dryad Arbor") * 5
+                + accepts(a) * 4
+                + chooses_color(a, ManaType::Green)
+                + names_card(s, a, "Treasure") * 2
+        },
+    )
+}
+
+/// Quirion Ranger "Return a Forest you control to its owner's hand: Untap target creature" returns
+/// itself, a Forest under Ashaya's "Nontoken creatures you control are Forest lands", untapping
+/// Ashaya; each recast Ranger is a new object (CR 400.7) entering as a land for Lotus Cobra's
+/// "Landfall — Whenever a land you control enters, add one mana of any color": +1 a repetition.
+fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Ashaya, Soul of the Wild",
+        Zone::Battlefield,
+    )?;
+    put(&mut sc, db, P0, "Lotus Cobra", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Quirion Ranger", Zone::Hand)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) || s.phase != Phase::PreCombatMain {
+                return None;
+            }
+            if in_zone(s, Zone::Hand, "Quirion Ranger").is_some() {
+                if let Some(tap) = tap_for_mana(s, "Ashaya, Soul of the Wild") {
+                    return Some(tap);
+                }
+                return (pool(s) >= 1)
+                    .then(|| cast(s, Zone::Hand, "Quirion Ranger"))
+                    .flatten();
+            }
+            ab(s, "Quirion Ranger", nonmana)
+        },
+        |s, a| {
+            if matches!(s.waiting_for, WaitingFor::PayCost { .. }) {
+                names_card(s, a, "Quirion Ranger") * 5
+            } else {
+                names_card(s, a, "Quirion Ranger") * 2
+                    + names_card(s, a, "Ashaya, Soul of the Wild") * 3
+                    + chooses_color(a, ManaType::Green)
+            }
+        },
+    )
+}
+
+/// Wight of the Reliquary "{T}, Sacrifice another creature: Search your library for a land card,
+/// put it onto the battlefield tapped" fires Scute Swarm's landfall and Retreat to Coralhelm's
+/// "Landfall — ... You may tap or untap target creature", untapping the Wight.
+fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    put_n(&mut sc, db, P0, "Forest", Zone::Library, 20)?;
+    put_n(&mut sc, db, P1, "Island", Zone::Library, 30)?;
+    for card in [
+        "Scute Swarm",
+        "Retreat to Coralhelm",
+        "Wight of the Reliquary",
+        "Grizzly Bears",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, 6)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            (idle(s) && untapped(s, "Wight of the Reliquary") > 0)
+                .then(|| ab(s, "Wight of the Reliquary", nonmana))
+                .flatten()
+        },
+        |s, a| match a {
+            GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
+            GameAction::ChooseBranch { index } => i32::from(*index == 1),
+            GameAction::SelectCards { cards }
+                if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
+            {
+                cards
+                    .iter()
+                    .map(|id| {
+                        if s.objects[id].is_token {
+                            3
+                        } else if s.objects[id].name == "Grizzly Bears" {
+                            2
+                        } else {
+                            -5
+                        }
+                    })
+                    .sum()
+            }
+            _ => {
+                names_card(s, a, "Wight of the Reliquary") * 3
+                    + names_card(s, a, "Forest")
+                    + accepts(a)
+            }
+        },
+    )
+}
+
+/// Animate Dead returning Worldgorger Dragon, whose "When this creature enters, exile all other
+/// permanents you control. When this creature leaves the battlefield, return the exiled cards"
+/// returns Animate Dead to do it again; P0 taps each Swamp for mana while the enters trigger waits.
+fn drive_worldgorger_animate(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Worldgorger Dragon", Zone::Graveyard)?;
+    put(&mut sc, db, P0, "Animate Dead", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !holds_priority(s) {
+                return None;
+            }
+            if !s.stack.is_empty() {
+                return tap_for_mana(s, "Swamp");
+            }
+            cast(s, Zone::Hand, "Animate Dead")
+        },
+        |s, a| names_card(s, a, "Worldgorger Dragon") * 2 + accepts(a),
+    )
+}
+
+/// Tidespout Tyrant "Whenever you cast a spell, return target permanent to its owner's hand"
+/// bounces Sol Ring ("{T}: Add {C}{C}", cast for {1}) and Ornithopter ({0}) in turn: +{C}.
+fn drive_tyrant_sol_ring(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Tidespout Tyrant", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Sol Ring", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Ornithopter", Zone::Hand)?;
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            tap_for_mana(s, "Sol Ring")
+                .or_else(|| cast(s, Zone::Hand, "Ornithopter"))
+                .or_else(|| {
+                    (pool(s) >= 1)
+                        .then(|| cast(s, Zone::Hand, "Sol Ring"))
+                        .flatten()
+                })
+        },
+        |s, a| {
+            names_card(s, a, "Sol Ring") * 2 + names_card(s, a, "Ornithopter") * 2
+                - names_card(s, a, "Tidespout Tyrant") * 5
+        },
+    )
+}
+
+/// Sensei's Divining Top "{T}: Draw a card, then put this artifact on top of its owner's library",
+/// recast off the top under Bolas's Citadel, each cast gaining Aetherflux Reservoir's "1 life for
+/// each spell you've cast this turn".
+fn drive_aetherflux_citadel(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Aetherflux Reservoir",
+        "Bolas's Citadel",
+        "Sensei's Divining Top",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            untapped_ids(s, "Sensei's Divining Top")
+                .first()
+                .and_then(|id| ab_id(s, *id, has("Draw")))
+                .or_else(|| {
+                    let top = *s.players[0].library.front()?;
+                    (s.objects[&top].name == "Sensei's Divining Top").then(|| cast_id(s, top))
+                })
+        },
+        |_, _| 0,
+    )
+}
+
+/// Abdel Adrian's "exile any number of other nonland permanents you control until Abdel Adrian
+/// leaves the battlefield" taking Restoration Angel, then Ephemerate on Abdel.
+fn drive_abdel_restoration(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Restoration Angel", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Abdel Adrian, Gorion's Ward", Zone::Hand)?;
+    put(&mut sc, db, P0, "Ephemerate", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Plains", Zone::Battlefield, 6)?;
+    played(
+        finish(sc),
+        20,
+        |s| {
+            if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
+                let angels: Vec<ObjectId> = cards
+                    .iter()
+                    .copied()
+                    .filter(|id| s.objects[id].name == "Restoration Angel")
+                    .collect();
+                return (!angels.is_empty()).then_some(GameAction::SelectCards { cards: angels });
+            }
+            if !idle(s) {
+                return None;
+            }
+            cast(s, Zone::Hand, "Abdel Adrian, Gorion's Ward").or_else(|| {
+                (!on_bf(s, "Abdel Adrian, Gorion's Ward").is_empty())
+                    .then(|| cast(s, Zone::Hand, "Ephemerate"))
+                    .flatten()
+            })
+        },
+        |s, a| {
+            if let GameAction::OrderTriggers { order } = a {
+                return i32::from(order.first() == Some(&0));
+            }
+            names_card(s, a, "Restoration Angel") * 2
+                + names_card(s, a, "Abdel Adrian, Gorion's Ward") * 2
+                + accepts(a)
+        },
+    )
+}
+
+/// Lion's Eye Diamond "Add three mana of any one color" escaped by Underworld Breach ("Each nonland
+/// card in your graveyard has escape") and Brain Freeze's "Target player mills three cards" with
+/// storm, over twelve Islands in the graveyard.
+fn drive_breach_diamond(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 40)?;
+    put(&mut sc, db, P0, "Underworld Breach", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Lion's Eye Diamond", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Brain Freeze", Zone::Graveyard)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Graveyard, 12)?;
+    played(
+        finish(sc),
+        40,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if pool(s) >= 2 {
+                if let Some(freeze) = cast(s, Zone::Graveyard, "Brain Freeze") {
+                    return Some(freeze);
+                }
+            }
+            on_bf(s, "Lion's Eye Diamond")
+                .first()
+                .and_then(|id| ab_id(s, *id, is_mana))
+                .or_else(|| cast(s, Zone::Graveyard, "Lion's Eye Diamond"))
+        },
+        |s, a| {
+            // Mill P0 to refuel the escape costs, otherwise P1.
+            let target = if s.players[0].graveyard.len() < 12 {
+                P0
+            } else {
+                P1
+            };
+            names_card(s, a, "Island")
+                + targets_player(a, target) * 3
+                + chooses_color(a, ManaType::Blue)
+        },
+    )
+}
+
+/// Viscera Seer "Sacrifice a creature" alternating Karmic Guide's "When this creature enters,
+/// return target creature card from your graveyard to the battlefield" and Reveillark's "When this
+/// creature leaves the battlefield, return up to two target creature cards with power 2 or less",
+/// two deaths a loop for Blood Artist's "target player loses 1 life": 2 a loop, ⌈17/2⌉ = 9.
+fn drive_guide_reveillark(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in ["Karmic Guide", "Reveillark", "Viscera Seer", "Blood Artist"] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| idle(s).then(|| ab(s, "Viscera Seer", nonmana)).flatten(),
+        |s, a| {
+            if let GameAction::SelectCards { .. } = a {
+                return if on_bf(s, "Karmic Guide").is_empty() {
+                    names_card(s, a, "Reveillark")
+                } else {
+                    names_card(s, a, "Karmic Guide")
+                };
+            }
+            names_card(s, a, "Karmic Guide")
+                + names_card(s, a, "Reveillark")
+                + targets_player(a, P1) * 5
+        },
+    )
+}
+
+/// Warren Soultrader "Pay 1 life, Sacrifice another creature: Create a Treasure token", Academy
+/// Manufactor's "instead create one of each", Chatterfang's Squirrels as fodder: P0 declines the
+/// first offer and plays the Food period after it.
+fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Chatterfang, Squirrel General",
+        "Warren Soultrader",
+        "Academy Manufactor",
+        "Grizzly Bears",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    let mut runner = finish(sc);
+    let answer = scored(
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            let treasures = untapped(s, "Treasure");
+            let food = on_bf(s, "Food");
+            if pool(s) >= 2 && !food.is_empty() {
+                return ab_id(s, food[0], nonmana);
+            }
+            if !food.is_empty() && (treasures >= 2 || (treasures >= 1 && pool(s) == 1)) {
+                return tap_for_mana(s, "Treasure");
+            }
+            ab(s, "Warren Soultrader", nonmana)
+        },
+        |s, a| {
+            let squirrel = a
+                .related_object_ids()
+                .iter()
+                .any(|id| s.objects.get(id).is_some_and(|o| o.name == "Squirrel"));
+            i32::from(squirrel) * 3 + names_card(s, a, "Grizzly Bears") * 2
+        },
+    );
+    match answer_to_offer(&mut runner, OFFER_STOP, &answer)? {
+        Driven::Offered { .. } => {}
+        other => return Some(other),
+    }
+    runner.act(GameAction::DeclineShortcut).ok()?;
+    answer_to_offer(&mut runner, 40, &answer)
+}
+
+/// Ashnod's Altar "Sacrifice a creature: Add {C}{C}" and Cathodion's "When this creature dies, add
+/// {C}{C}{C}" pay Nim Deathmantle's "you may pay {4}. If you do, return that card to the
+/// battlefield": five against four, +{C}.
+fn drive_nim_cathodion(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in ["Ashnod's Altar", "Nim Deathmantle", "Cathodion"] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            (idle(s) && !on_bf(s, "Cathodion").is_empty())
+                .then(|| ab(s, "Ashnod's Altar", is_mana))
+                .flatten()
+        },
+        |s, a| {
+            if let GameAction::OrderTriggers { order } = a {
+                return i32::from(order.first() == Some(&0));
+            }
+            names_card(s, a, "Cathodion") * 2 + accepts(a)
+        },
+    )
+}
+
+/// Thopter Foundry "{1}, Sacrifice a nontoken artifact: Create a 1/1 blue Thopter artifact creature
+/// token with flying. You gain 1 life" sacrificing Sword of the Meek, which "Whenever a 1/1
+/// creature you control enters, you may return this card from your graveyard to the battlefield",
+/// and Krark-Clan Ironworks "Sacrifice an artifact: Add {C}{C}" sacrificing the Thopter: two
+/// against one, +{C} and +1 life.
+fn drive_foundry_ironworks(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    for card in [
+        "Thopter Foundry",
+        "Sword of the Meek",
+        "Krark-Clan Ironworks",
+        "Island",
+    ] {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    played(
+        finish(sc),
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if !on_bf(s, "Sword of the Meek").is_empty() && pool(s) >= 1 {
+                return ab(s, "Thopter Foundry", nonmana);
+            }
+            tap_for_mana(s, "Island").or_else(|| {
+                (!on_bf(s, "Thopter").is_empty())
+                    .then(|| ab(s, "Krark-Clan Ironworks", is_mana))
+                    .flatten()
+            })
+        },
+        |s, a| {
+            if let GameAction::SelectCards { .. } = a {
+                // Foundry sacrifices the Sword; the Ironworks a Thopter.
+                let sword = !on_bf(s, "Sword of the Meek").is_empty();
+                return if sword && on_bf(s, "Thopter").is_empty() {
+                    names_card(s, a, "Sword of the Meek")
+                } else {
+                    names_card(s, a, "Thopter")
+                };
+            }
+            names_card(s, a, "Sword of the Meek") + names_card(s, a, "Thopter") + accepts(a)
+        },
+    )
+}
+
+/// Spike Feeder "Remove a +1/+1 counter from this creature: You gain 2 life" and Archangel of
+/// Thune's "Whenever you gain life, put a +1/+1 counter on each creature you control" returning it:
+/// +2 life a repetition.
+fn drive_spike_archangel(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let spike = put(&mut sc, db, P0, "Spike Feeder", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Archangel of Thune", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    if plus_counters(runner.state(), spike) == 0 {
+        set_plus_counters(&mut runner, spike, 2)?;
+    }
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            on_bf(s, "Spike Feeder")
+                .into_iter()
+                .find(|id| plus_counters(s, *id) > 0)
+                .and_then(|id| ab_id(s, id, has("gain 2 life")))
+        },
+        |s, a| names_card(s, a, "Spike Feeder"),
+    )
+}
+
+/// Squirrel Nest's "{T}: Create a 1/1 green Squirrel creature token" on a Forest, untapped by
+/// Earthcraft's "Tap an untapped creature you control: Untap target basic land" tapping each new
+/// Squirrel: a token a repetition, at no mana.
+fn drive_earthcraft_nest(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let forest = put(&mut sc, db, P0, "Forest", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Earthcraft", Zone::Battlefield)?;
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Squirrel Nest", Some(forest))?;
+    played(
+        runner,
+        OFFER_STOP,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            untapped_ids(s, "Forest")
+                .first()
+                .and_then(|id| ab_id(s, *id, nonmana))
+                .or_else(|| {
+                    (untapped(s, "Squirrel") > 0)
+                        .then(|| ab(s, "Earthcraft", nonmana))
+                        .flatten()
+                })
+        },
+        |s, a| names_card(s, a, "Forest") * 2 + names_card(s, a, "Squirrel"),
+    )
+}
+
+/// Grindstone "{3}, {T}: Target player mills two cards. If two cards that share a color were milled
+/// this way, repeat this process" under Painter's Servant ("All cards that aren't on the
+/// battlefield, spells, and permanents are the chosen color") mills P1's library in one
+/// activation that repeats nothing a player chooses.
+fn drive_grindstone_painter(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    put(&mut sc, db, P0, "Grindstone", Zone::Battlefield)?;
+    put(&mut sc, db, P0, "Painter's Servant", Zone::Hand)?;
+    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 5)?;
+    control(
+        finish(sc),
+        8,
+        |s| {
+            if !idle(s) {
+                return None;
+            }
+            if in_zone(s, Zone::Hand, "Painter's Servant").is_some() {
+                return cast(s, Zone::Hand, "Painter's Servant");
+            }
+            (untapped(s, "Grindstone") > 0 && !s.players[1].library.is_empty())
+                .then(|| ab(s, "Grindstone", nonmana))
+                .flatten()
+        },
+        |_, a| targets_player(a, P1) * 3,
+        |s| s.players[1].library.is_empty(),
+    )
 }
