@@ -54,7 +54,11 @@
 use engine::ai_support::{legal_actions, legal_actions_for_viewer, AiDecisionContract};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::filter_state_for_viewer;
 use engine::game::functioning_abilities::active_static_definitions;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::keywords::stack_has_split_second;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
@@ -71,6 +75,11 @@ use engine::types::game_state::{
     StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionActionCode, InteractionAvailability, InteractionChoice, InteractionOpportunity,
+    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionReasonCode,
+    InteractionResponse, InteractionResponseSpec, InteractionSessionId, InteractionSubmission,
+};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1140,6 +1149,201 @@ fn samut_split_second_leaves_only_cancel_on_a_saved_activation_prompt() {
     assert!(
         still_offered.is_empty(),
         "answers offered under split second: {still_offered:?}"
+    );
+}
+
+/// How a client answers a restored activation prompt when it only uses the
+/// interaction opportunities the engine publishes.
+fn typed_opportunity(state: &GameState) -> (InteractionOpportunity, InteractionAvailability) {
+    let view = derive_viewer_interaction(state, &filter_state_for_viewer(state, P1), P1);
+    assert!(view.can_submit);
+    assert_eq!(view.opportunities.len(), 1, "{:?}", view.opportunities);
+    let opportunity = view.opportunities.into_iter().next().unwrap();
+    (opportunity, view.availability)
+}
+
+/// Saves `board` at `prompt`, loads it, and opens an interaction session.
+fn reload_at_prompt(board: &GameState, prompt: &WaitingFor) -> GameState {
+    let mut at_prompt = board.clone();
+    at_prompt.waiting_for = prompt.clone();
+    let saved = serde_json::to_string(&PersistedGameState::capture(at_prompt)).expect("save");
+    let mut restored = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("decode the save")
+        .into_game_state()
+        .expect("restore the save");
+    bind_interaction_authority(
+        &mut restored,
+        InteractionSessionId("restored-activation-prompt".into()),
+    )
+    .expect("bind the restored game");
+    restored
+}
+
+/// CR 702.61a + CR 602.2b: `activate` opens `prompt_kind` for P1's `source`.
+/// Saved there and loaded, the prompt still publishes and accepts Grizzly Bears.
+/// With a split-second spell on the stack it publishes cancel and nothing else,
+/// and that choice returns priority with nothing paid.
+fn check_restored_prompt_on_typed_surface(
+    source: &str,
+    prompt_kind: &str,
+    activate: impl Fn(ObjectId, ObjectId) -> GameAction,
+) {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let (mut scenario, _) = samut_board();
+    let bolt = red_spell(&mut scenario, P0, BOLT, CoreType::Instant, &[]);
+    seed_mana(&mut scenario, P0, &[ManaType::Red]);
+    let source = scenario.add_real_card(P1, source, Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    // Equip opens a prompt only when there is more than one creature to choose.
+    scenario.add_real_card(P1, "Fathom Seer", Zone::Battlefield, db);
+    let mut runner = build_on_p1_turn(scenario);
+    let main_phase = runner.state().clone();
+    p0_answers_with_split_second_bolt(&mut runner, bolt);
+    let under_bolt = runner.state().clone();
+
+    let mut opener = GameRunner::from_state(main_phase.clone());
+    opener.act(activate(source, bears)).unwrap();
+    assert_eq!(opener.waiting_for_kind(), prompt_kind);
+    let prompt = opener.state().waiting_for.clone();
+
+    // Legal: Grizzly Bears is published and accepted.
+    let mut legal = reload_at_prompt(&main_phase, &prompt);
+    assert_eq!(legal.waiting_for, prompt);
+    let (opportunity, _) = typed_opportunity(&legal);
+    let names_bears = |choice: &&InteractionChoice| {
+        choice.surfaces.iter().any(|surface| {
+            matches!(surface, InteractionPresentationSurface::Object { reference, .. }
+                if *reference == bears.0.to_string())
+        })
+    };
+    let response = match &opportunity.response {
+        InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Select { .. },
+            candidates,
+        } => InteractionResponse::Select {
+            choice_ids: vec![candidates.iter().find(names_bears).unwrap().id.clone()],
+        },
+        InteractionOpportunityResponse::ExactChoices { choices } => InteractionResponse::Choose {
+            choice_id: choices.iter().find(names_bears).unwrap().id.clone(),
+        },
+        other => panic!("{prompt_kind}: unexpected response {other:?}"),
+    };
+    submit_interaction(
+        &mut legal,
+        P1,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id,
+            response,
+        },
+    )
+    .expect("a legal restored prompt accepts its creature");
+    assert_eq!(legal.stack.len(), 1);
+    assert!(matches!(
+        legal.stack.last().unwrap().kind,
+        StackEntryKind::KeywordAction { .. }
+    ));
+    assert_eq!(
+        legal.objects[&bears].tapped,
+        prompt_kind != "EquipTarget",
+        "{prompt_kind}"
+    );
+    assert_p1_priority(&legal);
+
+    // Under split second: only cancel is published.
+    let mut blocked = reload_at_prompt(&under_bolt, &prompt);
+    assert!(stack_has_split_second(&blocked));
+    assert_eq!(
+        GameRunner::from_state(blocked.clone()).waiting_for_kind(),
+        prompt_kind
+    );
+    let (opportunity, availability) = typed_opportunity(&blocked);
+    assert_eq!(
+        availability,
+        InteractionAvailability::EscapeOnly {
+            reason: InteractionReasonCode::CancelOnly
+        },
+        "{prompt_kind}: the restored prompt must publish a way out: {:?}",
+        opportunity.response
+    );
+    let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+        panic!("{prompt_kind}: {:?}", opportunity.response);
+    };
+    let [cancel] = choices.as_slice() else {
+        panic!("{prompt_kind}: expected only cancel, got {choices:?}");
+    };
+    assert!(cancel.surfaces.iter().any(|surface| matches!(
+        surface,
+        InteractionPresentationSurface::Action {
+            code: InteractionActionCode::CancelCast,
+            ..
+        }
+    )));
+
+    let applied = submit_interaction(
+        &mut blocked,
+        P1,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id,
+            response: InteractionResponse::Choose {
+                choice_id: cancel.id.clone(),
+            },
+        },
+    )
+    .expect("the published cancel is accepted");
+    assert_eq!(applied.action, GameAction::CancelCast);
+    // P1's priority, the stack, tapped permanents and mana are as before the prompt.
+    assert_p1_priority(&blocked);
+    assert_eq!(
+        activation_footprint(&blocked),
+        activation_footprint(&under_bolt),
+        "{prompt_kind}"
+    );
+    assert_eq!(stack_ids(&blocked), [bolt]);
+    assert!(stack_has_split_second(&blocked));
+    assert!(!blocked.objects[&bears].tapped);
+}
+
+#[test]
+fn split_second_crew_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface("Smuggler's Copter", "CrewVehicle", |vehicle_id, _| {
+        GameAction::CrewVehicle {
+            vehicle_id,
+            creature_ids: vec![],
+        }
+    });
+}
+
+#[test]
+fn split_second_saddle_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface("Rambling Possum", "SaddleMount", |mount_id, _| {
+        GameAction::SaddleMount {
+            mount_id,
+            creature_ids: vec![],
+        }
+    });
+}
+
+#[test]
+fn split_second_station_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface(
+        "Sledge-Class Seedship",
+        "StationTarget",
+        |spacecraft_id, _| GameAction::ActivateStation {
+            spacecraft_id,
+            creature_id: None,
+        },
+    );
+}
+
+#[test]
+fn split_second_equip_prompt_restores_to_cancel_on_the_typed_surface() {
+    check_restored_prompt_on_typed_surface(
+        "Bonesplitter",
+        "EquipTarget",
+        |equipment_id, target_id| GameAction::Equip {
+            equipment_id,
+            target_id,
+        },
     );
 }
 
