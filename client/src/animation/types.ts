@@ -86,6 +86,8 @@ export interface StepEffect {
   quietRemovalPacing?: number;
   /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
   boardFlightPacing?: number;
+  /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
+  targetsIllegalPacing?: number;
   /** Cue a reported draw/deal. */
   drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
