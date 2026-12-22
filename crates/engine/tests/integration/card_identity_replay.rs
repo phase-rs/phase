@@ -177,19 +177,21 @@ fn the_earlier_rules_stay_inside_the_replay() {
         .expect("the header starts a game");
     assert_eq!(live.card_identity_rules, CardIdentityRules::Kept);
 
-    let saved = serde_json::to_string(&PersistedGameState::capture(replayed)).unwrap();
-    let restored = serde_json::from_str::<PersistedGameState>(&saved)
-        .expect("the save decodes")
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .expect("the save prepares")
-        .finalize_after_rehydration(|state| {
-            rehydrate_game_from_card_db_with_finalization(
-                state,
-                &CARDS,
-                CardDbRehydrationFinalization::Defer,
-            );
-            Ok(())
-        })
-        .expect("the save loads");
-    assert_eq!(restored.card_identity_rules, CardIdentityRules::Kept);
+    let written = serde_json::to_string(&PersistedGameState::capture(replayed.clone())).unwrap();
+    let written = serde_json::from_str(&written).expect("the save decodes");
+    for save in [written, PersistedGameState::capture(replayed)] {
+        let restored = save
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("the save prepares")
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    &CARDS,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+            .expect("the save loads");
+        assert_eq!(restored.card_identity_rules, CardIdentityRules::Kept);
+    }
 }

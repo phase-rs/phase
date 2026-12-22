@@ -1133,11 +1133,13 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
 /// left with the blank face of the merged permanent, as it was played.
 #[test]
 fn a_buried_card_keeps_its_face_except_in_an_older_recording() {
-    for (rules, turned_down) in [
-        (CardIdentityRules::Kept, false),
-        (CardIdentityRules::Kept, true),
-        (CardIdentityRules::Lost, false),
-        (CardIdentityRules::Lost, true),
+    for (rules, turned_down, turned_up) in [
+        (CardIdentityRules::Kept, false, false),
+        (CardIdentityRules::Kept, true, false),
+        (CardIdentityRules::Kept, true, true),
+        (CardIdentityRules::Lost, false, false),
+        (CardIdentityRules::Lost, true, false),
+        (CardIdentityRules::Lost, true, true),
     ] {
         let mut scenario = main_phase();
         let host = card(&mut scenario, CLASS, Zone::Library);
@@ -1145,6 +1147,7 @@ fn a_buried_card_keeps_its_face_except_in_an_older_recording() {
         let coat = card(&mut scenario, "Cryptic Coat", Zone::Hand);
         let greathorn = card(&mut scenario, "Migratory Greathorn", Zone::Hand);
         let cyber = card(&mut scenario, "Cyber Conversion", Zone::Hand);
+        let expose = card(&mut scenario, "Expose the Culprit", Zone::Hand);
         let boomerang = card(&mut scenario, "Boomerang", Zone::Hand);
         let mut runner = scenario.build();
         runner.state_mut().card_identity_rules = rules;
@@ -1156,6 +1159,18 @@ fn a_buried_card_keeps_its_face_except_in_an_older_recording() {
             let stored = runner.state().objects[&host].back_face.as_ref().unwrap();
             assert_eq!(stored.name == CLASS, kept, "{rules:?}: the stored face");
         }
+        if turned_up {
+            fund(&mut runner, &[Red, Colorless]);
+            let outcome = runner
+                .cast(expose)
+                .modes(&[0])
+                .target_object(host)
+                .resolve();
+            assert_settled(outcome.state(), "buried, turned up");
+            let pile = &outcome.state().objects[&host];
+            assert!(!pile.face_down);
+            assert_eq!(pile.back_face.is_some(), kept, "{rules:?}: used up");
+        }
         fund(&mut runner, &[Blue, Blue]);
         let outcome = runner.cast(boomerang).target_object(host).resolve();
         assert_settled(outcome.state(), "buried, returned");
@@ -1165,7 +1180,7 @@ fn a_buried_card_keeps_its_face_except_in_an_older_recording() {
         assert_eq!(
             state.objects[&host].name == CLASS,
             kept,
-            "{rules:?}, turned down: {turned_down}, is {:?}",
+            "{rules:?}, turned down: {turned_down}, up: {turned_up}, is {:?}",
             state.objects[&host].name
         );
     }

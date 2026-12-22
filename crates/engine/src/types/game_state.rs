@@ -29233,6 +29233,9 @@ impl PersistedGameState {
             }
             Self::Trusted(envelope) => (*envelope).into_game_state(),
         };
+        // A game that goes on from a save is played by today's rules, also from a replayed state
+        // that was never serialized.
+        state.card_identity_rules = CardIdentityRules::default();
         // CR 616.1: re-derive a parked replacement prompt's `kind` (see
         // `migrate_restored_replacement_choice_kind`). Placed at this shared
         // chokepoint so BOTH the untrusted `Raw` and trusted envelope paths get

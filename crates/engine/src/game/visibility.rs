@@ -1324,9 +1324,11 @@ pub(crate) fn hidden_from(state: &GameState, viewer: PlayerId) -> BTreeSet<Objec
     identity_projection_for_viewer(state, viewer)
         .into_iter()
         .filter_map(|(obj_id, projection)| match projection {
-            IdentityProjection::Hidden
-            | IdentityProjection::FaceDownRedacted
-            | IdentityProjection::FaceDownComponentRedacted => Some(obj_id),
+            IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(obj_id),
+            // An older recording looked ahead with a view that showed a buried component.
+            IdentityProjection::FaceDownComponentRedacted => {
+                (state.card_identity_rules == CardIdentityRules::Kept).then_some(obj_id)
+            }
             IdentityProjection::FaceDownRevealed => None,
         })
         .collect()
@@ -1362,6 +1364,7 @@ fn hidden_view(
         .collect();
     let mut view = state.clone();
     let mut blanked = BTreeSet::new();
+    let buried_cards_hidden = state.card_identity_rules == CardIdentityRules::Kept;
     for obj_id in ids {
         let hiding: Vec<&IdentityProjection> = projections
             .iter()
@@ -1392,10 +1395,7 @@ fn hidden_view(
             KnownTo::EveryViewer if in_hand => seats == projections.len(),
             KnownTo::EveryViewer => seats > 0,
         };
-        if component_redacted > 0
-            && withheld(component_redacted)
-            && state.card_identity_rules == CardIdentityRules::Kept
-        {
+        if component_redacted > 0 && withheld(component_redacted) && buried_cards_hidden {
             blanked.insert(obj_id);
             if let Some(obj) = view.objects.get_mut(&obj_id) {
                 if obj.component_face_down != Some(true) {
@@ -1417,7 +1417,10 @@ fn hidden_view(
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {
                 if let Some(obj) = view.objects.get_mut(&obj_id) {
-                    if !obj.face_down && obj.component_face_down == Some(true) {
+                    if buried_cards_hidden
+                        && !obj.face_down
+                        && obj.component_face_down == Some(true)
+                    {
                         redact_face_down_component(obj);
                     } else {
                         redact_face_down_identity_from_observer(obj);
@@ -1428,6 +1431,15 @@ fn hidden_view(
             // `hiding` holds neither of these.
             IdentityProjection::FaceDownRevealed
             | IdentityProjection::FaceDownComponentRedacted => {}
+        }
+        if !buried_cards_hidden {
+            // That view also kept the marks of a card it blanked.
+            if let (Some(seen), Some(own)) =
+                (view.objects.get_mut(&obj_id), state.objects.get(&obj_id))
+            {
+                seen.class_level = own.class_level;
+                seen.case_state = own.case_state.clone();
+            }
         }
     }
     (view, blanked)
@@ -19325,14 +19337,22 @@ mod tests {
         assert_projection(&state, "mutated");
 
         // A recording from before the rule plays its loops with the view it was made with.
-        let stored = |state: &GameState| {
+        let looked_ahead = |state: &GameState| {
             let view = proposer_hidden_view_as_of(state, state, P1);
-            view.objects[&class].back_face.is_some()
+            let pile = &view.objects[&class];
+            (
+                pile.back_face.is_some(),
+                pile.class_level,
+                hidden_from(state, P1).contains(&class),
+            )
         };
-        assert!(!stored(&state));
-        state.card_identity_rules = CardIdentityRules::Lost;
-        assert!(stored(&state));
-        state.card_identity_rules = CardIdentityRules::Kept;
+        assert_eq!(looked_ahead(&state), (false, None, true));
+        let mut older = state.clone();
+        older.card_identity_rules = CardIdentityRules::Lost;
+        assert_eq!(looked_ahead(&older), (true, Some(1), false));
+        // Face down again, the pile is hidden under both rules; only its level was still seen.
+        older.objects.get_mut(&class).unwrap().face_down = true;
+        assert_eq!(looked_ahead(&older), (false, Some(1), true));
 
         // The view over several seats withholds the level unless each of them may see it.
         for (viewers, known, level) in [
