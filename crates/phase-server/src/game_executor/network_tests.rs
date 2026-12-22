@@ -4885,9 +4885,17 @@ fn codec_lifecycle_reconnect_does_not_replay_counter_recipient_incarnation() {
             // Every seat passes, and Battlegrowth resolves.
             let mut sent = None;
             for _ in 0..4 {
-                let (_, updates, _) = lifecycle_action(&table, &table.key, &mut peers, None).await;
-                if !counter_events(&updates[3].value).is_empty() {
-                    sent = Some(updates[3].value.clone());
+                let (actor, action) = current_action(&table).await;
+                assert_eq!(action, GameAction::PassPriority);
+                peers[usize::from(actor.0)]
+                    .send(&ClientMessage::Action { action })
+                    .await;
+                let mut last = None;
+                for peer in &mut peers {
+                    last = Some(peer.state().await.value);
+                }
+                sent = last.filter(|frame| !counter_events(frame).is_empty());
+                if sent.is_some() {
                     break;
                 }
             }
