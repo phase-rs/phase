@@ -243,7 +243,13 @@ function onPointerOut(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (event.pointerType !== "touch") return;
   liftedAt = { x: event.clientX, y: event.clientY };
-  if (spot?.id === event.pointerId) endPointer();
+  if (spot?.id !== event.pointerId) return;
+  // A lifted finger is gone, not on its way to another card.
+  cancelPointerRest();
+  cancelLeaving();
+  spot = null;
+  pointerTarget = null;
+  emit();
 }
 
 function onPointerCancel(event: PointerEvent): void {
