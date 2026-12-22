@@ -49,6 +49,7 @@ import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../.
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { useFlightVeil, useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
+import { centreBandWithHand } from "../../hooks/useBandCentring.ts";
 import { afterReorderFlight, useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
@@ -812,6 +813,17 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     ui.endTouchHold(id);
     resumeHover(id);
   }, [resumeHover]);
+
+  // Which cards, in any order: a reorder leaves the hand's centre alone.
+  const fanCards = [...organizer.ordered, ...[...exileCards, ...graveyardCards].map(({ id }) => id)].sort((a, b) => a - b).join();
+  const centredFor = useRef("");
+  useLayoutEffect(() => {
+    const cards = `${fanCards}|${companionCards.length}`;
+    if (centredFor.current === cards) return;
+    centredFor.current = cards;
+    // Without motion no card would carry the step: the row then glides along with the bar.
+    if (motionEnabled) centreBandWithHand();
+  }, [fanCards, companionCards.length, motionEnabled]);
 
   if (!player || !objects) return null;
 

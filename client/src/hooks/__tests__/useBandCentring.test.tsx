@@ -1,7 +1,7 @@
-import { cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, render, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useBandCentring } from "../useBandCentring";
+import { centreBandWithHand, useBandCentring } from "../useBandCentring.ts";
 
 const SCREEN = 1366;
 const CARD = 160;
@@ -55,4 +55,79 @@ it("centres the hand and the bar on the cards' slots, wherever a held or returni
   // Counted where it is painted, the card would make the hand wider than the room beside the rail.
   expect(centred(-700)).toBe(resting);
   expect(centred(1000)).toBe(resting);
+});
+
+const box = (left: number, width: number, top = 700, height = 100) => new DOMRect(left, top, width, height);
+/** A 1000px board with the piles on its left and the rail on its right: the hand sits in the middle between them. */
+let pilesWidth = 0;
+
+function element(parent: HTMLElement, attributes: Record<string, string>, rect: () => DOMRect) {
+  const node = document.createElement("div");
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  node.getBoundingClientRect = rect;
+  parent.append(node);
+  return node;
+}
+
+const shift = () => Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift"));
+
+describe("centreBandWithHand", () => {
+  let row: HTMLElement;
+  let hand: HTMLElement;
+
+  beforeEach(() => {
+    pilesWidth = 100;
+    const board = element(document.body, { "data-game-board-column": "" }, () => box(0, 1000, 0, 800));
+    element(board, { "data-flex-zone": "actionRail" }, () => box(800, 200));
+    element(board, { "data-flex-zone": "playerPiles" }, () => box(0, pilesWidth));
+    element(board, { "data-player-bar-slot": "" }, () => box(0, 1000, 760, 40));
+    const band = element(board, { "data-slim-hand-band": "" }, () => box(0, 1000));
+    row = element(band, { "data-flex-zone": "playerHandRow" }, () => box(0, 1000));
+    hand = element(row, { "data-slim-player-hand": "" }, () => box(300, 400));
+  });
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  it("moves the hand's row to its new centre at once, before the row can start to glide", () => {
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    // What the browser would be told when it next reads the page.
+    const read: { transition: string; shift: number }[] = [];
+    Object.defineProperty(row, "offsetLeft", { get: () => { read.push({ transition: row.style.transition, shift: shift() }); return 0; } });
+
+    pilesWidth = 200;
+    centreBandWithHand();
+
+    expect([before, shift()]).toEqual([-50, 0]);
+    expect(read).toEqual([{ transition: "none", shift: shift() }]);
+    // Any later move, of the rail say, glides again.
+    expect(row.style.transition).toBe("");
+  });
+
+  it("does not count a card that is leaving as the hand's width", () => {
+    const card = (left: number, layer: HTMLElement) => element(layer, { "data-hand-card": "" }, () => box(left, 100));
+    const layer = () => element(hand, {}, () => box(0, 0));
+    card(320, layer());
+    card(580, layer());
+    renderHook(() => useBandCentring(true));
+    const before = shift();
+    const leaving = layer();
+    leaving.setAttribute("inert", "");
+    card(1000, leaving);
+    centreBandWithHand();
+    expect(shift()).toBe(before);
+    leaving.removeAttribute("inert");
+    centreBandWithHand();
+    expect(shift()).not.toBe(before);
+  });
+
+  it("does nothing without a slim bar to centre", () => {
+    const { unmount } = renderHook(() => useBandCentring(true));
+    unmount();
+    centreBandWithHand();
+    expect(document.documentElement.style.getPropertyValue("--band-centre-shift")).toBe("");
+  });
 });
