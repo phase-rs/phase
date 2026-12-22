@@ -13878,10 +13878,11 @@ fn matches_filter_prop(
             })
             // CR 709.4b: combined colors off the stack for a split card.
             .is_some_and(|chosen| obj.effective_colors().contains(chosen)),
-        // CR 607.2d: the linked choice is the OLDEST stored colour (the list is
-        // cleared only when the object leaves the battlefield), so an answer a
-        // different ability stored later does not replace it. Mirrors
-        // `GameObject::chosen_color` over the `SourceContext` list.
+        // CR 607.2d: the linked choice. `triggers::match_linked_color_cast`
+        // replaces the context's colors with `GameObject::linked_color`, the
+        // answer given as the source entered, so the one color here is that
+        // answer. The source's own list is not a safe place to read it: a mana
+        // ability replaces its colors (`mana_abilities.rs`).
         FilterProp::IsChosenColor {
             chosen_by: ChosenColorBy::SourceLinked,
         } => source

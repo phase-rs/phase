@@ -7084,6 +7084,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.static_definitions.clear();
         obj.printed_ref = None;
         obj.foretold = false;
+        // A stub leaves the key out, so it cannot tell that this card was a
+        // permanent that made (or could have made) a linked choice.
+        obj.linked_color = crate::game::game_object::LinkedColor::Legacy;
         redact_secret_agenda_choices(obj);
     }
 }
@@ -14580,6 +14583,60 @@ mod tests {
                 crate::types::ability::ChosenAttribute::CardName(name) if name == "Goblin Guide"
             )),
             "opponent must see the chosen card name on a battlefield permanent, got {seen:?}"
+        );
+    }
+
+    /// CR 402.3: a permanent that chose a color and returned to its owner's hand
+    /// is an ordinary hidden card to the opponent; the record of a linked choice
+    /// must not mark it. On the battlefield the choice is public.
+    #[test]
+    fn hidden_card_omits_the_linked_color() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let mare = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Diamond Mare",
+                1,
+                3,
+                "As this creature enters, choose a color.\n\
+                 Whenever you cast a spell of the chosen color, you gain 1 life.",
+            )
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Unsummon",
+                true,
+                "Return target creature to its owner's hand.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(mare).resolve();
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Red".to_string(),
+            })
+            .expect("choose the color");
+        runner.advance_until_stack_empty();
+        let opponent_sees_the_key = |state: &GameState| {
+            serde_json::to_value(&filter_state_for_viewer(state, P1).objects[&mare])
+                .expect("the projected object serializes")
+                .get("linked_color")
+                .is_some()
+        };
+        let on_battlefield = (
+            runner.state().objects[&mare].zone,
+            opponent_sees_the_key(runner.state()),
+        );
+        runner.cast(unsummon).target_object(mare).resolve();
+        let in_hand = (
+            runner.state().objects[&mare].zone,
+            opponent_sees_the_key(runner.state()),
+        );
+        assert_eq!(
+            [on_battlefield, in_hand],
+            [(Zone::Battlefield, true), (Zone::Hand, false)]
         );
     }
 

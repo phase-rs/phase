@@ -4908,11 +4908,6 @@ fn collect_matching_triggers_inner(
             .map(|(i, (kind, def))| (printed_trigger_count + i, None, def, Some(*kind))),
     );
     for (trig_idx, definition_ref, trig_def, granted_keyword_kind) in all_triggers {
-        // CR 607.5a: a gained ability without its linked choice is undefined.
-        // Skipped before any batch or constraint bookkeeping.
-        if gained_without_linked_color(definition_ref.as_ref(), trig_def) {
-            continue;
-        }
         let source_context = source_context_for_definition(&source_context, trig_def);
         // Evaluation-only twin of `source_context` (same granter stamp).
         let match_context = source_context_for_definition(&match_source_context, trig_def);
@@ -5090,6 +5085,18 @@ fn collect_matching_triggers_inner(
                     &match_context,
                     state,
                     linked_play_reader(definition_ref.as_ref()),
+                )
+            } else if trig_def.mode == TriggerMode::SpellCast
+                && matches!(event, GameEvent::SpellCast { .. })
+                && reads_linked_color(trig_def)
+            {
+                match_linked_color_cast(
+                    event,
+                    trig_def,
+                    &match_context,
+                    state,
+                    obj_id,
+                    definition_ref.as_ref(),
                 )
             } else {
                 matcher(event, trig_def, &match_context, state)
@@ -28528,27 +28535,63 @@ fn record_trigger_fired(
     );
 }
 
-/// CR 607.5a + CR 607.2d: whether this occurrence was gained in layer 6 and
-/// reads the linked colour choice. The object's stored colour belongs to its own
-/// linked pair, never to a gained ability.
-fn gained_without_linked_color(
-    definition_ref: Option<&TriggerDefinitionRef>,
-    trig_def: &TriggerDefinition,
-) -> bool {
-    use crate::types::ability::{AbilityProvenance, ChosenColorBy};
+/// CR 607.2d: whether a cast trigger names the color of its linked choice ("a
+/// spell of the chosen color").
+fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
+    use crate::types::ability::ChosenColorBy;
 
-    definition_ref.and_then(|definition_ref| definition_ref.occurrence.provenance())
-        == Some(AbilityProvenance::Granted)
-        && trig_def.valid_card.as_ref().is_some_and(|filter| {
-            crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
-                matches!(
-                    prop,
-                    FilterProp::IsChosenColor {
-                        chosen_by: ChosenColorBy::SourceLinked
-                    }
-                )
-            })
+    trig_def.valid_card.as_ref().is_some_and(|filter| {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+            matches!(
+                prop,
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::SourceLinked
+                }
+            )
         })
+    })
+}
+
+/// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
+/// the answer recorded for the ability set that supplies this occurrence counts.
+/// With no such answer (none was made, it belongs to another set, or the trigger
+/// was gained from another object) the color is undefined and nothing matches.
+/// Only the matcher sees the changed values; the ability is built from the
+/// original definition and context.
+fn match_linked_color_cast(
+    event: &GameEvent,
+    trig_def: &TriggerDefinition,
+    context: &TriggerSourceContext,
+    state: &GameState,
+    source: ObjectId,
+    definition_ref: Option<&TriggerDefinitionRef>,
+) -> bool {
+    use super::game_object::LinkedColor;
+    use super::trigger_matchers::match_spell_cast;
+
+    let Some(source) = state.objects.get(&source) else {
+        return false;
+    };
+    match source.linked_color {
+        LinkedColor::Undefined => false,
+        LinkedColor::Chosen { color, set } => {
+            if linked_play_reader(definition_ref).map(|reader| reader.characteristic_set)
+                != Some(set)
+            {
+                return false;
+            }
+            let mut context = context.clone();
+            let choices = &mut context.lki.chosen_attributes;
+            choices.retain(|choice| !matches!(choice, ChosenAttribute::Color(_)));
+            choices.push(ChosenAttribute::Color(color));
+            match_spell_cast(event, trig_def, &context, state)
+        }
+        LinkedColor::Legacy => {
+            let mut any_color = trig_def.clone();
+            any_color.valid_card = None;
+            match_spell_cast(event, &any_color, context, state)
+        }
+    }
 }
 
 /// CR 607.2a: Bind the reader to the occurrence of the characteristic

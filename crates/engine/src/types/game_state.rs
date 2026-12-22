@@ -116,7 +116,9 @@ use crate::game::target_occurrences::{
 };
 use crate::game::triggers::trigger_source_context_for_latch;
 
-use crate::game::game_object::{AttachTarget, BackFaceData, CaseState, GameObject, PhaseStatus};
+use crate::game::game_object::{
+    AttachTarget, BackFaceData, CaseState, GameObject, LinkedColor, PhaseStatus,
+};
 
 fn default_rng() -> GameRng {
     GameRng::seed_from_u64(0)
@@ -36589,6 +36591,11 @@ impl TokenProjection {
     pub fn chosen_attributes_mut(&mut self) -> &mut Vec<ChosenAttribute> {
         &mut self.0.chosen_attributes
     }
+
+    /// CR 607.2d: the entrant's linked color, narrow for the same reason.
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        &mut self.0.linked_color
+    }
 }
 
 /// CR 614.12: the entrant of a liminal (decided-but-not-yet-entered) projection.
@@ -36643,6 +36650,15 @@ impl LiminalEntrant {
         match self {
             Self::Token(token) => token.chosen_attributes_mut(),
             Self::Card(object) => &mut object.chosen_attributes,
+        }
+    }
+
+    /// CR 607.2d: the entrant's linked color. See
+    /// [`TokenProjection::linked_color_mut`].
+    pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
+        match self {
+            Self::Token(token) => token.linked_color_mut(),
+            Self::Card(object) => &mut object.linked_color,
         }
     }
 
@@ -52004,6 +52020,17 @@ impl GameState {
             .map(|object| &mut object.chosen_attributes)
     }
 
+    /// CR 607.2d: the linked color of the object `id` names, with the same
+    /// liminal precedence as [`GameState::chosen_attributes_mut`].
+    pub fn linked_color_mut(&mut self, id: ObjectId) -> Option<&mut LinkedColor> {
+        if let Some(entry) = self.liminal_entries.get_mut(&id) {
+            return Some(entry.object.linked_color_mut());
+        }
+        self.objects
+            .get_mut(&id)
+            .map(|object| &mut object.linked_color)
+    }
+
     /// CR 614.1c + CR 122.6a: schedule counters onto a TOKEN entrant whose entry
     /// has been decided but has not yet committed, so they are placed AS it enters
     /// rather than added to it afterwards.
@@ -57631,6 +57658,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // Firewall-blind per-iteration accumulators on
         // live battlefield/exile objects.
         && x.chosen_attributes == y.chosen_attributes // CR 205.2 remember/choose accumulator
+        && linked_color_content_eq(x, y) // CR 607.2d linked color
         && x.goaded_by == y.goaded_by // CR 701.15c goad set
         && x.detained_by == y.detained_by // CR 701.35a detain set
         && x.casting_permissions == y.casting_permissions // CR 715.3d exile-grant Vec
@@ -57647,6 +57675,34 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // never equates to its pre-reveal self on this axis alone.
         && x.is_horde_deck_token == y.is_horde_deck_token
         && x.horde_library_rarity == y.horde_library_rarity
+}
+
+/// CR 607.2d + CR 104.4b: whether two objects' linked colors give the same
+/// readings, now and after a later copy effect ends or a mutate moves the record.
+/// A copy effect that is still the current ability set may have a new id in each
+/// iteration, so its id is not a difference. A record of another set is compared
+/// exactly: only some of those can be read again.
+fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
+    match (x.linked_color, y.linked_color) {
+        (
+            LinkedColor::Chosen {
+                color: x_color,
+                set: x_set,
+            },
+            LinkedColor::Chosen {
+                color: y_color,
+                set: y_set,
+            },
+        ) => {
+            let current = x_set == x.characteristic_set();
+            x_color == y_color
+                && current == (y_set == y.characteristic_set())
+                && (x_set == y_set
+                    || (current
+                        && std::mem::discriminant(&x_set) == std::mem::discriminant(&y_set)))
+        }
+        (x_record, y_record) => x_record == y_record,
+    }
 }
 
 /// CR 104.4b compile-time totality guard for the object-growth cover gate's
@@ -79766,6 +79822,82 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             loop_states_equal(&a, &a.clone()),
             "identical states must confirm as a repeat"
+        );
+    }
+
+    /// CR 607.2d + CR 104.4b: the loop check tells linked colors apart whenever a
+    /// later reading could differ, and ignores the new id a copy effect that is
+    /// still the current ability set gets in each iteration.
+    #[test]
+    fn linked_color_loop_equality() {
+        use crate::types::ability::{CharacteristicSetRef, CopyEffectInstanceRef};
+
+        let effect = |continuous_effect_id| CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        };
+        let mare = |linked_color, current: Option<u64>| {
+            let mut object = GameObject::new(
+                ObjectId(600),
+                CardId(1),
+                PlayerId(0),
+                "Diamond Mare".to_string(),
+                Zone::Battlefield,
+            );
+            object.linked_color = linked_color;
+            object.layer1_copy_effect = current.map(effect);
+            object
+        };
+        let own = |color| LinkedColor::Chosen {
+            color,
+            set: CharacteristicSetRef::Own,
+        };
+        let copied = |id| LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set: CharacteristicSetRef::Copied(effect(id)),
+        };
+        let legs = [
+            (
+                "same record",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Red), None),
+            ),
+            (
+                "color",
+                mare(own(ManaColor::Red), None),
+                mare(own(ManaColor::Green), None),
+            ),
+            (
+                "set: current against stale",
+                mare(copied(1), Some(1)),
+                mare(copied(1), Some(2)),
+            ),
+            (
+                "state",
+                mare(LinkedColor::Undefined, None),
+                mare(LinkedColor::Legacy, None),
+            ),
+            (
+                "new id of a live copy",
+                mare(copied(1), Some(1)),
+                mare(copied(2), Some(2)),
+            ),
+            (
+                "masked: merge effect against another copy",
+                mare(copied(3), Some(9)),
+                mare(copied(4), Some(9)),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y))),
+            [
+                ("same record", true),
+                ("color", false),
+                ("set: current against stale", false),
+                ("state", false),
+                ("new id of a live copy", true),
+                ("masked: merge effect against another copy", false),
+            ]
         );
     }
 

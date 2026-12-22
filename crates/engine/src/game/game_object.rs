@@ -535,6 +535,33 @@ impl CharacteristicTriggerSlot {
     }
 }
 
+/// CR 607.2d: a permanent's answer to its linked "As this enters, choose a
+/// color", read by the ability linked to it ("of the chosen color").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkedColor {
+    /// The answer, and the ability set whose choice it answered (CR 607.5).
+    Chosen {
+        color: ManaColor,
+        set: CharacteristicSetRef,
+    },
+    /// CR 607.5a: no choice was made, so the chosen color is undefined.
+    Undefined,
+    /// Loaded from a save written before this record existed. The linked
+    /// ability keeps ignoring the color, as it did when the game was saved.
+    /// Only a missing key means this, so it is never written.
+    Legacy,
+}
+
+impl LinkedColor {
+    fn legacy() -> Self {
+        Self::Legacy
+    }
+
+    fn is_legacy(&self) -> bool {
+        *self == Self::Legacy
+    }
+}
+
 /// CR 607.2a: older links carry the characteristic pair alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedExileSupplier {
@@ -1834,6 +1861,14 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_attributes: Vec<ChosenAttribute>,
 
+    /// CR 607.2d: the color answered as this permanent entered. Unlike a `Color`
+    /// in `chosen_attributes`, no later choice of another ability changes it.
+    #[serde(
+        default = "LinkedColor::legacy",
+        skip_serializing_if = "LinkedColor::is_legacy"
+    )]
+    pub linked_color: LinkedColor,
+
     /// CR 702.106a / CR 702.106f: Secretly chosen card names for face-down
     /// hidden-agenda / double-agenda conspiracies in the command zone.
     /// Kept secret from observers until the conspiracy is turned face up,
@@ -2368,6 +2403,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         foretold: _,
         exiled_by: _,
         chosen_attributes: _,
+        linked_color: _,
         secret_chosen_names: _,
         goaded_by: _,
         detained_by: _,
@@ -3920,6 +3956,7 @@ impl GameObject {
             foretold: false,
             exiled_by: None,
             chosen_attributes: Vec::new(),
+            linked_color: LinkedColor::Undefined,
             secret_chosen_names: Vec::new(),
             goaded_by: std::collections::HashSet::new(),
             detained_by: std::collections::HashSet::new(),
@@ -4219,6 +4256,7 @@ impl GameObject {
         self.paired_with = None;
         self.pair_controller = None;
         self.chosen_attributes.clear();
+        self.linked_color = LinkedColor::Undefined;
         self.cast_variant_paid = None;
         // CR 400.7d: the cast-cost-paid object (e.g. the emerge-sacrificed
         // creature) is bound to the casting event that produced this object. A
@@ -4650,6 +4688,8 @@ impl GameObject {
     /// by `apply_zone_exit_cleanup` in zones.rs.
     pub fn reset_for_battlefield_exit(&mut self) {
         self.base_controller = Some(self.owner);
+        // CR 400.7: the new object has made no linked choice (CR 607.5a).
+        self.linked_color = LinkedColor::Undefined;
         // CR 400.7: Marked damage belongs to the departing battlefield object and
         // is not carried by the new object in its destination zone.
         self.damage_marked = 0;
@@ -4987,9 +5027,9 @@ impl GameObject {
     /// `chosen_attributes`, not a `GameObject`, so it cannot reach this
     /// accessor. Also read by `game/effects/prevent_damage.rs`'s
     /// prevention-shield read. These want the current answer rather than the
-    /// historical (CR 607.2d) one `chosen_color` returns; `filter.rs`'s
-    /// `ChosenColorBy::SourceLinked` arm reads the oldest (linked) colour, as
-    /// `chosen_color` does. Drift guard: if this object can hold more
+    /// historical (CR 607.2d) one `chosen_color` returns.
+    /// `ChosenColorBy::SourceLinked` reads neither: its color is
+    /// [`GameObject::linked_color`]. Drift guard: if this object can hold more
     /// than one `ChosenAttribute::Color` (Wash Out / Prismatic Strands
     /// recast, or a re-activated persisting chooser), `chosen_color` and
     /// `current_chosen_color` can disagree — that disagreement is the whole
