@@ -1849,6 +1849,8 @@ describe("MyDecks", () => {
 
   it("hides illegal precons from a filtered cEDH grid while keeping legal ones pickable", async () => {
     vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    // Stands in for a legal bracket 5 precon by being in the legal catalog
+    // below. The real list also has Mana Crypt, and no bundled one is legal.
     const legalCedu: AiDeckCandidate = {
       ...preconCandidate("BundledCedh_InallaThoracle_Demo", "cEDH Demo - Inalla Thoracle Combo (BCDI)"),
       source: { type: "precon", deckId: "BundledCedh_InallaThoracle_Demo", code: "BCDI" },
@@ -1892,6 +1894,63 @@ describe("MyDecks", () => {
           aiBracketFilter: restoreBracketFilter,
           cedhMode: restoreCedhMode,
         });
+      });
+    }
+  });
+
+  it.each(["bundled", "saved"])("keeps the set of a %s precon selected when a bracket with no matches is toggled on and off", async (kind) => {
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    let setPrecon: AiDeckCandidate;
+    if (kind === "saved") {
+      saveDeck("[Pre-built] Set Precon (SET)", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+      vi.mocked(loadPreconDeckMap).mockResolvedValue({});
+      setPrecon = legalCandidate("[Pre-built] Set Precon (SET)", 2);
+    } else {
+      vi.mocked(loadPreconDeckMap).mockResolvedValue({
+        SetPrecon: {
+          code: "SET",
+          name: "Set Precon",
+          type: "Commander Deck",
+          coveragePct: 100,
+          mainBoard: [{ name: "Island", count: 99 }],
+          sideBoard: [],
+          commander: [{ name: "Test Commander", count: 1 }],
+        },
+      });
+      setPrecon = { ...preconCandidate("SetPrecon", "Set Precon (SET)"), bracket: 2 };
+    }
+    const prefs = usePreferencesStore.getState();
+    const restore = { aiBracketFilter: prefs.aiBracketFilter, cedhMode: prefs.cedhMode };
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{ candidates: [setPrecon], allCandidates: [setPrecon] }}
+        />,
+      );
+
+      await screen.findByText("Set Precon (SET)");
+      await userEvent.click(screen.getByRole("button", { name: "Deck source" }));
+      await userEvent.click(screen.getByRole("option", { name: "Precons" }));
+      await userEvent.click(screen.getByRole("button", { name: "Precon set" }));
+      await userEvent.click(screen.getByRole("option", { name: "SET" }));
+
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+      expect(screen.queryByText("Set Precon (SET)")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^1 / }));
+
+      expect(await screen.findByText("Set Precon (SET)")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Precon set" })).toHaveTextContent("SET");
+    } finally {
+      act(() => {
+        usePreferencesStore.setState(restore);
       });
     }
   });

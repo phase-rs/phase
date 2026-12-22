@@ -1128,12 +1128,6 @@ export function MyDecks({
 
   const filteredDeckNames = useMemo(() => {
     return searchedDeckNames.filter((deckName) => {
-      if (deckBracketConstraint !== null) {
-        const tag = deckBracketTagsByName.get(deckName);
-        if (tag === undefined || !candidateMatchesBracketConstraint(tag, deckBracketConstraint)) {
-          return false;
-        }
-      }
       const compatibility = compatibilities[deckName];
       const knownFormat = deckCandidatesByName.get(deckName)?.knownFormat;
       if (requiresCompatibilityFilter && knownFormat === selectedFormatForCompatibility) return true;
@@ -1155,16 +1149,18 @@ export function MyDecks({
     compatibilities,
     activeFilter,
     contextualFilter,
-    deckBracketTagsByName,
-    deckBracketConstraint,
     deckCandidatesByName,
     requiresCompatibilityFilter,
     selectedFormatForCompatibility,
   ]);
 
   const searchFiltered = useMemo(() => {
-    return filteredDeckNames;
-  }, [filteredDeckNames]);
+    if (deckBracketConstraint === null) return filteredDeckNames;
+    return filteredDeckNames.filter((deckName) => {
+      const tag = deckBracketTagsByName.get(deckName);
+      return tag !== undefined && candidateMatchesBracketConstraint(tag, deckBracketConstraint);
+    });
+  }, [filteredDeckNames, deckBracketTagsByName, deckBracketConstraint]);
 
   const sourceFilteredDeckNames = useMemo(() => {
     if (mode !== "select" || selectSourceFilter === "all") return searchFiltered;
@@ -1211,20 +1207,23 @@ export function MyDecks({
     legalBracketTags,
   ]);
 
+  // Sets are listed before the bracket filter narrows the grid, so turning a
+  // bracket on and off keeps the selected set.
   const preconSetMenuItems = useMemo(() => {
+    const offeredPrecons = selectedFormatForCompatibility === "Commander" ? filteredPreconCandidates : [];
     const codes = Array.from(new Set(
       [
-        ...legalPreconCandidates.flatMap((candidate) =>
+        ...offeredPrecons.flatMap((candidate) =>
           candidate.source.type === "precon" ? [candidate.source.code] : [],
         ),
-        ...searchFiltered.flatMap((deckName) => savedPreconSetCode(deckName) ?? []),
+        ...filteredDeckNames.flatMap((deckName) => savedPreconSetCode(deckName) ?? []),
       ],
     )).sort((a, b) => a.localeCompare(b));
     return [
       { value: PRECON_SET_ALL, label: t("myDecks.preconSetFilterAll") },
       ...codes.map((code) => ({ value: code, label: code })),
     ];
-  }, [legalPreconCandidates, searchFiltered, t]);
+  }, [filteredDeckNames, filteredPreconCandidates, selectedFormatForCompatibility, t]);
 
   const preconSetMenuLabel =
     preconSetMenuItems.find((item) => item.value === preconSetFilter)?.label
