@@ -78,17 +78,15 @@ describe("chooseBow", () => {
   const crossed = (bow: number, labels: readonly Label[]) => labels.filter((label) =>
     Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
 
-  it("bends clearly with nothing in the way, and less the more arrows there are", () => {
-    expect(chooseBow(from, tip, [], [], [], 1)).toBeCloseTo(160 / 600);
-    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [], 3)).toBeCloseTo(0.3);
-    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [], 5)).toBeCloseTo(0.24);
-    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [], 30)).toBeCloseTo(0.12);
+  it("bends gently with nothing in the way, a long arrow for its length a little less", () => {
+    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBeCloseTo(0.15);
+    expect(chooseBow(from, tip, [], [], [])).toBeCloseTo(80 / 600);
   });
 
   it("bends two arrows from one place to two targets apart", () => {
     const [left, right] = [{ x: 50, y: 300 }, { x: 350, y: 300 }];
-    const first = curveOf(from, left, chooseBow(from, left, [], [], [], 1));
-    const second = curveOf({ x: 200, y: 720 }, right, chooseBow({ x: 200, y: 720 }, right, [], [], [first], 2));
+    const first = curveOf(from, left, chooseBow(from, left, [], [], []));
+    const second = curveOf({ x: 200, y: 720 }, right, chooseBow({ x: 200, y: 720 }, right, [], [], [first]));
     const at = (curve: typeof first, y: number) => Array.from({ length: 200 }, (_, i) => pointOn(curve, i / 199))
       .reduce((best, point) => (Math.abs(point.y - y) < Math.abs(best.y - y) ? point : best)).x;
     for (const y of [600, 500, 400, 320]) expect(at(second, y), `at ${y}`).toBeGreaterThan(at(first, y));
@@ -96,17 +94,17 @@ describe("chooseBow", () => {
 
   it("bends the other way rather than off the screen", () => {
     const edge = [{ x: 20, y: 700 }, { x: 24, y: 100 }] as const;
-    const curve = curveOf(...edge, chooseBow(...edge, [], [], [], 10));
+    const curve = curveOf(...edge, chooseBow(...edge, [], [], []));
     for (let i = 0; i <= 20; i++) expect(pointOn(curve, i / 20).x).toBeGreaterThanOrEqual(4);
   });
 
   it("goes round another card's name, but not round its own", () => {
-    const free = chooseBow(from, tip, [], [], [], 1);
+    const free = chooseBow(from, tip, [], [], []);
     const middle = pointOn(curveOf(from, tip, free), 0.5);
     const labels = cardLabels(card(middle.x + 20, middle.y + 50), ["7"]);
     expect(crossed(free, labels)).not.toHaveLength(0);
-    expect(crossed(chooseBow(from, tip, labels, ["9"], [], 1), labels)).toHaveLength(0);
-    expect(chooseBow(from, tip, labels, ["7"], [], 1)).toBe(free);
+    expect(crossed(chooseBow(from, tip, labels, ["9"], []), labels)).toHaveLength(0);
+    expect(chooseBow(from, tip, labels, ["7"], [])).toBe(free);
   });
 });
 

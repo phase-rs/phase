@@ -508,9 +508,9 @@ export class ArrowStage {
 
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
   private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
-    const staying = [...this.arrows.values()].filter(({ leaving }) => !leaving);
-    const drawn = staying.flatMap(({ born, bow, from, to }) => (born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, staying.length);
+    const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
+      (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
+    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {

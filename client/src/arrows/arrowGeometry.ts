@@ -38,19 +38,15 @@ const LANDING_SHARE = 0.12;
 const STUB_LENGTH = 56;
 
 /** How far an arrow bends, as a share of its length, and in pixels for a long one. */
-const BOW = 0.3;
-const LONGEST_BOW = 160;
-/** The more arrows there are, the less each new one bends: from the fourth on, down to this share. */
-const BOW_CROWD_STEP = 0.1;
-const BOW_CROWD_LEAST = 0.4;
-const CROWD = 3;
+const BOW = 0.15;
+const LONGEST_BOW = 80;
 /** The shares of that bend an arrow may take to keep clear of things; below 0 on the other side. */
 const BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
 const BOW_SAMPLES = 60;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen, crossing another arrow,
  *  bending to the other side, and each unit of depth more or less than it should have. */
-const COST = { edge: 100, arrow: 1.5, side: 0.5, sideInCrowd: 50, depth: 6 };
+const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
 
 /** Where the name and the power box sit on a card, as shares of its size. */
@@ -227,8 +223,8 @@ export function drawnPart(curve: Curve, share: number): Curve {
 }
 
 /** The bend a new arrow should have, before it makes way for anything. */
-export function fullBow(length: number, count: number): number {
-  return Math.min(BOW, LONGEST_BOW / Math.max(1, length)) * Math.max(BOW_CROWD_LEAST, 1 - Math.max(0, count - CROWD) * BOW_CROWD_STEP);
+export function fullBow(length: number): number {
+  return Math.min(BOW, LONGEST_BOW / Math.max(1, length));
 }
 
 /** The middle part of a curve: arrows from one card or to one target may meet at its ends. */
@@ -252,18 +248,16 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
 }
 
 /** How a new arrow bends: as far as it should, or a bit more, less or to the other side if
- *  that keeps it clear of `drawn` arrows and other cards' names, power boxes and counts.
- *  `count` is how many arrows there are with this one. */
+ *  that keeps it clear of `drawn` arrows and other cards' names, power boxes and counts. */
 export function chooseBow(
   from: Point,
   tip: Point,
   labels: readonly Label[],
   ownIds: readonly string[],
   drawn: readonly Curve[],
-  count: number,
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
-  const full = fullBow(length, count);
+  const full = fullBow(length);
   // The deepest bow leaves the straight line by half its depth.
   const reach = length * full * 0.6;
   const drawnMiddles = drawn.map(middleOf);
@@ -301,7 +295,7 @@ export function chooseBow(
     const cost = crossed.size
       + (leaves ? COST.edge : 0)
       + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
-      + (choice < 0 ? (count > CROWD ? COST.sideInCrowd : COST.side) : 0)
+      + (choice < 0 ? COST.side : 0)
       + Math.abs(Math.abs(choice) - 1) * full * COST.depth;
     if (cost < best.cost) best = { bow, cost };
   }

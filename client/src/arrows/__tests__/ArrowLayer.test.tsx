@@ -215,7 +215,7 @@ describe("ArrowLayer", () => {
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     settle();
     const alone = bend("100->p1");
-    expect(Math.abs(alone)).toBeGreaterThan(0.2);
+    expect(Math.abs(alone)).toBeGreaterThan(0.1);
     const blockers = Array.from({ length: 8 }, (_, index) => {
       place("objectId", 40 + index, 40 + index * 100, 250);
       return 40 + index;
