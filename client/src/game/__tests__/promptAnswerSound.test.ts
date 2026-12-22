@@ -112,7 +112,7 @@ describe("the sound for the player who answers a prompt", () => {
     );
 
     // The animated presenter keeps its own count: two tokens sound twice there, as on main.
-    expect([...new Set(playSfx.mock.calls.map(([type]) => type))]).toEqual([sound]);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
   // A native engine sidecar also hands the reply to the remote-update listener.
