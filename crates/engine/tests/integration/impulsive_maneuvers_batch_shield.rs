@@ -890,6 +890,7 @@ fn finite_prevention_shield_depletes_after_three_total_simultaneous_damage() {
             };
             let action = crate::support::prevent_point_action(
                 runner.state(),
+                P1,
                 None,
                 recipient.clone(),
                 &[bears, giant],

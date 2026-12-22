@@ -551,13 +551,14 @@ pub fn strip_resolving_stack_metadata_as_v0137(
 #[track_caller]
 pub fn prevent_point_action(
     state: &GameState,
+    chooser: PlayerId,
     shield_prefix: Option<&str>,
     recipient: TargetRef,
     dealers: &[ObjectId],
     chosen: ObjectId,
 ) -> GameAction {
     let WaitingFor::ReplacementChoice {
-        player: P1,
+        player,
         kind: engine::types::game_state::ReplacementChoiceKind::DamageBatch,
         candidates,
         candidate_count,
@@ -565,10 +566,11 @@ pub fn prevent_point_action(
     } = &state.waiting_for
     else {
         panic!(
-            "expected P1's shared prevention choice, got {:?}",
+            "expected {chooser:?}'s shared prevention choice, got {:?}",
             state.waiting_for
         );
     };
+    assert_eq!(*player, chooser);
     assert_eq!(*candidate_count, candidates.len());
     let mut offered = std::collections::BTreeSet::new();
     let mut selected = None;

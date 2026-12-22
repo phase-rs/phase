@@ -8176,12 +8176,11 @@ impl DamageOffer<'_> {
             // CR 614.9: a redirect may take damage away from this recipient
             // or bring it here. Its members can span several recipients.
             .filter(|other| {
-                other.player == self.player
-                    && (other
-                        .members
-                        .iter()
-                        .any(|member| &member.leg.target == recipient)
-                        || other.any_redirect_child(state, |child| &child.target == recipient))
+                other
+                    .members
+                    .iter()
+                    .any(|member| &member.leg.target == recipient)
+                    || other.any_redirect_child(state, |child| &child.target == recipient)
             })
             .try_fold(capacity, |remaining, other| {
                 if other.operation.rid != self.operation.rid || other.prevention_capacity.is_none()
@@ -8286,17 +8285,16 @@ impl DamageOffer<'_> {
     fn feeds_prevention(&self, state: &GameState, others: &[DamageOffer<'_>]) -> bool {
         if !others
             .iter()
-            .any(|other| other.player == self.player && other.prevention_capacity.is_some())
+            .any(|other| other.prevention_capacity.is_some())
         {
             return false;
         }
         self.any_redirect_child(state, |child| {
-            child.chooser == self.player
-                && damage_offers(state, std::slice::from_ref(child)).is_ok_and(|offers| {
-                    offers
-                        .iter()
-                        .any(|offer| offer.shared_prevention(others).is_some())
-                })
+            damage_offers(state, std::slice::from_ref(child)).is_ok_and(|offers| {
+                offers
+                    .iter()
+                    .any(|offer| offer.shared_prevention(others).is_some())
+            })
         })
     }
 
@@ -8588,25 +8586,46 @@ pub(crate) fn damage_decision(
                     && !damage_proposal(peer).already_applied(&amount.operation.rid)
             })
     };
-    // CR 614.9 + CR 615.10: a forced finite redirect can add to the hit
-    // before an earlier seat answers an optional prevention. Keep allocations,
-    // saved orders and competing shield choices in the ordinary consult.
+    // CR 614.9 + CR 615.7 + CR 616.1f + CR 616.2: a different player's
+    // redirect can change which damage reaches a shield. Settle mandatory
+    // assignments now. Otherwise keep the entire competing tier together
+    // and re-evaluate the destination after the affected player chooses.
+    let shielded: HashSet<_> = offers
+        .iter()
+        .filter(|offer| offer.prevention_capacity.is_some())
+        .map(|offer| (offer.player, &offer.members[0].leg.target))
+        .collect();
+    let mut pending_recipients = HashSet::new();
     for offer in &offers {
+        if offer.operation.destination.is_none() && offer.local_redirect_destination.is_none() {
+            continue;
+        }
+        let mut feeds_other_player = false;
+        for &(player, recipient) in &shielded {
+            if player != offer.player
+                && offer.any_redirect_child(state, |child| &child.target == recipient)
+            {
+                pending_recipients.insert(recipient);
+                feeds_other_player = true;
+            }
+        }
+        // CR 614.9 + CR 615.10: a forced finite redirect can also add to
+        // a hit before an earlier seat answers an optional prevention.
         if offer.capacity().is_some()
-            && offers.iter().any(|other| {
-                other
-                    .operation
-                    .definition
-                    .as_deref()
-                    .is_some_and(optional_damage_prevention)
-                    && can_feed(offer, other)
-            })
             && offer
                 .members
                 .iter()
                 .all(|member| member.leg.auto_choice_tail.is_none())
             && forced(offer)
-            && !offer.feeds_prevention(state, &offers)
+            && (feeds_other_player
+                || (offers.iter().any(|other| {
+                    other
+                        .operation
+                        .definition
+                        .as_deref()
+                        .is_some_and(optional_damage_prevention)
+                        && can_feed(offer, other)
+                }) && !offer.feeds_prevention(state, &offers)))
         {
             if let assigned @ DamageDecision::Assigned { .. } = offer.decision(state)? {
                 return Ok(Some(assigned));
@@ -8618,6 +8637,16 @@ pub(crate) fn damage_decision(
     let mut waiting = HashSet::new();
     let mut has_static_amount = false;
     for offer in &offers {
+        // CR 101.4d + CR 615.7 + CR 616.1: defer only spending the
+        // shield by itself. A material choice between effects on this
+        // hit already exists and restarts APNAP even if more hits may arrive.
+        if offer.prevention_capacity.is_some()
+            && pending_recipients.contains(&offer.members[0].leg.target)
+            && forced(offer)
+        {
+            waiting.insert((offer.operation.occurrence, offer.operation.rid));
+            continue;
+        }
         if !offer
             .operation
             .definition
