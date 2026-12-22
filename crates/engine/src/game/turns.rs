@@ -17307,18 +17307,21 @@ mod object_sweep_sharing_tests {
             (
                 "placed blocking, attacker removed",
                 |state, attacker, blocker| {
-                    // CR 506.3a: only a CREATURE enters as a blocking permanent, and the
-                    // sweep fixture's objects carry no printed types. Give the blocker one
-                    // (base and live, so layer reseeding keeps it) — this arm is about the
-                    // RECORDED block, and it must really record one.
+                    // CR 506.3a + CR 506.4: only creatures can be attacking or enter
+                    // blocking, and the sweep fixture's objects carry no printed types.
+                    // Give both the attacker and the blocker one (base and live, so
+                    // layer reseeding keeps them) — this arm is about the RECORDED
+                    // block, and it must really record one.
                     let fixture_types = crate::types::card_type::CardType {
                         supertypes: Vec::new(),
                         core_types: vec![crate::types::card_type::CoreType::Creature],
                         subtypes: Vec::new(),
                     };
-                    let object = state.objects.get_mut(&blocker).expect("fixture object");
-                    object.base_card_types = fixture_types.clone();
-                    object.card_types = fixture_types;
+                    for id in [attacker, blocker] {
+                        let object = state.objects.get_mut(&id).expect("fixture object");
+                        object.base_card_types = fixture_types.clone();
+                        object.card_types = fixture_types.clone();
+                    }
                     // `place_blocking` journals the entering block, so it takes the event
                     // buffer; a discarded buffer keeps this arm about combat bookkeeping.
                     assert!(combat::place_blocking(

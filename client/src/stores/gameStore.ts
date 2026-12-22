@@ -274,6 +274,10 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** The events that may be announced as news with the last accepted board,
+   *  unanimated catch-up included. A stale reply's events, and those a lost
+   *  connection or an undo overtook, reach only the history. */
+  announcedEvents: readonly GameEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -425,6 +429,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "announcedEvents"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -514,6 +519,8 @@ interface GameStoreActions {
       presentEvents?: boolean;
       /** Events queued for presentation of this exact pair; omitted on bare or superseded commits. */
       presentedEvents?: readonly GameEvent[];
+      /** The part of `events` that may be announced as news; all of it when omitted. */
+      announcedEvents?: readonly GameEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -1876,6 +1883,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  announcedEvents: null,
   eventsPresented: false,
   eventHistory: [],
   logHistory: [],
@@ -2035,6 +2043,8 @@ export const useGameStore = create<GameStore>()(
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
+                // An init/resume/restore reset wins here just as it does for history.
+                announcedEvents: opts?.extraState?.events === undefined ? opts?.announcedEvents ?? opts?.events ?? null : null,
                 presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }

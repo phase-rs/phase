@@ -1594,15 +1594,13 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
     // These are spellings a user may type into a deck request, resolved by the
     // engine to the printed card; they are inputs to name resolution, not printed names.
     const PALADIN_CLAUSE: &str = "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.";
-    const ANNEX_CLAUSES: [&str; 2] = [
-        "If you control a Demon, each opponent loses 2 life and you gain 2 life.",
-        "Otherwise, you lose 2 life.",
-    ];
-    let db = printed_pool(&["plains", "lim-dûl's paladin", "unholy annex"]);
+    const ROOM_CLAUSES: [&str; 1] =
+        ["When you unlock this door, manifest dread, then put three +1/+1 counters on that creature."];
+    let db = printed_pool(&["plains", "lim-dûl's paladin", "weight room"]);
 
     // Exact spelling first: the reference for the alias and composite rows.
     let exact_paladin = verdict_coverage(&db, &["Lim-Dûl's Paladin"]);
-    let exact_annex = verdict_coverage(&db, &["Unholy Annex"]);
+    let exact_room = verdict_coverage(&db, &["Weight Room"]);
     assert_census_gap(
         &db,
         unsupported_named(&exact_paladin, "Lim-Dûl's Paladin"),
@@ -1612,10 +1610,10 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
     );
     assert_census_gap(
         &db,
-        unsupported_named(&exact_annex, "Unholy Annex"),
-        "unholy annex",
-        MisparseClass::WrongPlayer,
-        &ANNEX_CLAUSES,
+        unsupported_named(&exact_room, "Weight Room"),
+        "weight room",
+        MisparseClass::WrongObject,
+        &ROOM_CLAUSES,
     );
     assert_eq!(
         exact_paladin.unsupported_cards[0].entry_names,
@@ -1623,8 +1621,8 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
         "the exact deck states its own spelling"
     );
     assert_eq!(
-        exact_annex.unsupported_cards[0].entry_names,
-        ["Unholy Annex"],
+        exact_room.unsupported_cards[0].entry_names,
+        ["Weight Room"],
         "the exact deck states its own spelling"
     );
 
@@ -1642,16 +1640,16 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
         "an alias spelling publishes the same unsupported card"
     );
     // Composite spelling: the front face names the stored face.
-    let composite = verdict_coverage(&db, &["Unholy Annex // Ritual Chamber"]);
+    let composite = verdict_coverage(&db, &["Weight Room // Moldering Gym"]);
     assert_eq!(composite.unsupported_cards.len(), 1);
     assert_eq!(
         composite.unsupported_cards[0].entry_names,
-        ["Unholy Annex // Ritual Chamber"],
+        ["Weight Room // Moldering Gym"],
         "a composite deck states its own spelling"
     );
     assert_eq!(
         without_entry_names(&composite.unsupported_cards[0]),
-        without_entry_names(&exact_annex.unsupported_cards[0]),
+        without_entry_names(&exact_room.unsupported_cards[0]),
         "a composite spelling publishes the same unsupported card"
     );
 
@@ -1680,21 +1678,21 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
 /// card, and that card states each requested spelling so the deck editor can
 /// key its reason lookup by the entry the user typed. The four spellings are
 /// the whole name, the spaced composite, the glued composite and the
-/// single-slash composite — the route is resolution, not layout. Ritual
-/// Chamber, the Room's other printed door, is supported, so its absence below
+/// single-slash composite — the route is resolution, not layout. Moldering
+/// Gym, the Room's other printed door, is supported, so its absence below
 /// is a budget result and not an upstream short circuit.
 #[test]
 fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() {
     // These are spellings a user may type into a deck request, resolved by the
     // engine to the printed card; they are inputs to name resolution, not printed names.
-    let db = printed_pool(&["unholy annex", "ritual chamber"]);
+    let db = printed_pool(&["weight room", "moldering gym"]);
     let spellings = [
-        "Unholy Annex",
-        "Unholy Annex // Ritual Chamber",
-        "Unholy Annex//Ritual Chamber",
-        "Unholy Annex/Ritual Chamber",
+        "Weight Room",
+        "Weight Room // Moldering Gym",
+        "Weight Room//Moldering Gym",
+        "Weight Room/Moldering Gym",
     ];
-    let deck: Vec<&str> = spellings.into_iter().chain(["Ritual Chamber"]).collect();
+    let deck: Vec<&str> = spellings.into_iter().chain(["Moldering Gym"]).collect();
     let coverage = verdict_coverage(&db, &deck);
     // Reach: the supported door resolved and counted in the same coverage.
     assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
@@ -1702,12 +1700,12 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
         !coverage
             .unsupported_cards
             .iter()
-            .any(|card| card.name == "Ritual Chamber"),
-        "Ritual Chamber is supported, so it carries no reason row"
+            .any(|card| card.name == "Moldering Gym"),
+        "Moldering Gym is supported, so it carries no reason row"
     );
     assert_eq!(coverage.unsupported_cards.len(), 1);
-    let annex = unsupported_named(&coverage, "Unholy Annex");
-    assert_eq!(annex.copies, 4, "four listing rows, one card");
+    let room = unsupported_named(&coverage, "Weight Room");
+    assert_eq!(room.copies, 4, "four listing rows, one card");
     let expected: Vec<String> = spellings
         .iter()
         .map(|spelling| spelling.to_string())
@@ -1715,7 +1713,7 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
         .into_iter()
         .collect();
     assert_eq!(
-        annex.entry_names, expected,
+        room.entry_names, expected,
         "every requested spelling, sorted, byte-exact"
     );
 }
@@ -1844,7 +1842,7 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
         "absolving lammasu",
         "arcane adaptation",
         "gríma, saruman's footman",
-        "unholy annex",
+        "weight room",
     ];
     let mut sorted: Vec<&String> = fixture().keys().collect();
     sorted.sort();

@@ -237,9 +237,10 @@ class AudioManager {
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
 
-    if (volume !== 1.0) {
+    const level = volume * (this.activeTheme.sfxVolumes[eventType] ?? 1);
+    if (level !== 1.0) {
       const gain = this.ctx.createGain();
-      gain.gain.value = volume;
+      gain.gain.value = level;
       source.connect(gain);
       gain.connect(this.sfxGain);
     } else {
