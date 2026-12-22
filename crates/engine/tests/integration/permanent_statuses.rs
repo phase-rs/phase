@@ -107,17 +107,34 @@ fn animate(runner: &mut GameRunner, opalescence: ObjectId, host: ObjectId) {
 /// down gets the same answer without that.
 fn older_save(state: &GameState, host: ObjectId) -> GameState {
     let mut save = crate::support::save(&GameRunner::from_state(state.clone()));
-    let object = save["state"]["objects"][host.0.to_string()]
-        .as_object_mut()
-        .unwrap();
-    for field in [
+    assert!(save["state"]["objects"][host.0.to_string()].is_object());
+    remove_records(&mut save);
+    crate::support::restore(&save).expect("restore the older save")
+}
+
+/// Removes the records from every object, and from the undo list of a cast that waits for payment.
+fn remove_records(value: &mut serde_json::Value) {
+    const RECORDS: [&str; 3] = [
         "face_down_marks_public",
         "class_level_public",
         "case_solved_public",
-    ] {
-        object.remove(field);
+    ];
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.retain(|name, _| !RECORDS.contains(&name.as_str()));
+            fields.values_mut().for_each(remove_records);
+        }
+        serde_json::Value::Array(items) => {
+            items.retain(|item| {
+                let last = item["Value"]["path"]
+                    .as_array()
+                    .and_then(|path| path.last());
+                !last.is_some_and(|name| RECORDS.iter().any(|record| name == record))
+            });
+            items.iter_mut().for_each(remove_records);
+        }
+        _ => {}
     }
-    crate::support::restore(&save).expect("restore the older save")
 }
 
 fn turn_down(runner: &mut GameRunner, cyber: ObjectId, host: ObjectId) {
@@ -821,12 +838,80 @@ fn others_see(state: &GameState, host: ObjectId) -> [(Option<u8>, Option<bool>);
     })
 }
 
+/// CR 733.1: a game saved while a spell waits for its mana holds the permanent that was
+/// sacrificed for it only in the undo list. Cancelling brings it back as the older version
+/// saved it, so what everyone saw is settled there too.
+#[test]
+fn cancelling_a_cast_from_an_older_save_keeps_the_public_level() {
+    for seen in [true, false] {
+        let mut scenario = scenario();
+        let zone = if seen {
+            Zone::Battlefield
+        } else {
+            Zone::Library
+        };
+        let class = card(&mut scenario, P0, CLASS, zone);
+        let lands = [(); 3].map(|()| card(&mut scenario, P0, "Forest", Zone::Library));
+        card(&mut scenario, P0, "Swamp", Zone::Battlefield);
+        let opening = card(
+            &mut scenario,
+            P0,
+            if seen { "Opalescence" } else { "Cryptic Coat" },
+            Zone::Hand,
+        );
+        let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+        let rites = card(&mut scenario, P0, "Village Rites", Zone::Hand);
+        let [greathorn, another] =
+            [(); 2].map(|()| card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand));
+        let mut runner = scenario.build();
+        if seen {
+            animate(&mut runner, opening, class);
+            turn_down(&mut runner, cyber, class);
+        } else {
+            cloak(&mut runner, opening, class);
+        }
+        mutate_greathorn_onto(&mut runner, greathorn, class, lands[0]);
+        let card_id = runner.state().objects[&rites].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: rites,
+                card_id,
+                targets: vec![],
+                payment_mode: engine::types::game_state::CastPaymentMode::Manual,
+            })
+            .unwrap();
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::PayCost { choices, .. } if choices.contains(&class)
+        ));
+        runner
+            .act(GameAction::SelectCards { cards: vec![class] })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        assert_eq!(runner.state().objects[&class].zone, Zone::Graveyard);
+
+        let mut restored = GameRunner::from_state(older_save(runner.state(), class));
+        restored.act(GameAction::CancelCast).unwrap();
+        let pile = &restored.state().objects[&class];
+        assert_eq!(pile.zone, Zone::Battlefield);
+        assert_eq!(pile.merged_components.as_slice(), &[greathorn, class]);
+        let expected = (seen.then_some(1), None);
+        assert_eq!(others_see(restored.state(), class), [expected; 2]);
+        mutate_again(&mut restored, another, class, MergeSide::Top, 2);
+        assert_eq!(others_see(restored.state(), class), [expected; 2]);
+    }
+}
+
 /// What can happen to a pile in a game that was loaded from an older save.
 #[derive(Clone, Copy, Debug)]
 enum Then {
     TwoMoreOnTop,
     OneUnderneath,
-    TurnedOverTwice,
+    /// The pile only. As on main, turning it up leaves the card under it face down.
+    PileTurnedDownUpDown,
     BecomesACopy,
     SavedAgain,
     LeavesAndReturns,
@@ -845,7 +930,6 @@ fn what_an_older_save_proves_outlasts_every_change_of_the_pile() {
             Zone::Library
         };
         let host = card(&mut scenario, P0, name, host_zone);
-        let land = card(&mut scenario, P0, "Forest", Zone::Library);
         for player in [P0, P1] {
             for _ in 0..12 {
                 card(&mut scenario, player, "Forest", Zone::Library);
@@ -889,6 +973,7 @@ fn what_an_older_save_proves_outlasts_every_change_of_the_pile() {
             (runner.state().active_player, runner.state().phase),
             (P0, Phase::PreCombatMain)
         );
+        let land = runner.state().players[0].library[0];
         let expected = match (seen, name) {
             (false, _) => (None, None),
             (true, CLASS) => (Some(1), None),
@@ -910,7 +995,7 @@ fn what_an_older_save_proves_outlasts_every_change_of_the_pile() {
             for then in [
                 Then::TwoMoreOnTop,
                 Then::OneUnderneath,
-                Then::TurnedOverTwice,
+                Then::PileTurnedDownUpDown,
                 Then::BecomesACopy,
                 Then::SavedAgain,
                 Then::LeavesAndReturns,
@@ -933,14 +1018,18 @@ fn what_an_older_save_proves_outlasts_every_change_of_the_pile() {
                     Then::OneUnderneath => {
                         mutate_again(&mut game, greathorns[1], host, MergeSide::Bottom, 2);
                     }
-                    Then::TurnedOverTwice => {
+                    Then::PileTurnedDownUpDown => {
                         turn_down(&mut game, cybers[1], host);
                         check(&game, expected);
                         fund(&mut game, P1, &[Red, Colorless]);
                         game.act(GameAction::PassPriority).unwrap();
                         game.cast(open).target_object(host).commit();
                         pass_round(&mut game);
-                        assert!(!game.state().objects[&host].face_down);
+                        let pile = &game.state().objects[&host];
+                        assert_eq!(
+                            (pile.face_down, pile.component_face_down),
+                            (false, Some(true))
+                        );
                         check(&game, expected);
                         turn_down(&mut game, cybers[2], host);
                     }

@@ -26363,6 +26363,12 @@ impl GameState {
     /// was never serialized, and keeps what everyone saw of its hidden Classes and Cases.
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
+        self.settle_marks_of_an_older_save();
+    }
+
+    /// For both places where a saved object comes into the game: loading, and cancelling a cast
+    /// that was saved halfway.
+    pub(crate) fn settle_marks_of_an_older_save(&mut self) {
         let ids: Vec<ObjectId> = self.battlefield.iter().copied().collect();
         for id in ids {
             if let Some(object) = self.objects.get_mut(&id) {
