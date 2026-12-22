@@ -284,7 +284,13 @@
   flex: 1 0 auto;
 }
 
-/* Alone on its row it takes the whole width; the cap is only there to leave a neighbour its room. */
+/* Alone on its row it is as wide as the row and no wider, so it keeps its size when its words change; a long
+   translation wraps on a 320px phone. */
+.corner-action-turn:only-child {
+  flex-shrink: 1;
+}
+
+/* The cap is only there to leave a neighbour its room. */
 .corner-action-turn:not(:only-child) {
   max-width: 65%;
 }
