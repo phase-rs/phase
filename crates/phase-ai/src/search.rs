@@ -29021,8 +29021,9 @@ one on the bottom of your library.";
         )));
     }
 
-    /// The AI's answer at a CR 732.2b responder window, decided by its own priority choice at the
-    /// place it would shorten at, on the Cauldron Familiar board: P0 loops Cauldron Familiar ("When
+    /// The AI's answer at a CR 732.2b responder window, decided by a proven stop at its zero place
+    /// or else by its own priority choice at place 1, on the Cauldron Familiar board: P0 loops
+    /// Cauldron Familiar ("When
     /// this creature enters, each opponent loses 1 life and you gain 1 life. / Sacrifice a Food:
     /// Return this card from your graveyard to the battlefield.") through Carrion Feeder and Samwise
     /// Gamgee against P1 at 12 holding Relic of Progenitus.
@@ -29997,8 +29998,9 @@ one on the bottom of your library.";
             assert!(engine::ai_support::precast_defused(&window, &settled));
         }
 
-        /// R5. The same rule at the pre-cast window with three seats: P1 is polled with P2
-        /// queued, and shortens at its breakpoint exactly when it holds Lightning Bolt to cast.
+        /// R5. At the pre-cast window with three seats P1 is polled with P2 queued, and shortens
+        /// at its breakpoint exactly when it holds Lightning Bolt, whose answer on Witherbloom
+        /// Apprentice is a proven stop.
         #[test]
         fn the_precast_responder_shortens_exactly_when_its_place_choice_acts() {
             for bolt in [false, true] {
@@ -30059,8 +30061,8 @@ one on the bottom of your library.";
 
         /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
         /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
-        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
-        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
+        /// A standalone mana tap is no answer at the breakpoint, so no stop is proven and the AI
+        /// answers Accept.
         #[test]
         fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
             let mut scenario = GameScenario::new_n_player(3, 42);

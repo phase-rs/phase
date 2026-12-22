@@ -2092,8 +2092,9 @@ pub fn precast_defused(window: &GameState, frame: &GameState) -> bool {
         || !crate::game::precast_copy_shortcut::has_fixed_magecraft_observer(frame, offer.caster)
 }
 
-/// The place an AI responder shortens at: one repetition, so the proposer sees their loop land
-/// before the AI answers it (a play-style choice, not a rule).
+/// The place an AI responder shortens at when it proves no stop at its zero place: one
+/// repetition, so the proposer sees their loop land before the AI answers it (a play-style
+/// choice, not a rule).
 pub const AI_SHORTEN_PLACE: u32 = 1;
 
 fn auto_passes_initial_priority_by_default(state: &GameState) -> bool {
