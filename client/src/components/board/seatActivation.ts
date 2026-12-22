@@ -19,6 +19,20 @@ export function pressIdentity(control: Element) {
 
 export type PressIdentity = ReturnType<typeof pressIdentity>;
 
+/**
+ * Names a control by what stays the same when its card is built anew: which object it is, which stay on the battlefield, which
+ * group, and which control of that card. `undefined` when the card does not say all of that.
+ */
+export function rebuiltControlKey(control: Element): string | undefined {
+  const { object, id, incarnation, group, occurrences } = pressIdentity(control);
+  if (!object || id === undefined || incarnation === undefined || (group !== undefined && occurrences === undefined)) return undefined;
+  const isCard = control === object;
+  return JSON.stringify([
+    id, incarnation, group, occurrences, isCard, control.tagName, control.getAttribute("role"),
+    isCard ? null : control.getAttribute("aria-label") ?? control.textContent,
+  ]);
+}
+
 // A fresh projection replaces both objects even for Show AI Hand. The digest
 // identifies prompt content, while the window and slot IDs distinguish
 // successive decisions with identical content (including priority window 0).

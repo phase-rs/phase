@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import {
-  COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath,
+  COPIED_SURFACES, isPressCancel, markPictured, markSeatReplay, onConsumedEnd, PRESS_TARGET, pressIdentity, pressPath, rebuiltControlKey,
   type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease, trackPictureAuthority,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -19,6 +19,9 @@ const MIN_SEAT_ZOOM = 0.35;
 const ROW_OVERLAP_PX = 0.25;
 /** The most a seat gives up to keep a tilted card's corner off another row's card. */
 const TILT_SHRINK_FLOOR = 0.85;
+/** How long a press on the still copy waits for the rows to settle back, at least and at most. In between it goes on once no card moves. */
+const PRESS_WAIT_MS = 50;
+const PRESS_WAIT_MAX_MS = 400;
 
 /** Whether every card's place in the layout is inside its row and the seat, and no place in one row lies over one of another. A
  *  tilt, an attacker's slide and a card still travelling are left out (index.css, data-seat-fit-probe): they move or grow with
@@ -150,8 +153,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // once and reaches the real control.
     let cover: HTMLElement | null = null;
     let endTimer = 0;
-    // The press that armed the trial waits this long for the rows to settle back before the queued gesture is replayed.
+    // The press that armed the trial waits for the rows to settle back before the queued gesture is replayed.
     let settleTimer = 0;
+    let settleFrame = 0;
     // Puts the seat back as shown, under the copy.
     const restore = (zoom: string) => {
       cancelAnimationFrame(frame);
@@ -169,6 +173,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     type Gesture = {
       id: number;
       origin: PressIdentity | undefined;
+      /** The decision the picture stood on when it was pressed. */
+      decision: string | null;
       pressed: Element | null;
       path: Element[];
       pointerType: string;
@@ -188,6 +194,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     let replaying: MouseEvent | null = null;
     let cancelling = false;
     const origins = new WeakMap<Element, PressIdentity>();
+    // Every pictured control as the picture shows it; `null` where two of them could not be told apart.
+    const keys = new Map<string, PressIdentity | null>();
     const pictureOrigin = (event: Event) => {
       for (let node = event.target as Element | null; node && node !== cover; node = node.parentElement) {
         const origin = origins.get(node);
@@ -256,9 +264,11 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       gestures.clear();
       current.clear();
       queue.length = 0;
+      keys.clear();
       settled = false;
       window.clearTimeout(endTimer);
       window.clearTimeout(settleTimer);
+      cancelAnimationFrame(settleFrame);
       cover?.remove();
       cover = null;
       content.removeAttribute("data-seat-held");
@@ -296,7 +306,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       markPictured(copy, content);
       content.querySelectorAll("*").forEach((node, i) => {
         markPictured(copies[i], node);
-        if (node.matches(PRESS_TARGET)) origins.set(copies[i], pressIdentity(node));
+        if (node.matches(PRESS_TARGET)) {
+          const origin = pressIdentity(node);
+          origins.set(copies[i], origin);
+          const key = rebuiltControlKey(node);
+          if (key !== undefined) keys.set(key, keys.has(key) ? null : origin);
+        }
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
       content.setAttribute("data-seat-held", "");
@@ -306,6 +321,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // click or context menu) is replayed in order on what is under the finger, so a hold or a touch tooltip behaves as it would
       // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
       let arming = false;
+      // A row that folds for the trial and spreads out again builds its cards anew. A press still waiting for such a control goes
+      // to the one that took its place, if the board is on the same decision and there is exactly one. `replay` then checks, as
+      // for any press, that it is the one under the finger.
+      const findRebuiltControls = () => {
+        for (const [key, origin] of keys) {
+          if (!origin || origin.control.isConnected) continue;
+          const waiting = [...gestures].filter((gesture) => gesture.origin === origin);
+          if (waiting.length === 0 || waiting.some(({ decision }) => decision !== stillCurrent.decision())) continue;
+          const same = Array.from(content.querySelectorAll(PRESS_TARGET)).filter((control) => rebuiltControlKey(control) === key);
+          if (same.length === 1) Object.assign(origin, pressIdentity(same[0]));
+        }
+      };
       const replay = (event: MouseEvent, gesture?: Gesture) => {
         // A rejected down invalidates its entire queue, not the other fingers.
         if (!gesture) return;
@@ -373,6 +400,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           const gesture: Gesture = {
             id,
             origin: pictureOrigin(event),
+            decision: stillCurrent.decision(),
             pressed: null,
             path: [],
             pointerType: pointer.pointerType ?? "",
@@ -385,12 +413,13 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           if (!settled && !arming) {
             arming = true;
             restore(held.dataset.zoom ?? "");
-            // The rows may have begun to solve for the trial size: give them a moment to settle back.
-            settleTimer = window.setTimeout(() => {
+            // The rows may have begun to solve for the trial size, or have folded for it: give them time to settle back.
+            afterRowsReturn(() => {
               settled = true;
+              findRebuiltControls();
               for (const queued of queue.splice(0)) replay(queued.event, queued.gesture);
               if (cover === held) rearm();
-            }, 50);
+            });
           }
         }
         // Whose event it is, and what it says of the gesture, is settled in the order events arrive, replayed yet or not.
@@ -467,16 +496,53 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
 
     let frame = 0;
+    const cardPlaces = () => Array.from(content.querySelectorAll("[data-permanent-card]"), (card) => {
+      const { x, y, width, height } = card.getBoundingClientRect();
+      return `${x},${y},${width},${height}`;
+    }).join();
+    // For a waiting press: goes on once no card has moved, changed size or been built anew for two frames, within the two limits.
+    const afterRowsReturn = (then: () => void) => {
+      const pressedAt = performance.now();
+      const look = () => {
+        const cards = Array.from(content.querySelectorAll("[data-permanent-card]"));
+        const now = cardPlaces();
+        const isStill = now === last && cards.length === lastCards.length && cards.every((card, i) => card === lastCards[i]);
+        still = isStill ? still + 1 : 0;
+        last = now;
+        lastCards = cards;
+      };
+      let last = "";
+      let lastCards: Element[] = [];
+      let still = 0;
+      look();
+      const go = () => {
+        window.clearTimeout(settleTimer);
+        cancelAnimationFrame(settleFrame);
+        then();
+      };
+      let due = false;
+      const onFrame = () => {
+        look();
+        if (due && still >= 2) go();
+        else settleFrame = requestAnimationFrame(onFrame);
+      };
+      settleFrame = requestAnimationFrame(onFrame);
+      settleTimer = window.setTimeout(() => {
+        look();
+        // A throttled tab can fire this timer late.
+        const left = PRESS_WAIT_MAX_MS - (performance.now() - pressedAt);
+        if (still >= 2 || left <= 0) return go();
+        due = true;
+        settleTimer = window.setTimeout(go, left);
+      }, PRESS_WAIT_MS);
+    };
     // The rows re-solve over several renders: wait until no card has moved for three frames (a second at most).
     const afterRowsResolve = (then: () => void) => {
       let last = "";
       let still = 0;
       let frames = 60;
       const look = () => {
-        const now = Array.from(content.querySelectorAll("[data-permanent-card]"), (card) => {
-          const { x, y, width } = card.getBoundingClientRect();
-          return `${x},${y},${width}`;
-        }).join();
+        const now = cardPlaces();
         still = now === last ? still + 1 : 0;
         last = now;
         if (still >= 3 || --frames === 0) then();
