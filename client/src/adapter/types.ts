@@ -5148,14 +5148,17 @@ export interface FinishedGame {
 export interface GameRecord {
   /** The game on the board: who has left it so far, in order. */
   departures: GameDeparture[];
-  /** Finished games of this match, oldest first. A match forfeit or settlement adds none,
-   *  so the last entry can be an earlier game than the one on the board. */
+  /** Finished games of this match, oldest first. A match forfeit or settlement adds none;
+   *  `DerivedViews.shown_result` says which entry belongs to the game on the board. */
   finished: FinishedGame[];
 }
 
 export interface DerivedViews {
   /** Absent until a player has left or a game of the match has ended. */
   game_record?: GameRecord;
+  /** Index in `game_record.finished` of the result to show. Absent during a game, and when a
+   *  match forfeit or settlement decided the match. */
+  shown_result?: number;
   choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */

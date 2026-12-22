@@ -1436,18 +1436,42 @@ mod tests {
             apply(state, player_id, GameAction::Concede { player_id }).expect("concede");
         };
         let results = |state: &GameState| -> Vec<(u8, Vec<PlayerId>)> {
-            let record = state.game_record.as_ref().expect("a game has ended");
+            let record = state.game_record.get().as_ref().expect("a game has ended");
             record
                 .finished
                 .iter()
                 .map(|game| (game.game_number, game.winners.clone()))
                 .collect()
         };
+        let shown = |state: &GameState| {
+            crate::game::derived_views::derive_views(state, Some(PlayerId(0))).shown_result
+        };
+        let forfeit = |state: &GameState| {
+            let mut state = state.clone();
+            apply_trusted_match_forfeit(&mut state, PlayerId(0), MatchForfeitCause::MatchConcede)
+                .expect("forfeit the match");
+            state
+        };
+        let settle = |state: &GameState, winner| {
+            let mut state = state.clone();
+            apply_trusted_match_settlement(&mut state, winner).expect("settle the match");
+            state
+        };
         let first = (1, vec![PlayerId(0)]);
+
+        assert!(
+            forfeit(&state).game_record.is_none(),
+            "a forfeit in game one"
+        );
 
         concede(&mut state, PlayerId(1));
         assert_eq!(state.match_phase, MatchPhase::BetweenGames);
         assert_eq!(results(&state), [first.clone()]);
+        assert_eq!(shown(&state), Some(0));
+        for decided in [forfeit(&state), settle(&state, None)] {
+            assert_eq!(results(&decided), [first.clone()]);
+            assert_eq!(shown(&decided), None, "game one did not decide the match");
+        }
 
         let mut left_while_sideboarding = state.clone();
         let _ = crate::game::elimination::concede(
@@ -1456,7 +1480,10 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(left_while_sideboarding.players[0].is_eliminated);
-        assert_eq!(left_while_sideboarding.game_record, state.game_record);
+        assert_eq!(
+            left_while_sideboarding.game_record.get(),
+            state.game_record.get()
+        );
 
         restart_between_games_with_starting_player(
             &mut state,
@@ -1466,16 +1493,28 @@ mod tests {
         )
         .expect("game two starts");
         assert_eq!(results(&state), [first.clone()]);
-        let record = state.game_record.as_ref().expect("carried over");
+        let record = state.game_record.get().as_ref().expect("carried over");
         assert!(record.departures.is_empty(), "nobody has left game two");
+        assert_eq!(shown(&state), None, "game two is being played");
+        for decided in [forfeit(&state), settle(&state, None)] {
+            assert_eq!(results(&decided), [first.clone()]);
+            assert_eq!(shown(&decided), None, "game one did not decide the match");
+        }
 
-        let mut forfeited = state.clone();
-        apply_trusted_match_forfeit(&mut forfeited, PlayerId(0), MatchForfeitCause::MatchConcede)
-            .expect("forfeit game two");
-        assert_eq!(results(&forfeited), [first.clone()]);
+        let mut won = state.clone();
+        concede(&mut won, PlayerId(1));
+        assert_eq!(won.match_phase, MatchPhase::Completed);
+        assert_eq!(results(&won), [first.clone(), (2, vec![PlayerId(0)])]);
+        assert_eq!(shown(&won), Some(1));
+        assert_eq!(
+            shown(&settle(&won, None)),
+            None,
+            "the event took the result back"
+        );
 
         concede(&mut state, PlayerId(0));
         assert_eq!(results(&state), [first, (2, vec![PlayerId(1)])]);
+        assert_eq!(shown(&state), Some(1));
     }
 
     #[test]

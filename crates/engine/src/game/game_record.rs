@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{players, topology};
+use super::{elimination, match_flow, players, topology};
 use crate::analysis::resource::ResourceAxis;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::LossReason;
 use crate::types::game_record::{
     DepartedPlayer, FinishedGame, GameDeparture, GameRecord, GameStanding,
@@ -61,14 +62,14 @@ pub(super) fn record_departure(
         turn: recorded_turn(state),
         players,
     };
-    record_mut(state).departures.push(departure);
+    update(state, |record| record.departures.push(departure));
 }
 
 /// CR 104.1: freeze the result of the game that just ended, before the match moves on.
 /// `winner` is the deciding winner `elimination::end_game` records.
 pub(super) fn record_result(state: &mut GameState, winner: Option<PlayerId>) {
     let game_number = state.game_number;
-    let recorded = state.game_record.as_ref();
+    let recorded = state.game_record.get().as_ref();
     if recorded.is_some_and(|record| {
         record
             .finished
@@ -91,22 +92,48 @@ pub(super) fn record_result(state: &mut GameState, winner: Option<PlayerId>) {
         departures,
         partial,
     };
-    record_mut(state).finished.push(result);
+    update(state, |record| record.finished.push(result));
 }
 
 /// The record the next game of the match starts with: the finished games, and nobody out.
-pub(super) fn carried_to_next_game(state: &GameState) -> Option<Arc<GameRecord>> {
-    let record = state.game_record.as_ref()?;
-    (!record.finished.is_empty()).then(|| {
-        Arc::new(GameRecord {
-            departures: Vec::new(),
-            finished: record.finished.clone(),
-        })
-    })
+pub(super) fn carried_to_next_game(state: &GameState) -> DisplayOnly<Option<Arc<GameRecord>>> {
+    let record = state.game_record.get().as_ref();
+    DisplayOnly::new(
+        record
+            .filter(|record| !record.finished.is_empty())
+            .map(|record| {
+                Arc::new(GameRecord {
+                    departures: Vec::new(),
+                    finished: record.finished.clone(),
+                })
+            }),
+    )
 }
 
-fn record_mut(state: &mut GameState) -> &mut GameRecord {
-    Arc::make_mut(state.game_record.get_or_insert_with(Arc::default))
+/// The index in [`GameRecord::finished`] of the result of the game on the board, once it has
+/// ended. `None` during a game, and when a match forfeit or settlement decided the match
+/// instead: the last recorded game is then an earlier one, or one whose result no longer
+/// stands.
+pub(super) fn result_on_board(state: &GameState) -> Option<usize> {
+    let finished = &state.game_record.get().as_ref()?.finished;
+    let last = finished.last()?;
+    let stands = match state.match_phase {
+        MatchPhase::BetweenGames => true,
+        MatchPhase::InGame | MatchPhase::Completed => {
+            matches!(state.waiting_for, WaitingFor::GameOver { .. })
+                && state.match_forfeit_result.is_none()
+                && last.winners == elimination::game_winners(state)
+        }
+    };
+    (stands && last.game_number == match_flow::game_on_board(state)).then(|| finished.len() - 1)
+}
+
+fn update(state: &mut GameState, edit: impl FnOnce(&mut GameRecord)) {
+    let mut record = std::mem::take(&mut state.game_record)
+        .into_inner()
+        .unwrap_or_default();
+    edit(Arc::make_mut(&mut record));
+    state.game_record = DisplayOnly::new(Some(record));
 }
 
 fn recorded_turn(state: &GameState) -> Option<u32> {
@@ -185,7 +212,7 @@ enum Finish {
     Unrecorded,
     /// Out with the departure at this index.
     Out(usize),
-    /// In the game when it ended, or out in the event that drew it.
+    /// In the game when it ended, or on a side that drew it.
     StillIn,
     Won,
 }
@@ -210,24 +237,33 @@ fn standings(
             .iter()
             .any(|seat| seat.id == *player && !seat.is_eliminated)
     };
+    // CR 104.2c: a side stands or falls together, so in a draw a member who left earlier did as
+    // well as the rest of their side.
+    let side_drew = |player: &PlayerId| {
+        winners.is_empty()
+            && topology::winning_side(state, *player).iter().any(|member| {
+                is_in(member)
+                    || (drawing_departure.is_some()
+                        && departure_index(departures, *member) == drawing_departure)
+            })
+    };
     let finishes: Vec<(Vec<PlayerId>, Finish)> = life_totals(state)
         .into_iter()
         .map(|members| {
             let finish = if members.iter().any(|member| winners.contains(member)) {
                 Finish::Won
-            } else if members.iter().any(is_in) {
+            } else if members
+                .iter()
+                .any(|member| is_in(member) || side_drew(member))
+            {
                 Finish::StillIn
             } else {
                 // A shared life total is out with its last member.
-                match members
+                members
                     .iter()
                     .filter_map(|member| departure_index(departures, *member))
                     .max()
-                {
-                    None => Finish::Unrecorded,
-                    last if last == drawing_departure => Finish::StillIn,
-                    Some(index) => Finish::Out(index),
-                }
+                    .map_or(Finish::Unrecorded, Finish::Out)
             };
             (members, finish)
         })
@@ -255,8 +291,14 @@ mod tests {
     const P1: PlayerId = PlayerId(1);
     const P2: PlayerId = PlayerId(2);
 
+    fn recorded(state: &GameState) -> &GameRecord {
+        let record = state.game_record.get().as_ref();
+        record.expect("something is recorded")
+    }
+
     fn places(state: &GameState) -> Vec<(PlayerId, usize, bool)> {
-        let record = state.game_record.as_ref().expect("a result is recorded");
+        let record = recorded(state);
+        assert_eq!(record.finished.len(), 1);
         record.finished[0]
             .standings
             .iter()
@@ -285,7 +327,7 @@ mod tests {
             .unbounded_resources
             .insert(P0, BTreeSet::from([ResourceAxis::Life(P1)]));
         end_game(&mut state, Some(P0), &mut Vec::new());
-        let record = state.game_record.as_ref().expect("a result is recorded");
+        let record = recorded(&state);
         let life: Vec<Option<i32>> = record.finished[0]
             .standings
             .iter()
@@ -306,11 +348,18 @@ mod tests {
     }
 
     #[test]
+    fn a_game_has_one_result() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
+        end_game(&mut state, Some(P0), &mut Vec::new());
+        end_game(&mut state, None, &mut Vec::new());
+        assert_eq!(places(&state), [(P0, 1, true), (P1, 2, false)]);
+    }
+
+    #[test]
     fn a_departure_before_the_first_turn_has_no_turn() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
         state.turn_number = 0;
         let _ = concede(&mut state, P1, &mut Vec::new());
-        let record = state.game_record.as_ref().expect("a departure is recorded");
-        assert_eq!(record.departures[0].turn, None);
+        assert_eq!(recorded(&state).departures[0].turn, None);
     }
 }

@@ -2428,8 +2428,8 @@ mod tests {
                 .seek(player.len())
                 .expect("the finished game replays");
             assert_eq!(replayed, &live);
-            assert!(live.game_record.is_some());
-            assert_eq!(replayed.game_record, live.game_record);
+            assert!(!live.game_record.is_none());
+            assert_eq!(replayed.game_record.get(), live.game_record.get());
         }
     }
 

@@ -39083,9 +39083,9 @@ declare_game_state! {
     pub match_forfeit_result: Option<MatchForfeitResult>,
     /// Who left the game on the board and how the match's finished games ended; `None`
     /// until there is something to record. Written only by `game::game_record`.
-    /// No rule reads it, so it is not part of the position (see `PartialEq for GameState`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub game_record: Option<Arc<super::game_record::GameRecord>>,
+    /// No rule reads it, so it is display-only and never part of state identity.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub game_record: DisplayOnly<Option<Arc<super::game_record::GameRecord>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -51698,7 +51698,7 @@ impl GameState {
             match_phase: MatchPhase::InGame,
             match_score: MatchScore::default(),
             match_forfeit_result: None,
-            game_record: None,
+            game_record: Default::default(),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -57919,9 +57919,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         match_phase: _,
         match_score: _,
         match_forfeit_result: _,
-        // `game_record`: EXCLUDED, the safe direction. No rule reads it, and what it records
-        // of the position (who is out, which game of the match) is compared through
-        // `eliminated_players`, `players` and `game_number`.
+        // `game_record`: EXCLUDED (display-only history). What it says of the position, who is
+        // out and which game of the match it is, is compared through its own fields.
         game_record: _,
         game_number: _,
         current_starting_player: _,

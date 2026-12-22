@@ -216,6 +216,23 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
         "the shortcut crowned early — the victim should still be at positive life, not {}",
         life(&runner, P1)
     );
+    // Nobody left, and the drained life total the board still shows is not the final one.
+    let result = recorded_result(&runner);
+    assert!(result.departures.is_empty());
+    let standings: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players[0], standing.place, standing.won))
+        .collect();
+    assert_eq!(standings, [(P0, 1, true), (P1, 2, false)]);
+    assert_eq!(result.standings[1].life, None);
+}
+
+fn recorded_result(runner: &GameRunner) -> engine::types::game_record::FinishedGame {
+    let record = runner.state().game_record.get().as_ref();
+    let finished = &record.expect("the game is recorded").finished;
+    assert_eq!(finished.len(), 1);
+    finished[0].clone()
 }
 
 /// CR 601.2f + CR 107.14 + CR 732.2a: the control that keeps the test above from being a blanket
@@ -1822,6 +1839,10 @@ fn interactive_3p_mandatory_no_loss_draw() {
         WaitingFor::GameOver { winner: None },
         "Interactive: an all-mandatory, no-loss, unstoppable net-progress loop is a CR 732.4 draw"
     );
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty() && result.departures.is_empty());
+    assert_eq!(result.standings.len(), 3);
+    assert!(result.standings.iter().all(|standing| standing.place == 1));
 
     // Discriminator: under Off the same fixture never draws via that branch (it grinds to the
     // iteration/growth backstop or keeps going — not GameOver{None} by this branch).

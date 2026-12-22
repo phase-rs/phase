@@ -1924,7 +1924,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     };
     filtered.play_trace = None;
     // Viewers receive the record as `DerivedViews::game_record`.
-    filtered.game_record = None;
+    filtered.game_record = Default::default();
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;

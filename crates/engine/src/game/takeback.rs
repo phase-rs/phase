@@ -1083,7 +1083,11 @@ mod tests {
 
     /// Who left at each recorded moment, with their place.
     fn recorded_departures(state: &GameState) -> Vec<Vec<(PlayerId, Option<usize>)>> {
-        let record = state.game_record.as_ref().expect("a departure is recorded");
+        let record = state
+            .game_record
+            .get()
+            .as_ref()
+            .expect("a departure is recorded");
         record
             .departures
             .iter()

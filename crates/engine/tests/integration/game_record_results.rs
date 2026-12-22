@@ -5,8 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use engine::game::derived_views::{derive_views, ClientGameStateRef};
+use engine::game::derived_views::{derive_filtered_views, derive_views, ClientGameStateRef};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
 use engine::types::actions::GameAction;
 use engine::types::events::LossReason;
@@ -246,6 +247,24 @@ fn a_draw_shares_the_best_place() {
     );
 }
 
+/// CR 104.2c: a side draws together, also with a hero who left earlier.
+#[test]
+fn a_drawn_archenemy_game_ranks_the_heroes_together() {
+    let mut runner = main_phase_game(FormatConfig::archenemy(), 4);
+    concede(&mut runner, P3);
+    set_life(&mut runner, &[P0, P1, P2], 0);
+    pass(&mut runner);
+    assert_over(&runner, true);
+    let result = only_result(&runner);
+    assert_eq!(result.departures.len(), 2);
+    assert!(
+        places(&result)
+            .iter()
+            .all(|(_, place, won)| *place == 1 && !won),
+        "{result:?}"
+    );
+}
+
 /// A single-Horde game (P0 the Horde) at the survivors' upkeep, with the Horde beaten: its
 /// library is empty and it controls no creature.
 fn beaten_horde() -> GameState {
@@ -328,9 +347,26 @@ fn every_viewer_receives_the_same_record() {
         );
         assert!(wire["state"].get("game_record").is_none());
     }
+
+    // The finished game, through the server's route: it derives from the state it filtered.
+    concede(&mut runner, P2);
+    assert_over(&runner, false);
+    let authority = runner.state();
+    let expected = record(authority);
+    assert_eq!(expected.finished.len(), 1);
+    for viewer in [None, Some(P0), Some(P1), Some(P2)] {
+        let filtered = match viewer {
+            Some(viewer) => filter_state_for_viewer(authority, viewer),
+            None => filter_state_for_unseated_viewer(authority),
+        };
+        assert!(filtered.game_record.is_none());
+        let views = derive_filtered_views(authority, &filtered, viewer);
+        assert_eq!(views.game_record.as_deref(), Some(&expected));
+        assert_eq!(views.shown_result, Some(0));
+    }
 }
 
-/// `PartialEq for GameState` leaves the record out, so this compares it by name.
+/// A display-only value always compares equal, so this compares what it holds.
 #[test]
 fn a_save_keeps_the_record_and_an_older_save_is_marked() {
     let mut runner = free_for_all(4);
@@ -344,8 +380,8 @@ fn a_save_keeps_the_record_and_an_older_save_is_marked() {
     concede(&mut runner, P3);
     let mut save = serde_json::to_value(runner.state()).expect("save");
     let restored: GameState = serde_json::from_value(save.clone()).expect("restore");
-    assert!(restored.game_record.is_some());
-    assert_eq!(restored.game_record, runner.state().game_record);
+    assert!(!restored.game_record.is_none());
+    assert_eq!(restored.game_record.get(), runner.state().game_record.get());
 
     save.as_object_mut()
         .expect("an object")
