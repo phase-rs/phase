@@ -55880,8 +55880,9 @@ fn parse_effect_chain_ir_body(
     // while the pre-loop special-case IR builders above still observe the
     // caller's value. The pair is always reached — the loop body contains no
     // statement-level `return` — so no value can escape to the caller.
-    // One exception: a lost coin-flip outcome's first chunk reads the seeded
-    // `outcome_declared_object_target` (CR 705.2).
+    // One exception: when the coin fold seeded `outcome_declared_object_target`
+    // (the won outcome declared an eligible object), the lost outcome's first
+    // chunk reads it.
     // CR 601.2c + CR 608.2k: a nested chain may clear its local target
     // registry, but that cannot reinstate a departure referent shadowed by
     // an enclosing clause's announced object.
@@ -55922,8 +55923,8 @@ fn parse_effect_chain_ir_body(
         // is published PATH-INDEPENDENTLY — ahead of `try_parse_generic_instead_clause`
         // (the producer for the "If <cond>, instead <body>" rider that carries
         // Hazel of the Rootbloom) as well as `strip_leading_general_conditional`
-        // and `strip_suffix_conditional` further down the body. Reassigned
-        // unconditionally every iteration as a pure function of the clauses
+        // and `strip_suffix_conditional` further down the body. Reassigned on
+        // every chunk that is not swallowed, as a pure function of the clauses
         // pushed so far, so none of the body's early `continue` paths can leave
         // a stale antecedent for the next chunk. The one addition is the lost
         // coin-flip seed below, applied to the first chunk only.

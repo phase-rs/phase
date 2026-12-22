@@ -1431,8 +1431,9 @@ pub struct ParseContext {
     /// lowered through them). `None` on the first chunk of every chain and on
     /// every standalone parse. Never serialized.
     ///
-    /// One exception to the above: the first chunk of a lost coin-flip outcome
-    /// reads [`Self::outcome_declared_object_target`] here instead.
+    /// One exception to the above: when the coin fold seeded
+    /// [`Self::outcome_declared_object_target`], the lost outcome's first chunk
+    /// reads that object here instead.
     pub chain_declared_object_target: Option<TargetFilter>,
     /// CR 608.2c: the reference to the player slot an ENCLOSING effect chain
     /// already declared, for a nested `parse_effect_chain_ir` whose own builder
