@@ -568,8 +568,7 @@ export function DeckStack({
   }, []);
 
   const contextItem = contextMenu?.item;
-  // Subscribes to scryfall-data readiness, so a menu opened before the data is
-  // resident updates once it arrives.
+  // Refreshes the open menu when the card-data request it joined succeeds.
   const contextOracleId = useCardOracleId(contextItem?.name ?? null);
   const contextHasAlternates = useHasAlternatePrintings(contextOracleId);
   const contextTarget = contextItem && contextItem.section !== "commander"

@@ -1,7 +1,7 @@
 // A list-view context menu opened before scryfall-data is resident must update
 // once it arrives. Kept in its own file: the data cache is module-level, so this
 // needs a module graph in which nothing has loaded it yet.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { STORAGE_KEY_PREFIX } from "../../../constants/storage";
@@ -66,9 +66,7 @@ describe("DeckBuilder list context menu before scryfall-data is resident", () =>
       onSearchFiltersChange={vi.fn()}
       onResetSearch={vi.fn()}
     />);
-    const selector = '[data-card-name="eternal witness"] > div';
-    await waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
-    fireEvent.contextMenu(document.querySelector(selector)!);
+    fireEvent.contextMenu(await screen.findByText("Eternal Witness"));
     const menu = await screen.findByRole("menu", { name: "Eternal Witness" });
     // Reach: the menu is open while the data request is still pending.
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain("/scryfall-data.json");

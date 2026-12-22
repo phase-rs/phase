@@ -151,8 +151,7 @@ export function DeckBuilder({
     count: 1,
     sourcePrinting: listHover?.sourcePrinting,
   });
-  // Subscribes to scryfall-data readiness, so a menu opened before the data is
-  // resident updates once it arrives.
+  // Refreshes the open menu when the card-data request it joined succeeds.
   const listContextOracleId = useCardOracleId(listContextMenu?.cardName ?? null);
   const listContextHasAlternates = useHasAlternatePrintings(listContextOracleId);
   useEffect(() => {
