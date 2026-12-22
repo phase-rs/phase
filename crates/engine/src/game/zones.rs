@@ -691,11 +691,11 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // face-down spell leaving the stack for a zone other than the battlefield,
         // is revealed to all players. Restore its stored identity so public zones
         // show the real card instead of a face-down 2/2 shell.
-        if obj_mut.face_down
-            && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield))
+        if (from == Zone::Battlefield && (obj_mut.face_down || obj_mut.is_face_down_component()))
+            || (from == Zone::Stack && to != Zone::Battlefield && obj_mut.face_down)
         {
             obj_mut.face_down = false;
-            obj_mut.face_down_marks_public = None;
+            obj_mut.forget_face_down_marks();
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
             }

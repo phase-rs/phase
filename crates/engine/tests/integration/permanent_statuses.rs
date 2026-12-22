@@ -235,6 +235,8 @@ fn public_class_level_survives_turning_face_down() {
     let class = card(&mut scenario, P0, CLASS, Zone::Hand);
     let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
     let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+    let land = card(&mut scenario, P0, "Forest", Zone::Library);
     let mut runner = scenario.build();
 
     fund(&mut runner, P0, &[Red]);
@@ -256,7 +258,8 @@ fn public_class_level_survives_turning_face_down() {
     animate(&mut runner, opalescence, class);
     assert_rows(runner.state(), class, &[ClassLevel { level: 3 }]);
     turn_down(&mut runner, cyber, class);
-    // Bug: permanentStatusKeys gates the level on !face_down even when it was earned in public.
+    assert_rows(runner.state(), class, &[ClassLevel { level: 3 }]);
+    mutate_greathorn_onto(&mut runner, greathorn, class, land);
     assert_rows(runner.state(), class, &[ClassLevel { level: 3 }]);
 }
 
@@ -384,8 +387,7 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
 
-        // Break Open turns the pile up, but the card under it is not brought back, so it
-        // publishes nothing of that card.
+        // Exercise the current pile turn-up path, not component turning under CR 730.2f.
         fund(&mut runner, P1, &[Red, Colorless]);
         runner.act(GameAction::PassPriority).unwrap();
         runner.cast(open).target_object(host).commit();
@@ -394,6 +396,189 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         assert!(!runner.state().objects[&host].face_down);
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
     }
+}
+
+#[test]
+fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
+    for name in [CLASS, CASE] {
+        let mut scenario = scenario();
+        let host = card(&mut scenario, P0, name, Zone::Library);
+        let land = card(&mut scenario, P0, "Forest", Zone::Library);
+        let model = card(&mut scenario, P1, name, Zone::Battlefield);
+        let coat = card(&mut scenario, P0, "Cryptic Coat", Zone::Hand);
+        let greathorn = card(&mut scenario, P0, "Migratory Greathorn", Zone::Hand);
+        let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+        let weave = card(&mut scenario, P0, "Mirrorweave", Zone::Hand);
+        let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+        let open = card(&mut scenario, P1, "Break Open", Zone::Hand);
+        let murder = card(&mut scenario, P0, "Murder", Zone::Hand);
+        let swords = card(&mut scenario, P0, "Swords to Plowshares", Zone::Hand);
+        let counterpart = card(&mut scenario, P0, "Cackling Counterpart", Zone::Hand);
+        let mut runner = scenario.build();
+        cloak(&mut runner, coat, host);
+        mutate_greathorn_onto(&mut runner, greathorn, host, land);
+        animate(&mut runner, opalescence, model);
+        fund(&mut runner, P0, &[White, White, Colorless, Colorless]);
+        let copy = runner.cast(weave).target_object(model).resolve();
+        copy.assert_zone(&[weave], Zone::Graveyard);
+        assert_settled(copy.state(), P0);
+        assert_eq!(copy.state().objects[&host].name, name);
+        assert_rows(copy.state(), host, &[CantBeBlocked { source_name: None }]);
+
+        let earned = if name == CLASS {
+            fund(&mut runner, P0, &[Red, Colorless]);
+            runner.activate(host, 0).resolve();
+            assert_settled(runner.state(), P0);
+            assert_eq!(runner.state().objects[&host].class_level, Some(2));
+            ClassLevel { level: 2 }
+        } else {
+            // CR 707.2b: removing the model does not remove the copied end-step ability.
+            fund(&mut runner, P0, &[Black, Black, Colorless]);
+            let kill = runner.cast(murder).target_object(model).resolve();
+            kill.assert_zone(&[model], Zone::Graveyard);
+            runner.advance_to_end_step();
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { player: P0, .. }
+            ) {
+                runner.declare_attackers(&[]).unwrap();
+                runner.advance_to_end_step();
+            }
+            assert_eq!(
+                (runner.state().active_player, runner.state().phase),
+                (P0, Phase::End)
+            );
+            assert_trigger(runner.state(), host, |effect| {
+                matches!(effect, Effect::SolveCase)
+            });
+            pass_round(&mut runner);
+            assert_settled(runner.state(), P0);
+            assert!(
+                runner.state().objects[&host]
+                    .case_state
+                    .as_ref()
+                    .unwrap()
+                    .is_solved
+            );
+            Solved
+        };
+        let rows = if name == CLASS {
+            [CantBeBlocked { source_name: None }, earned]
+        } else {
+            [earned, CantBeBlocked { source_name: None }]
+        };
+        for turned_down in [false, true] {
+            if turned_down {
+                turn_down(&mut runner, cyber, host);
+            }
+            assert_rows(runner.state(), host, &rows);
+            if name == CASE {
+                for (viewer, frame) in [
+                    (Some(P0), filter_state_for_viewer(runner.state(), P0)),
+                    (Some(P1), filter_state_for_viewer(runner.state(), P1)),
+                    (None, filter_state_for_unseated_viewer(runner.state())),
+                ] {
+                    let case = frame.objects[&host].case_state.as_ref().unwrap();
+                    assert!(case.is_solved);
+                    let wire = serde_json::to_value(case).unwrap();
+                    assert_eq!(wire.get("solve_condition").is_some(), viewer == Some(P0));
+                }
+            }
+        }
+        if name == CASE {
+            fund(&mut runner, P0, &[White]);
+            let exit = runner.cast(swords).target_object(host).resolve();
+            assert_settled(exit.state(), P0);
+            exit.assert_zone(&[host, greathorn], Zone::Exile);
+            let case = &exit.state().objects[&host];
+            assert_eq!(case.case_solved_public, None);
+            continue;
+        }
+
+        // B9: the old pile record still governs saves without either per-mark fact.
+        let mut save = serde_json::to_value(runner.state()).unwrap();
+        let fields = save["objects"][host.0.to_string()].as_object_mut().unwrap();
+        assert_eq!(
+            fields.remove("class_level_public"),
+            Some(serde_json::Value::Bool(true))
+        );
+        fields.remove("case_solved_public");
+        let legacy: GameState = serde_json::from_value(save).unwrap();
+        assert_rows(&legacy, host, &[CantBeBlocked { source_name: None }]);
+
+        fund(&mut runner, P1, &[Red, Colorless]);
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(open).target_object(host).commit();
+        pass_round(&mut runner);
+        assert_settled(runner.state(), P1);
+        assert_eq!(runner.state().objects[&open].zone, Zone::Graveyard);
+        assert!(!runner.state().objects[&host].face_down);
+        assert_rows(runner.state(), host, &rows);
+
+        // CR 716.2b: a new copy token does not acquire the designation.
+        fund(&mut runner, P0, &[Blue, Blue, Colorless]);
+        let copy = runner.cast(counterpart).target_object(host).resolve();
+        assert_settled(copy.state(), P0);
+        let token = copy
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| copy.state().objects[id].is_token)
+            .expect("Counterpart created its copy");
+        assert_eq!(copy.state().objects[&token].name, CLASS);
+        assert_ne!(copy.state().objects[&token].class_level, Some(2));
+        assert_eq!(copy.state().objects[&token].class_level_public, None);
+
+        fund(&mut runner, P0, &[White]);
+        let exit = runner.cast(swords).target_object(host).resolve();
+        assert_settled(exit.state(), P0);
+        exit.assert_zone(&[host, greathorn], Zone::Exile);
+        assert_eq!(exit.state().objects[&host].class_level_public, None);
+        assert_eq!(exit.state().objects[&host].face_down_marks_public, None);
+    }
+}
+
+#[test]
+fn level_gained_after_turning_down_in_response_stays_private() {
+    let mut scenario = scenario();
+    let class = card(&mut scenario, P0, CLASS, Zone::Hand);
+    let opalescence = card(&mut scenario, P0, "Opalescence", Zone::Hand);
+    let cyber = card(&mut scenario, P0, "Cyber Conversion", Zone::Hand);
+    let mut runner = scenario.build();
+
+    fund(&mut runner, P0, &[Red]);
+    runner
+        .cast(class)
+        .resolve()
+        .assert_zone(&[class], Zone::Battlefield);
+    animate(&mut runner, opalescence, class);
+    fund(&mut runner, P0, &[Red, Colorless]);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: class,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .unwrap();
+    fund(&mut runner, P0, &[Blue, Blue]);
+    runner.cast(cyber).target_object(class).commit();
+    pass_round(&mut runner);
+    assert_face_down(runner.state(), class, FaceDownCause::TurnedFaceDown);
+    assert_eq!(runner.state().objects[&class].class_level, Some(1));
+    assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
+    pass_round(&mut runner);
+    assert_settled(runner.state(), P0);
+    assert_eq!(runner.state().objects[&class].class_level, Some(2));
+    assert_rows(runner.state(), class, &[]);
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&class].class_level,
+        None
+    );
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P0).objects[&class].class_level,
+        Some(2)
+    );
 }
 
 #[test]

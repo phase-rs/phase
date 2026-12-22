@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -14,8 +15,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization, StackEntryKind,
-    WaitingFor,
+    CastPaymentMode, CastingVariant, GameState, PersistedGameState, PersistedRestoreFinalization,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
@@ -129,6 +130,59 @@ fn wire_mark_paths(state: &GameState, events: &[GameEvent], viewer: PlayerId) ->
     visit(&frame, "/state", &mut found);
     visit(&events, "/events", &mut found);
     found
+}
+
+fn wire_frame(state: &GameState, viewer: PlayerId) -> Value {
+    serde_json::to_value(ClientGameStateRef::wrap(
+        state,
+        (viewer != SPECTATOR).then_some(viewer),
+    ))
+    .expect("serialize whole client frame")
+}
+
+fn assert_class_identity(
+    step: &str,
+    state: &GameState,
+    events: &[GameEvent],
+    printed: &engine::types::card::PrintedCardRef,
+    revealed: bool,
+) -> [Value; 2] {
+    let needles = [
+        CLASS.to_owned(),
+        printed.oracle_id.clone(),
+        format!("\"face_name\":\"{}\"", printed.face_name),
+        "\"Enchantment\"".to_owned(),
+        "\"Class\"".to_owned(),
+    ];
+    let controller = wire_frame(state, P0).to_string();
+    for needle in &needles {
+        assert!(
+            controller.contains(needle),
+            "{step}, controller: missing {needle}"
+        );
+    }
+
+    [P1, SPECTATOR].map(|viewer| {
+        let frame = wire_frame(state, viewer);
+        let wire = frame.to_string();
+        let events = filter_events_for_viewer(events, state, viewer);
+        let log = engine::game::log::resolve_log_entries(&events, state, state);
+        let history = serde_json::to_string(&(events, log)).unwrap();
+        for needle in &needles {
+            assert_eq!(
+                wire.contains(needle),
+                revealed,
+                "{step}, {viewer:?}: unexpected visibility of {needle} in frame"
+            );
+            if !revealed {
+                assert!(
+                    !history.contains(needle),
+                    "{step}, {viewer:?}: history disclosed {needle}"
+                );
+            }
+        }
+        frame
+    })
 }
 
 fn view(state: &GameState, viewer: PlayerId) -> GameState {
@@ -461,6 +515,245 @@ fn hidden_class_case_marks_in_hand_library_and_cloaked_mutate_pile() {
 }
 
 #[test]
+fn buried_class_identity_stays_private_until_reveal() {
+    let mut class_frames = None;
+    for name in [CLASS, BEARS] {
+        let mut scenario = main_phase();
+        let host = card(&mut scenario, name, Zone::Library);
+        let forest = card(&mut scenario, "Forest", Zone::Library);
+        let coat = card(&mut scenario, "Cryptic Coat", Zone::Hand);
+        let greathorn = card(&mut scenario, "Migratory Greathorn", Zone::Hand);
+        let cyber = card(&mut scenario, "Cyber Conversion", Zone::Hand);
+        let weave = card(&mut scenario, "Mirrorweave", Zone::Hand);
+        let model = card(&mut scenario, BEARS, Zone::Battlefield);
+        let swords = card(&mut scenario, "Swords to Plowshares", Zone::Hand);
+        let veil = card(&mut scenario, "Snakeskin Veil", Zone::Hand);
+        let mut runner = scenario.build();
+        let printed = runner.state().objects[&host].printed_ref.clone().unwrap();
+
+        let cloak_events = cloak(&mut runner, coat, host);
+        if name == CLASS {
+            // The model also has no Enchantment or Class type words.
+            assert_class_identity("A1 cloak", runner.state(), &cloak_events, &printed, false);
+            let mut end = GameRunner::from_state(runner.state().clone());
+            end.act(GameAction::Concede { player_id: P1 }).unwrap();
+            assert!(matches!(
+                end.state().waiting_for,
+                WaitingFor::GameOver { .. }
+            ));
+            assert_class_identity("A8 cloak", end.state(), &[], &printed, true);
+        }
+        let mut events = cloak_events;
+        events.extend(mutate_on_top(&mut runner, greathorn, host, forest, "A2"));
+        fund(&mut runner, &[Green]);
+        let counter = runner.cast(veil).target_object(host).resolve();
+        assert_settled(counter.state(), "A2 counter");
+        events.extend_from_slice(counter.events());
+        let merged = runner.state();
+        let frames = if name == CLASS {
+            assert_class_identity("A2", merged, &events, &printed, false)
+        } else {
+            [P1, SPECTATOR].map(|viewer| wire_frame(merged, viewer))
+        };
+        for viewer in [P1, SPECTATOR] {
+            let projected = view(merged, viewer);
+            let pile = &projected.objects[&host];
+            assert_eq!(pile.name, "Migratory Greathorn");
+            assert_eq!(pile.printed_ref, merged.objects[&greathorn].printed_ref);
+            assert_eq!(
+                pile.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+                Some(&1)
+            );
+            assert_eq!(
+                pile.display_identity(),
+                merged.objects[&host].display_identity()
+            );
+            assert_eq!(
+                pile.power(Reader::Outside),
+                merged.objects[&host].power(Reader::Outside)
+            );
+            assert_eq!(
+                pile.toughness(Reader::Outside),
+                merged.objects[&host].toughness(Reader::Outside)
+            );
+        }
+        if name == BEARS {
+            assert_eq!(
+                frames,
+                class_frames.take().expect("Class scenario ran first")
+            );
+            continue;
+        }
+        class_frames = Some(frames);
+
+        let mut copy = GameRunner::from_state(merged.clone());
+        fund(&mut copy, &[White, White, Colorless, Colorless]);
+        let outcome = copy.cast(weave).target_object(model).resolve();
+        assert_settled(outcome.state(), "A5");
+        assert_eq!(outcome.state().objects[&host].name, BEARS);
+        assert_class_identity("A5", outcome.state(), outcome.events(), &printed, false);
+
+        let mut exit = GameRunner::from_state(merged.clone());
+        fund(&mut exit, &[White]);
+        let outcome = exit.cast(swords).target_object(host).resolve();
+        assert_settled(outcome.state(), "A9");
+        outcome.assert_zone(&[host, greathorn], Zone::Exile);
+        for viewer in [P0, P1, SPECTATOR] {
+            let frame = view(outcome.state(), viewer);
+            for (id, name) in [(host, CLASS), (greathorn, "Migratory Greathorn")] {
+                let component = &frame.objects[&id];
+                assert_eq!(component.name, name);
+                assert_eq!(component.owner, P0);
+                assert!(!component.face_down);
+            }
+        }
+        assert_class_identity("A9", outcome.state(), outcome.events(), &printed, true);
+
+        for turn_down in [false, true] {
+            if turn_down {
+                let events = cyber_conversion(&mut runner, cyber, host, "A3");
+                assert_class_identity("A3", runner.state(), &events, &printed, false);
+                let opponent = view(runner.state(), P1);
+                let body = &opponent.objects[&host];
+                assert!(body.face_down);
+                assert!(body.printed_ref.is_none());
+            }
+            let mut end = GameRunner::from_state(runner.state().clone());
+            end.act(GameAction::Concede { player_id: P1 }).unwrap();
+            assert!(matches!(
+                end.state().waiting_for,
+                WaitingFor::GameOver { .. }
+            ));
+            assert_class_identity("A8 pile", end.state(), &[], &printed, true);
+        }
+    }
+}
+
+/// CR 708.5: you may look at a face-down permanent you control. The player who takes over
+/// a pile, or a single face-down card, gains that look and its former controller loses it.
+#[test]
+fn only_the_current_controller_may_look_at_the_buried_card() {
+    for mutated in [false, true] {
+        let mut scenario = main_phase();
+        let host = card(&mut scenario, CLASS, Zone::Library);
+        let forest = card(&mut scenario, "Forest", Zone::Library);
+        let coat = card(&mut scenario, "Cryptic Coat", Zone::Hand);
+        let greathorn = card(&mut scenario, "Migratory Greathorn", Zone::Hand);
+        let unsummon = card(&mut scenario, "Boomerang", Zone::Hand);
+        let treason = scenario.add_real_card(
+            P1,
+            "Act of Treason",
+            Zone::Hand,
+            shared_card_db().expect("committed card fixtures"),
+        );
+        for player in [P0, P1] {
+            for _ in 0..3 {
+                scenario.add_real_card(player, "Forest", Zone::Library, shared_card_db().unwrap());
+            }
+        }
+        let mut runner = scenario.build();
+        cloak(&mut runner, coat, host);
+        if mutated {
+            mutate_on_top(&mut runner, greathorn, host, forest, "A10");
+        }
+        // Without the Equipment the card has no ward against the opponent's spell.
+        fund(&mut runner, &[Blue, Blue]);
+        let outcome = runner.cast(unsummon).target_object(coat).resolve();
+        outcome.assert_zone(&[coat], Zone::Hand);
+        runner.advance_to_end_step();
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(
+            runner.state().active_player,
+            P1,
+            "A10: opponent's main phase"
+        );
+
+        let sees = |state: &GameState, viewer| {
+            view(state, viewer).objects[&host]
+                .back_face
+                .as_ref()
+                .is_some_and(|face| face.name == CLASS)
+        };
+        let lookers = |state: &GameState| [P0, P1, SPECTATOR].map(|viewer| sees(state, viewer));
+        assert_eq!(lookers(runner.state()), [true, false, false], "before");
+        for &kind in &[Red, Colorless, Colorless, Colorless, Colorless] {
+            runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+                kind,
+                ObjectId(0),
+                false,
+                vec![],
+            ));
+        }
+        runner.cast(treason).target_object(host).commit();
+        for _ in 0..8 {
+            match runner.state().waiting_for {
+                WaitingFor::UnlessPayment { .. } => {
+                    runner.act(GameAction::PayUnlessCost { pay: true }).unwrap();
+                }
+                _ if runner.state().stack.is_empty() => break,
+                _ => {
+                    runner.act(GameAction::PassPriority).unwrap();
+                }
+            }
+        }
+        assert_eq!(runner.state().objects[&host].controller, P1, "taken over");
+        assert_eq!(runner.state().objects[&host].owner, P0);
+        assert_eq!(lookers(runner.state()), [false, true, false], "after");
+        for viewer in [P0, SPECTATOR] {
+            assert!(
+                !wire_frame(runner.state(), viewer)
+                    .to_string()
+                    .contains(CLASS),
+                "A10, {viewer:?}, mutated {mutated}: the buried card is named"
+            );
+        }
+    }
+}
+
+#[test]
+fn real_face_down_cast_hides_the_printed_spell_and_permanent() {
+    let mut scenario = main_phase();
+    let hydra = card(&mut scenario, "Hooded Hydra", Zone::Hand);
+    let mut runner = scenario.build();
+    let printed = runner.state().objects[&hydra].printed_ref.clone().unwrap();
+    fund(&mut runner, &[Colorless, Colorless, Colorless]);
+    let cast = runner
+        .cast(hydra)
+        .casting_variant(CastingVariant::FaceDown)
+        .commit();
+    let mut events = cast.events().to_vec();
+    assert_eq!(cast.state().objects[&hydra].zone, Zone::Stack);
+    for zone in [Zone::Stack, Zone::Battlefield] {
+        let state = runner.state();
+        let object = &state.objects[&hydra];
+        assert_eq!(object.zone, zone);
+        assert!(object.face_down);
+        assert_eq!(object.face_down_cause, Some(FaceDownCause::Morph));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
+        let controller_frame = wire_frame(state, P0).to_string();
+        for viewer in [P1, SPECTATOR] {
+            let frame = wire_frame(state, viewer).to_string();
+            let wire_events =
+                serde_json::to_string(&filter_events_for_viewer(&events, state, viewer)).unwrap();
+            for needle in [&printed.face_name, &printed.oracle_id] {
+                assert!(controller_frame.contains(needle));
+                assert!(!frame.contains(needle) && !wire_events.contains(needle));
+            }
+        }
+        if zone == Zone::Stack {
+            events = pass_once_around(&mut runner, "A1 morph resolves");
+            assert_settled(runner.state(), "A1 morph resolves");
+        }
+    }
+}
+
+#[test]
 fn hidden_class_case_marks_in_danny_pinks_waiting_draw_trigger() {
     for name in [CLASS, BEARS] {
         let mut scenario = main_phase();
@@ -731,6 +1024,15 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
             1,
             "6b, before old ability resolves",
         );
+        for viewer in [P1, SPECTATOR, P0] {
+            assert_eq!(
+                wire_frame(runner.state(), viewer)
+                    .to_string()
+                    .contains(name),
+                viewer == P0,
+                "A1 manifestation: {viewer:?}"
+            );
+        }
         if name == CLASS {
             assert!(
                 runner.state().stack.last().is_some_and(|entry| {
@@ -759,6 +1061,18 @@ fn hidden_class_case_marks_manifested_before_old_level_ability_resolves() {
             false,
             true,
         );
+        if name == CLASS {
+            for viewer in [P0, P1, SPECTATOR] {
+                assert_eq!(
+                    filter_events_for_viewer(&events, runner.state(), viewer).iter().any(
+                        |event| matches!(event, GameEvent::ClassLevelGained { object_id, level: 2 }
+                            if *object_id == subject)
+                    ),
+                    viewer == P0,
+                    "B6: only the viewer who may look receives a private level write"
+                );
+            }
+        }
     }
 }
 

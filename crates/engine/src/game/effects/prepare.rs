@@ -506,7 +506,6 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.flipped = false;
     copy.face_down = false;
     copy.face_down_cause = None;
-    copy.face_down_marks_public = None;
     copy.phase_status = PhaseStatus::PhasedIn;
     copy.counters_mut(Reader::Bookkeeping).clear();
     crate::game::stickers::remove_stickers_from_copy(copy);

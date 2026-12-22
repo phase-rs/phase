@@ -1,6 +1,7 @@
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
+use crate::types::zones::Zone;
 
 /// CR 716.2a: Set the class level on the source Class enchantment.
 /// Setting the new level happens as part of the level ability's resolution.
@@ -17,6 +18,8 @@ pub fn resolve(
     let source_id = ability.source_id;
     if let Some(obj) = state.objects.get_mut(&source_id) {
         obj.class_level = Some(level);
+        // CR 716.2b: This designation belongs to the permanent, not its printed face.
+        obj.class_level_public = (obj.zone == Zone::Battlefield).then_some(!obj.face_down);
         events.push(GameEvent::ClassLevelGained {
             object_id: source_id,
             level,

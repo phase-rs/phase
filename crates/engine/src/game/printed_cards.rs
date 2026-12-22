@@ -311,7 +311,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         if let Some(ref sc) = card_face.solve_condition {
             obj.case_state = Some(super::game_object::CaseState {
                 is_solved: false,
-                solve_condition: sc.clone(),
+                solve_condition: Some(sc.clone()),
             });
         }
     }

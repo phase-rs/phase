@@ -3700,9 +3700,8 @@ fn permanent_status_rows(
     // CR 716.2b + CR 719.3b: levels and solved status can outlast the
     // visible Class or Case. Hidden components use the same gate as redaction.
     let visible_face = !object.face_down && object.component_face_down != Some(true);
-    let marks_public = visible_face || object.public_face_down_marks();
     if let Some(case) = &object.case_state {
-        if case.is_solved && marks_public {
+        if case.is_solved && (visible_face || object.public_case_solved()) {
             rows.push(Solved);
         } else if !case.is_solved && visible_face {
             rows.push(Case);
@@ -3732,7 +3731,10 @@ fn permanent_status_rows(
                 .map(|partner| partner.name.clone()),
         });
     }
-    if let Some(level) = object.class_level.filter(|_| marks_public) {
+    if let Some(level) = object
+        .class_level
+        .filter(|_| visible_face || object.public_class_level())
+    {
         rows.push(ClassLevel { level });
     }
     rows

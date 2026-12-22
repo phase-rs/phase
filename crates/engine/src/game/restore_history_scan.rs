@@ -96,6 +96,8 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         face_down: _,
         face_down_cause: _,
         face_down_marks_public: _,
+        class_level_public: _,
+        case_solved_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -383,7 +385,9 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             is_solved: _,
             solve_condition,
         } = case_state;
-        if solve_condition_history(solve_condition).reads_last_turn_damage_history() {
+        if solve_condition.as_ref().is_some_and(|condition| {
+            solve_condition_history(condition).reads_last_turn_damage_history()
+        }) {
             return true;
         }
     }
@@ -1127,13 +1131,13 @@ mod tests {
         assert_object_field("case_state", |object, window| {
             object.case_state = Some(CaseState {
                 is_solved: false,
-                solve_condition: SolveCondition::Condition {
+                solve_condition: Some(SolveCondition::Condition {
                     condition: StaticCondition::QuantityComparison {
                         lhs: damage_expr(window),
                         comparator: Comparator::GE,
                         rhs: QuantityExpr::Fixed { value: 1 },
                     },
-                },
+                }),
             });
         });
         assert_object_field("exile_from_stack_rider", |object, window| {

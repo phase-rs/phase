@@ -21240,7 +21240,7 @@ fn restore_face_down_cast_object(
         obj.face_down = restore_face_down;
         obj.face_down_cause = None;
         // Left on a card back in a hidden zone, it would tell which one was announced.
-        obj.face_down_marks_public = None;
+        obj.forget_face_down_marks();
     }
 }
 

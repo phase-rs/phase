@@ -396,7 +396,8 @@ pub enum PhaseOutCause {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseState {
     pub is_solved: bool,
-    pub solve_condition: SolveCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<SolveCondition>,
 }
 
 /// CR 709.5: where a Room object's door assignment comes from as it enters.
@@ -1114,6 +1115,14 @@ pub struct GameObject {
     /// `turn_face_down::turn_permanent_face_down`; read through `public_face_down_marks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_down_marks_public: Option<bool>,
+    /// Whether the current Class level, and below it the solved status, was gained on a
+    /// face-up permanent, so that everyone saw it (CR 716.2b + CR 719.3b). Independent of
+    /// what is known of the card itself. `None` until one is gained on the battlefield, and
+    /// in games saved before the fields; then `face_down_marks_public` decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_level_public: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_solved_public: Option<bool>,
     pub flipped: bool,
     pub transformed: bool,
     /// CR 701.27f: Number of successful transforms/conversions of this object.
@@ -2351,6 +2360,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         face_down: _,
         face_down_cause: _,
         face_down_marks_public: _,
+        class_level_public: _,
+        case_solved_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -3985,6 +3996,8 @@ impl GameObject {
             face_down: false,
             face_down_cause: None,
             face_down_marks_public: None,
+            class_level_public: None,
+            case_solved_public: None,
             flipped: false,
             transformed: false,
             transformation_count: 0,
@@ -5091,7 +5104,7 @@ impl GameObject {
         self.pre_merge_is_token = None;
         // CR 730.2e + CR 400.7: component status belongs to this battlefield object.
         self.component_face_down = None;
-        self.face_down_marks_public = None;
+        self.forget_face_down_marks();
         // CR 730.3 + CR 400.7: merge copy effects are battlefield-scoped and are
         // pruned at the battlefield-exit seam before this reset. Clear the stored
         // id so a re-entering object cannot point at a stale transient effect.
@@ -5307,7 +5320,7 @@ impl GameObject {
     /// without looking at it. CR 708.5 + CR 708.6 distinguish looking at a card from
     /// tracking what happened to it in public. Levels and solved status can outlast the
     /// visible Class or Case (CR 716.2b + CR 719.3b).
-    pub(crate) fn public_face_down_marks(&self) -> bool {
+    pub(crate) fn legacy_face_down_marks_public(&self) -> bool {
         self.face_down_marks_public.unwrap_or_else(|| {
             // A game saved before the record. Turning a face-up pile face down stamps
             // this cause even on a component that was already hidden, so in a pile only
@@ -5319,12 +5332,28 @@ impl GameObject {
         })
     }
 
+    pub(crate) fn public_class_level(&self) -> bool {
+        self.class_level_public
+            .unwrap_or_else(|| self.legacy_face_down_marks_public())
+    }
+
+    pub(crate) fn public_case_solved(&self) -> bool {
+        self.case_solved_public
+            .unwrap_or_else(|| self.legacy_face_down_marks_public())
+    }
+
+    pub(crate) fn forget_face_down_marks(&mut self) {
+        self.face_down_marks_public = None;
+        self.class_level_public = None;
+        self.case_solved_public = None;
+    }
+
     /// The permanent is face up again, so it has no hidden marks to record. A pile whose
     /// component was already hidden when it was turned down keeps the record: that card's
     /// face is not rebuilt when the pile turns up, so none of its marks are published.
     pub(crate) fn clear_face_down_marks_record(&mut self) {
         if self.component_face_down != Some(true) {
-            self.face_down_marks_public = None;
+            self.forget_face_down_marks();
         }
     }
 

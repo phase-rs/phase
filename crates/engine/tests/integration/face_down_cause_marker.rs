@@ -230,9 +230,11 @@ fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {
             object.zone,
             object.face_down,
             object.face_down_cause,
-            object.face_down_marks_public
+            object.face_down_marks_public,
+            object.class_level_public,
+            object.case_solved_public
         ),
-        (Zone::Hand, false, None, None)
+        (Zone::Hand, false, None, None, None, None)
     );
 }
 

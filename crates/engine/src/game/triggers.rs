@@ -28138,7 +28138,10 @@ fn evaluate_solve_condition(
 ) -> bool {
     use crate::types::ability::SolveCondition;
 
-    match &cs.solve_condition {
+    let Some(condition) = &cs.solve_condition else {
+        return false;
+    };
+    match condition {
         SolveCondition::ObjectCount {
             filter,
             comparator,

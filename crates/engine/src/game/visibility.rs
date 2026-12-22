@@ -701,9 +701,8 @@ pub(crate) enum IdentityProjection {
     /// private agenda choices are a SEPARATE disclosure and stay redacted unless the
     /// view is the controller's own.
     FaceDownRevealed,
-    /// CR 708.5 + CR 730.2e: the top of the pile is public; only the Class and
-    /// Case marks of its face-down component need the observer projection.
-    FaceDownComponentMarksRedacted,
+    /// CR 708.5 + CR 730.2e: show the top of the pile, not its face-down component.
+    FaceDownComponentRedacted,
 }
 
 /// CR 601.2a + CR 406.3b: an object `player` may cast from where it currently sits must
@@ -1124,12 +1123,19 @@ pub(crate) fn identity_projection_for_viewer(
     // decision here: dropping an entry would skip the redaction leaf entirely and
     // publish the hidden card's own name. Both sides therefore get an explicit
     // entry, and `exempt_from_hiding` deliberately does not reach either.
-    let game_over = matches!(state.waiting_for, WaitingFor::GameOver { .. });
-    let may_look = |obj_id, controller| {
-        game_over
-            || can_view_private_for_player(controller)
+    project_face_down_identities(state, &mut projections, |obj_id, controller| {
+        can_view_private_for_player(controller)
             || viewer_may_look_at_face_down(state, obj_id, &can_view_private_for_player)
-    };
+    });
+    projections
+}
+
+fn project_face_down_identities(
+    state: &GameState,
+    projections: &mut BTreeMap<ObjectId, IdentityProjection>,
+    may_look: impl Fn(ObjectId, PlayerId) -> bool,
+) {
+    let game_over = matches!(state.waiting_for, WaitingFor::GameOver { .. });
     for obj_id in state
         .battlefield
         .iter()
@@ -1159,12 +1165,14 @@ pub(crate) fn identity_projection_for_viewer(
             && source.zone == Zone::Battlefield
             && source.component_face_down == Some(true)
         {
-            if !may_look(obj_id, source.controller) {
-                projections.insert(obj_id, IdentityProjection::FaceDownComponentMarksRedacted);
+            if !game_over && !may_look(obj_id, source.controller) {
+                projections.insert(obj_id, IdentityProjection::FaceDownComponentRedacted);
             }
             continue;
         }
-        if !source.face_down || source.back_face.is_none() {
+        if !source.face_down
+            || (source.back_face.is_none() && source.component_face_down != Some(true))
+        {
             continue;
         }
         // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
@@ -1188,15 +1196,13 @@ pub(crate) fn identity_projection_for_viewer(
         // components of merged permanents, and spells are revealed to all players.
         projections.insert(
             obj_id,
-            if may_look(obj_id, controller) {
+            if game_over || may_look(obj_id, controller) {
                 IdentityProjection::FaceDownRevealed
             } else {
                 IdentityProjection::FaceDownRedacted
             },
         );
     }
-
-    projections
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.5: an unseated wire observer has no player ID
@@ -1245,28 +1251,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
             hide_if_private(*object_id);
         }
     }
-    for object_id in state
-        .battlefield
-        .iter()
-        .chain(state.command_zone.iter())
-        .chain(state.stack.iter().map(|entry| &entry.id))
-        .chain(state.resolving_stack_entry.iter().map(|entry| &entry.id))
-    {
-        if let Some(object) = state.objects.get(object_id) {
-            if object.face_down && object.back_face.is_some() {
-                projections.insert(*object_id, IdentityProjection::FaceDownRedacted);
-            } else if !object.face_down
-                && object.zone == Zone::Battlefield
-                && object.component_face_down == Some(true)
-                && !matches!(state.waiting_for, WaitingFor::GameOver { .. })
-            {
-                projections.insert(
-                    *object_id,
-                    IdentityProjection::FaceDownComponentMarksRedacted,
-                );
-            }
-        }
-    }
+    project_face_down_identities(state, &mut projections, |_, _| false);
     projections
 }
 
@@ -1339,10 +1324,10 @@ pub(crate) fn hidden_from(state: &GameState, viewer: PlayerId) -> BTreeSet<Objec
     identity_projection_for_viewer(state, viewer)
         .into_iter()
         .filter_map(|(obj_id, projection)| match projection {
-            IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(obj_id),
-            // CR 730.2e: only marks of the pile's face-down component are private; the object itself is public.
-            IdentityProjection::FaceDownRevealed
-            | IdentityProjection::FaceDownComponentMarksRedacted => None,
+            IdentityProjection::Hidden
+            | IdentityProjection::FaceDownRedacted
+            | IdentityProjection::FaceDownComponentRedacted => Some(obj_id),
+            IdentityProjection::FaceDownRevealed => None,
         })
         .collect()
 }
@@ -1388,12 +1373,12 @@ fn hidden_view(
                 )
             })
             .collect();
-        let marks_redacted = projections
+        let component_redacted = projections
             .iter()
             .filter(|map| {
                 matches!(
                     map.get(&obj_id),
-                    Some(IdentityProjection::FaceDownComponentMarksRedacted)
+                    Some(IdentityProjection::FaceDownComponentRedacted)
                 )
             })
             .count();
@@ -1407,10 +1392,18 @@ fn hidden_view(
             KnownTo::EveryViewer if in_hand => seats == projections.len(),
             KnownTo::EveryViewer => seats > 0,
         };
-        // CR 730.2e: the pile itself is public, so its object is never among the blanked ids.
-        if withheld(marks_redacted) {
+        if component_redacted > 0 && withheld(component_redacted) {
+            blanked.insert(obj_id);
             if let Some(obj) = view.objects.get_mut(&obj_id) {
-                redact_face_down_marks(obj);
+                if obj.component_face_down != Some(true) {
+                    // An as-of frame has since revealed the component. The drive
+                    // must not use the newly known card to predict that reveal.
+                    hide_card(&mut view, obj_id);
+                } else if obj.face_down {
+                    redact_face_down_identity_from_observer(obj);
+                } else {
+                    redact_face_down_component(obj);
+                }
             }
         }
         let (true, Some(projection)) = (withheld(hiding.len()), hiding.first()) else {
@@ -1421,13 +1414,17 @@ fn hidden_view(
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {
                 if let Some(obj) = view.objects.get_mut(&obj_id) {
-                    redact_face_down_identity_from_observer(obj);
+                    if !obj.face_down && obj.component_face_down == Some(true) {
+                        redact_face_down_component(obj);
+                    } else {
+                        redact_face_down_identity_from_observer(obj);
+                    }
                 }
             }
             // CR 708.2a: the driven clone may carry no name for a face-down permanent.
             // `hiding` holds neither of these.
             IdentityProjection::FaceDownRevealed
-            | IdentityProjection::FaceDownComponentMarksRedacted => {}
+            | IdentityProjection::FaceDownComponentRedacted => {}
         }
     }
     (view, blanked)
@@ -2421,8 +2418,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // dispatched here to the leaf it names. The `match` is wildcard-free, so no leaf can
     // be dropped or misapplied.
     //
-    // Only leaves that hide identity record hidden ids. The marks-only leaf
-    // leaves the visible pile's identity and all its references alone.
+    // A partially hidden pile shares the face-down history treatment without
+    // hiding the public top card as a battlefield object.
     let identity_projection = match viewer {
         Some(viewer) => identity_projection_for_viewer(state, viewer),
         None => identity_projection_for_unseated_viewer(state),
@@ -2460,9 +2457,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     reveal_face_down_printed_identity(obj);
                 }
             }
-            IdentityProjection::FaceDownComponentMarksRedacted => {
+            IdentityProjection::FaceDownComponentRedacted => {
                 if let Some(obj) = filtered.objects.get_mut(&obj_id) {
-                    redact_face_down_marks(obj);
+                    face_down_observed_ids.insert(obj_id);
+                    redact_face_down_component(obj);
                 }
             }
         }
@@ -2625,7 +2623,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         )
     {
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
-        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
+        redact_observed_face_down_entry_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
     // CR 400.2 + CR 708.5: historical records can identify a face-down card by
@@ -4714,7 +4712,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     let mut redact_retained_event = |event: &mut GameEvent| {
         project_retained_pile_event(event, viewer);
         redact_spell_cast_event(event, state, viewer);
-        redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
+        redact_observed_face_down_entry_event(event, &face_down_observed_ids);
         // Earlier passes may have preceded a prompt rebuild. Strip marks
         // without changing the retained event's existing identity policy.
         redact_hidden_zone_change_event(event, &no_hidden_ids);
@@ -5101,6 +5099,21 @@ fn hidden_search_audiences(state: &GameState, events: &[GameEvent]) -> Vec<Hidde
     snapshots
 }
 
+// CR 708.5 + CR 716.2b + CR 719.3b: a face-down write is not a public mark.
+pub(crate) fn private_mark_event(event: &GameEvent, state: &GameState) -> bool {
+    match event {
+        GameEvent::ClassLevelGained { object_id, .. } => state
+            .objects
+            .get(object_id)
+            .is_some_and(|object| object.class_level_public == Some(false)),
+        GameEvent::CaseSolved { object_id } => state
+            .objects
+            .get(object_id)
+            .is_some_and(|object| object.case_solved_public == Some(false)),
+        _ => false,
+    }
+}
+
 pub fn filter_events_for_viewer(
     events: &[GameEvent],
     state: &GameState,
@@ -5219,6 +5232,14 @@ fn event_visible_to_viewer(
     };
 
     match event {
+        GameEvent::ClassLevelGained { object_id, .. } | GameEvent::CaseSolved { object_id }
+            if private_mark_event(event, state) =>
+        {
+            state.objects.get(object_id).is_some_and(|object| {
+                can_view_private_for_player(object.controller)
+                    || viewer_may_look_at_face_down(state, *object_id, &can_view_private_for_player)
+            })
+        }
         GameEvent::ZoneChanged { record, .. } if record.pile_hand_controller.is_some() => record
             .pile_hand_controller
             .is_some_and(|controller| viewer == record.arrival.owner || viewer == controller),
@@ -5420,7 +5441,7 @@ fn library_zone_change_visible_to_viewer(
         return true;
     };
 
-    if obj.face_down {
+    if obj.face_down || (event_face_down && obj.is_face_down_component()) {
         match to {
             Zone::Battlefield | Zone::Stack => {
                 return can_view_private_for_player(obj.controller)
@@ -5647,15 +5668,10 @@ fn hides_library_occurrence(
 
 /// Removes printed-card identity from a viewer projection while retaining the
 /// public object identity and runtime state needed to render the game.
-fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
+fn redact_backing_card(obj: &mut crate::game::game_object::GameObject) {
     obj.card_id = CardId(0);
-    obj.base_name = HIDDEN_CARD_NAME.to_string();
     obj.token_rules_text = None;
     obj.attraction_lights.clear();
-    obj.token_image_ref = None;
-    // Redaction must not leak art metadata either: a hidden object renders
-    // no art, so no descriptor may survive alongside the cleared ref.
-    obj.token_art = None;
     obj.source_related_token_ids.clear();
     obj.spellbook.clear();
     obj.parse_warnings.clear();
@@ -5670,11 +5686,7 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     // `record.is_token = false`. The Horde-deck flag and the pinned library
     // rarity go with it: both are loader-seeded per-card metadata with no
     // public face while hidden.
-    obj.is_token = false;
     obj.is_horde_deck_token = false;
-    // `display_source = Token` is token-ness by another name — reset it with
-    // the flags above so a hidden card's art routing leaks nothing either.
-    obj.display_source = crate::game::game_object::DisplaySource::Card;
     obj.horde_library_rarity = None;
     obj.specialize_faces = None;
     obj.cleave_variant = None;
@@ -5687,10 +5699,20 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     obj.unimplemented_mechanics.clear();
 
     obj.base_printed_ref = None;
+    obj.base_trigger_printed_origins.clear();
     // CR 400.2 + CR 708.5: the printing identifies the physical card exactly as its name does,
     // so it leaves with the name, live and base value alike.
     obj.printing = DisplayOnly::default();
     obj.base_printing = DisplayOnly::default();
+}
+
+fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
+    redact_backing_card(obj);
+    obj.base_name = HIDDEN_CARD_NAME.to_string();
+    obj.is_token = false;
+    obj.display_source = crate::game::game_object::DisplaySource::Card;
+    obj.token_image_ref = None;
+    obj.token_art = None;
 }
 
 /// CR 702.168b + CR 708.5 + CR 708.9: a face-down spell resolving onto the
@@ -5718,7 +5740,7 @@ fn redact_face_down_zone_change_event(
             || state
                 .objects
                 .get(object_id)
-                .is_some_and(|obj| obj.face_down);
+                .is_some_and(|obj| obj.face_down || obj.is_face_down_component());
         if was_face_down {
             let controller = state
                 .objects
@@ -5737,20 +5759,20 @@ fn redact_face_down_zone_change_event(
     }
 }
 
-/// CR 702.168b + CR 708.5: redact a retained face-down `Stack -> Battlefield`
-/// `ZoneChanged` event in state trigger carriers when this viewer observes the
-/// permanent face down.
-fn redact_observed_face_down_stack_to_battlefield_event(
+/// CR 708.3 + CR 708.5: retained entries can still carry the hidden card's identity
+/// after its face-down body is covered by a public merge component.
+fn redact_observed_face_down_entry_event(
     event: &mut GameEvent,
     face_down_observed_ids: &HashSet<ObjectId>,
 ) {
     match event {
         GameEvent::ZoneChanged {
             object_id,
-            from: Some(Zone::Stack),
+            from,
             to: Zone::Battlefield,
             record,
-        } if face_down_observed_ids.contains(object_id)
+        } if *from != Some(Zone::Graveyard)
+            && face_down_observed_ids.contains(object_id)
             && record
                 .trigger_source_context
                 .as_ref()
@@ -5760,7 +5782,7 @@ fn redact_observed_face_down_stack_to_battlefield_event(
         }
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
-                redact_observed_face_down_stack_to_battlefield_event(cause, face_down_observed_ids);
+                redact_observed_face_down_entry_event(cause, face_down_observed_ids);
             }
         }
         _ => {}
@@ -5865,7 +5887,7 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
                 || state
                     .objects
                     .get(object_id)
-                    .is_some_and(|object| object.face_down))
+                    .is_some_and(|object| object.face_down || object.is_face_down_component()))
             {
                 *card_id = CardId(0);
                 *cast_mana_value = None;
@@ -5882,7 +5904,7 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             if state
                 .objects
                 .get(original_id)
-                .is_some_and(|object| object.face_down)
+                .is_some_and(|object| object.face_down || object.is_face_down_component())
                 || (!viewer.is_some_and(|viewer| {
                     viewer_has_private_access_to_player(state, viewer, *controller)
                 }) && (viewer
@@ -7184,7 +7206,7 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         redact_printed_identity(obj);
         obj.case_state = None;
         obj.class_level = None;
-        obj.face_down_marks_public = None;
+        obj.forget_face_down_marks();
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
         obj.set_copiable_base_power(None);
@@ -7262,10 +7284,23 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
 }
 
 fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
-    if !obj.public_face_down_marks() {
+    if !obj.public_class_level() {
         obj.class_level = None;
-        obj.case_state = None;
+        obj.class_level_public = None;
     }
+    if obj.public_case_solved() {
+        if let Some(case) = &mut obj.case_state {
+            case.solve_condition = None;
+        }
+    } else {
+        obj.case_state = None;
+        obj.case_solved_public = None;
+    }
+}
+
+fn redact_face_down_component(obj: &mut crate::game::game_object::GameObject) {
+    redact_backing_card(obj);
+    redact_face_down_marks(obj);
 }
 
 fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::GameObject) {
@@ -19069,6 +19104,137 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_drive_can_turn_and_split_a_pile_without_the_buried_face() {
+        use crate::database::CardDatabase;
+        use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::{ManaType, ManaType::*, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let class = scenario.add_real_card(P0, "Barbarian Class", Zone::Library, &db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shift = scenario.add_real_card(P0, "Reality Shift", Zone::Hand, &db);
+        let top = scenario.add_real_card(P0, "Migratory Greathorn", Zone::Hand, &db);
+        let cyber = scenario.add_real_card(P1, "Cyber Conversion", Zone::Hand, &db);
+        let open = scenario.add_real_card(P1, "Break Open", Zone::Hand, &db);
+        let swords = scenario.add_real_card(P1, "Swords to Plowshares", Zone::Hand, &db);
+        let model = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        let weave = scenario.add_real_card(P1, "Mirrorweave", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let fund = |runner: &mut GameRunner, player: PlayerId, mana: &[ManaType]| {
+            for &kind in mana {
+                runner.state_mut().players[usize::from(player.0)]
+                    .mana_pool
+                    .add(ManaUnit::new(kind, ObjectId(0), false, vec![]));
+            }
+        };
+        let round = |runner: &mut GameRunner| {
+            for _ in 0..2 {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+        };
+        fund(&mut runner, P0, &[Blue, Colorless]);
+        runner
+            .cast(shift)
+            .target_object(bears)
+            .resolve()
+            .assert_zone(&[class], Zone::Battlefield);
+        assert!(runner.state().objects[&class].face_down);
+        assert!(proposer_hidden_view(runner.state(), P0).objects[&class]
+            .back_face
+            .is_some());
+        assert!(proposer_hidden_view(runner.state(), P1).objects[&class]
+            .back_face
+            .is_none());
+        fund(&mut runner, P0, &[Green, Colorless, Colorless]);
+        runner.cast(top).target_object(class).commit();
+        round(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { merging_id, target_id, .. }
+                if merging_id == top && target_id == class
+        ));
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Top,
+            })
+            .unwrap();
+        round(&mut runner);
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::SearchChoice { cards, .. } if cards.contains(&forest)
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest],
+            })
+            .unwrap();
+
+        let start = runner.state();
+        assert_eq!(
+            start.objects[&class].merged_components.as_slice(),
+            &[top, class]
+        );
+        assert!(proposer_hidden_view(start, P0).objects[&class]
+            .back_face
+            .is_some());
+        let mut copy_drive = GameRunner::from_state(proposer_hidden_view(start, P1));
+        copy_drive.act(GameAction::PassPriority).unwrap();
+        fund(&mut copy_drive, P1, &[White, White, Colorless, Colorless]);
+        let copy = copy_drive.cast(weave).target_object(model).resolve();
+        copy.assert_zone(&[weave], Zone::Graveyard);
+        assert!(copy.state().stack.is_empty());
+        assert_eq!(copy.state().objects[&class].name, "Grizzly Bears");
+        assert!(copy.state().objects[&class].back_face.is_none());
+
+        let (shared, blanked) = shared_hidden_view(start, &[P0, P1], KnownTo::EveryViewer);
+        assert!(blanked.contains(&class));
+        for (frame, knows_face) in [
+            (start.clone(), true),
+            (proposer_hidden_view(start, P1), false),
+            (shared, false),
+        ] {
+            assert_eq!(frame.objects[&class].back_face.is_some(), knows_face);
+            assert_eq!(frame.objects[&class].name, "Migratory Greathorn");
+            let mut drive = GameRunner::from_state(frame);
+            for (spell, mana) in [
+                (cyber, &[Blue, Blue][..]),
+                (open, &[Red, Colorless][..]),
+                (swords, &[White][..]),
+            ] {
+                assert!(matches!(
+                    drive.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                drive.act(GameAction::PassPriority).unwrap();
+                fund(&mut drive, P1, mana);
+                let outcome = drive.cast(spell).target_object(class).resolve();
+                outcome.assert_zone(&[spell], Zone::Graveyard);
+                assert!(outcome.state().stack.is_empty());
+                match spell {
+                    id if id == cyber => assert!(outcome.state().objects[&class].face_down),
+                    id if id == open => {
+                        assert!(!outcome.state().objects[&class].face_down);
+                        assert_eq!(outcome.state().objects[&class].name, "Migratory Greathorn");
+                    }
+                    _ => outcome.assert_zone(&[class, top], Zone::Exile),
+                }
+            }
+            let end = drive.state();
+            assert_eq!(end.objects[&top].name, "Migratory Greathorn");
+            assert_eq!(end.objects[&class].name == "Barbarian Class", knows_face);
+            let as_of = proposer_hidden_view_as_of(start, end, P1);
+            assert_ne!(as_of.objects[&class].name, "Barbarian Class");
+            assert!(shown(end, P1, &blanked).contains(&class));
+        }
+    }
+
+    #[test]
     fn proposer_hidden_view_as_of_redacts_class_and_case_marks_only_on_live_objects() {
         use crate::game::game_object::CaseState;
         use crate::game::morph::manifest_card;
@@ -19092,9 +19258,9 @@ mod tests {
         state.objects[&class].class_level = Some(1);
         state.objects[&case].case_state = Some(CaseState {
             is_solved: false,
-            solve_condition: SolveCondition::Text {
+            solve_condition: Some(SolveCondition::Text {
                 description: "You control no suspected Skeletons.".into(),
-            },
+            }),
         });
         let assert_projection = |state: &GameState, step| {
             let read_marks = |state: &GameState| {
@@ -19190,9 +19356,10 @@ mod tests {
                 view.objects[&class].class_level, level,
                 "7, mutated, {viewers:?} {known:?}: level"
             );
-            assert!(
-                !blanked.contains(&class),
-                "7, mutated, {viewers:?} {known:?}: the pile is public"
+            assert_eq!(
+                blanked.contains(&class),
+                level.is_none(),
+                "7, mutated, {viewers:?} {known:?}: track a blanked component for reveals"
             );
         }
     }
