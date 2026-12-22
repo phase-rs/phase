@@ -6070,6 +6070,173 @@ fn redirect_into_guard_mending_hands_offers_all_three_dealers() {
         .all(|shield| shield.is_consumed));
 }
 
+const EN_KOR: &str = "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.";
+
+/// CR 509.2 + CR 614.9: the Rats' point reaches Lancers en-Kor through Nomads en-Kor, and
+/// Lancers' own redirect then points at the shielded Guard.
+fn lancers_behind_a_covering_shield(
+    rats_before_bear: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = scenario();
+    let [first, second, third] = [(); 3].map(|()| {
+        scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
+    });
+    let rats = scenario
+        .add_creature(P0, "Typhoid Rats", 1, 1)
+        .with_subtypes(vec!["Rat"])
+        .from_oracle_text_with_keywords(
+            &["Deathtouch"],
+            "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+        )
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Palace Guard",
+            1,
+            4,
+            "This creature can block any number of creatures.",
+        )
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let lancers = scenario
+        .add_creature(P1, "Lancers en-Kor", 3, 3)
+        .with_subtypes(vec!["Kor", "Soldier"])
+        .from_oracle_text_with_keywords(&["Trample"], &format!("Trample\n{EN_KOR}"))
+        .id();
+    let nomads = scenario
+        .add_creature_from_oracle(P1, "Nomads en-Kor", 1, 1, EN_KOR)
+        .with_subtypes(vec!["Kor", "Nomad", "Soldier"])
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Hold at Bay",
+            true,
+            "Prevent the next 7 damage that would be dealt to any target this turn.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let attackers = if rats_before_bear {
+        [first, second, rats, third]
+    } else {
+        [first, second, third, rats]
+    };
+    runner.pass_both_players();
+    runner
+        .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P1))))
+        .unwrap();
+    runner.pass_both_players();
+    runner
+        .declare_blockers(&[
+            (guard, first),
+            (guard, second),
+            (lancers, third),
+            (nomads, rats),
+        ])
+        .unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(spell).target_object(guard).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.activate(nomads, 0).target_object(lancers).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.activate(lancers, 0).target_object(guard).resolve();
+    assert_at_rest(&runner);
+    (runner, guard, lancers, nomads, third, rats)
+}
+
+/// CR 614.9 + CR 615.7 + CR 616.1: Hold at Bay covers all five points either way, but only one
+/// of the two hits that reach Lancers en-Kor passes through its one-point redirect. Its
+/// controller chooses which, in either attacker order.
+#[test]
+fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
+    for (rats_before_bear, take_rats) in
+        [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let (mut runner, guard, lancers, nomads, third, rats) =
+            lancers_behind_a_covering_shield(rats_before_bear);
+        let mut events = runner.combat_damage().events().to_vec();
+        assert_damage_chooser(&runner, P1);
+        let redirects = |candidate: &ReplacementCandidateSummary, host: ObjectId, dealer| {
+            candidate.damage.as_ref().is_some_and(|damage| {
+                damage
+                    .rows
+                    .iter()
+                    .any(|row| row.recipient == object_target(host) && row.source == Some(dealer))
+            })
+        };
+        // Nomads en-Kor first: the Rats' point now waits at Lancers beside the Bear's two.
+        choose(&mut runner, &mut events, |candidate| {
+            redirects(candidate, nomads, rats)
+        });
+        let mut asked = false;
+        while let WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        {
+            assert_eq!(*player, P1);
+            let offered = |dealer| {
+                candidates
+                    .iter()
+                    .any(|candidate| redirects(candidate, lancers, dealer))
+            };
+            if offered(third) && offered(rats) {
+                asked = true;
+                let taken = if take_rats { rats } else { third };
+                choose(&mut runner, &mut events, |candidate| {
+                    redirects(candidate, lancers, taken)
+                });
+            } else {
+                // Whatever is left to pick is a point of the covering shield.
+                assert!(
+                    candidates.iter().all(|candidate| candidate
+                        .description
+                        .starts_with("Prevent damage with Hold at Bay")),
+                    "rats first {rats_before_bear}, take rats {take_rats}: {candidates:?}"
+                );
+                answer(
+                    &mut runner,
+                    GameAction::ChooseReplacement { index: 0 },
+                    &mut events,
+                );
+            }
+        }
+        assert!(
+            asked,
+            "rats first {rats_before_bear}: Lancers' controller picks the hit its redirect takes"
+        );
+        assert_at_rest(&runner);
+        assert_eq!(zone(&runner, guard), Zone::Battlefield);
+        assert_eq!(damage(&runner, guard), 0);
+        let prevented: u32 = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented { target, amount, .. }
+                    if *target == object_target(guard) =>
+                {
+                    Some(*amount)
+                }
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            prevented, 5,
+            "rats first {rats_before_bear}, take rats {take_rats}"
+        );
+        if take_rats {
+            // The Bear's two points stay on Lancers; the deathtouch point never reaches it.
+            assert_eq!(zone(&runner, lancers), Zone::Battlefield);
+            assert_eq!(damage(&runner, lancers), 2);
+        } else {
+            // CR 702.2b: one Bear point is redirected instead, and the Rats' point lands.
+            assert_eq!(zone(&runner, lancers), Zone::Graveyard);
+        }
+    }
+}
+
 /// CR 510.2 + CR 615.7 + CR 616.1 + CR 616.2: Pariah and Nomads can
 /// bring a third dealer to the Guard before either Bear spends its shield.
 #[test]

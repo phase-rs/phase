@@ -8209,6 +8209,12 @@ impl DamageOffer<'_> {
                             incoming = incoming.min(*redirects.entry(rid).or_insert(*n));
                         }
                     }
+                    // CR 614.9 + CR 615.7 + CR 616.1: a hop that can't carry
+                    // this hit in full is shared with an earlier one. The total
+                    // is fixed, but which hit passes is its controller's choice.
+                    if incoming < child.amount {
+                        return true;
+                    }
                     for rid in path {
                         if let Some(left) = redirects.get_mut(rid) {
                             *left -= incoming;
