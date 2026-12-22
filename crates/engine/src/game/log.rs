@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
@@ -9,8 +10,7 @@ use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use crate::types::game_state::{
-    terminal_battlefield_departure_row, FaceState, GameState, StackEntryKind, StackObjectClass,
-    StackReportDebt, ZoneChangeRecord,
+    FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
@@ -210,7 +210,8 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
 /// A batch `ZoneChanged` as (position, origin, record).
 type BatchMove<'a> = (usize, Option<Zone>, &'a ZoneChangeRecord);
 
-/// Batch look-ups gathered once, so no per-event check rescans the batch or the journal.
+/// Batch look-ups gathered once, so no per-event check rescans the batch, the journal or the turn's
+/// moves.
 struct BatchIndex<'a> {
     /// Each object's moves, ascending by position.
     moves: HashMap<ObjectId, Vec<BatchMove<'a>>>,
@@ -221,6 +222,9 @@ struct BatchIndex<'a> {
     eliminations: Vec<(usize, PlayerId)>,
     redundant_losses: Vec<usize>,
     journal: &'a ResolvedRulesJournal,
+    turn_moves: &'a im::Vector<ZoneChangeRecord>,
+    /// Each object's last move of the turn, gathered from `turn_moves` when a row first needs it.
+    last_turn_moves: OnceCell<HashMap<ObjectId, &'a ZoneChangeRecord>>,
 }
 
 impl<'a> BatchIndex<'a> {
@@ -232,6 +236,8 @@ impl<'a> BatchIndex<'a> {
             eliminations: Vec::new(),
             redundant_losses: Vec::new(),
             journal: &state.resolved_rules_journal,
+            turn_moves: &state.zone_changes_this_turn,
+            last_turn_moves: OnceCell::new(),
         };
         let mut losses = HashSet::new();
         let mut lost_sides = BTreeSet::new();
@@ -299,6 +305,21 @@ impl<'a> BatchIndex<'a> {
             .iter()
             .rev()
             .find_map(|&(_, from, record)| (from == Some(Zone::Battlefield)).then_some(record))
+    }
+
+    /// What `game_state::terminal_battlefield_departure_row` answers, without a scan per object:
+    /// the object's last move of the turn, if that move left the battlefield.
+    fn terminal_turn_departure(&self, object_id: ObjectId) -> Option<&'a ZoneChangeRecord> {
+        self.last_turn_moves
+            .get_or_init(|| {
+                self.turn_moves
+                    .iter()
+                    .map(|record| (record.object_id, record))
+                    .collect()
+            })
+            .get(&object_id)
+            .copied()
+            .filter(|record| record.from_zone == Some(Zone::Battlefield))
     }
 
     /// CR 614.6: the record of the object's creation in this batch, if a replacement put it into
@@ -466,7 +487,7 @@ fn first_named_token_image(
     let batch_departure = batch.last_battlefield_departure(object_id);
     // The batch's own record comes before the turn's: a turn that starts later in the batch
     // clears the turn's records.
-    let turn_departure = || terminal_battlefield_departure_row(after, object_id);
+    let turn_departure = || batch.terminal_turn_departure(object_id);
     let record = match live {
         Some(object) if object.zone == Zone::Battlefield => return live_token_image(object, name),
         // CR 400.2: a token in a hidden zone (a hand, a Horde library) shows only the picture it
@@ -2951,6 +2972,7 @@ mod tests {
     };
     use crate::game::zones::create_object;
     use crate::types::actions::GameAction;
+    use crate::types::game_state::terminal_battlefield_departure_row;
     use crate::types::game_state::StackEntryKind;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::CardId;
@@ -5424,6 +5446,78 @@ mod tests {
         assert_eq!(
             first_named_token_image(&row, &batch, 1, &state),
             Some(goblin_picture())
+        );
+    }
+
+    #[test]
+    fn terminal_turn_departure_answers_like_the_shared_lookup() {
+        let [departed, moved_again, never_departed, departed_twice, unmoved] =
+            [1, 2, 3, 4, 5].map(ObjectId);
+        let mut state = GameState::new_two_player(42);
+        for (object_id, from, to) in [
+            (departed_twice, Zone::Battlefield, Zone::Hand),
+            (moved_again, Zone::Battlefield, Zone::Graveyard),
+            (departed, Zone::Battlefield, Zone::Graveyard),
+            (departed_twice, Zone::Hand, Zone::Battlefield),
+            (never_departed, Zone::Library, Zone::Graveyard),
+            (moved_again, Zone::Graveyard, Zone::Exile),
+            (departed_twice, Zone::Battlefield, Zone::Exile),
+        ] {
+            state
+                .zone_changes_this_turn
+                .push_back(ZoneChangeRecord::test_minimal(object_id, Some(from), to));
+        }
+
+        let batch = BatchIndex::new(&[], &state);
+        for (object_id, expected_row) in [
+            (departed, Some(2)),
+            (moved_again, None),
+            (never_departed, None),
+            (departed_twice, Some(6)),
+            (unmoved, None),
+        ] {
+            let expected = expected_row.map(|row| &state.zone_changes_this_turn[row]);
+            let indexed = batch.terminal_turn_departure(object_id);
+            let shared = terminal_battlefield_departure_row(&state, object_id);
+            assert_eq!(indexed, expected, "{object_id:?}");
+            assert_eq!(shared, expected, "{object_id:?}");
+        }
+    }
+
+    #[test]
+    fn pictures_of_tokens_gone_in_an_earlier_batch_scale_near_linearly() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let departure = state.objects[&token].snapshot_for_zone_change(
+            token,
+            Some(Zone::Battlefield),
+            Zone::Graveyard,
+        );
+        let gone = || (100_000..140_000u64).map(ObjectId);
+        for object_id in gone() {
+            let mut record = departure.clone();
+            record.object_id = object_id;
+            state.zone_changes_this_turn.push_back(record);
+        }
+        let events: Vec<GameEvent> = gone()
+            .map(|object_id| GameEvent::TokenCreated {
+                object_id,
+                name: "Goblin".to_string(),
+                source_id: token,
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+        let entries = resolve_log_entries(&events, &state, &state);
+        let elapsed = started.elapsed();
+
+        assert_eq!(entries.len(), events.len());
+        let picture = Some(goblin_picture());
+        assert!(entries.iter().all(|entry| entry.token_image_ref == picture));
+        // A scan of the turn's moves for each row would visit more than a billion records.
+        assert!(
+            elapsed < std::time::Duration::from_secs(8),
+            "40k rows took {elapsed:?}, limit 8s"
         );
     }
 
