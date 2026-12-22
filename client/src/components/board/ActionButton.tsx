@@ -121,31 +121,44 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
 }
 
 /**
- * The line over the action rail while a blocker waits for its attacker. It opens
- * above the rail, or below it when the player has put the rail too near the top
- * of the screen for the line to fit.
+ * The line over the action rail while a blocker waits for its attacker. The
+ * player can move and scale the rail, so the line is placed from where the rail
+ * is drawn: above it, below it when there is no room above, and pushed sideways
+ * to stay on screen.
  */
 function BlockPrompt({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [below, setBelow] = useState(false);
-  // Moving or resizing the rail changes the room above it.
-  const flexLayout = usePreferencesStore((s) => s.flexLayout);
+  // Moving or resizing the rail re-renders this, and the line is placed again.
+  usePreferencesStore((s) => s.flexLayout);
+  const place = useCallback(() => {
+    const prompt = ref.current;
+    const rail = prompt?.offsetParent;
+    if (!prompt || !rail || !prompt.offsetWidth) return;
+    Object.assign(prompt.style, { top: "", bottom: "", marginTop: "", maxWidth: "", transform: "" });
+    // Screen pixels: the rail may be drawn scaled.
+    const scale = prompt.getBoundingClientRect().width / prompt.offsetWidth;
+    if (!scale) return;
+    prompt.style.maxWidth = `${(window.innerWidth - 32) / scale}px`;
+    // 12 is the `mb-3` gap to the rail.
+    if (rail.getBoundingClientRect().top < prompt.getBoundingClientRect().height + 12 * scale) {
+      Object.assign(prompt.style, { top: "100%", bottom: "auto", marginTop: "12px" });
+    }
+    const { left, right } = prompt.getBoundingClientRect();
+    const shift = left < 0 ? 8 - left : right > window.innerWidth ? window.innerWidth - 8 - right : 0;
+    if (shift) prompt.style.transform = `translateX(${shift / scale}px)`;
+  }, []);
+  // Every render, and once more a frame later: the rail settles its own offset after its children.
   useLayoutEffect(() => {
-    const fit = () => {
-      const prompt = ref.current;
-      const rail = prompt?.offsetParent;
-      if (!prompt || !rail || !prompt.offsetHeight) return;
-      // Screen pixels: the rail may be drawn scaled. The 12 is the `mb-3` gap.
-      const { height } = prompt.getBoundingClientRect();
-      const gap = (12 * height) / prompt.offsetHeight;
-      setBelow(rail.getBoundingClientRect().top < height + gap);
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [flexLayout, text]);
+    place();
+    const frame = requestAnimationFrame(place);
+    return () => cancelAnimationFrame(frame);
+  });
+  useEffect(() => {
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [place]);
   return (
-    <div ref={ref} className={`pointer-events-none absolute right-0 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg ${below ? "top-full mt-3" : "bottom-full mb-3"}`}>
+    <div ref={ref} data-block-prompt="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
       {text}
     </div>
   );

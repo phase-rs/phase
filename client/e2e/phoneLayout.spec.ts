@@ -556,29 +556,6 @@ for (const { width, height } of PHONES) {
       }
     });
 
-    test("a small action rail near the top of the screen keeps the whole block prompt on screen", async ({ page }) => {
-      await openScene(page, "blockers", 2, "auto", { flexLayout: {
-        activePreset: "custom", widgets: { actionRail: { dx: 0, dy: -2000 } }, opponentHudByTableSize: {}, scales: { actionRail: 0.6 }, cellAlign: {},
-      } });
-      await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Grizzly Bears" }).first().tap();
-      const prompt = page.getByText("Select the attacker this blocker should defend against");
-      await prompt.waitFor();
-      const handle = (await prompt.elementHandle())!;
-      const { actionButton } = JSON.parse(readFileSync(new URL("../src/i18n/locales/es/game.json", import.meta.url), "utf8")) as { actionButton: { selectAttackerForBlocker: string } };
-      // The longest string, then a resize so the line is placed again for its new height.
-      await handle.evaluate((element, text) => {
-        element.textContent = text;
-        window.dispatchEvent(new Event("resize"));
-      }, actionButton.selectAttackerForBlocker);
-      // The text's own rectangle, so a box that lets its line run out of it does not pass.
-      await expect.poll(() => handle.evaluate((element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        const { left, top, right, bottom } = range.getBoundingClientRect();
-        return element.isConnected && left >= 0 && top >= 0 && right <= window.innerWidth && bottom <= window.innerHeight;
-      })).toBe(true);
-    });
-
     test("the menu page's header icons and social links are 44px to a finger", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.route("**/card-data.json", (route) => route.fulfill({ json: {} }));
@@ -783,3 +760,39 @@ test.describe("phone 320x568", () => {
     expect(snapshot.rows).toBeLessThanOrEqual(2);
   });
 });
+
+// The player can drag the action rail anywhere and scale it, and the block prompt is placed from where the rail is drawn.
+const RAIL_SPOTS = { top: { dx: 0, dy: -2000 }, bottom: { dx: 0, dy: 2000 }, left: { dx: -2000, dy: 0 }, right: { dx: 2000, dy: 0 } };
+for (const { width, height } of [{ width: 320, height: 700 }, { width: 375, height: 812 }]) {
+  test.describe(`block prompt on a moved rail ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+    for (const scale of [0.6, 2]) for (const [spot, offset] of Object.entries(RAIL_SPOTS)) {
+      test(`rail at the ${spot}, scale ${scale}: every language's line is wholly on screen`, async ({ page }) => {
+        await openScene(page, "blockers", 2, "auto", { flexLayout: {
+          activePreset: "custom", widgets: { actionRail: offset }, opponentHudByTableSize: {}, scales: { actionRail: scale }, cellAlign: {},
+        } });
+        // The moved rail may lie over the creature, so the pick is sent to the card itself.
+        await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Grizzly Bears" }).first().dispatchEvent("click");
+        const prompt = page.locator("[data-block-prompt]");
+        await prompt.waitFor();
+        for (const language of ["en", "de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
+          const { actionButton } = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as { actionButton: { selectAttackerForBlocker: string } };
+          // A resize places the line again for its new length.
+          await prompt.evaluate((element, text) => {
+            element.textContent = text;
+            window.dispatchEvent(new Event("resize"));
+          }, actionButton.selectAttackerForBlocker);
+          // The text's own rectangle, so a box that lets its line run out of it does not pass.
+          await expect.poll(() => prompt.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const { left, top, right, bottom } = range.getBoundingClientRect();
+            const inside = left >= 0 && top >= 0 && right <= window.innerWidth && bottom <= window.innerHeight;
+            return inside ? "on screen" : [left, top, right, bottom].map(Math.round).join(" ");
+          }), language).toBe("on screen");
+        }
+      });
+    }
+  });
+}
