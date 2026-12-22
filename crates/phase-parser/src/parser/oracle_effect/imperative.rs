@@ -10743,8 +10743,8 @@ fn parse_prevent_effect_with_context(
 
     // CR 615.1a + CR 615.2: "that <source> would deal [to <recipient>]"
     // can constrain both sides of the same damage event.
-    let (active_source, active_tail) =
-        parse_prevent_that_would_deal_source_filter(text, &lower).unzip();
+    let clause = TextPair::new(text, &lower);
+    let (active_source, active_tail) = parse_prevent_that_would_deal_source_filter(clause).unzip();
 
     // CR 115.1a + CR 115.10a: declared recipients are Single. In either
     // voice the shared recipient reader classifies untargeted descriptors.
@@ -10772,18 +10772,14 @@ fn parse_prevent_effect_with_context(
         || nom_primitives::scan_contains(rest, "to its controller")
     {
         TargetFilter::Controller
-    } else if let Some(filter) = TextPair::new(text, &lower)
+    } else if let Some(filter) = clause
         .strip_after("dealt to ")
         .or_else(|| {
             let tail = active_tail?;
-            let (_, recipient) = nom_on_lower(tail, &tail.to_lowercase(), |i| {
-                value((), tag(" to ")).parse(i)
-            })?;
-            Some(
-                TextPair::new(text, &lower)
-                    .split_at(text.len() - recipient.len())
-                    .1,
-            )
+            let (_, marker) = tag::<_, _, OracleError<'_>>(" to ")
+                .parse(tail.lower)
+                .ok()?;
+            Some(tail.split_at(marker.len()).1)
         })
         .and_then(|tp| {
             resolve_prevent_recipient_with_context(
@@ -10920,15 +10916,13 @@ fn parse_prevent_dealt_by_target_source<'a>(
 /// CR 615.2 + CR 609.7b: the descriptor between "that" and "would deal"
 /// supplies the source predicate checked when damage would happen. Only a
 /// fully parsed source exposes the remaining text for a possible recipient.
-fn parse_prevent_that_would_deal_source_filter<'a>(
-    text: &'a str,
-    lower: &str,
-) -> Option<(TargetFilter, &'a str)> {
-    let (before_would_deal, tail) = split_once_on_lower(text, lower, " would deal")?;
-    let before_lower = before_would_deal.to_lowercase();
-    let (_, source_descriptor) = split_once_on_lower(before_would_deal, &before_lower, "that ")?;
+fn parse_prevent_that_would_deal_source_filter(
+    clause: TextPair<'_>,
+) -> Option<(TargetFilter, TextPair<'_>)> {
+    let (before_would_deal, tail) = clause.split_around(" would deal")?;
+    let source_descriptor = before_would_deal.strip_after("that ")?;
     let mut ctx = ParseContext::default();
-    let (filter, rem) = parse_target_with_ctx(source_descriptor.trim(), &mut ctx);
+    let (filter, rem) = parse_target_with_ctx(source_descriptor.original.trim(), &mut ctx);
     let rem = rem.trim().trim_end_matches('.');
     if !rem.is_empty() {
         return None;
