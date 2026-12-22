@@ -886,6 +886,54 @@ describe("draftPodStore", () => {
       expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalled();
     });
 
+    it("keeps the locator of a pod saved under another room when its guarded clear finds it leading to a pod, and reports a connection failure", async () => {
+      const capture = { id: activeMeta.id, roomCode: activeMeta.roomCode, updatedAt: activeMeta.updatedAt };
+      const kept = { ...capture, updatedAt: capture.updatedAt + 1 };
+      mocks.inspectActiveDraftPod.mockReturnValue({ type: "present", meta: activeMeta, capture });
+      mocks.loadDraftHostSession.mockResolvedValue({ type: "admitted", session: { ...persistedSession, roomCode: "FGHJK" } });
+      mocks.clearActiveDraftPodIfUnresumable.mockResolvedValueOnce({ type: "kept", capture: kept });
+
+      const outcome = await useDraftPodStore.getState().resumeHostedPod({ routeToken: 2 });
+
+      // Reach: the record read named the pod under another room, so the resume reached the guarded clear.
+      expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalledWith(capture, expect.any(Function));
+      expect(outcome).toBe("initializationFailure");
+      const { hostRecoveryFailure, configError } = useDraftPodStore.getState();
+      expect(hostRecoveryFailure).toMatchObject({ kind: "initializationFailure", capture: kept });
+      expect(configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      expect(mocks.clearActiveDraftPodIfCurrent).not.toHaveBeenCalled();
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["absent", () => ({ type: "absent" as const })],
+      ["complete", () => ({
+        type: "terminal" as const,
+        session: { ...persistedSession, draftStarted: true, draftSessionJson: '{"status":"Complete"}' },
+      })],
+      ["another room's", () => ({ type: "admitted" as const, session: { ...persistedSession, roomCode: "FGHJK" } })],
+    ])("ends a resume whose route closes during the guarded clear after its %s record read as superseded, with no failure", async (_label, record) => {
+      const capture = { id: activeMeta.id, roomCode: activeMeta.roomCode, updatedAt: activeMeta.updatedAt };
+      mocks.inspectActiveDraftPod.mockReturnValue({ type: "present", meta: activeMeta, capture });
+      mocks.loadDraftHostSession.mockResolvedValue(record());
+      let settleClear!: (result: import("../../services/draftPersistence").DraftHostLocatorClear) => void;
+      mocks.clearActiveDraftPodIfUnresumable.mockImplementationOnce(() => new Promise((resolve) => {
+        settleClear = resolve;
+      }));
+      const route = new AbortController();
+
+      const resuming = useDraftPodStore.getState().resumeHostedPod({ routeToken: 2, signal: route.signal });
+      // Reach: the resume is inside its guarded clear when the route closes.
+      await vi.waitFor(() => expect(mocks.clearActiveDraftPodIfUnresumable).toHaveBeenCalledWith(capture, expect.any(Function)));
+      route.abort();
+      settleClear({ type: "kept", capture });
+
+      await expect(resuming).resolves.toBe("superseded");
+      expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
+      expect(useDraftPodStore.getState().configError).not.toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
+    });
+
     it.each([
       ["FIFO flow", "fifo_drafting"],
       ["Review", "legacy_review"],

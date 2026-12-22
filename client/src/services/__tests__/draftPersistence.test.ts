@@ -1304,6 +1304,26 @@ describe("draftPersistence", () => {
         });
       });
 
+      it("follows the predecessor of a locator whose own record names another room, without reading the landing mark", async () => {
+        const meta = await unfinishedOverCommitted();
+        await saveDraftHostSession("pod-B", sessionNaming("pod-B", "CCCCC"));
+        idb.get.mockImplementation((key) => key === ACTIVE_DRAFT_POD_LANDING_KEY
+          ? Promise.reject(new Error("mark unreadable"))
+          : Promise.resolve(mockStore.get(key) ?? undefined));
+
+        await expect(resolveActiveDraftPod(meta, loadDraftHostSession)).resolves.toMatchObject({
+          via: "predecessor",
+          pod: { id: "pod-A" },
+          loaded: { type: "admitted" },
+        });
+        // Reach: the locator's own record is admitted, naming its pod in another room.
+        await expect(loadDraftHostSession("pod-B")).resolves.toMatchObject({
+          type: "admitted",
+          session: { persistenceId: "pod-B", roomCode: "CCCCC" },
+        });
+        expect(idb.get.mock.calls.some(([key]) => key === ACTIVE_DRAFT_POD_LANDING_KEY)).toBe(false);
+      });
+
       describe("the reader's guarded clear", () => {
         const captureOf = (meta: { id: string; roomCode: string; updatedAt: number }) => ({
           id: meta.id,
@@ -1365,6 +1385,35 @@ describe("draftPersistence", () => {
             .resolves.toEqual({ type: "kept", capture: storedCapture() });
           expect(unanswered).toHaveBeenCalledWith("pod-B");
           expect(captureDraftHostLocator()).toBe(JSON.stringify(meta));
+        });
+
+        it("keeps the locator when its record read fails", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+          saveActiveDraftPod(meta);
+          const unreadable = new Error("record unreadable");
+          idb.get.mockImplementation((key) => key === "phase-draft-host:pod-B"
+            ? Promise.reject(unreadable)
+            : Promise.resolve(mockStore.get(key) ?? undefined));
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "kept", capture: storedCapture() });
+          // Reach: the clear read the locator's record, and that read fails.
+          expect(idb.get.mock.calls.some(([key]) => key === "phase-draft-host:pod-B")).toBe(true);
+          await expect(loadDraftHostSession("pod-B")).resolves.toEqual({ type: "readFailure", error: unreadable });
+          expect(captureDraftHostLocator()).toBe(JSON.stringify(meta));
+        });
+
+        it("keeps a locator its own pod's progress moved since the capture, with the moved capture", async () => {
+          const meta = podMeta("pod-B", "BBBBB");
+          const progressed = { ...meta, pickCount: meta.pickCount + 1, updatedAt: meta.updatedAt + 1 };
+          saveActiveDraftPod(progressed);
+
+          await expect(clearActiveDraftPodIfUnresumable(captureOf(meta), loadDraftHostSession))
+            .resolves.toEqual({ type: "kept", capture: captureOf(progressed) });
+          // Reach: the moved locator is the same pod in the same room, and its record is absent.
+          expect(captureOf(progressed)).toMatchObject({ id: meta.id, roomCode: meta.roomCode });
+          await expect(loadDraftHostSession("pod-B")).resolves.toEqual({ type: "absent" });
+          expect(captureDraftHostLocator()).toBe(JSON.stringify(progressed));
         });
       });
     });

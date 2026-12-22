@@ -577,6 +577,56 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     },
   );
 
+  it("does not bring back the committed pod when a resume that resolved to it publishes after the newer pod landed and ended", async () => {
+    const a = await newContext();
+    await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication-then-after-delete");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const resolved = hold();
+    let resolution: unknown = null;
+    const publications: unknown[] = [];
+    const reader = await newContext("none", (real) => ({
+      resolveActiveDraftPod: async (...args: Parameters<PersistenceModule["resolveActiveDraftPod"]>) => {
+        const result = await real.resolveActiveDraftPod(...args);
+        if (resolution === null) {
+          resolution = result;
+          await resolved.held;
+        }
+        return result;
+      },
+      publishDraftHostLocator: (...args: Parameters<PersistenceModule["publishDraftHostLocator"]>) => {
+        publications.push(JSON.parse(args[0].next));
+        return real.publishDraftHostLocator(...args);
+      },
+    }));
+    const resuming = reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+    await vi.waitFor(() => expect(resolution).not.toBeNull());
+    // Both settles of the newer pod are refused, so its locator still names the committed pod.
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    releaseB();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    void b.lifecycle.getState().leave(false);
+    await waitForStops(2);
+    uninstallWebLocks();
+    const ended = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    resolved.release();
+    const outcome = await resuming;
+
+    // Reach: the resume resolved to the committed pod while the newer record was absent, and reached its publication.
+    expect(resolution).toMatchObject({ via: "predecessor", pod: { id: "pod-A" }, loaded: { type: "admitted" } });
+    expect(publications).toMatchObject([{ id: "pod-A" }]);
+    expect(JSON.parse(ended!)).toMatchObject({ id: "pod-B", predecessor: { pod: { id: "pod-A" } } });
+    expect(await recordType(a, "pod-B")).toBe("absent");
+    expect(await recordType(a, "pod-A")).toBe("admitted");
+    expect(outcome).not.toBe("resumed");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(ended);
+    const fresh = await freshReader();
+    expect(fresh.outcome).toBe("absent");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+  });
+
   it("records the newer pod as the predecessor when its record landed after a later installation's turn read its locator", async () => {
     const a = await newContext();
     await expect(hostIn(a, "pod-A", "AAAAA")).resolves.toEqual({ status: "opened" });
@@ -745,6 +795,69 @@ describe("a saved-pod reader after an interrupted host installation", () => {
     await expect(reader.pod.getState().resumeHostedPod({ routeToken: 2, expectedFailure: failure! }))
       .resolves.toBe("resumed");
     expect(reader.lifecycle.getState()).toMatchObject({ role: "host", hostPersistenceId: "pod-B" });
+  });
+
+  it("keeps a newer pod's locator when it lands and saves progress after the clear's read answered absent", async () => {
+    const releaseB = openGate();
+    const b = await newContext("gate-after-publication");
+    const hosting = hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const secondLoad = hold();
+    let secondResult: unknown = null;
+    let loadsOfB = 0;
+    let answeredAt = 0;
+    let releasedAt = 0;
+    const reader = await newContext("none", (real) => ({
+      loadDraftHostSession: async (id: string) => {
+        if (id !== "pod-B") return real.loadDraftHostSession(id);
+        loadsOfB += 1;
+        if (loadsOfB !== 2) return real.loadDraftHostSession(id);
+        const result = await real.loadDraftHostSession(id);
+        secondResult = result;
+        answeredAt = Date.now();
+        await secondLoad.held;
+        return result;
+      },
+    }));
+    const resuming = reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+    await vi.waitFor(() => expect(secondResult).not.toBeNull());
+    releaseB();
+    await expect(hosting).resolves.toEqual({ status: "opened" });
+    expect(await recordType(b, "pod-B")).toBe("admitted");
+    await saveProgress("BBBBB");
+    releasedAt = Date.now();
+    secondLoad.release();
+    const outcome = await resuming;
+
+    // Reach: the clear's read answered absent before the record landed, and was released inside the bound.
+    expect(secondResult).toMatchObject({ type: "absent" });
+    expect(releasedAt - answeredAt).toBeLessThan(reader.persistence.DRAFT_HOST_LOCATOR_READ_BOUND_MS);
+    expect(storedLocator()?.id).toBe("pod-B");
+    expect(outcome).toBe("initializationFailure");
+    const failure = reader.pod.getState().hostRecoveryFailure;
+    expect(reader.isHostedPodRecoveryFailureCurrent(failure, 1)).toBe(true);
+    const fresh = await freshReader();
+    expect(fresh.outcome).toBe("resumed");
+    expect(fresh.state).toMatchObject({ hostPersistenceId: "pod-B", roomCode: "BBBBB" });
+  });
+
+  it("keeps a newer pod's locator and reports a connection failure when the resume's clear is refused its transaction", async () => {
+    const b = await newContext("after-publication");
+    void hostIn(b, "pod-B", "BBBBB");
+    await waitForStops(1);
+    const published = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+    const reader = await newContext();
+    installRefusingWebLocks(new DOMException("refused", "AbortError"));
+    const outcome = await reader.pod.getState().resumeHostedPod({ entry: "host", routeToken: 1, silent: true });
+    uninstallWebLocks();
+
+    // Reach: the newer pod's record is absent, so only the refused transaction keeps its locator.
+    expect(await recordType(reader, "pod-B")).toBe("absent");
+    expect(outcome).toBe("initializationFailure");
+    expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(published);
+    const failure = reader.pod.getState().hostRecoveryFailure;
+    expect(reader.isHostedPodRecoveryFailureCurrent(failure, 1)).toBe(true);
+    expect(reader.pod.getState().configError).toBe(reader.connectionError);
   });
 
   it("ends a resume whose clear finds the locator gone with nothing to resume and the setup procedure", async () => {
