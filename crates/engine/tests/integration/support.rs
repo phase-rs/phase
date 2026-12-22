@@ -547,7 +547,8 @@ pub fn strip_resolving_stack_metadata_as_v0137(
         .expect("v0.137.0 payload without resolving_stack_metadata decodes")
 }
 
-/// CR 615.7: the same shield must be offered separately on each live dealer.
+/// CR 615.7: when a finite shield can't cover every simultaneous hit, it is offered separately on
+/// each live dealer. Picks one point of that choice.
 #[track_caller]
 pub fn prevent_point_action(
     state: &GameState,
