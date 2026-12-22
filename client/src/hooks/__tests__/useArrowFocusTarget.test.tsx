@@ -11,6 +11,7 @@ const ARROWS: readonly ArrowEndpoints[] = [
   { objectIds: [7], playerIds: [2] },
   { objectIds: [8, 9] },
 ];
+const NO_ARROWS: readonly ArrowEndpoints[] = [];
 
 /** What is under the pointer. A capturing element still gets the event when the
  *  finger has slid off it, so a test can set the two apart with `hit`. */
@@ -399,7 +400,7 @@ describe("useArrowFocusTarget", () => {
 
   it("remembers a tap made before there were any arrows", () => {
     const card = mountCard("7");
-    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: ARROWS.slice(0, 0) } });
+    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: NO_ARROWS } });
     dispatchPointer(document.body, "pointerdown", { pointerType: "touch", x: 100 });
     dispatchPointer(document.body, "pointerup", { pointerType: "touch", x: 100 });
     rerender({ arrows: ARROWS });
@@ -410,7 +411,7 @@ describe("useArrowFocusTarget", () => {
 
   it("does not single out arrows because the mouse already lay on a card when they came", () => {
     const card = mountCard("7");
-    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: ARROWS.slice(0, 0) } });
+    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: NO_ARROWS } });
     dispatchPointer(card, "pointerover");
     rest();
     rerender({ arrows: ARROWS });
@@ -424,9 +425,22 @@ describe("useArrowFocusTarget", () => {
     dispatchPointer(card, "pointerover");
     rest();
     expect(result.current).not.toBeNull();
-    rerender({ arrows: ARROWS.slice(0, 0) });
+    rerender({ arrows: NO_ARROWS });
     rerender({ arrows: ARROWS });
     expect(result.current).toBeNull();
+  });
+
+  it("keeps the card looked at while another layer loses its last arrow", () => {
+    const card = mountCard("8");
+    const [attack, block] = [ARROWS.slice(0, 1), ARROWS.slice(1)];
+    const { result, rerender } = renderHook(({ blocks, attacks }) => [useArrowFocusTarget(blocks), useArrowFocusTarget(attacks)], {
+      initialProps: { blocks: block, attacks: attack },
+    });
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current[0]).toEqual({ kind: "object", id: "8" });
+    rerender({ blocks: [...block], attacks: [] });
+    expect(result.current[0]).toEqual({ kind: "object", id: "8" });
   });
 
   it("measures a trembling hand from where its rest began", () => {

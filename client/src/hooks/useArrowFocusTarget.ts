@@ -308,6 +308,14 @@ function startChoosing(): () => void {
   };
 }
 
+/** With the last arrow gone, the next combat's arrows start without a card singled out. */
+function noteDrawn(layer: string, arrows: readonly ArrowEndpoints[]): void {
+  if (arrows.length > 0) drawn.set(layer, arrows);
+  else drawn.delete(layer);
+  if (drawn.size === 0) forgetRests();
+  emit();
+}
+
 const EVENTS: readonly (readonly [string, (event: never) => void])[] = [
   ["pointerdown", onPointerDown],
   ["pointermove", onPointerMove],
@@ -363,18 +371,10 @@ export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFoc
   // the browser may report a mouse over whatever lay under the button.
   const target = useSyncExternalStore(subscribe, restedOnArrow);
 
-  useEffect(() => {
-    if (arrows.length === 0) return undefined;
-    drawn.set(layer, arrows);
-    emit();
-    return () => {
-      drawn.delete(layer);
-      emit();
-    };
-  }, [arrows, layer]);
-
-  // With the last arrow gone, the next combat's arrows start without a card singled out.
-  useEffect(() => () => { if (drawn.size === 0) forgetRests(); }, [enabled]);
+  // No cleanup between two lists: a layer that signed off for a moment would look like the
+  // last arrow leaving.
+  useEffect(() => noteDrawn(layer, arrows), [arrows, layer]);
+  useEffect(() => () => noteDrawn(layer, []), [layer]);
 
   useEffect(() => (isChoosing ? startChoosing() : undefined), [isChoosing]);
 
