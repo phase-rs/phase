@@ -25,7 +25,7 @@ import { openScene } from "./phoneLayoutState";
 // passes priority (the AI passes back and the step advances), and an Enter
 // that reaches it toggles auto-pass.
 //
-// `turnPhase` reads the visible slim bar's turn owner and current step tile;
+// `turnPhase` reads the visible slim bar's turn owner and current step name;
 // it changes when a key passes priority or advances the step.
 //
 // The applied engine actions are also recorded from the worker's typed
@@ -42,10 +42,12 @@ test.use({ viewport: { width: 1366, height: 768 } });
 async function turnPhase(page: Page): Promise<string> {
   const bar = page.locator("[data-player-bar-layout]");
   const turn = bar.getByTestId("bar-turn-owner").filter({ visible: true });
-  const phase = bar.locator('[data-phase-now="true"]').filter({ visible: true });
+  // The label slot names the step even when its tile stands for a group of steps.
+  const step = bar.getByTestId("bar-step-name-slot").filter({ visible: true });
   await expect(turn).toHaveCount(1);
-  await expect(phase).toHaveCount(1);
-  return `${(await turn.innerText()).trim()} · ${await phase.getAttribute("data-phase")}`;
+  await expect(step).toHaveCount(1);
+  await expect(step).not.toBeEmpty();
+  return `${(await turn.innerText()).trim()} · ${(await step.innerText()).trim()}`;
 }
 
 /** Press Tab from the document's current focus until `target` is the focused element, at most 60 times. */
