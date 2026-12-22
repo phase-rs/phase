@@ -3082,7 +3082,6 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
             })
         }),
         Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value }) => {
-            use crate::types::ability::Comparator;
             match mv_reading {
                 TotalManaValueReading::OffStackCard => {
                     // CR 202.3 + CR 709.4b + CR 608.2d: validate the whole set
@@ -3095,10 +3094,10 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                     total.is_some_and(|total| comparator.evaluate(total, *value))
                 }
                 TotalManaValueReading::CastSpellFace => {
-                    // CR 202.3d + CR 709.3a + CR 709.3c: for spell copies cast
-                    // onto the stack, each card contributes the mana value of
-                    // one of its castable spell faces, never the combined
-                    // off-stack split-card total.
+                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 715.2b + CR 715.3a:
+                    // for spell copies cast onto the stack, each card
+                    // contributes the mana value of one of its castable spell
+                    // faces, never the combined off-stack split-card total.
                     let mut per_card_faces = Vec::with_capacity(chosen.len());
                     for id in chosen {
                         let faces =
@@ -3108,49 +3107,146 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                         }
                         per_card_faces.push(faces);
                     }
-                    match comparator {
-                        Comparator::LE | Comparator::LT => {
-                            let min_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
-                                let min_mv = faces.iter().copied().reduce(Ord::min)?;
-                                let mv = i32::try_from(min_mv).ok()?;
-                                total.checked_add(mv)
-                            });
-                            min_sum.is_some_and(|sum| comparator.evaluate(sum, *value))
-                        }
-                        Comparator::GE | Comparator::GT => {
-                            let max_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
-                                let max_mv = faces.iter().copied().reduce(Ord::max)?;
-                                let mv = i32::try_from(max_mv).ok()?;
-                                total.checked_add(mv)
-                            });
-                            max_sum.is_some_and(|sum| comparator.evaluate(sum, *value))
-                        }
-                        Comparator::EQ | Comparator::NE => {
-                            let mut reachable = vec![0_i32];
-                            for faces in &per_card_faces {
-                                let mut next = Vec::new();
-                                for &acc in &reachable {
-                                    for &face_mv in faces {
-                                        if let Ok(mv) = i32::try_from(face_mv) {
-                                            if let Some(sum) = acc.checked_add(mv) {
-                                                next.push(sum);
-                                            }
-                                        }
-                                    }
-                                }
-                                next.sort_unstable();
-                                next.dedup();
-                                reachable = next;
-                                if reachable.is_empty() {
-                                    return false;
-                                }
+                    total_mana_value_faces_satisfy(
+                        per_card_faces.iter().map(Vec::as_slice),
+                        *comparator,
+                        *value,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// CR 202.3d + CR 709.3a + CR 709.3c + CR 715.3a + CR 720.3a: Single arithmetic
+/// authority deciding whether there exists a choice of one castable spell face
+/// per selected card whose summed mana value satisfies `comparator` against
+/// `value`. Shared by live submission validation
+/// ([`selection_satisfies_constraint_with_mv_reading`]) and prompt-scoped
+/// candidate enumeration ([`PreparedChooseFromZoneConstraint`]).
+fn total_mana_value_faces_satisfy<'a>(
+    per_card_faces: impl IntoIterator<Item = &'a [u32]>,
+    comparator: crate::types::ability::Comparator,
+    value: i32,
+) -> bool {
+    use crate::types::ability::Comparator;
+    match comparator {
+        Comparator::LE | Comparator::LT => {
+            let min_sum = per_card_faces.into_iter().try_fold(0_i32, |total, faces| {
+                let min_mv = faces.iter().copied().reduce(Ord::min)?;
+                let mv = i32::try_from(min_mv).ok()?;
+                total.checked_add(mv)
+            });
+            min_sum.is_some_and(|sum| comparator.evaluate(sum, value))
+        }
+        Comparator::GE | Comparator::GT => {
+            let max_sum = per_card_faces.into_iter().try_fold(0_i32, |total, faces| {
+                let max_mv = faces.iter().copied().reduce(Ord::max)?;
+                let mv = i32::try_from(max_mv).ok()?;
+                total.checked_add(mv)
+            });
+            max_sum.is_some_and(|sum| comparator.evaluate(sum, value))
+        }
+        Comparator::EQ | Comparator::NE => {
+            let mut reachable = vec![0_i32];
+            for faces in per_card_faces {
+                let mut next = Vec::new();
+                for &acc in &reachable {
+                    for &face_mv in faces {
+                        if let Ok(mv) = i32::try_from(face_mv) {
+                            if let Some(sum) = acc.checked_add(mv) {
+                                next.push(sum);
                             }
-                            reachable
-                                .into_iter()
-                                .any(|sum| comparator.evaluate(sum, *value))
                         }
                     }
                 }
+                next.sort_unstable();
+                next.dedup();
+                reachable = next;
+                if reachable.is_empty() {
+                    return false;
+                }
+            }
+            reachable
+                .into_iter()
+                .any(|sum| comparator.evaluate(sum, value))
+        }
+    }
+}
+
+/// Prompt-scoped precomputed view over a `ChooseFromZoneConstraint` for
+/// candidate enumeration (`ai_support::candidates`).
+///
+/// When `constraint` is `TotalManaValue` under `TotalManaValueReading::CastSpellFace`,
+/// precomputes `resolution_spell_face_mana_values` once per distinct card in the
+/// enumerated pool (`O(n)` instead of `O(n * 2^n)` across subset enumeration).
+/// Never stored on `GameState`; player submissions continue to validate live
+/// via [`selection_satisfies_constraint_with_mv_reading`].
+pub(crate) struct PreparedChooseFromZoneConstraint<'a> {
+    constraint: &'a ChooseFromZoneConstraint,
+    mv_reading: TotalManaValueReading,
+    cast_spell_face_mvs: std::collections::HashMap<ObjectId, Vec<u32>>,
+}
+
+impl<'a> PreparedChooseFromZoneConstraint<'a> {
+    pub(crate) fn new(
+        state: &GameState,
+        pool_cards: &[ObjectId],
+        constraint: &'a ChooseFromZoneConstraint,
+        mv_reading: TotalManaValueReading,
+    ) -> Self {
+        let mut cast_spell_face_mvs = std::collections::HashMap::new();
+        if matches!(
+            (constraint, mv_reading),
+            (
+                ChooseFromZoneConstraint::TotalManaValue { .. },
+                TotalManaValueReading::CastSpellFace
+            )
+        ) {
+            cast_spell_face_mvs.reserve(pool_cards.len());
+            for &id in pool_cards {
+                cast_spell_face_mvs.entry(id).or_insert_with(|| {
+                    crate::game::casting::resolution_spell_face_mana_values(state, id)
+                });
+            }
+        }
+        Self {
+            constraint,
+            mv_reading,
+            cast_spell_face_mvs,
+        }
+    }
+
+    pub(crate) fn satisfies(&self, state: &GameState, chosen: &[ObjectId]) -> bool {
+        match (self.constraint, self.mv_reading) {
+            (
+                ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+                TotalManaValueReading::CastSpellFace,
+            ) => {
+                let mut per_card_faces = Vec::with_capacity(chosen.len());
+                for id in chosen {
+                    let Some(faces) = self.cast_spell_face_mvs.get(id) else {
+                        return false;
+                    };
+                    if faces.is_empty() {
+                        return false;
+                    }
+                    per_card_faces.push(faces.as_slice());
+                }
+                total_mana_value_faces_satisfy(per_card_faces, *comparator, *value)
+            }
+            (
+                ChooseFromZoneConstraint::TotalManaValue { .. },
+                TotalManaValueReading::OffStackCard,
+            )
+            | (ChooseFromZoneConstraint::DistinctCardTypes { .. }, _)
+            | (ChooseFromZoneConstraint::SharesQualities { .. }, _) => {
+                selection_satisfies_constraint_with_mv_reading(
+                    state,
+                    chosen,
+                    Some(self.constraint),
+                    self.mv_reading,
+                )
             }
         }
     }
@@ -3427,6 +3523,130 @@ mod tests {
             choose_from_zone_total_mv_reading(&state),
             TotalManaValueReading::CastSpellFace
         );
+    }
+
+    #[test]
+    fn prepared_choose_from_zone_constraint_matches_live_validator_across_all_comparators() {
+        use crate::game::game_object::BackFaceData;
+        use crate::types::ability::Comparator;
+        use crate::types::card::LayoutKind;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(77);
+        // Hedron Archive ({4}, MV 4)
+        let hedron = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Hedron Archive".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hedron).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.mana_cost = ManaCost::generic(4);
+        }
+        // Fire // Ice ({1}{R} MV 2 // {1}{U} MV 2)
+        let fire_ice = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&fire_ice).unwrap();
+            obj.card_types.core_types.push(CoreType::Instant);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Blue],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            });
+        }
+        // Beanstalk Giant // Fertile Footsteps ({6}{G} MV 7 // {2}{G} MV 3)
+        let beanstalk = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Beanstalk Giant".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&beanstalk).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 6,
+                shards: vec![ManaCostShard::Green],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Fertile Footsteps".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 2,
+                    shards: vec![ManaCostShard::Green],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Sorcery],
+                    subtypes: vec!["Adventure".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Adventure),
+                ..Default::default()
+            });
+        }
+
+        let pool = [hedron, fire_ice, beanstalk];
+        let subsets: Vec<Vec<ObjectId>> = (0usize..(1 << pool.len()))
+            .map(|mask| {
+                pool.iter()
+                    .enumerate()
+                    .filter_map(|(i, &id)| ((mask & (1 << i)) != 0).then_some(id))
+                    .collect()
+            })
+            .collect();
+
+        for comparator in [
+            Comparator::LE,
+            Comparator::LT,
+            Comparator::GE,
+            Comparator::GT,
+            Comparator::EQ,
+            Comparator::NE,
+        ] {
+            for value in [0, 3, 5, 6, 7, 9, 13] {
+                let constraint = ChooseFromZoneConstraint::TotalManaValue { comparator, value };
+                let prepared = PreparedChooseFromZoneConstraint::new(
+                    &state,
+                    &pool,
+                    &constraint,
+                    TotalManaValueReading::CastSpellFace,
+                );
+                for subset in &subsets {
+                    assert_eq!(
+                        prepared.satisfies(&state, subset),
+                        selection_satisfies_constraint_with_mv_reading(
+                            &state,
+                            subset,
+                            Some(&constraint),
+                            TotalManaValueReading::CastSpellFace,
+                        ),
+                        "mismatch for comparator={comparator:?} value={value} subset={subset:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

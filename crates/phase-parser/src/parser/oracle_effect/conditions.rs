@@ -19990,28 +19990,64 @@ mod tests {
 
     /// CR 603.4 + CR 601.2: `strip_cast_from_zone_conditional` delegates pronoun
     /// recognition to the shared `nom_primitives::parse_object_recipient_pronoun`
-    /// building block, accepting all four object pronouns while rejecting
-    /// word-boundary collisions ("hero", "item", "it's").
+    /// building block, accepting verbatim printed clauses (`Angel of the Dire
+    /// Hour`, `Phage the Untouchable`) and all four object pronouns while
+    /// rejecting word-boundary collisions ("hero", "item", "it's").
     #[test]
     fn cast_from_zone_conditional_delegates_to_shared_object_pronoun_combinator() {
-        // Positive reach-guards: all four object pronouns parse cleanly in both
-        // positive and negated effect-condition arms.
-        for pronoun in ["it", "him", "her", "them"] {
+        // Verbatim printed cards from MTGJSON 5.3.0+20261217:
+        // - Angel of the Dire Hour: "When this creature enters, if you cast it from your hand, exile all attacking creatures."
+        // - Phage the Untouchable: "When Phage enters, if you didn't cast it from your hand, you lose the game."
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you cast it from your hand, exile all attacking creatures."
+            ),
+            (
+                Some(AbilityCondition::WasCast {
+                    zone: Some(Zone::Hand)
+                }),
+                "exile all attacking creatures.".to_string()
+            ),
+            "verbatim Angel of the Dire Hour positive 'it' clause"
+        );
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you didn't cast it from your hand, you lose the game."
+            ),
+            (
+                Some(AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                }),
+                "you lose the game.".to_string()
+            ),
+            "verbatim Phage the Untouchable negated 'it' clause"
+        );
+
+        // Synthetic combinator probes: 0 printed cards in MTGJSON 5.3.0+20261217
+        // combine gendered/plural pronouns ("him"/"her"/"them") with "from your
+        // <zone>". Nearest printed cards: Uldaros Theorix ("if you cast him"),
+        // Ran and Shaw ("if you cast them"), Angel of the Dire Hour ("if you
+        // cast it from your hand"), Phage the Untouchable ("if you didn't cast
+        // it from your hand"). Exercises the shared `parse_object_recipient_pronoun`
+        // building block across all remaining pronoun arms.
+        for pronoun in ["him", "her", "them"] {
             assert_eq!(
                 strip_cast_from_zone_conditional(&format!(
-                    "if you cast {pronoun} from your hand, Draw a card"
+                    "if you cast {pronoun} from your hand, exile all attacking creatures."
                 )),
                 (
                     Some(AbilityCondition::WasCast {
                         zone: Some(Zone::Hand)
                     }),
-                    "Draw a card".to_string()
+                    "exile all attacking creatures.".to_string()
                 ),
-                "positive pronoun {pronoun}"
+                "synthetic positive pronoun {pronoun}"
             );
             assert_eq!(
                 strip_cast_from_zone_conditional(&format!(
-                    "if you didn't cast {pronoun} from your hand, Draw a card"
+                    "if you didn't cast {pronoun} from your hand, you lose the game."
                 )),
                 (
                     Some(AbilityCondition::Not {
@@ -20019,21 +20055,22 @@ mod tests {
                             zone: Some(Zone::Hand)
                         }),
                     }),
-                    "Draw a card".to_string()
+                    "you lose the game.".to_string()
                 ),
-                "negated pronoun {pronoun}"
+                "synthetic negated pronoun {pronoun}"
             );
         }
 
         // Negative word-boundary probes: prefix collisions must not match.
         for bad in ["hero", "item", "it's"] {
-            let pos_input = format!("if you cast {bad} from your hand, Draw a card");
+            let pos_input =
+                format!("if you cast {bad} from your hand, exile all attacking creatures.");
             assert_eq!(
                 strip_cast_from_zone_conditional(&pos_input),
                 (None, pos_input.clone()),
                 "word-boundary guard must reject positive '{bad}'"
             );
-            let neg_input = format!("if you didn't cast {bad} from your hand, Draw a card");
+            let neg_input = format!("if you didn't cast {bad} from your hand, you lose the game.");
             assert_eq!(
                 strip_cast_from_zone_conditional(&neg_input),
                 (None, neg_input.clone()),

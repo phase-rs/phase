@@ -16278,14 +16278,24 @@ fn apply_non_priority_pass_action(
                     let resolution_object_before = resolution_permission
                         .as_ref()
                         .and_then(|_| state.objects.get(object_id).cloned());
+                    let mut elected_variant = None;
                     if let Some(obj) = state.objects.get_mut(object_id) {
                         if back_face {
-                            // Swap to back face — the shared swap preserves the stored
-                            // slot's layout_kind (#7565).
-                            super::printed_cards::swap_object_faces(obj);
-                            // CR 712.8a (MDFC) / CR 709.3 (split): non-front face showing;
-                            // `apply_zone_exit_cleanup` reverts when leaving the stack.
-                            obj.modal_back_face = true;
+                            if resolution_permission.is_some() {
+                                // CR 715.3 / CR 720.3 / CR 712.11b / CR 709.3:
+                                // Adventure/Omen keep `modal_back_face == false`
+                                // and return their `CastingVariant` so stack exit,
+                                // cancel, and pre-payment rejection own the single
+                                // normal-face restoration swap.
+                                elected_variant = casting::elect_resolution_spell_back_face(obj);
+                            } else {
+                                // Swap to back face — the shared swap preserves the stored
+                                // slot's layout_kind (#7565).
+                                super::printed_cards::swap_object_faces(obj);
+                                // CR 712.8a (MDFC) / CR 709.3 (split): non-front face showing;
+                                // `apply_zone_exit_cleanup` reverts when leaving the stack.
+                                obj.modal_back_face = true;
+                            }
                         }
                     }
                     // CR 601.2b (#7565): remember that THIS cast's face choice is
@@ -16308,6 +16318,7 @@ fn apply_non_priority_pass_action(
                                 permission_index,
                                 payment_mode: *payment_mode,
                                 additional_cost: resolution_additional_cost.clone(),
+                                variant_override: elected_variant,
                             },
                             &mut events,
                         );

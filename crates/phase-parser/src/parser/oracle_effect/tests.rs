@@ -127534,7 +127534,8 @@ fn distinct_card_types_target_constraint_strips_across_seams_and_rejects_untarge
 /// multiplies `repeat_for` onto a constrained `CastCopyOfCard`.
 #[test]
 fn cast_copies_with_count_strict_grammar_and_fold_guards() {
-    // Positive reach-guards.
+    // Positive reach-guards (verbatim from MTGJSON 5.3.0+20261217):
+    // Baron Helmut Zemo: "You may cast up to three of the copies without paying their mana costs."
     assert!(matches!(
         super::try_parse_cast_copies_with_count(
             "cast up to three of the copies without paying their mana costs."
@@ -127587,6 +127588,8 @@ fn cast_copies_with_count_strict_grammar_and_fold_guards() {
         .is_none(),
         "Branch A must not consume 'any number of ' (keep it in Branch B only)"
     );
+    // Uldaros Theorix (verbatim MTGJSON 5.3.0+20261217):
+    // "You may cast any number of spells with total mana value 6 or less from among the copies without paying their mana costs."
     assert!(matches!(
         super::try_parse_cast_copies_with_count(
             "cast any number of spells with total mana value 6 or less from among the copies without paying their mana costs."
@@ -127601,20 +127604,40 @@ fn cast_copies_with_count_strict_grammar_and_fold_guards() {
         })
     ));
 
-    // R2-B1 negative: Branch B strictly requires "the copies", never
-    // "those exiled cards" (which must stay on `Effect::CastFromZone`).
-    let non_copy_from_among =
-        "cast any number of spells from among those exiled cards without paying their mana costs";
+    // R2-B1 negative: Branch B strictly requires "the copies", never non-copy
+    // exiled-card clauses (which must stay on `Effect::CastFromZone`).
+    // Verbatim printed cards from MTGJSON 5.3.0+20261217:
+    // - Etali, Primal Storm: "You may cast any number of spells from among those cards without paying their mana costs."
+    // - Dream Pillager: "Until end of turn, you may cast spells from among those exiled cards."
+    let etali_tail =
+        "cast any number of spells from among those cards without paying their mana costs.";
     assert!(
-        super::try_parse_cast_copies_with_count(non_copy_from_among).is_none(),
-        "Branch B must reject 'from among those exiled cards'"
+        super::try_parse_cast_copies_with_count(etali_tail).is_none(),
+        "Branch B must reject verbatim Etali, Primal Storm 'from among those cards'"
     );
     assert!(
         matches!(
-            parse_effect(&format!("you may {non_copy_from_among}.")),
+            parse_effect(
+                "You may cast any number of spells from among those cards without paying their mana costs."
+            ),
             Effect::CastFromZone { .. }
         ),
-        "non-copy 'from among those exiled cards' must still lower to CastFromZone"
+        "verbatim Etali, Primal Storm clause must still lower to CastFromZone"
+    );
+    assert!(
+        super::try_parse_cast_copies_with_count("cast spells from among those exiled cards.")
+            .is_none(),
+        "Branch B must reject verbatim Dream Pillager 'from among those exiled cards'"
+    );
+    // Synthetic minimal-diff negative probe (nearest printed cards: Uldaros
+    // Theorix, Etali, Primal Storm, Dream Pillager): substituting only "those
+    // exiled cards" for "the copies" in Branch B must return None.
+    assert!(
+        super::try_parse_cast_copies_with_count(
+            "cast any number of spells from among those exiled cards without paying their mana costs"
+        )
+        .is_none(),
+        "synthetic minimal-diff Branch B probe must reject 'from among those exiled cards'"
     );
 
     // R1-B2 negatives: all four silent-drop shapes must return None.

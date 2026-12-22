@@ -66032,3 +66032,787 @@ fn manual_activation_untap_route_witness_enforces_source_rotation_state() {
         "the witness accepts a tapped {{Q}} source"
     );
 }
+
+fn attach_oracle_adventure_or_omen(
+    state: &mut GameState,
+    owner: PlayerId,
+    zone: Zone,
+    front: crate::types::card::CardFace,
+    back: crate::types::card::CardFace,
+    layout: LayoutKind,
+) -> ObjectId {
+    use crate::game::game_object::BackFaceData;
+    use crate::game::printed_cards::{apply_card_face_to_back_face, apply_card_face_to_object};
+
+    let id = create_object(
+        state,
+        CardId(90_000 + state.objects.len() as u64),
+        owner,
+        front.name.clone(),
+        zone,
+    );
+    let obj = state.objects.get_mut(&id).expect("created object exists");
+    apply_card_face_to_object(obj, &front);
+    let mut back_data = BackFaceData::default();
+    apply_card_face_to_back_face(&mut back_data, &back);
+    back_data.layout_kind = Some(layout);
+    obj.back_face = Some(back_data);
+    id
+}
+
+fn build_oracle_face(
+    name: &str,
+    core_types: Vec<CoreType>,
+    subtypes: Vec<&str>,
+    mana_cost: ManaCost,
+    oracle_text: &str,
+    pt: Option<(i32, i32)>,
+) -> crate::types::card::CardFace {
+    let type_names: Vec<String> = core_types.iter().map(|ct| format!("{ct:?}")).collect();
+    let subtype_strings: Vec<String> = subtypes.iter().map(|s| (*s).to_string()).collect();
+    let parsed = parse_oracle_text(oracle_text, name, &[], &type_names, &subtype_strings);
+    crate::types::card::CardFace {
+        name: name.to_string(),
+        mana_cost,
+        card_type: crate::types::card_type::CardType {
+            supertypes: Vec::new(),
+            core_types,
+            subtypes: subtype_strings,
+        },
+        power: pt.map(|(p, _)| PtValue::Fixed(p)),
+        toughness: pt.map(|(_, t)| PtValue::Fixed(t)),
+        oracle_text: Some(oracle_text.to_string()),
+        keywords: parsed.extracted_keywords,
+        abilities: parsed.abilities,
+        triggers: parsed.triggers,
+        static_abilities: parsed.statics,
+        replacements: parsed.replacements,
+        additional_cost: parsed.additional_cost,
+        casting_restrictions: parsed.casting_restrictions,
+        ..Default::default()
+    }
+}
+
+/// CR 107.3b + CR 601.2b + CR 601.2e: casting a printed `{X}` spell with
+/// `"X can't be 0."` (Mind Grind) while paying neither its mana cost nor an
+/// alternative cost that includes X forces X = 0 and must be rejected across
+/// uncapped free casts, non-X energy alternative costs (Amped Raptor shape),
+/// and fixed-mana alternative costs, while paid `FullCost`, floorless `{X}`
+/// spells (Blaze), and variable-X non-mana alternative costs (Light Up the
+/// Night's flashback `RemoveCounter { REMOVE_COUNTER_COST_X }`) remain legal.
+#[test]
+fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
+    use crate::types::ability::{ResolutionCastCost, REMOVE_COUNTER_COST_X};
+
+    let mind_grind_text = "Each opponent reveals cards from the top of their library until they reveal X land cards, then puts all cards revealed this way into their graveyard. X can't be 0.";
+    let blaze_text = "Blaze deals X damage to any target.";
+
+    let make_state_with_spell = |name: &str, mana_cost: ManaCost, text: &str| {
+        let mut state = setup_game_at_main_phase();
+        state.players[0].energy = 4;
+        state.players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+        state.players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+        state.players[0]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+        state.players[0]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]));
+        state.players[0]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+        let face = build_oracle_face(name, vec![CoreType::Sorcery], vec![], mana_cost, text, None);
+        let id = create_object(
+            &mut state,
+            CardId(91_001),
+            PlayerId(0),
+            name.to_string(),
+            Zone::Exile,
+        );
+        crate::game::printed_cards::apply_card_face_to_object(
+            state.objects.get_mut(&id).unwrap(),
+            &face,
+        );
+        (state, id)
+    };
+
+    let mind_grind_cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::X, ManaCostShard::Blue, ManaCostShard::Black],
+        generic: 0,
+    };
+    let blaze_cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::X, ManaCostShard::Red],
+        generic: 0,
+    };
+
+    // (a) Unconstrained free cast rejects Mind Grind and accepts Blaze.
+    {
+        let (mut state, mind_grind) =
+            make_state_with_spell("Mind Grind", mind_grind_cost.clone(), mind_grind_text);
+        let request = resolution_test_request(TargetFilter::Any);
+        assert_eq!(
+            resolution_spell_face_legality(&state, PlayerId(0), mind_grind, &request),
+            ResolutionSpellFaceLegality {
+                front: false,
+                back: false,
+            },
+            "CR 107.3b: unconstrained free resolution cast must reject Mind Grind"
+        );
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            mind_grind,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("initiation returns clean Rejected");
+        assert!(
+            matches!(init, ResolutionCastInitiation::Rejected { .. }),
+            "initiate_cast_during_resolution must reject Mind Grind under free cast"
+        );
+
+        let (state_blaze, blaze) = make_state_with_spell("Blaze", blaze_cost.clone(), blaze_text);
+        let blaze_request = resolution_test_request(TargetFilter::Any);
+        assert_eq!(
+            resolution_spell_face_legality(&state_blaze, PlayerId(0), blaze, &blaze_request),
+            ResolutionSpellFaceLegality {
+                front: true,
+                back: false,
+            },
+            "reach-guard: floorless Blaze remains legal under unconstrained free cast"
+        );
+    }
+
+    // (b) Non-X energy alternative cost (Amped Raptor shape) rejects Mind Grind and accepts Blaze.
+    let energy_alt_cost = AbilityCost::PayEnergy {
+        amount: QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        },
+    };
+    {
+        let (mut state, mind_grind) =
+            make_state_with_spell("Mind Grind", mind_grind_cost.clone(), mind_grind_text);
+        let mut request = resolution_test_request(TargetFilter::Any);
+        request.cost = ResolutionCastCost::Alternative {
+            cost: energy_alt_cost.clone(),
+        };
+        assert_eq!(
+            resolution_spell_face_legality(&state, PlayerId(0), mind_grind, &request),
+            ResolutionSpellFaceLegality {
+                front: false,
+                back: false,
+            },
+            "CR 107.3b: PayEnergy {{ SelfManaValue }} alternative cost forces X=0 and rejects Mind Grind"
+        );
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            mind_grind,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("initiation returns clean Rejected");
+        assert!(matches!(init, ResolutionCastInitiation::Rejected { .. }));
+
+        let (state_blaze, blaze) = make_state_with_spell("Blaze", blaze_cost.clone(), blaze_text);
+        let mut blaze_request = resolution_test_request(TargetFilter::Any);
+        blaze_request.cost = ResolutionCastCost::Alternative {
+            cost: energy_alt_cost.clone(),
+        };
+        assert_eq!(
+            resolution_spell_face_legality(&state_blaze, PlayerId(0), blaze, &blaze_request),
+            ResolutionSpellFaceLegality {
+                front: true,
+                back: false,
+            },
+            "reach-guard: floorless Blaze remains legal under PayEnergy alternative cost"
+        );
+    }
+
+    // (c) Fixed-mana alternative cost ({2}{U}) rejects Mind Grind.
+    {
+        let (mut state, mind_grind) =
+            make_state_with_spell("Mind Grind", mind_grind_cost.clone(), mind_grind_text);
+        let mut request = resolution_test_request(TargetFilter::Any);
+        request.cost = ResolutionCastCost::Alternative {
+            cost: AbilityCost::Mana {
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 2,
+                },
+            },
+        };
+        assert_eq!(
+            resolution_spell_face_legality(&state, PlayerId(0), mind_grind, &request),
+            ResolutionSpellFaceLegality {
+                front: false,
+                back: false,
+            },
+            "CR 107.3b: fixed-mana alternative cost {{2}}{{U}} forces X=0 and rejects Mind Grind"
+        );
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            mind_grind,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("initiation returns clean Rejected");
+        assert!(matches!(init, ResolutionCastInitiation::Rejected { .. }));
+    }
+
+    // (d) Paid FullCost accepts Mind Grind (caster pays {X}{U}{B} and can choose X >= 1).
+    {
+        let (state, mind_grind) =
+            make_state_with_spell("Mind Grind", mind_grind_cost, mind_grind_text);
+        let mut request = resolution_test_request(TargetFilter::Any);
+        request.cost = ResolutionCastCost::FullCost {
+            mana_spend_permission: None,
+            additional_cost: None,
+        };
+        assert_eq!(
+            resolution_spell_face_legality(&state, PlayerId(0), mind_grind, &request),
+            ResolutionSpellFaceLegality {
+                front: true,
+                back: false,
+            },
+            "hostile paid control: FullCost keeps {{X}} in prepared cost so Mind Grind is legal"
+        );
+    }
+
+    // (e) Unit verification of `ability_cost_includes_x`: Light Up the Night's
+    // flashback `RemoveCounter { REMOVE_COUNTER_COST_X }` returns true, while
+    // Amped Raptor's `PayEnergy { SelfManaValue }` and Inside Information's
+    // `PayLife { SelfManaValue }` return false.
+    let (state, spell) = make_state_with_spell("Blaze", blaze_cost, blaze_text);
+    let light_up_flashback_residual = AbilityCost::RemoveCounter {
+        counter_type: crate::types::CounterMatch::OfType(CounterType::Loyalty),
+        count: REMOVE_COUNTER_COST_X,
+        target: Some(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Planeswalker,
+        ))),
+        selection: crate::types::ability::CounterCostSelection::AmongObjects,
+    };
+    assert!(
+        casting_costs::ability_cost_includes_x(&state, spell, &light_up_flashback_residual),
+        "CR 107.3b: variable-X non-mana cost (Light Up the Night flashback) includes X"
+    );
+    assert!(
+        !casting_costs::ability_cost_includes_x(&state, spell, &energy_alt_cost),
+        "Amped Raptor PayEnergy {{ SelfManaValue }} does not include variable X"
+    );
+    let inside_info_life_cost = AbilityCost::PayLife {
+        amount: QuantityExpr::Ref {
+            qty: QuantityRef::SelfManaValue,
+        },
+    };
+    assert!(
+        !casting_costs::ability_cost_includes_x(&state, spell, &inside_info_life_cost),
+        "Inside Information PayLife {{ SelfManaValue }} does not include variable X"
+    );
+}
+
+/// CR 715.2b + CR 715.3 + CR 715.3d / CR 720.2b + CR 720.3 + CR 720.3d:
+/// Non-copy resolution casts of Adventure (`Bonecrusher Giant // Stomp`) and
+/// Omen (`Dirgur Island Dragon // Skimming Strike`) set `CastingVariant::Adventure`
+/// / `CastingVariant::Omen` WITHOUT setting `modal_back_face = true`, preventing
+/// a double-swap on stack exit and preserving `zones::stamp_cast` journal records.
+#[test]
+fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
+    // 1. `resolution_spell_face_mana_values` reports both faces for Adventure/Omen
+    //    and only the Adventure face for Land // Adventure (Midgar, City of Mako // Reactor Raid).
+    {
+        let mut state = setup_game_at_main_phase();
+        let beanstalk = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Beanstalk Giant",
+                vec![CoreType::Creature],
+                vec!["Giant"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 6,
+                },
+                "Beanstalk Giant's power and toughness are each equal to the number of lands you control.",
+                Some((0, 0)),
+            ),
+            build_oracle_face(
+                "Fertile Footsteps",
+                vec![CoreType::Sorcery],
+                vec!["Adventure"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 2,
+                },
+                "Search your library for a basic land card, put it onto the battlefield, then shuffle.",
+                None,
+            ),
+            LayoutKind::Adventure,
+        );
+        let dirgur = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Dirgur Island Dragon",
+                vec![CoreType::Creature],
+                vec!["Dragon"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 5,
+                },
+                "Flying\nWard {2}",
+                Some((4, 4)),
+            ),
+            build_oracle_face(
+                "Skimming Strike",
+                vec![CoreType::Instant],
+                vec!["Omen"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 1,
+                },
+                "Tap up to one target creature. Draw a card.",
+                None,
+            ),
+            LayoutKind::Omen,
+        );
+        let midgar = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Midgar, City of Mako",
+                vec![CoreType::Land],
+                vec!["Town"],
+                ManaCost::NoCost,
+                "This land enters tapped.\n{T}: Add {B}.",
+                None,
+            ),
+            build_oracle_face(
+                "Reactor Raid",
+                vec![CoreType::Sorcery],
+                vec!["Adventure"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Black],
+                    generic: 2,
+                },
+                "You may sacrifice an artifact or creature. If you do, draw two cards.",
+                None,
+            ),
+            LayoutKind::Adventure,
+        );
+        assert_eq!(
+            resolution_spell_face_mana_values(&state, beanstalk),
+            vec![7, 3]
+        );
+        assert_eq!(
+            resolution_spell_face_mana_values(&state, dirgur),
+            vec![6, 2]
+        );
+        assert_eq!(resolution_spell_face_mana_values(&state, midgar), vec![3]);
+    }
+
+    // 2. Non-copy Bonecrusher Giant // Stomp cast as Stomp during resolution:
+    //    - Creature-only policy (Vivien ruling) rejects Stomp (`front: true, back: false`).
+    //    - Any-spell policy offers ModalFaceChoice; choosing `back_face: true` stamps
+    //      `cast_face_committed` through `zones::stamp_cast` (journaled), puts Stomp on the
+    //      stack with `CastingVariant::Adventure` and `modal_back_face == false`, deals 2
+    //      damage to P1 on resolution, and restores `Bonecrusher Giant` (NOT `Stomp`) in
+    //      exile with `LayoutKind::Adventure` and `CastingPermission::AdventureCreature`.
+    {
+        let mut state = setup_game_at_main_phase();
+        let bonecrusher = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Bonecrusher Giant",
+                vec![CoreType::Creature],
+                vec!["Giant"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 2,
+                },
+                "Whenever this creature becomes the target of a spell, this creature deals 2 damage to that spell's controller.",
+                Some((4, 3)),
+            ),
+            build_oracle_face(
+                "Stomp",
+                vec![CoreType::Instant],
+                vec!["Adventure"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 1,
+                },
+                "Damage can't be prevented this turn. Stomp deals 2 damage to any target.",
+                None,
+            ),
+            LayoutKind::Adventure,
+        );
+
+        let creature_request =
+            resolution_test_request(TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)));
+        assert_eq!(
+            resolution_spell_face_legality(&state, PlayerId(0), bonecrusher, &creature_request),
+            ResolutionSpellFaceLegality {
+                front: true,
+                back: false,
+            },
+            "CR 715.3a: creature-only policy must reject Stomp (Instant — Adventure)"
+        );
+
+        let p1_life_before = state.players[1].life;
+        let request = resolution_test_request(TargetFilter::Any);
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            bonecrusher,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("both Bonecrusher Giant and Stomp must be legal");
+        let ResolutionCastInitiation::WaitingFor(wf) = init else {
+            panic!("expected ModalFaceChoice for Bonecrusher Giant // Stomp");
+        };
+        assert!(matches!(wf.as_ref(), WaitingFor::ModalFaceChoice { .. }));
+        state.waiting_for = *wf;
+
+        let journal_before = state.resolved_rules_journal.entries().len();
+        apply_as_current(&mut state, GameAction::ChooseModalFace { back_face: true })
+            .expect("elect Stomp Adventure face");
+        assert!(
+            state.resolved_rules_journal.entries().len() > journal_before,
+            "zones::stamp_cast must record cast_face_committed journal transition"
+        );
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TargetSelection { .. }),
+            "Stomp must open TargetSelection, got {:?}",
+            state.waiting_for
+        );
+        apply_as_current(
+            &mut state,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(1))),
+            },
+        )
+        .expect("target P1 with Stomp");
+
+        assert_eq!(state.objects[&bonecrusher].name, "Stomp");
+        assert!(
+            !state.objects[&bonecrusher].modal_back_face,
+            "Adventure resolution cast must keep modal_back_face == false to prevent double-swap"
+        );
+        assert!(state.stack.iter().any(|entry| {
+            entry.source_id == bonecrusher
+                && matches!(
+                    entry.kind,
+                    crate::types::game_state::StackEntryKind::Spell {
+                        casting_variant: CastingVariant::Adventure,
+                        ..
+                    }
+                )
+        }));
+
+        // Resolve Stomp off the stack.
+        for _ in 0..10 {
+            if state.stack.is_empty() {
+                break;
+            }
+            apply_as_current(&mut state, GameAction::PassPriority).expect("pass priority");
+        }
+        assert!(state.stack.is_empty());
+        assert_eq!(
+            state.players[1].life,
+            p1_life_before - 2,
+            "reach-guard: Stomp dealt 2 damage to P1"
+        );
+        let obj = &state.objects[&bonecrusher];
+        assert_eq!(
+            obj.zone,
+            Zone::Exile,
+            "CR 715.3d: Adventure resolves to exile"
+        );
+        assert_eq!(
+            obj.name, "Bonecrusher Giant",
+            "CR 715.4: single restore must return normal front face (not double-swapped to Stomp)"
+        );
+        assert_eq!(
+            obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
+            Some(LayoutKind::Adventure)
+        );
+        assert!(
+            obj.casting_permissions
+                .iter()
+                .any(|p| matches!(p, CastingPermission::AdventureCreature)),
+            "CR 715.3d: resolved Adventure grants AdventureCreature permission"
+        );
+    }
+
+    // 3. Non-copy Omen (`Dirgur Island Dragon // Skimming Strike`) cast as Skimming Strike
+    //    resolves to library with normal front face `Dirgur Island Dragon` and `LayoutKind::Omen`.
+    {
+        let mut state = setup_game_at_main_phase();
+        let draw_card = create_object(
+            &mut state,
+            CardId(92_001),
+            PlayerId(0),
+            "Island".to_string(),
+            Zone::Library,
+        );
+        state.players[0].library.push_front(draw_card);
+        let dirgur = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Dirgur Island Dragon",
+                vec![CoreType::Creature],
+                vec!["Dragon"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 5,
+                },
+                "Flying\nWard {2}",
+                Some((4, 4)),
+            ),
+            build_oracle_face(
+                "Skimming Strike",
+                vec![CoreType::Instant],
+                vec!["Omen"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 1,
+                },
+                "Tap up to one target creature. Draw a card.",
+                None,
+            ),
+            LayoutKind::Omen,
+        );
+
+        let hand_before = state.players[0].hand.len();
+        let request = resolution_test_request(TargetFilter::Any);
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            dirgur,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("both Dirgur Island Dragon and Skimming Strike must be legal");
+        let ResolutionCastInitiation::WaitingFor(wf) = init else {
+            panic!("expected ModalFaceChoice for Dirgur Island Dragon // Skimming Strike");
+        };
+        state.waiting_for = *wf;
+        apply_as_current(&mut state, GameAction::ChooseModalFace { back_face: true })
+            .expect("elect Skimming Strike Omen face");
+        if matches!(state.waiting_for, WaitingFor::TargetSelection { .. }) {
+            apply_as_current(&mut state, GameAction::ChooseTarget { target: None })
+                .expect("decline optional tap target");
+        }
+        assert_eq!(state.objects[&dirgur].name, "Skimming Strike");
+        assert!(!state.objects[&dirgur].modal_back_face);
+        assert!(state.stack.iter().any(|entry| {
+            entry.source_id == dirgur
+                && matches!(
+                    entry.kind,
+                    crate::types::game_state::StackEntryKind::Spell {
+                        casting_variant: CastingVariant::Omen,
+                        ..
+                    }
+                )
+        }));
+
+        for _ in 0..10 {
+            if state.stack.is_empty() {
+                break;
+            }
+            apply_as_current(&mut state, GameAction::PassPriority).expect("pass priority");
+        }
+        assert!(state.stack.is_empty());
+        assert_eq!(
+            state.players[0].hand.len(),
+            hand_before + 1,
+            "reach-guard: Skimming Strike drew a card"
+        );
+        let obj = &state.objects[&dirgur];
+        assert_eq!(
+            obj.zone,
+            Zone::Library,
+            "CR 720.3d: Omen shuffles into library"
+        );
+        assert_eq!(
+            obj.name, "Dirgur Island Dragon",
+            "CR 720.4: single restore must return normal front face"
+        );
+        assert_eq!(
+            obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
+            Some(LayoutKind::Omen)
+        );
+    }
+}
+
+/// CR 715.2a + CR 715.4 + CR 733.1 + CR 608.2g: When a non-copy `{X}` Adventure
+/// card (`Horn of Valhalla // Ysgard's Call`, `{1}{W}` // `{X}{W}{W}`) is
+/// elected onto its Adventure face (`CastingVariant::Adventure`,
+/// `modal_back_face == false`, `cast_face_committed == true`) and rejected
+/// pre-payment by `handle_resolution_cast_rejection` (Cascade/Discover MV cap
+/// exceeded after announcing X) OR canceled via `CancelCast`, the card must
+/// unwind back to its normal front face (`Horn of Valhalla`), restore
+/// `LayoutKind::Adventure`, and clear `cast_face_committed`.
+#[test]
+fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commit() {
+    use crate::types::ability::{
+        ResolutionCastCost, ResolutionCastFacePolicy, ResolutionCastSuccessAction,
+        ResolutionMvRejectAction,
+    };
+
+    let setup_horn = || {
+        let mut state = setup_game_at_main_phase();
+        for _ in 0..4 {
+            state.players[0].mana_pool.add(ManaUnit::new(
+                ManaType::White,
+                ObjectId(0),
+                false,
+                vec![],
+            ));
+        }
+        let horn = attach_oracle_adventure_or_omen(
+            &mut state,
+            PlayerId(0),
+            Zone::Exile,
+            build_oracle_face(
+                "Horn of Valhalla",
+                vec![CoreType::Artifact],
+                vec!["Equipment"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 1,
+                },
+                "Equipped creature gets +1/+1 for each creature you control.\nEquip {3}",
+                None,
+            ),
+            build_oracle_face(
+                "Ysgard's Call",
+                vec![CoreType::Sorcery],
+                vec!["Adventure"],
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::X, ManaCostShard::White, ManaCostShard::White],
+                    generic: 0,
+                },
+                "Create X 1/1 white Soldier creature tokens.",
+                None,
+            ),
+            LayoutKind::Adventure,
+        );
+        (state, horn)
+    };
+
+    for (reject_action, expected_zone) in [
+        (ResolutionMvRejectAction::BottomWithMisses, Zone::Library),
+        (ResolutionMvRejectAction::ToHand, Zone::Hand),
+        (ResolutionMvRejectAction::RemainExiled, Zone::Exile),
+    ] {
+        let (mut state, horn) = setup_horn();
+        let constraint = Some(CastPermissionConstraint::ManaValue {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 3 },
+        });
+        let face_policy = ResolutionCastFacePolicy::new(
+            TargetFilter::Any,
+            ObjectId(83_099),
+            PlayerId(0),
+            constraint,
+        );
+        let request = ResolutionCastRequest {
+            cleanup: crate::types::ability::ResolutionCastCleanup {
+                source_id: ObjectId(83_099),
+                offer_id: None,
+                face_policy: face_policy.clone(),
+                exiled_misses: Vec::new(),
+                reject_action,
+                success_action: ResolutionCastSuccessAction::BottomMisses,
+                delayed_trigger_receipts: Vec::new(),
+                indicated_action: None,
+            },
+            face_policy,
+            cast_transformed: false,
+            graveyard_replacement: None,
+            enters_with_modifications: Default::default(),
+            cost: ResolutionCastCost::FullCost {
+                mana_spend_permission: None,
+                additional_cost: None,
+            },
+        };
+
+        let init = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            horn,
+            request,
+            &mut Vec::new(),
+        )
+        .expect("Horn of Valhalla // Ysgard's Call opens ModalFaceChoice under MV <= 3");
+        let ResolutionCastInitiation::WaitingFor(wf) = init else {
+            panic!("expected ModalFaceChoice for Horn of Valhalla // Ysgard's Call");
+        };
+        assert!(matches!(wf.as_ref(), WaitingFor::ModalFaceChoice { .. }));
+        state.waiting_for = *wf;
+
+        apply_as_current(&mut state, GameAction::ChooseModalFace { back_face: true })
+            .expect("elect Ysgard's Call Adventure face");
+        // Reach-guard: card is genuinely on its Adventure face with modal_back_face == false
+        // and cast_face_committed == true right before pre-payment rejection.
+        assert_eq!(state.objects[&horn].name, "Ysgard's Call");
+        assert!(!state.objects[&horn].modal_back_face);
+        assert!(state.objects[&horn].cast_face_committed);
+        assert!(
+            matches!(state.waiting_for, WaitingFor::ChooseXValue { .. }),
+            "Ysgard's Call ({{X}}{{W}}{{W}}) under FullCost must open ChooseXValue, got {:?}",
+            state.waiting_for
+        );
+
+        // Announce X = 2 -> resulting MV on stack is 2 + 2 = 4 > 3 -> triggers
+        // `handle_resolution_cast_rejection` in `finalize_cast_pre_payment_checks`.
+        apply_as_current(&mut state, GameAction::ChooseX { value: 2 })
+            .expect("rejection unwinds cleanly and returns priority");
+
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "rejection must return priority, got {:?}",
+            state.waiting_for
+        );
+        assert!(state.stack.is_empty());
+        let obj = &state.objects[&horn];
+        assert_eq!(
+            obj.zone, expected_zone,
+            "reject_action={reject_action:?} must move/keep card in {expected_zone:?}"
+        );
+        assert_eq!(
+            obj.name, "Horn of Valhalla",
+            "CR 715.4 + CR 733.1: rejected Adventure must restore normal front face ({reject_action:?})"
+        );
+        assert_eq!(
+            obj.back_face.as_ref().and_then(|bf| bf.layout_kind),
+            Some(LayoutKind::Adventure),
+            "CR 715.2a: rejected Adventure must restore LayoutKind::Adventure ({reject_action:?})"
+        );
+        assert!(!obj.modal_back_face);
+        assert!(
+            !obj.cast_face_committed,
+            "rejected Adventure must clear cast_face_committed ({reject_action:?})"
+        );
+    }
+}
