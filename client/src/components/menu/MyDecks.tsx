@@ -66,7 +66,13 @@ import {
   type PoolCandidate,
 } from "../../services/randomPoolSelection";
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
-import { resolveBracketDrawBase, resolveRandomDrawPool, type BracketTaggedCandidate } from "../../services/aiRandomPool";
+import {
+  candidateMatchesBracketConstraint,
+  resolveBracketDrawBase,
+  resolveRandomDrawPool,
+  type AiRandomPoolOptions,
+  type BracketTaggedCandidate,
+} from "../../services/aiRandomPool";
 import { RandomPoolTree } from "./RandomPoolTree";
 import { ImportDeckModal, type ImportDeckLaunchRequest } from "./ImportDeckModal";
 import { PreconDeckModal } from "./PreconDeckModal";
@@ -800,6 +806,36 @@ export function MyDecks({
     () => new Map((aiCatalog?.candidates ?? []).map((candidate) => [candidate.id, candidate.bracket] as const)),
     [aiCatalog],
   );
+  const legalBracketTags = useMemo(
+    () =>
+      new Map(
+        (aiCatalog?.candidates ?? []).map(
+          (candidate) =>
+            [
+              candidate.id,
+              {
+                bracket: candidate.bracket,
+                declaredBracket: candidate.declaredBracket,
+              } satisfies BracketTaggedCandidate,
+            ] as const,
+        ),
+      ),
+    [aiCatalog],
+  );
+  // The shared bracket constraint narrows the displayed deck grid in the same
+  // Commander-family single-player setup where it narrows the random pools,
+  // including cEDH precedence over any manual bracket selection.
+  const deckBracketConstraint = useMemo<AiRandomPoolOptions | null>(
+    () =>
+      useLegalPreview && isCommanderFamilyFormat(selectedFormatForCompatibility ?? undefined)
+        ? {
+            bracketFilter: aiBracketFilter,
+            cedhMode: tableCedh,
+            selectedFormat: selectedFormatForCompatibility ?? null,
+          }
+        : null,
+    [useLegalPreview, selectedFormatForCompatibility, aiBracketFilter, tableCedh],
+  );
 
   const handleToggleStar = useCallback((name: string) => toggleStar(name), [toggleStar]);
   const handleAssignFolder = useCallback(
@@ -917,6 +953,19 @@ export function MyDecks({
     for (const candidate of catalogCandidates) decks.set(candidate.name, candidate);
     return decks;
   }, [catalogCandidates]);
+  const deckBracketTagsByName = useMemo(() => {
+    const brackets = new Map<string, BracketTaggedCandidate>();
+    for (const deckName of deckNames) {
+      const candidate = deckCandidatesByName.get(deckName);
+      const id = candidate?.id ?? savedDeckCatalogId(deckName);
+      const tag = legalBracketTags.get(id);
+      brackets.set(
+        deckName,
+        tag ?? { bracket: candidate?.bracket ?? null, declaredBracket: candidate?.bracket ?? null },
+      );
+    }
+    return brackets;
+  }, [deckNames, deckCandidatesByName, legalBracketTags]);
   const deckNamesKey = deckNames.join("\0");
 
   useEffect(() => {
@@ -1048,6 +1097,12 @@ export function MyDecks({
 
   const filteredDeckNames = useMemo(() => {
     return searchedDeckNames.filter((deckName) => {
+      if (deckBracketConstraint !== null) {
+        const tag = deckBracketTagsByName.get(deckName);
+        if (tag === undefined || !candidateMatchesBracketConstraint(tag, deckBracketConstraint)) {
+          return false;
+        }
+      }
       const compatibility = compatibilities[deckName];
       const knownFormat = deckCandidatesByName.get(deckName)?.knownFormat;
       if (requiresCompatibilityFilter && knownFormat === selectedFormatForCompatibility) return true;
@@ -1069,6 +1124,8 @@ export function MyDecks({
     compatibilities,
     activeFilter,
     contextualFilter,
+    deckBracketTagsByName,
+    deckBracketConstraint,
     deckCandidatesByName,
     requiresCompatibilityFilter,
     selectedFormatForCompatibility,
@@ -1107,8 +1164,21 @@ export function MyDecks({
   }, [catalogCandidates, deckNames, searchQuery]);
 
   const legalPreconCandidates = useMemo(() => {
-    return selectedFormatForCompatibility === "Commander" ? filteredPreconCandidates : [];
-  }, [filteredPreconCandidates, selectedFormatForCompatibility]);
+    if (selectedFormatForCompatibility !== "Commander") return [];
+    if (deckBracketConstraint === null) return filteredPreconCandidates;
+    return filteredPreconCandidates.filter((candidate) => {
+      const tag = legalBracketTags.get(candidate.id);
+      return candidateMatchesBracketConstraint(
+        tag ?? { bracket: candidate.bracket ?? null, declaredBracket: candidate.bracket ?? null },
+        deckBracketConstraint,
+      );
+    });
+  }, [
+    filteredPreconCandidates,
+    selectedFormatForCompatibility,
+    deckBracketConstraint,
+    legalBracketTags,
+  ]);
 
   const preconSetMenuItems = useMemo(() => {
     const codes = Array.from(new Set(

@@ -1553,8 +1553,8 @@ describe("MyDecks", () => {
         />,
       );
 
-      await screen.findByText("Bracket Two");
       await screen.findByText("Bracket Five");
+      expect(screen.queryByText("Bracket Two")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Your random pool 1 of 2.*0 playable/ })).toBeInTheDocument();
       // Both the tree warning and the seat-adjacent banner fire: the lone
       // bracket-2 pick cannot survive the cEDH bracket-5 draw base.
@@ -1567,18 +1567,154 @@ describe("MyDecks", () => {
       expect(screen.getByRole("checkbox", { name: "Bracket Two" })).toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
 
-      // … and searching narrows only the tiles: the deferred pool still
-      // resolves from the full legal catalog, so the warning to the real
-      // bracket-5 base is retained instead of collapsing onto the subset.
-      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket Two");
-      expect(screen.getByRole("button", { name: "Bracket Two 99 cards" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Bracket Five 99 cards" })).not.toBeInTheDocument();
+      // Searching still leaves the deferred pool on the full legal catalog,
+      // so the warning to the real bracket-5 base is retained.
+      await userEvent.type(screen.getByPlaceholderText(/Search decks/), "Bracket");
+      expect(screen.getByRole("button", { name: "Bracket Five 99 cards" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Bracket Two 99 cards" })).not.toBeInTheDocument();
       expect(screen.getByRole("checkbox", { name: "Bracket Five" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Your random pool 1 of 2.*0 playable/ })).toBeInTheDocument();
       expect(screen.getAllByText(/None of the 1 selected/)).toHaveLength(2);
     } finally {
       act(() => {
         usePreferencesStore.setState(restore);
+      });
+    }
+  });
+
+  it("filters the deck grid and legal precons by the selected bracket filter", async () => {
+    saveDeck("Core Deck", { main: [{ name: "Island", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("Optimized Deck", { main: [{ name: "Swamp", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("CEDH Deck", { main: [{ name: "Mountain", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander", bracket: 5 } as ParsedDeck);
+    saveDeck("Estimated cEDH", { main: [{ name: "Plains", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    saveDeck("Untagged Deck", { main: [{ name: "Forest", count: 99 }], sideboard: [], commander: ["Test Commander"], format: "Commander" } as ParsedDeck);
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks) => compatibleBatch(decks));
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      CorePrecon: {
+        code: "COR",
+        name: "Core Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Island", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+      OptimizedPrecon: {
+        code: "OPT",
+        name: "Optimized Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Swamp", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+      CEDHPrecon: {
+        code: "CED",
+        name: "CEDH Precon",
+        type: "Commander Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Mountain", count: 99 }],
+        sideBoard: [],
+        commander: [{ name: "Test Commander", count: 1 }],
+      },
+    });
+    const corePrecon = legalCandidate("Core Precon (COR)", 2);
+    const optimizedPrecon = legalCandidate("Optimized Precon (OPT)", 4);
+    const cedhPrecon = legalCandidate("CEDH Precon (CED)", 5);
+    const estimatedCedh = {
+      ...legalCandidate("Estimated cEDH", 5),
+      declaredBracket: null,
+    };
+    const prefs = usePreferencesStore.getState();
+    const restoreBracketFilter = prefs.aiBracketFilter;
+    const restoreCedhMode = prefs.cedhMode;
+    act(() => {
+      usePreferencesStore.setState({ aiBracketFilter: [], cedhMode: false });
+    });
+    try {
+      render(
+        <MyDecks
+          mode="select"
+          selectedFormat="Commander"
+          activeDeckName={null}
+          onSelectDeck={vi.fn()}
+          randomSelectionMode="defer"
+          aiCatalog={{
+            candidates: [
+              legalCandidate("Core Deck", 2),
+              legalCandidate("Optimized Deck", 4),
+              legalCandidate("CEDH Deck", 5),
+              estimatedCedh,
+              legalCandidate("Untagged Deck", null),
+              { ...corePrecon, id: "precon:CorePrecon" },
+              { ...optimizedPrecon, id: "precon:OptimizedPrecon" },
+              { ...cedhPrecon, id: "precon:CEDHPrecon" },
+            ],
+            allCandidates: [],
+          }}
+        />,
+      );
+
+      await screen.findByText("Core Deck");
+      await screen.findByText("Optimized Deck");
+      await screen.findByText("CEDH Deck");
+      await screen.findByText("Estimated cEDH");
+      await screen.findByText("Untagged Deck");
+      await screen.findByText("Core Precon (COR)");
+      await screen.findByText("Optimized Precon (OPT)");
+      await screen.findByText("CEDH Precon (CED)");
+
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2]);
+      expect(screen.getByText("Core Deck")).toBeInTheDocument();
+      expect(screen.getByText("Core Precon (COR)")).toBeInTheDocument();
+      expect(screen.queryByText("Optimized Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Precon (OPT)")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Precon (CED)")).not.toBeInTheDocument();
+
+      // Multiple selected brackets show the union, still excluding untagged decks.
+      await userEvent.click(screen.getByRole("button", { name: /^4 / }));
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2, 4]);
+      expect(screen.getByText("Core Deck")).toBeInTheDocument();
+      expect(screen.getByText("Optimized Deck")).toBeInTheDocument();
+      expect(screen.getByText("Core Precon (COR)")).toBeInTheDocument();
+      expect(screen.getByText("Optimized Precon (OPT)")).toBeInTheDocument();
+      expect(screen.queryByText("CEDH Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("CEDH Precon (CED)")).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+      await userEvent.click(screen.getByRole("button", { name: /^4 / }));
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([]);
+      expect(await screen.findByText("Untagged Deck")).toBeInTheDocument();
+      expect(await screen.findByText("Optimized Precon (OPT)")).toBeInTheDocument();
+
+      // cEDH wins over a stale manual bracket selection and follows the
+      // declared tag, not an estimate, matching the random-pool authority.
+      await userEvent.click(screen.getByRole("button", { name: /^2 / }));
+      act(() => {
+        usePreferencesStore.setState({ cedhMode: true });
+      });
+      expect(usePreferencesStore.getState().aiBracketFilter).toEqual([2]);
+      expect(screen.getByText("CEDH Deck")).toBeInTheDocument();
+      expect(screen.getByText("CEDH Precon (CED)")).toBeInTheDocument();
+      expect(screen.queryByText("Estimated cEDH")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Untagged Deck")).not.toBeInTheDocument();
+      expect(screen.queryByText("Core Precon (COR)")).not.toBeInTheDocument();
+      expect(screen.queryByText("Optimized Precon (OPT)")).not.toBeInTheDocument();
+    } finally {
+      act(() => {
+        usePreferencesStore.setState({
+          aiBracketFilter: restoreBracketFilter,
+          cedhMode: restoreCedhMode,
+        });
       });
     }
   });
