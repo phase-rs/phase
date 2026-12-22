@@ -10861,6 +10861,7 @@ fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
         attach_to: _,
         blocking_attacker: _,
         blocking_attacker_incarnation: _,
+        blocking_choice: _,
     } = spec;
     let TokenCharacteristics {
         // Display name, fixed P/T/loyalty, types/subtypes/supertypes and colors
@@ -20175,6 +20176,7 @@ mod comparator_query_tests {
                 attach_to: TokenHostRequest::NotRequested,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
             }
         };
         for carrier in ["keywords", "static_abilities", "sacrifice_at"] {
