@@ -12313,6 +12313,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             })
             .expect("coin-flip frame owns its coin-flip prompt");
         assert_eq!(
@@ -12383,6 +12384,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             }),
             Err(ResolutionStackError::MultipleDirectChoiceOwners)
         );
@@ -12696,6 +12698,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let pending = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -12824,6 +12827,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let expected = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -13253,6 +13257,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let mut coin = restore_current_coin_flip_fixture(
             coin,
@@ -16295,6 +16300,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         state.push_coin_flip_frame(PendingCoinFlip {
             source_id: ObjectId(7),

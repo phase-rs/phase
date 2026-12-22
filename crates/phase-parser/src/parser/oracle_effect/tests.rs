@@ -2636,7 +2636,8 @@ fn targeted_player_conjunct_binds_through_a_target_only_head() {
                 &*body.effect,
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
-                        count: QuantityExpr::Fixed { value: 1 }
+                        count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                     ..
                 } | Effect::Choose {
@@ -17817,6 +17818,7 @@ fn effect_krark_full_flip_coin_ir_embeds_win_retarget() {
                 flips:
                     CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                 win_effect: Some(win),
                 ..
@@ -64069,7 +64071,8 @@ fn flip_n_coins_emits_flip_coins_variant() {
             &*def.effect,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
-                    count: crate::types::ability::QuantityExpr::Fixed { value: 2 }
+                    count: crate::types::ability::QuantityExpr::Fixed { value: 2 },
+                    ..
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -64124,7 +64127,7 @@ fn single_flip_does_not_absorb_a_following_clause() {
     // Positive sibling: a multi-flip run absorbs its following clause.
     let def = parse_effect_chain("Flip two coins. Draw a card.", AbilityKind::Spell);
     let Effect::FlipCoins {
-        flips: CoinFlipRun::Exactly { count },
+        flips: CoinFlipRun::Exactly { count, .. },
         win_effect: Some(win),
         ..
     } = &*def.effect
@@ -78286,7 +78289,8 @@ fn unleash_the_flux_parses_repeat_while_lost_flip() {
             &*flip.effect,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
-                    count: QuantityExpr::Fixed { value: 1 }
+                    count: QuantityExpr::Fixed { value: 1 },
+                    ..
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -91464,6 +91468,7 @@ fn counter_gate_rebind_reaches_flip_coin_and_flip_coins_both_branches() {
     let mut coins = Effect::FlipCoins {
         flips: CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 2 },
+            call: CoinFlipCall::Called,
         },
         win_effect: Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,

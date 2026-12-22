@@ -31510,6 +31510,7 @@ mod tests {
         crate::game::effects::flip_coin::resume_after_keep(
             &mut state,
             pending,
+            None,
             vec![true],
             &mut events,
         )

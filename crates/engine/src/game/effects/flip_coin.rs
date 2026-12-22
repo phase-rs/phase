@@ -968,6 +968,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 5 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -994,6 +995,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 0 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -1032,6 +1034,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 4 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(win_effect),
                 lose_effect: None,
@@ -1081,6 +1084,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 8 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(win_effect),
                 lose_effect: None,
@@ -1715,7 +1719,7 @@ mod tests {
         let flip = events
             .iter()
             .find_map(|e| match e {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .expect("a coin was flipped");
@@ -1777,7 +1781,8 @@ mod tests {
                 e,
                 GameEvent::CoinFlipped {
                     player_id: PlayerId(1),
-                    won: false
+                    won: false,
+                    ..
                 }
             )),
             "expected P1 to lose the flip, events: {events:?}"
@@ -1857,7 +1862,8 @@ mod tests {
                 current,
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
-                        count: QuantityExpr::Fixed { value: 1 }
+                        count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                     flipper: TargetFilter::Controller,
                     ..
@@ -2539,6 +2545,7 @@ mod tests {
             let ability = bound_coin(
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
+                        call: CoinFlipCall::Called,
                         count: QuantityExpr::Ref {
                             qty: QuantityRef::HandSize {
                                 player: PlayerScope::Controller,
@@ -2621,6 +2628,7 @@ mod tests {
         let outcome = resume_after_keep(
             &mut state,
             pending_until_lose(MAX_FLIPS - 1),
+            None,
             vec![true],
             &mut events,
         )
@@ -2649,6 +2657,7 @@ mod tests {
         let outcome = resume_after_keep(
             &mut state,
             pending_until_lose(MAX_FLIPS - 2),
+            None,
             vec![true],
             &mut events,
         )
@@ -2707,6 +2716,7 @@ mod tests {
             &ability(Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 3 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -2726,6 +2736,7 @@ mod tests {
             &ability(Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 0 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -2872,7 +2883,8 @@ mod branch_context_tests {
                 event,
                 GameEvent::CoinFlipped {
                     player_id: P0,
-                    won: false
+                    won: false,
+                    ..
                 }
             )
         })
@@ -2900,7 +2912,7 @@ mod branch_context_tests {
             let mut events = Vec::new();
             if resumed {
                 let pending = parked(&ability, &state);
-                resume_after_keep(&mut state, pending, vec![false], &mut events).unwrap();
+                resume_after_keep(&mut state, pending, None, vec![false], &mut events).unwrap();
             } else {
                 resolve(&mut state, &ability, &mut events).unwrap();
             }
@@ -2932,7 +2944,7 @@ mod branch_context_tests {
             let mut events = Vec::new();
             if resumed {
                 let pending = parked(&ability, &state);
-                resume_after_keep(&mut state, pending, vec![false], &mut events).unwrap();
+                resume_after_keep(&mut state, pending, None, vec![false], &mut events).unwrap();
             } else {
                 resolve(&mut state, &ability, &mut events).unwrap();
             }
@@ -3084,13 +3096,15 @@ mod branch_context_tests {
             Path::Resumed => {
                 runner.state_mut().rng = GameRng::seed_from_u64(seed_for(&[nested_won]));
                 let pending = parked(&ability, runner.state());
-                resume_after_keep(runner.state_mut(), pending, vec![false], &mut events).unwrap();
+                resume_after_keep(runner.state_mut(), pending, None, vec![false], &mut events)
+                    .unwrap();
             }
             Path::NestedKrark => {
                 runner.state_mut().rng =
                     GameRng::seed_from_u64(seed_for(&[nested_won, !nested_won]));
                 let pending = parked(&ability, runner.state());
-                resume_after_keep(runner.state_mut(), pending, vec![false], &mut events).unwrap();
+                resume_after_keep(runner.state_mut(), pending, None, vec![false], &mut events)
+                    .unwrap();
                 let WaitingFor::CoinFlipKeepChoice { results, .. } =
                     runner.state().waiting_for.clone()
                 else {
@@ -3375,6 +3389,7 @@ mod branch_context_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 5 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(Box::new(win)),
                 lose_effect: None,
@@ -3436,6 +3451,7 @@ mod branch_context_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: count },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(Box::new(win)),
                 lose_effect: None,

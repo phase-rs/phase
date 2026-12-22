@@ -2180,7 +2180,7 @@ fn format_segments_inner(
             num(*result as i32),
         ],
 
-        GameEvent::CoinFlipped { player_id, won } => vec![
+        GameEvent::CoinFlipped { player_id, won, .. } => vec![
             player_seg(state, *player_id),
             text(" flips a coin: "),
             text(if *won { "wins" } else { "loses" }),
@@ -3712,6 +3712,7 @@ mod tests {
             GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: true,
+                reading: None,
             },
             GameEvent::RingTemptsYou {
                 player_id: PlayerId(0),

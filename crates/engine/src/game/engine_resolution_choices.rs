@@ -19290,6 +19290,7 @@ mod random_result_resolution_context_tests {
             Boundary::Coin => Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 1 },
+                    call: Default::default(),
                 },
                 win_effect: Some(Box::new(branch)),
                 lose_effect: None,
@@ -19555,6 +19556,7 @@ mod random_result_resolution_context_tests {
                     Effect::FlipCoins {
                         flips: CoinFlipRun::Exactly {
                             count: QuantityExpr::Fixed { value: 1 },
+                            call: Default::default(),
                         },
                         win_effect: Some(Box::new(gain(2))),
                         lose_effect: Some(Box::new(gain(2))),
@@ -19748,6 +19750,7 @@ mod random_result_resolution_context_tests {
             player,
             results,
             keep_count,
+            ..
         } = &mut state.waiting_for
         else {
             panic!("Krark's Thumb must create the keep prompt");

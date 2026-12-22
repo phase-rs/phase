@@ -1442,6 +1442,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             results,
             keep_count,
+            ..
         } => {
             // CR 705.1 + CR 614.1a: Krark's Thumb keep choice. `keep_count` is
             // always 1 for the only consumer today, so each candidate keeps a

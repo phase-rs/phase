@@ -10419,6 +10419,7 @@ mod tests {
         let coin = GameEvent::CoinFlipped {
             player_id: PlayerId(0),
             won: true,
+            reading: None,
         };
         let opened = DrawnResult::Die {
             sides: 20,
@@ -10627,6 +10628,7 @@ mod tests {
                 player: PlayerId(0),
                 results,
                 keep_count: 1,
+                call: None,
             };
             state
         };

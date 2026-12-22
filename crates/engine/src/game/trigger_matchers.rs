@@ -9027,6 +9027,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9036,6 +9037,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: false,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9045,6 +9047,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(1),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),

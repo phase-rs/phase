@@ -61,7 +61,7 @@ use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
-    ChoiceType, ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator,
+    ChoiceType, ChooseOneOfKind, CoinFlipCall, CoinFlipRun, CombatDamageScope, Comparator,
     ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
     CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
@@ -1596,6 +1596,7 @@ fn parse_krark_coin_flip_replacement(text: &str, lower: &str) -> Option<Replacem
             // replacement applier sees, then ignore all but one (CR 705.1).
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: CoinFlipCall::Called,
                     count: QuantityExpr::Multiply {
                         factor: 2,
                         inner: Box::new(QuantityExpr::Ref {

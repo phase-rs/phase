@@ -107,7 +107,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()
@@ -1171,6 +1171,7 @@ fn keep_mixed_coin(runner: &mut GameRunner, want: bool) -> Vec<GameEvent> {
         player,
         results,
         keep_count,
+        ..
     } = runner.state().waiting_for.clone()
     else {
         panic!("required Thumb prompt: {:?}", runner.state().waiting_for);
