@@ -15,8 +15,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, GameState, PersistedGameState, PersistedRestoreFinalization,
-    StackEntryKind, WaitingFor,
+    CardIdentityRules, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
+    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
@@ -952,10 +952,17 @@ fn hidden_class_case_marks_preserve_public_level_through_cyber_conversion_and_mu
     }
 }
 
-/// CR 400.7: the returned card is a new object, so the old ability gives it nothing.
+/// CR 400.7: the returned card is a new object, so the old ability gives it nothing. A recording
+/// from before that rule plays as it was made: the ability marks whatever has the id by then.
 #[test]
 fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
-    for name in [CLASS, CASE, BEARS] {
+    for (name, rules) in [
+        (CLASS, CardIdentityRules::Kept),
+        (CASE, CardIdentityRules::Kept),
+        (BEARS, CardIdentityRules::Kept),
+        (CLASS, CardIdentityRules::Lost),
+        (CASE, CardIdentityRules::Lost),
+    ] {
         let mut scenario = main_phase();
         card(&mut scenario, "Opalescence", Zone::Battlefield);
         let subject = card(&mut scenario, name, Zone::Battlefield);
@@ -964,6 +971,7 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
         let mut runner = scenario.build();
         // The board has been there since an earlier turn.
         runner.state_mut().zone_changes_this_turn.clear();
+        runner.state_mut().card_identity_rules = rules;
         if name == CLASS {
             fund(&mut runner, &[Red, Colorless]);
             runner
@@ -1091,6 +1099,15 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
             events.extend(pass_once_around(&mut runner, "6b, old ability resolved"));
         }
         assert_settled(runner.state(), "6b, final window");
+        if rules == CardIdentityRules::Lost {
+            let object = &runner.state().objects[&subject];
+            assert_eq!(object.class_level, (name == CLASS).then_some(2));
+            assert_eq!(
+                object.case_state.as_ref().map(|case| case.is_solved),
+                (name == CASE).then_some(true)
+            );
+            continue;
+        }
         assert_live_mark(runner.state(), subject, name, 1, "6b, new object");
         assert!(
             !events.iter().any(|event| matches!(
@@ -1107,6 +1124,49 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
             name,
             false,
             true,
+        );
+    }
+}
+
+/// CR 708.9 + CR 730.2f: a face-down component keeps its own face when its permanent is turned
+/// over, and is that card again in its owner's hand. In a recording from before that rule it is
+/// left with the blank face of the merged permanent, as it was played.
+#[test]
+fn a_buried_card_keeps_its_face_except_in_an_older_recording() {
+    for (rules, turned_down) in [
+        (CardIdentityRules::Kept, false),
+        (CardIdentityRules::Kept, true),
+        (CardIdentityRules::Lost, false),
+        (CardIdentityRules::Lost, true),
+    ] {
+        let mut scenario = main_phase();
+        let host = card(&mut scenario, CLASS, Zone::Library);
+        let forest = card(&mut scenario, "Forest", Zone::Library);
+        let coat = card(&mut scenario, "Cryptic Coat", Zone::Hand);
+        let greathorn = card(&mut scenario, "Migratory Greathorn", Zone::Hand);
+        let cyber = card(&mut scenario, "Cyber Conversion", Zone::Hand);
+        let boomerang = card(&mut scenario, "Boomerang", Zone::Hand);
+        let mut runner = scenario.build();
+        runner.state_mut().card_identity_rules = rules;
+        cloak(&mut runner, coat, host);
+        mutate_on_top(&mut runner, greathorn, host, forest, "buried");
+        let kept = rules == CardIdentityRules::Kept;
+        if turned_down {
+            cyber_conversion(&mut runner, cyber, host, "buried, turned down");
+            let stored = runner.state().objects[&host].back_face.as_ref().unwrap();
+            assert_eq!(stored.name == CLASS, kept, "{rules:?}: the stored face");
+        }
+        fund(&mut runner, &[Blue, Blue]);
+        let outcome = runner.cast(boomerang).target_object(host).resolve();
+        assert_settled(outcome.state(), "buried, returned");
+        outcome.assert_zone(&[host, greathorn], Zone::Hand);
+        let state = outcome.state();
+        assert_eq!(state.objects[&greathorn].name, "Migratory Greathorn");
+        assert_eq!(
+            state.objects[&host].name == CLASS,
+            kept,
+            "{rules:?}, turned down: {turned_down}, is {:?}",
+            state.objects[&host].name
         );
     }
 }

@@ -9,7 +9,7 @@ use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
-    BattlefieldEntryRecord, ClosedInstruction, DepartureAttachmentSnapshot,
+    BattlefieldEntryRecord, CardIdentityRules, ClosedInstruction, DepartureAttachmentSnapshot,
     DepartureCombatSnapshot, DepartureCopyObservation, FaceState, GameState, InstructionLead,
     InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
     ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus, ZoneChangeRecord,
@@ -633,6 +633,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
     // Immortal / Skullbriar keep their counters on a move to any zone outside
     // their `excluded_zones`; every other object follows the CR 122.2 default.
     let preserve_counters = counters_persist_on_move(state, object_id, to);
+    let rules = state.card_identity_rules;
 
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
@@ -691,7 +692,9 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // face-down spell leaving the stack for a zone other than the battlefield,
         // is revealed to all players. Restore its stored identity so public zones
         // show the real card instead of a face-down 2/2 shell.
-        if (from == Zone::Battlefield && (obj_mut.face_down || obj_mut.is_face_down_component()))
+        let face_down_component =
+            rules == CardIdentityRules::Kept && obj_mut.is_face_down_component();
+        if (from == Zone::Battlefield && (obj_mut.face_down || face_down_component))
             || (from == Zone::Stack && to != Zone::Battlefield && obj_mut.face_down)
         {
             obj_mut.face_down = false;

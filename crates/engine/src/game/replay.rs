@@ -19,7 +19,7 @@ use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::{EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+    CardIdentityRules, GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -27,7 +27,7 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
+    CARD_IDENTITY_FORMAT_VERSION, COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
@@ -127,6 +127,9 @@ fn reconstruct_initial_state_for_version(
         header.player_count,
         header.seed,
     );
+    if format_version < CARD_IDENTITY_FORMAT_VERSION {
+        state.card_identity_rules = CardIdentityRules::Lost;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()

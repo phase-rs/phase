@@ -1,6 +1,6 @@
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CardIdentityRules, GameState};
 
 /// CR 719.3a: Resolve the "solve" action for the source Case.
 pub fn resolve(
@@ -10,7 +10,8 @@ pub fn resolve(
 ) -> Result<(), EffectError> {
     let source_id = ability.source_id;
     // CR 400.7: a Case that left and came back is a new object; this trigger is not its own.
-    let source_is_current = ability.source_is_current(state);
+    let source_is_current =
+        state.card_identity_rules == CardIdentityRules::Lost || ability.source_is_current(state);
     if let Some(obj) = state
         .objects
         .get_mut(&source_id)

@@ -37819,6 +37819,20 @@ macro_rules! declare_game_state {
     };
 }
 
+/// What an ability finds of a permanent that left and came back, and what is kept of a card that
+/// lies face down in a merged permanent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CardIdentityRules {
+    /// CR 400.7: a permanent that came back is a new object, so an old level or solve ability does
+    /// nothing to it. CR 708.9 + CR 730.2f: a face-down component keeps its own face when its
+    /// permanent is turned over, and is that card again when it leaves the battlefield.
+    #[default]
+    Kept,
+    /// As games were played before replay format version 13: such an ability marks whatever has the
+    /// id by then, and a face-down component is left with the blank face of the merged permanent.
+    Lost,
+}
+
 /// Also marks unseated projections, whose viewer_projection is None.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewerSerialization;
@@ -40184,6 +40198,10 @@ declare_game_state! {
     /// builds or restores a game.
     #[serde(skip)]
     pub card_db: Option<CardDbHandle>,
+
+    /// Fixed when the game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub card_identity_rules: CardIdentityRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -51809,6 +51827,7 @@ impl GameState {
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
             card_db: None,
+            card_identity_rules: CardIdentityRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -56635,6 +56654,7 @@ impl GameState {
             card_face_registry: _,
             meld_pair_registry: _,
             card_db: _,
+            card_identity_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -58090,6 +58110,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_face_registry: _,
         meld_pair_registry: _,
         card_db: _,
+        card_identity_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,

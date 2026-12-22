@@ -1,6 +1,6 @@
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CardIdentityRules, GameState};
 
 /// CR 716.2a: Set the class level on the source Class enchantment.
 /// Setting the new level happens as part of the level ability's resolution.
@@ -16,7 +16,8 @@ pub fn resolve(
 
     let source_id = ability.source_id;
     // CR 400.7: a Class that left and came back is a new object; this ability is not its own.
-    let source_is_current = ability.source_is_current(state);
+    let source_is_current =
+        state.card_identity_rules == CardIdentityRules::Lost || ability.source_is_current(state);
     if let Some(obj) = state
         .objects
         .get_mut(&source_id)

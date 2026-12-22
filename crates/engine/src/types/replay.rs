@@ -52,7 +52,15 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// Version 13 lets a level or solve ability do nothing to a permanent that left and came back
+/// (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+pub const REPLAY_FORMAT_VERSION: u32 = 13;
+
+/// First format version in which a returned permanent is a new object to a level or solve ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

@@ -10,7 +10,7 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
+    CardIdentityRules, CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
     LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
     ZoneChangeRecord,
 };
@@ -1392,7 +1392,10 @@ fn hidden_view(
             KnownTo::EveryViewer if in_hand => seats == projections.len(),
             KnownTo::EveryViewer => seats > 0,
         };
-        if component_redacted > 0 && withheld(component_redacted) {
+        if component_redacted > 0
+            && withheld(component_redacted)
+            && state.card_identity_rules == CardIdentityRules::Kept
+        {
             blanked.insert(obj_id);
             if let Some(obj) = view.objects.get_mut(&obj_id) {
                 if obj.component_face_down != Some(true) {
@@ -19320,6 +19323,16 @@ mod tests {
             "7, active board: Class component is hidden under a face-up card"
         );
         assert_projection(&state, "mutated");
+
+        // A recording from before the rule plays its loops with the view it was made with.
+        let stored = |state: &GameState| {
+            let view = proposer_hidden_view_as_of(state, state, P1);
+            view.objects[&class].back_face.is_some()
+        };
+        assert!(!stored(&state));
+        state.card_identity_rules = CardIdentityRules::Lost;
+        assert!(stored(&state));
+        state.card_identity_rules = CardIdentityRules::Kept;
 
         // The view over several seats withholds the level unless each of them may see it.
         for (viewers, known, level) in [
