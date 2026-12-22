@@ -2197,7 +2197,11 @@ fn parse_mana_color_from_text(text: &str) -> Option<ManaColor> {
 mod tests {
     use super::*;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
-    use crate::types::ability::TargetChoiceTiming;
+    use crate::types::ability::{
+        AbilityKind, ContinuousModification, Duration, TargetChoiceTiming,
+    };
+    use crate::types::keywords::Keyword;
+    use crate::types::statics::StaticMode;
     use crate::types::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
 
     fn default_ctx() -> ParseContext {
@@ -3183,81 +3187,48 @@ mod tests {
             "the trigger's execute sub-tree must be fully supported"
         );
 
-        // POSITIVE REACH-GUARD: the rest of the card still parses, so the trigger
-        // assertions above cannot pass because the card failed to parse at all.
-        assert!(
-            parsed.abilities.iter().any(|a| matches!(
-                &*a.effect,
-                Effect::PutCounter {
-                    counter_type: crate::types::counter::CounterType::Plus1Plus1,
-                    target: TargetFilter::SelfRef,
-                    ..
-                }
-            )),
-            "the Camouflage activated ability must still lower a PutCounter on the source: {:?}",
-            parsed
-                .abilities
-                .iter()
-                .map(|a| &a.effect)
-                .collect::<Vec<_>>()
-        );
-
-        // DISCLOSED, PINNED GAP (backlog root cause 14) — NOT fixed by this change.
-        // The Camouflage line's "He gains hexproof and becomes colorless until end
-        // of turn" conjoins a keyword grant with a COLOUR change, and only the
-        // keyword survives: `oracle_effect/subject.rs`'s
-        // `try_parse_become_color_modification` has no "colorless" arm (it handles
-        // "all colors" / "every color" / a chosen colour), so the colour conjunct is
-        // dropped silently. That is a different root cause from this change's
-        // counter doubling, at a different seam, and is left for its own fix — the
-        // card is listed under root cause 14 in `docs/parser-misparse-backlog.md`
-        // precisely so it is not lost.
-        //
-        // The measured shape is pinned rather than merely described: when a
-        // colour-setting arm lands, the second assertion FAILS and whoever adds it
-        // is told to drop the backlog entry in the same change. Without this the
-        // card reads as fully modelled (`cargo coverage` reports it supported once
-        // the trigger is fixed) while still being wrong about colour.
-        fn collect_mods(
-            def: &crate::types::ability::AbilityDefinition,
-            out: &mut Vec<crate::types::ability::ContinuousModification>,
-        ) {
-            if let Effect::GenericEffect {
-                static_abilities, ..
-            } = &*def.effect
-            {
-                for st in static_abilities {
-                    out.extend(st.modifications.iter().cloned());
-                }
+        // SHAPE. CR 201.5 + CR 608.2c: Camouflage puts the counter on its source first.
+        let camouflage = parsed
+            .abilities
+            .iter()
+            .find(|ability| ability.kind == AbilityKind::Activated)
+            .expect("expected the Camouflage activation");
+        assert!(matches!(
+            camouflage.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
             }
-            if let Some(sub) = &def.sub_ability {
-                collect_mods(sub, out);
-            }
-            if let Some(other) = &def.else_ability {
-                collect_mods(other, out);
-            }
-        }
-        let mut grants = Vec::new();
-        for ability in &parsed.abilities {
-            collect_mods(ability, &mut grants);
-        }
-        assert!(
-            grants.iter().any(|m| matches!(
-                m,
-                crate::types::ability::ContinuousModification::AddKeyword { keyword }
-                    if *keyword == crate::types::keywords::Keyword::Hexproof
-            )),
-            "reach-guard: the hexproof half of the Camouflage grant must parse, or the              colour assertion below is vacuous: {grants:?}"
-        );
-        assert!(
-            !grants.iter().any(|m| matches!(
-                m,
-                crate::types::ability::ContinuousModification::SetColor { .. }
-            )),
-            "KNOWN GAP (parser-misparse-backlog root cause 14): the `becomes colorless` conjunct \
-             is still dropped. If this assertion now FAILS, a colour-setting arm landed — \
-             remove Ultimate Spider-Man from root cause 14 in \
-             docs/parser-misparse-backlog.md as part of that change: {grants:?}"
+        ));
+        // CR 115.10a + CR 611.2a: both temporary changes refer to that source without targeting.
+        let followup = camouflage
+            .sub_ability
+            .as_deref()
+            .expect("expected the grant");
+        let Effect::GenericEffect {
+            static_abilities,
+            duration: Some(Duration::UntilEndOfTurn),
+            target: None,
+            ..
+        } = followup.effect.as_ref()
+        else {
+            panic!("expected a temporary self grant, got {:?}", followup.effect);
+        };
+        let [grant] = static_abilities.as_slice() else {
+            panic!("expected one grant, got {static_abilities:?}");
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(grant.affected, Some(TargetFilter::SelfRef));
+        // CR 113.10 + CR 105.2c: grant hexproof and leave the source with no colors.
+        assert_eq!(
+            grant.modifications,
+            [
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Hexproof
+                },
+                ContinuousModification::SetColor { colors: vec![] },
+            ]
         );
     }
 

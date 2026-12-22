@@ -1789,12 +1789,32 @@ pub(super) fn parse_continuous_modifications_for(
             }
         }
     } else if let Some(keyword_text) = extract_keyword_clause(&unquoted_text) {
-        for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
+        // CR 113.10 + CR 105.3: a bare color change alongside a grant replaces
+        // prior colors. Parse the whole predicate before splitting the keyword list.
+        let (keywords, colors) = nom_primitives::scan_preceded(keyword_text, |input| {
+            all_consuming(preceded(
+                (
+                    tag_no_case("and "),
+                    alt((tag_no_case("becomes "), tag_no_case("become "))),
+                ),
+                parse_clause_before_optional_period,
+            ))
+            .parse(input)
+        })
+        .and_then(|(prefix, predicate, _)| {
+            parse_color_predicate(&predicate.to_lowercase()).map(|colors| (prefix, Some(colors)))
+        })
+        .unwrap_or((keyword_text, None));
+        for part in split_keyword_list(keywords) {
             push_grant_clause_modifications(
                 &mut modifications,
                 part.as_ref(),
                 where_x_expression.as_deref(),
             );
+        }
+        // CR 105.2c: colorless replaces the old colors with the empty set.
+        if let Some(colors) = colors {
+            modifications.push(ContinuousModification::SetColor { colors });
         }
     }
 
