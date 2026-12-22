@@ -8946,9 +8946,9 @@ async fn present_retained_terminal(
 }
 
 /// Keeps an ended local game's final state for its host's export, while
-/// `session` is still the resident one. Every route that retires a finished
-/// game calls this before the session leaves the registry, so the export finds
-/// the game in one place or the other throughout.
+/// `session` is still the resident one. Normal game completion and contest
+/// settlement call this before their own removal of the session. An abandon
+/// that removes the finished session first keeps no state.
 async fn retain_ended_game(state: &SharedState, session: &OwnedMutexGuard<GameSession>) {
     let Some(ended) = EndedGame::of(session) else {
         return;
