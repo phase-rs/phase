@@ -52,6 +52,11 @@ describe("plateTipPoint", () => {
     const gaps = tips.slice(1).map((x, index) => x - tips[index]);
     expect(Math.min(...gaps)).toBeGreaterThan(4);
   });
+
+  it("moves a full row with the life total", () => {
+    const tip = (aim: number) => plateTipPoint(plate, aim, { x: 900, y: 800 }, { slot: -3.5, count: 8 }, 1).x;
+    expect(tip(330) - tip(310)).toBeGreaterThan(2);
+  });
 });
 
 describe("chooseBow", () => {

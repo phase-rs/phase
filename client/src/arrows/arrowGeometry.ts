@@ -156,10 +156,12 @@ export function plateTipPoint(
       y: plate.top + plate.height / 2 + spread(slot, count, PLATE_TIP_SPACING * scale, plate.height),
     };
   }
-  // The whole row of tips moves aside where the life total is near the plate's edge.
+  // The row of tips lies along the plate as the life total does, so it always fits: one tip
+  // is level with the number, a full row moves aside where the number is near the edge.
   const step = stepOf(count, PLATE_TIP_SPACING * scale, plate.width);
   const half = step * (count - 1) / 2;
-  const middle = Math.min(right - half, Math.max(plate.left + half, aimX));
+  const along = Math.min(1, Math.max(0, (aimX - plate.left) / (plate.width || 1)));
+  const middle = plate.left + half + along * (plate.width - 2 * half);
   return {
     x: middle + slot * step,
     y: from.y < plate.top + plate.height / 2 ? plate.top - gap : bottom + gap,
