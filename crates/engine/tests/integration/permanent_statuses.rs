@@ -5,7 +5,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::{Effect, FaceDownCause};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -212,7 +212,11 @@ fn mutate_again(
     greathorns: usize,
 ) {
     fund(runner, P0, &[Green, Colorless, Colorless]);
-    let cast = runner.cast(greathorn).target_object(host).commit();
+    let cast = runner
+        .cast(greathorn)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .commit();
     assert!(cast.state().objects[&greathorn].mutate_form.is_some());
     pass_round(runner);
     runner
@@ -257,7 +261,11 @@ fn mutate_greathorn_onto(
 ) {
     // CR 702.140a: pay only the mutate cost.
     fund(runner, P0, &[Green, Colorless, Colorless]);
-    let cast = runner.cast(greathorn).target_object(host).commit();
+    let cast = runner
+        .cast(greathorn)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .commit();
     assert!(cast.state().objects[&greathorn].mutate_form.is_some());
     assert_eq!(cast.state().players[0].mana_pool.total(), 0);
     pass_round(runner);
