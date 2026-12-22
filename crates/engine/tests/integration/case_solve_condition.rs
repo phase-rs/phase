@@ -807,6 +807,15 @@ fn respond_to_solve_trigger(runner: &mut GameRunner, source: ObjectId, spell: Ob
     assert!(has_solve_on_stack(runner, source));
 }
 
+/// "You control three or more Detectives." Still true after the Case has left and come back,
+/// unlike Stashed Skeleton, which makes a suspected Skeleton again.
+const PILFERED_PROOF: &str = "Case of the Pilfered Proof";
+const DETECTIVES: [&str; 3] = [
+    "Reckless Detective",
+    "Vengeful Tracker",
+    "Paranormal Analyst",
+];
+
 const WAITING_CASES: [(&str, bool); 4] = [
     (STASHED_SKELETON, true),
     (STASHED_SKELETON, false),
@@ -817,9 +826,9 @@ const WAITING_CASES: [(&str, bool); 4] = [
 /// CR 400.7: the permanent that returns is a new object, which the waiting trigger can't mark.
 #[test]
 fn a_waiting_solve_trigger_does_not_solve_a_flickered_permanent() {
-    for (case, mirrored) in WAITING_CASES {
+    for (case, mirrored) in [(PILFERED_PROOF, true), (PILFERED_PROOF, false)] {
         let (mut runner, source, flicker) =
-            waiting_solve_trigger(case, mirrored, "Flicker of Fate", &[], false);
+            waiting_solve_trigger(case, mirrored, "Flicker of Fate", &DETECTIVES, false);
         let before = runner.state().objects[&source].incarnation;
         respond_to_solve_trigger(&mut runner, source, flicker);
         assert_ne!(runner.state().objects[&source].incarnation, before);
@@ -854,8 +863,8 @@ fn a_waiting_solve_trigger_does_not_mark_a_phased_out_permanent() {
 }
 
 /// CR 113.7a + CR 603.4 + CR 719.3a: the trigger exists without its source's abilities, and its
-/// condition is checked again. CR 708.2a changes characteristics, not which object this is, and
-/// CR 719.3b lets any permanent have the solved designation. So the face-down permanent is solved.
+/// condition is checked again. CR 110.5a + CR 708.2: turning face down changes its status and
+/// characteristics, not which object this is, and CR 719.3b lets any permanent have the solved designation. So the face-down permanent is solved.
 #[test]
 fn a_waiting_solve_trigger_solves_its_source_after_it_is_turned_face_down() {
     for (case, mirrored) in WAITING_CASES {
@@ -973,7 +982,7 @@ fn an_older_recording_does_not_solve_a_mirage_mirror_copy_of_a_case() {
 #[test]
 fn an_older_recording_solves_a_flickered_case() {
     let (mut runner, source, flicker) =
-        waiting_solve_trigger(STASHED_SKELETON, false, "Flicker of Fate", &[], true);
+        waiting_solve_trigger(PILFERED_PROOF, false, "Flicker of Fate", &DETECTIVES, true);
     respond_to_solve_trigger(&mut runner, source, flicker);
     runner.advance_until_stack_empty();
     assert_settled(&runner);
