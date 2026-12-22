@@ -2873,6 +2873,15 @@ fn source_has_attachment_subtype(
     })
 }
 
+/// CR 102.3 + CR 104.5: only living opponents of the current controller qualify.
+/// CR 122.1f + CR 810.10a: being poisoned uses a threshold of one, and each
+/// head in Two-Headed Giant uses the team's shared poison total.
+fn any_opponent_has_poison_at_least(state: &GameState, controller: PlayerId, count: u32) -> bool {
+    crate::game::players::opponents(state, controller)
+        .into_iter()
+        .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= count)
+}
+
 fn evaluate_condition_inner(
     state: &GameState,
     condition: &StaticCondition,
@@ -3432,9 +3441,7 @@ fn evaluate_condition_inner(
                 PlayerScope::Opponent {
                     aggregate: crate::types::ability::AggregateFunction::Max,
                 },
-        } => crate::game::players::opponents(state, controller)
-            .into_iter()
-            .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= 1),
+        } => any_opponent_has_poison_at_least(state, controller, 1),
         // CR 122.1f + CR 810.10a: "player is poisoned" reads the scoped
         // player's poison total; in Two-Headed Giant a player is poisoned
         // through their team's shared total, matching every other poison read.
@@ -3452,11 +3459,9 @@ fn evaluate_condition_inner(
         StaticCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
         // CR 702.195b: True when the controller has the enduring story designation.
         StaticCondition::HasEnduringStory => eval_has_enduring_story(state, controller),
-        StaticCondition::OpponentPoisonAtLeast { count } => state
-            .players
-            .iter()
-            .filter(|player| player.id != controller)
-            .any(|player| player.poison_counters >= *count),
+        StaticCondition::OpponentPoisonAtLeast { count } => {
+            any_opponent_has_poison_at_least(state, controller, *count)
+        }
         // CR 118.12a: "unless pays" conditions evaluate as false (restriction active).
         // This is a conservative but rules-correct default for cards like Ghostly
         // Prison: absent a per-attacker/per-blocker optional cost payment round-trip
@@ -33022,6 +33027,49 @@ mod tests {
         assert!(!static_definition_reads_monarch(&turn_gate));
     }
 
+    /// CR 611.3a + CR 613.5: committed counters invalidate a live reader in both directions.
+    #[test]
+    fn committed_poison_edits_invalidate_only_a_live_reader() {
+        use crate::types::player::PlayerCounterKind;
+        use crate::types::resolved_commands::ResolvedPlayerEdit;
+        for with_reader in [false, true] {
+            let mut scenario = GameScenario::new();
+            let id = if with_reader {
+                scenario.add_creature_from_oracle(P0, "Apostle of Invasion", 4, 4, "Flying\nCorrupted — As long as an opponent has three or more poison counters, this creature has double strike.").id()
+            } else {
+                scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id()
+            };
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.players[1].poison_counters = 2;
+            evaluate_layers(state);
+            assert!(!state.objects[&id].has_keyword(&Keyword::DoubleStrike));
+            for (delta, expected) in [(1, 3), (-1, 2)] {
+                assert!(matches!(state.layers_dirty, LayersDirty::Clean));
+                state
+                    .resolve_and_apply_player_edit(
+                        P1,
+                        ResolvedPlayerEdit::Counter {
+                            kind: PlayerCounterKind::Poison,
+                            delta,
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(state.players[1].poison_counters, expected);
+                if with_reader {
+                    assert!(matches!(state.layers_dirty, LayersDirty::Full));
+                } else {
+                    assert!(matches!(state.layers_dirty, LayersDirty::Clean));
+                }
+                flush_layers(state);
+                assert_eq!(
+                    state.objects[&id].has_keyword(&Keyword::DoubleStrike),
+                    with_reader && expected == 3
+                );
+            }
+        }
+    }
+
     /// CR 611.3a: each player-state leaf escalates its own dimension and no other.
     #[test]
     fn player_state_reader_classifier_matrix() {
@@ -33057,6 +33105,17 @@ mod tests {
             (
                 "Apostle of Invasion",
                 printed("Apostle of Invasion", "Flying\nCorrupted — As long as an opponent has three or more poison counters, this creature has double strike."),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Incisor Steed",
+                parse_oracle_text(
+                    "Vigilance\nCorrupted Metalcraft — As long as you control three or more artifacts and an opponent has three or more poison counters, Incisor Steed gets +3/+0.",
+                    "Incisor Steed",
+                    &["corrupted metalcraft".into(),"vigilance".into()],
+                    &["Artifact".into(),"Creature".into()],
+                    &["Phyrexian".into(),"Horse".into()],
+                ).statics,
                 Some(D::PlayerCounters),
             ),
             (

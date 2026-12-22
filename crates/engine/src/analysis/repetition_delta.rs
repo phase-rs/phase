@@ -5042,6 +5042,9 @@ impl AdvanceOperands for PendingTriggerContext {
             causes,
             target_prompt_policy: _,
             placement_process: _,
+            // Consumed by the collection pass that admitted the
+            // firing; a queued context never carries one.
+            firing_cap: _,
         } = self;
         pending.operands(f);
         trigger_events.operands(f);

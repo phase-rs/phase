@@ -3376,8 +3376,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} manas",
     "detailsTitle": "Détails de la barre",
-    "moreAria": "Afficher plus de détails de la barre"
+    "moreAria": "Afficher plus de détails de la barre",
+    "phaseGroupBeginning": "Début",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Fin",
+    "phaseGroupSteps": "Étapes"
   },
   "stateDisplay": {
     "turn": {

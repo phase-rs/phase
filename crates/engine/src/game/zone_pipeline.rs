@@ -3866,7 +3866,8 @@ fn hold_parked_decision(
         ),
         waiting
             if replacement::pending_entry_named_choice_is_live(state)
-                || replacement::pending_entry_payment_is_live(state) =>
+                || replacement::pending_entry_payment_is_live(state)
+                || replacement::pending_entry_copy_choice_is_live(state) =>
         {
             let Some(player) = waiting.acting_player() else {
                 return false;
@@ -4787,6 +4788,7 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
                     probe.waiting_for = (**prompt).clone();
                     if !replacement::pending_entry_named_choice_is_live(&probe)
                         && !replacement::pending_entry_payment_is_live(&probe)
+                        && !replacement::pending_entry_copy_choice_is_live(&probe)
                     {
                         return Err(
                             "a held as-enters prompt is not live for its replacement".to_string()
@@ -9205,10 +9207,14 @@ pub(crate) fn deliver_resumed_zone_change(
         .objects
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object);
-    // CR 303.4f: an Aura entering other than as a resolving Aura spell, judged
-    // as it would exist on the battlefield (CR 614.12).
+    // CR 303.4f + CR 608.3c: an Aura entering other than by resolving as an
+    // Aura spell (including a non-Aura spell such as Copy Enchantment becoming
+    // an Aura as it enters), judged as it would exist on the battlefield
+    // (CR 614.12).
+    let resolving_as_aura_spell =
+        resolving_spell && state.objects.get(&object_id).is_some_and(has_aura_subtype);
     let consults_host = to == Zone::Battlefield
-        && !resolving_spell
+        && !resolving_as_aura_spell
         && aura_entry_view(state, &approved.event).is_some_and(|view| has_aura_subtype(&view));
     if let (true, Some(member)) = (consults_host, member) {
         return deliver_replaced_zone_change_with_aura_host(
@@ -9530,14 +9536,29 @@ fn entering_object_projection(state: &GameState, object_id: ObjectId) -> Option<
 /// When that placement is refused (a liminal or melded entrant), the cheap view
 /// is kept.
 fn aura_entry_view<'a>(state: &'a GameState, event: &ProposedEvent) -> Option<Cow<'a, GameObject>> {
-    let ProposedEvent::ZoneChange { object_id, .. } = event else {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        enter_as_copy,
+        ..
+    } = event
+    else {
         return None;
     };
     let cheap = match replacement::transformed_entry_view(state, event) {
         Some(view) => Cow::Owned(view),
         None => Cow::Borrowed(entering_object_projection(state, *object_id)?),
     };
-    if !has_aura_subtype(&cheap) {
+    let copy_is_aura = enter_as_copy.as_deref().is_some_and(|copy| {
+        copy.values.card_types.subtypes.iter().any(|s| s == "Aura")
+            || copy.additional_modifications.iter().any(|m| {
+                matches!(
+                    m,
+                    crate::types::ability::ContinuousModification::AddSubtype { subtype }
+                        if subtype == "Aura"
+                )
+            })
+    });
+    if !has_aura_subtype(&cheap) && !copy_is_aura {
         return Some(cheap);
     }
     Some(
@@ -10376,8 +10397,11 @@ pub(crate) fn resolve_entering_aura_attachment(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> EnteringAuraAttachment {
-    // No batch: the object entered alone (or became an Aura after entering).
-    let hosts = entering_aura_hosts(state, object_id, &[]);
+    // CR 303.4f + CR 614.12a: the Aura became an Aura (or settled its host
+    // choice) after entering, possibly in a batch that has since delivered
+    // its other members — judge its hosts on the pre-entry board of the
+    // paused entry that holds it, or the live board for a lone entry.
+    let hosts = entering_aura_hosts_paused_entry(state, object_id);
     apply_entering_aura_hosts(state, object_id, hosts, events)
 }
 
@@ -10469,7 +10493,7 @@ pub(crate) fn entering_aura_hosts(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // Read live by the act half: for these seams the stored object IS the
         // entrant, and this preserves their exact pre-existing behaviour.
         EnteringAuraEntrant::Stored,
@@ -10498,7 +10522,7 @@ pub(crate) fn entering_aura_hosts_projected(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // The whole point of the projected entry point: the act half must judge
         // CR 701.3a legality against this object, not against the id's stored
         // one, or CR 303.4f can offer a host CR 701.3b then refuses to attach to.
@@ -10506,13 +10530,70 @@ pub(crate) fn entering_aura_hosts_projected(
     )
 }
 
-/// Shared body of [`entering_aura_hosts`] and [`entering_aura_hosts_projected`],
-/// parameterized by which object the act half must judge legality against.
-fn entering_aura_hosts_with(
+/// CR 303.4f + CR 614.12 + CR 614.12a: the board a paused entry's Aura host
+/// is judged on, rebuilt from the carriers that still hold the entry: a
+/// token's batch ledger (`last_created_token_ids`, which the pause wrote), or
+/// a card's paused logical zone-change group. The live board when no paused
+/// entry holds the Aura (a lone entry has no co-entrants).
+fn paused_entry_aura_board<'s>(state: &'s GameState, entrant: &GameObject) -> AuraHostBoard<'s> {
+    // CR 303.4f: the entrant consulted for token status IS the Aura whose
+    // hosts are judged — its identity is derived from that one object, never
+    // a separately supplied id that could disagree with it.
+    let aura_id = entrant.id;
+    if entrant.is_token {
+        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+            state,
+            aura_id,
+            &state.last_created_token_ids,
+        );
+        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants);
+    }
+    let co_entrants = state
+        .resolution_stack
+        .paused_owner_group_of(aura_id)
+        .and_then(|group| CoEntrants::for_entrant(group.announced_members(), aura_id));
+    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref())
+}
+
+/// CR 303.4f + CR 614.12a: [`entering_aura_hosts`] for an Aura realized only
+/// after its entry paused (an as-enters copy, or an Aura whose entry choice
+/// settled after the move): judged on [`paused_entry_aura_board`], so a
+/// permanent that entered in the same event is never a host even though this
+/// consult runs after the batch delivered it.
+pub(crate) fn entering_aura_hosts_paused_entry(
     state: &GameState,
     object_id: ObjectId,
+) -> EnteringAuraHosts {
+    if let Some(entry) = state.liminal_entries.get(&object_id) {
+        let entrant = entry.object.projected();
+        return entering_aura_hosts_with(
+            state,
+            object_id,
+            entrant,
+            || paused_entry_aura_board(state, entrant),
+            EnteringAuraEntrant::Projected(Box::new(entrant.clone())),
+        );
+    }
+    let Some(entrant) = state.objects.get(&object_id) else {
+        return EnteringAuraHosts::NotApplicable;
+    };
+    entering_aura_hosts_with(
+        state,
+        object_id,
+        entrant,
+        || paused_entry_aura_board(state, entrant),
+        EnteringAuraEntrant::Stored,
+    )
+}
+
+/// Shared body of [`entering_aura_hosts`], [`entering_aura_hosts_projected`],
+/// and [`entering_aura_hosts_paused_entry`], parameterized by how the pre-entry
+/// board is built and which object the act half must judge legality against.
+fn entering_aura_hosts_with<'s>(
+    state: &'s GameState,
+    object_id: ObjectId,
     entrant: &GameObject,
-    co_entrants: &[ObjectId],
+    make_host_board: impl FnOnce() -> AuraHostBoard<'s>,
     authority: EnteringAuraEntrant,
 ) -> EnteringAuraHosts {
     let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
@@ -10540,9 +10621,11 @@ fn entering_aura_hosts_with(
     // CR 303.4f: "that player" is the entrant's controller — read from the
     // projection, which is where a controller-changing entry effect lands first.
     let controller = entrant.controller;
-    // CR 303.4f + CR 614.12: judged on the board before the batch entered; a
-    // token of the same batch is never a host.
-    let host_board = AuraHostBoard::for_token_batch(state, object_id, co_entrants);
+    // CR 303.4f + CR 614.12: judged on the board before the entry event; a
+    // permanent entering at the same time is never a host. Built only after
+    // confirming the entrant is an unattached battlefield Aura so non-Aura
+    // entrants never clone or flush a pre-entry board.
+    let host_board = make_host_board();
     EnteringAuraHosts::Hosts {
         legal_targets: legal_aura_attachment_targets(
             &host_board,
@@ -10742,17 +10825,8 @@ pub(crate) fn attach_chosen_entering_aura_host(
 /// wrote), or a card's paused logical zone-change group. `None` when that board
 /// is the live state, or no paused entry holds the Aura.
 fn paused_entry_judged_on(state: &GameState, aura_id: ObjectId) -> Option<Box<GameState>> {
-    if state.objects.get(&aura_id)?.is_token {
-        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
-            state,
-            aura_id,
-            &state.last_created_token_ids,
-        );
-        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants).into_judged_on();
-    }
-    let group = state.resolution_stack.paused_owner_group_of(aura_id)?;
-    let co_entrants = CoEntrants::for_entrant(group.announced_members(), aura_id);
-    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref()).into_judged_on()
+    let entrant = state.objects.get(&aura_id)?;
+    paused_entry_aura_board(state, entrant).into_judged_on()
 }
 
 #[cfg(test)]
@@ -12959,18 +13033,29 @@ fn deliver_replaced_batch_member(
         // The face-down profile, the chain-referent publish, the as-enters choices and an
         // enter-as-copy payload are installed by the single authority shared with the CR 614.12
         // projection (`filter::BattlefieldEntrantProjection`).
+        let mut held_copy_counter_exceptions = Vec::new();
         if entered_battlefield {
+            let mut enter_as_copy_for_install = enter_as_copy.as_deref().cloned();
+            if let Some(copy) = enter_as_copy_for_install.as_mut() {
+                let (held, remaining) =
+                    crate::game::effects::become_copy::partition_entry_counter_exceptions(
+                        std::mem::take(&mut copy.additional_modifications),
+                    );
+                copy.additional_modifications = remaining;
+                held_copy_counter_exceptions = held;
+            }
             install_battlefield_entry_characteristics(
                 state,
                 object_id,
                 face_down_profile.as_deref(),
                 chain_referent,
                 enter_with_choices.as_deref(),
-                enter_as_copy.as_deref(),
+                enter_as_copy_for_install.as_ref(),
                 events,
             );
-            // The face-down profile (morph/manifest/disguise/cloak) may have changed
-            // the object's characteristics (e.g., a manifested land becomes a creature).
+            // The face-down profile (morph/manifest/disguise/cloak) or enter-as-copy
+            // payload may have changed the object's characteristics (e.g., a manifested
+            // land becomes a creature, or Copy Enchantment becomes an Aura).
             // Update the battlefield entry record to reflect the entry-time state.
             crate::game::restrictions::update_battlefield_entry_record_for_object(state, object_id);
         }
@@ -13144,6 +13229,13 @@ fn deliver_replaced_batch_member(
                     }
                 }
             }
+            let delivered_card_copy =
+                enter_as_copy.is_some() && !state.liminal_entries.contains_key(&object_id);
+            if delivered_card_copy {
+                crate::game::engine_replacement::retire_spell_resolution_for_delivered_copy(
+                    state, object_id, events,
+                );
+            }
             let mut counters_to_apply = enter_with_counters;
             // CR 614.1c + CR 122.1: Apply additional counters from continuous
             // "[scope] creatures you control enter with an additional [counter]
@@ -13151,7 +13243,10 @@ fn deliver_replaced_batch_member(
             // Master Chef). These are replacement effects whose affected filter
             // matches the entering object; folded through the shared resolver so
             // counter-doubling replacements (Doubling Season, Hardened Scales)
-            // see them too.
+            // see them too. Collected BEFORE any copied linked as-enters choice
+            // can pause so independent counters (Renata, Kalain, pending ETB
+            // counters) ride through the pause and coalesce with the copy's own
+            // choice-dependent counters (CR 707.5 + CR 122.6).
             let additional = enters_with_additional_counters_for_entry(
                 state,
                 object_id,
@@ -13173,6 +13268,55 @@ fn deliver_replaced_batch_member(
                 Some(object_id)
             };
             counters_to_apply.extend(pending);
+            let mut copied_has_post_counter_work = false;
+            if delivered_card_copy {
+                if entrant_abilities.own_abilities_apply() {
+                    match crate::game::engine_replacement::prepare_delivered_copy_entry_before_counters(
+                        state,
+                        object_id,
+                        &held_copy_counter_exceptions,
+                        &counters_to_apply,
+                        delivery_start,
+                        events,
+                    ) {
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Continue {
+                            copied_counters,
+                            has_post_counter_work,
+                        } => {
+                            crate::game::engine_replacement::fold_copied_entry_counters(
+                                &mut counters_to_apply,
+                                copied_counters,
+                            );
+                            copied_has_post_counter_work = has_post_counter_work;
+                        }
+                        crate::game::engine_replacement::DeliveredCopyPreCounterOutcome::Paused(
+                            player,
+                        ) => {
+                            // CR 614.1c: the pending ETB counters now ride in the
+                            // paused copy's counter plan, placed once on answer.
+                            if pending_etb_cleanup.is_some() {
+                                state
+                                    .pending_etb_counters
+                                    .retain(|(oid, _, _)| *oid != object_id);
+                            }
+                            return ZoneDeliveryResult::NeedsChoice(player);
+                        }
+                    }
+                }
+                if !held_copy_counter_exceptions.is_empty() {
+                    if let Some(controller) = state.objects.get(&object_id).map(|o| o.controller) {
+                        counters_to_apply.extend(
+                            crate::game::effects::become_copy::entry_exception_counters(
+                                state,
+                                object_id,
+                                controller,
+                                object_id,
+                                &held_copy_counter_exceptions,
+                            ),
+                        );
+                    }
+                }
+            }
             // CR 614.1c + CR 122.6 + CR 614.5: all entry contributions of one
             // kind form ONE placement, so a counter replacement gets one
             // opportunity — not one per contributing row. Dual-kicker
@@ -13210,6 +13354,17 @@ fn deliver_replaced_batch_member(
                 // here. CR 508.4: an owed seat now lives on that record, read by the
                 // owner or the seat frame once the continuation completes, so the
                 // counter step's own tail must not seat it as well.
+                if enter_as_copy.is_some()
+                    && entrant_abilities.own_abilities_apply()
+                    && !state.liminal_entries.contains_key(&object_id)
+                {
+                    crate::game::engine_replacement::park_delivered_copy_counter_pause(
+                        state,
+                        object_id,
+                        copied_has_post_counter_work,
+                        &events[delivery_start..],
+                    );
+                }
                 let seat_on_record = hold_entry_at_counter_pause(
                     state,
                     object_id,
@@ -13236,6 +13391,18 @@ fn deliver_replaced_batch_member(
                 state
                     .pending_etb_counters
                     .retain(|(oid, _, _)| *oid != object_id);
+            }
+            if delivered_card_copy && entrant_abilities.own_abilities_apply() {
+                if let Some(player) =
+                    crate::game::engine_replacement::surface_delivered_copy_post_counter_choices(
+                        state,
+                        object_id,
+                        delivery_start,
+                        events,
+                    )
+                {
+                    return ZoneDeliveryResult::NeedsChoice(player);
+                }
             }
         } else if to != Zone::Battlefield && !enter_with_counters.is_empty() {
             // CR 122.1: Effect-driven counters for non-battlefield
