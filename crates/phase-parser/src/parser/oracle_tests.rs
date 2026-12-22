@@ -31103,6 +31103,16 @@ fn a_solved_line_is_not_read_as_an_always_on_static() {
         .any(|s| s.condition.is_none())
     };
     assert!(!has_unconditional_static(printed));
+    // The check above also passes if the parser drops the Solved line, so show
+    // that it emitted something from that line (line 2, counting from 0).
+    let trace = parse_oracle_text_traced(
+        printed,
+        "Case of the Gorgon's Kiss",
+        &[],
+        &["Enchantment".to_string()],
+        &["Case".to_string()],
+    );
+    assert!(trace.events.iter().any(|event| event.span.first_line == 2));
     let without_label = printed.replace("Solved — ", "");
     assert_ne!(without_label, printed);
     assert!(has_unconditional_static(&without_label));
