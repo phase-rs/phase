@@ -5,6 +5,8 @@ import type { StepEffect } from "../types.ts";
 
 const MIN_SIZE = 40;
 const MAX_SIZE = 92;
+/** A player's shield hangs under the plate, so it can be large without covering life or name. */
+const PLAYER_SIZE = 76;
 
 const sameTarget = (a: TargetRef, b: TargetRef): boolean =>
   "Player" in a ? "Player" in b && a.Player === b.Player : "Object" in b && a.Object === b.Object;
@@ -36,7 +38,7 @@ export const presentDamagePrevented: Choreography = ({ event }, context) => {
     return from ? [from] : [];
   });
   const card = "Object" in target ? classic.objectRect(target.Object) : null;
-  const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : MIN_SIZE + 12;
+  const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
   usePreventionCues.getState().show({
     at,
     underBar: "Player" in target,

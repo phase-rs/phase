@@ -44,7 +44,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
       <motion.div
         data-prevention-shield
         className="absolute flex items-center justify-center font-extrabold"
-        style={{ left: centre.x - cue.size / 2, top, width: cue.size, height, fontSize: cue.size * 0.34 }}
+        style={{ left: centre.x - cue.size / 2, top, width: cue.size, height, fontSize: cue.size * 0.44 }}
         initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.7 }}
         animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0, 1, 1, 1, 0], scale: [1.7, 0.92, 1, 1, 1] }}
         transition={{ delay: streakMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.17, 0.25, 0.8, 1] }}
@@ -52,7 +52,11 @@ function Shield({ cue }: { cue: PreventionCue }) {
         <svg viewBox="0 0 100 108" className="absolute inset-0 h-full w-full drop-shadow-lg">
           <path d={SHIELD} fill="rgba(226,232,240,0.95)" stroke="#fbbf24" strokeWidth={6} />
         </svg>
-        <span className="relative text-slate-900 line-through decoration-red-600 decoration-[3px]">{cue.amount}</span>
+        <span className="relative text-slate-900">
+          {cue.amount}
+          {/* Struck through on a slant, thick enough that the number cannot read as damage dealt. */}
+          <span className="absolute left-[-35%] top-1/2 h-[0.16em] w-[170%] -translate-y-1/2 -rotate-[28deg] rounded-full bg-red-600" />
+        </span>
       </motion.div>
     </>
   );
