@@ -3,10 +3,6 @@
 /// <reference lib="esnext.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import {
-  ARROW_ENDPOINT_GAP,
-  ARROW_HEAD_TIP_PROJECTION,
-} from "../src/components/targeting/arrowVisuals.ts";
 
 // Restore through the shipped UI and real WASM adapter, never through a mocked
 // derived map or a replacement board. Grizzly Bears' printed characteristics:
@@ -60,7 +56,7 @@ function object(id: number, owner: number, key: keyof typeof database, overrides
     counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
   };
 }
-function board(seats: 2 | 4, scene: Scene, duplicate: boolean, crowd: number) {
+function board(seats: 2 | 3 | 4, scene: Scene, duplicate: boolean, crowd: number) {
   const objects = Array.from({ length: seats }, (_, seat) => [
     ...ids(seat, duplicate, crowd).map((id, index) => object(id, seat, "grizzly bears", {
       counters: index > 0 && index < (seat === 0 ? 8 : crowd) ? { P1P1: index } : {},
@@ -112,7 +108,7 @@ interface CombatTableFixture {
 type LoadMotion = { reducedMotion: boolean; animationSpeed: number };
 const MOTION_OFF: LoadMotion = { reducedMotion: true, animationSpeed: 0 };
 const MOTION_ON: LoadMotion = { reducedMotion: false, animationSpeed: 1 };
-async function load(page: Page, seats: 2 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion: boolean | Partial<LoadMotion> = false, crowd = 8, prepare?: (state: CombatTableFixture) => void) {
+async function load(page: Page, seats: 2 | 3 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion: boolean | Partial<LoadMotion> = false, crowd = 8, prepare?: (state: CombatTableFixture) => void) {
   const settings: LoadMotion = typeof motion === "boolean"
     ? (motion ? MOTION_ON : MOTION_OFF)
     : { ...MOTION_OFF, ...motion };
@@ -201,33 +197,36 @@ async function outlined(target: Locator, token: "orange-400" | "sky-400") {
     return css.outlineStyle === "dashed" && parseFloat(css.outlineWidth) >= 2 && css.outlineColor === color && r.width > 0 && r.height > 0;
   }).some(Boolean), color)).toBe(true);
 }
-async function expectArc(page: Page, marker: "attack" | "block", source: Locator, destination: Locator) {
-  const arrow = page.locator(`path[marker-end="url(#${marker}-arrow-head)"]`).last();
+const arrowTone = { attack: "[data-arrow-key*='->']", block: "[data-arrow-key*=':']" };
+/** Where an arrow starts and where the tip of its head is, on screen. */
+const arrowEnds = (arrow: Locator) => arrow.evaluate((element) => {
+  const line = element.querySelector<SVGPathElement>("[data-arrow-line]")!;
+  const from = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()!);
+  const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
+  return { from: { x: from.x, y: from.y }, tip: { x: head.e, y: head.f }, length: line.getTotalLength() };
+});
+const outsideBy = (p: { x: number; y: number }, r: { x: number; y: number; width: number; height: number }) =>
+  Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.width), Math.max(r.y - p.y, 0, p.y - r.y - r.height));
+/** Room between an arrow's tip and the plate it points at, 4px at scale 1, and a pixel of rounding. */
+const PLATE_REACH = 6;
+async function expectArc(page: Page, tone: "attack" | "block", source: Locator, destination: Locator) {
+  const arrow = page.locator(arrowTone[tone]).last();
   await expect(arrow).toBeVisible();
-  // The head grows out from its source, so read the path until it has arrived.
+  // The head travels out from its source, so read it until it has arrived.
   await expect.poll(async () => {
-    const geometry = await arrow.evaluate((element) => {
-      const path = element as SVGPathElement;
-      const transform = path.getScreenCTM()!;
-      const a = path.getPointAtLength(0).matrixTransform(transform);
-      const b = path.getPointAtLength(path.getTotalLength()).matrixTransform(transform);
-      return { length: path.getTotalLength(), width: parseFloat(getComputedStyle(path).strokeWidth), a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } };
-    });
-    const gaps = [[geometry.a, await box(source)], [geometry.b, await box(destination)]].map((pair) => {
-      const [p, r] = pair as [{ x: number; y: number }, { x: number; y: number; width: number; height: number }];
-      return Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.width), Math.max(r.y - p.y, 0, p.y - r.y - r.height));
-    });
-    return geometry.length > 20 && geometry.width >= 1.5 && gaps.every((gap) => gap < 20) ? "anchored" : JSON.stringify({ geometry, gaps });
+    const { from, tip, length } = await arrowEnds(arrow);
+    const gaps = [outsideBy(from, await box(source)), outsideBy(tip, await box(destination))];
+    return length > 20 && gaps[0] === 0 && gaps[1] <= PLATE_REACH ? "anchored" : JSON.stringify({ from, tip, length, gaps });
   }, { timeout: 15_000 }).toBe("anchored");
 }
 
 // Red proof: PermanentCard.tsx's canAttackNow -> ATTACK_MARK branch, its
-// isAttacking -> AttackArrow render, or CombatArrow.tsx's coloured path/head.
+// isAttacking -> AttackArrow render, or attackRelations in arrowRelations.ts.
 test("declaring attackers outlines eligible cards and draws chosen attack arrows", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, "attack");
   for (const id of ids(0)) await outlined(card(page, id), "orange-400");
-  await expect(page.locator('path[marker-end="url(#attack-arrow-head)"]')).toHaveCount(0);
+  await expect(page.locator(arrowTone.attack)).toHaveCount(0);
   await point(page, card(page, 100));
   const chevron = card(page, 100).locator("svg").first();
   await expect(chevron).toBeVisible();
@@ -241,28 +240,10 @@ test("declaring attackers outlines eligible cards and draws chosen attack arrows
   await expectArc(page, "attack", card(page, 100), page.locator('div[data-player-hud="1"]').first());
   const plate = await box(page.locator('div[data-player-hud="1"]').first());
   const life = await box(page.locator('div[data-player-hud="1"] [data-life-total="1"]').first());
-  const arrowTip = await page.locator('path[marker-end="url(#attack-arrow-head)"]').last().evaluate((element, tipProjection) => {
-    const path = element as SVGPathElement;
-    const length = path.getTotalLength();
-    const transform = path.getScreenCTM()!;
-    const end = path.getPointAtLength(length).matrixTransform(transform);
-    const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
-    const dx = end.x - before.x;
-    const dy = end.y - before.y;
-    const magnitude = Math.hypot(dx, dy) || 1;
-    const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
-    const projection = tipProjection * strokeWidth;
-    return {
-      x: end.x + (dx / magnitude) * projection,
-      y: end.y + (dy / magnitude) * projection,
-    };
-  }, ARROW_HEAD_TIP_PROJECTION);
-  const edgeGap = Math.hypot(
-    Math.max(plate.x - arrowTip.x, 0, arrowTip.x - plate.x - plate.width),
-    Math.max(plate.y - arrowTip.y, 0, arrowTip.y - plate.y - plate.height),
-  );
+  const { tip: arrowTip } = await arrowEnds(page.locator(arrowTone.attack).last());
+  const edgeGap = outsideBy(arrowTip, plate);
   expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeGreaterThan(0);
-  expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP + 2);
+  expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeLessThanOrEqual(PLATE_REACH);
   expect(
     arrowTip.x > life.x && arrowTip.x < life.x + life.width
       && arrowTip.y > life.y && arrowTip.y < life.y + life.height,
@@ -335,7 +316,6 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   expect(crossing.cards).toEqual(expect.arrayContaining(row));
   expect(crossing.longestPause, "the mouse never stood still").toBeLessThan(150);
   expect(crossing.lowest).toBe(1);
-  expect(await arrow(100).evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0.15s");
 
   // A card without arrows says nothing about the others, however long the mouse stays.
   await page.mouse.move(stops[0].x, stops[0].y);
@@ -349,12 +329,25 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   await expect.poll(() => strength(101)).toBe(1);
 });
 
-interface ArrowEndProbe { frames: number; arrows: Record<string, { frames: number; startOff: number; tipOff: number }> }
-/** Measures, after every frame, how far each combat arrow starts outside its own card and stops short of its target. */
-async function probeArrowEnds(page: Page) {
-  await page.evaluate((tipProjection) => {
-    const probe: ArrowEndProbe = { frames: 0, arrows: {} };
-    (window as unknown as { __arrowEnds: ArrowEndProbe }).__arrowEnds = probe;
+interface ArrowLife {
+  /** Frames it was on the page, and frames it was missing between them. */
+  frames: number;
+  missing: number;
+  /** Elements that have been this arrow. */
+  drawnAs: number;
+  /** Farthest the start was from its own card, and the tip from its target once it had arrived, in px. */
+  startOff: number;
+  tipOff: number;
+  arrived: boolean;
+  /** Weakest it has been since it first stood at full strength. */
+  weakest: number | null;
+}
+/** Follows every arrow after every frame, from before it exists. */
+async function followArrows(page: Page) {
+  await page.evaluate((reach) => {
+    const lives: Record<string, ArrowLife> = {};
+    const elements = new Map<string, Set<Element>>();
+    (window as unknown as { __arrows: typeof lives }).__arrows = lives;
     /** Pixels from a point to an element's own, possibly turned, box. */
     const outside = (x: number, y: number, element: HTMLElement) => {
       const bounds = element.getBoundingClientRect();
@@ -372,45 +365,60 @@ async function probeArrowEnds(page: Page) {
       );
     };
     const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
-      .find((element) => element.getBoundingClientRect().width > 0);
+      .find((element) => element.getBoundingClientRect().width > 0 && !element.closest("[data-seat-hold]"));
+    const cardOf = (id: string) => visible(`[data-permanent-card="${id}"]`) ?? visible(`[data-grouped-ids~="${id}"]`);
     const measure = () => {
-      probe.frames += 1;
-      for (const group of Array.from(document.querySelectorAll<SVGGElement>("[data-arrow-key]"))) {
-        const key = group.dataset.arrowKey ?? "";
-        const line = group.querySelector<SVGPathElement>("[data-arrow-line]");
-        const [source, target] = key.split("->");
-        const card = visible(`[data-permanent-card="${source}"]`);
-        const plate = visible(`[data-player-hud="${target?.slice(1)}"]`);
-        const matrix = line?.getScreenCTM();
-        if (!line || !card || !plate || !matrix || !line.getAttribute("d")) continue;
-        const length = line.getTotalLength();
-        const at = (distance: number) => line.getPointAtLength(distance).matrixTransform(matrix);
-        const start = at(0);
-        const end = at(length);
-        const before = at(Math.max(0, length - 1));
-        const step = Math.hypot(end.x - before.x, end.y - before.y) || 1;
-        const reach = tipProjection * parseFloat(getComputedStyle(line).strokeWidth);
-        const seen = probe.arrows[key] ??= { frames: 0, startOff: 0, tipOff: 0 };
-        seen.frames += 1;
-        seen.startOff = Math.max(seen.startOff, outside(start.x, start.y, card));
-        seen.tipOff = Math.max(seen.tipOff, outside(
-          end.x + (end.x - before.x) / step * reach, end.y + (end.y - before.y) / step * reach, plate,
-        ));
+      const present = new Set<string>();
+      for (const arrow of Array.from(document.querySelectorAll<SVGGElement>("[data-arrow-key]"))) {
+        const key = arrow.dataset.arrowKey ?? "";
+        const line = arrow.querySelector<SVGPathElement>("[data-arrow-line]");
+        const head = arrow.querySelector<SVGPathElement>("[data-arrow-head]")?.getScreenCTM();
+        const [from, to] = key.split(/->|:/);
+        const source = cardOf(from);
+        const target = to.startsWith("p") ? visible(`[data-player-hud="${to.slice(1)}"]`) : cardOf(to.replace("o", ""));
+        if (!line?.getAttribute("d") || !head || !source || !target) continue;
+        present.add(key);
+        const life = lives[key] ??= { frames: 0, missing: 0, drawnAs: 0, startOff: 0, tipOff: 0, arrived: false, weakest: null };
+        const drawnAs = elements.get(key) ?? new Set();
+        elements.set(key, drawnAs.add(arrow));
+        life.drawnAs = drawnAs.size;
+        life.frames += 1;
+        const start = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()!);
+        life.startOff = Math.max(life.startOff, outside(start.x, start.y, source));
+        const tipOff = outside(head.e, head.f, target);
+        life.arrived ||= tipOff <= reach;
+        if (life.arrived) life.tipOff = Math.max(life.tipOff, tipOff);
+        const strength = Number(getComputedStyle(arrow).opacity);
+        if (life.weakest !== null || strength === 1) life.weakest = Math.min(life.weakest ?? 1, strength);
       }
+      for (const [key, life] of Object.entries(lives)) if (!present.has(key)) life.missing += 1;
     };
     // Measured in a task after the frame, when every arrow has been drawn for it.
     const channel = new MessageChannel();
     channel.port1.onmessage = measure;
     const tick = () => { channel.port2.postMessage(0); requestAnimationFrame(tick); };
     requestAnimationFrame(tick);
-  }, ARROW_HEAD_TIP_PROJECTION);
+  }, PLATE_REACH);
+}
+async function expectSteadyArrows(page: Page, count: number) {
+  const lives = await page.evaluate(() => (window as unknown as { __arrows: Record<string, ArrowLife> }).__arrows);
+  const report = JSON.stringify(lives);
+  expect(Object.keys(lives), report).toHaveLength(count);
+  for (const [key, life] of Object.entries(lives)) {
+    expect.soft(life.frames, `${key} was followed for a while`).toBeGreaterThan(10);
+    expect.soft(life.arrived, `${key} reached its target`).toBe(true);
+    // A pixel for the browser's rounding.
+    expect.soft(life.startOff, `${key} starts on its own card: ${report}`).toBeLessThanOrEqual(1);
+    expect.soft(life.tipOff, `${key} stays on its target: ${report}`).toBeLessThanOrEqual(PLATE_REACH);
+    expect.soft([life.missing, life.drawnAs, life.weakest], `${key} is born once and never blinks: ${report}`).toEqual([0, 1, 1]);
+  }
 }
 
-// Red proof: attackTailCandidates in arcPath.ts, whose tails sit outside the card and may use its far side.
-test("every attack arrow starts on its own card and reaches its target on every frame, also while the cards turn", async ({ page }) => {
+// Red proof: tailPoint in arrowGeometry.ts for the start, rectOf in ArrowStage.ts for following the cards.
+test("every attack arrow starts on its own card, reaches its target and never blinks, also while the cards turn", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, "attack", false, "art_crop", true);
-  await probeArrowEnds(page);
+  await followArrows(page);
   await point(page, page.getByRole("button", { name: "Attack with All", exact: true }));
   const confirm = page.getByRole("button", { name: "Confirm Attackers (8)", exact: true });
   await settledCornerButton(page, confirm);
@@ -418,17 +426,31 @@ test("every attack arrow starts on its own card and reaches its target on every 
   await point(page, page.getByRole("button", { name: "Distribute", exact: true }));
   await point(page, page.getByRole("button", { name: "Even Split All", exact: true }));
   await point(page, page.getByRole("button", { name: "Declare 8 Attackers", exact: true }));
-  await expect(page.locator("[data-arrow-key]")).toHaveCount(8);
+  await expect(page.locator(arrowTone.attack)).toHaveCount(8);
   await settle(page);
-
-  const probe = await page.evaluate(() => (window as unknown as { __arrowEnds: ArrowEndProbe }).__arrowEnds);
-  const arrows = Object.entries(probe.arrows);
-  expect(arrows).toHaveLength(8);
-  expect(Math.min(...arrows.map(([, seen]) => seen.frames)), "each arrow was measured while it settled").toBeGreaterThan(10);
-  const report = JSON.stringify(probe);
-  expect(arrows.filter(([, seen]) => seen.startOff > 2).map(([key]) => key), `starts off its card: ${report}`).toEqual([]);
-  expect(arrows.filter(([, seen]) => seen.tipOff > ARROW_ENDPOINT_GAP + 2).map(([key]) => key), `misses its target: ${report}`).toEqual([]);
+  await expectSteadyArrows(page, 8);
 });
+
+// Red proof: ArrowStage.update making a new arrow for a relation it already draws.
+for (const seats of [2, 3, 4] as const) {
+  test(`${seats} players: block arrows hold still from the first choice through the confirmation`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await load(page, seats, "block", false, "art_crop", true);
+    await followArrows(page);
+    for (const [blocker, attacker] of [[100, 200], [101, 200], [102, 203]]) {
+      await point(page, card(page, blocker));
+      await point(page, card(page, attacker));
+      await expect(page.locator(`[data-arrow-key="${blocker}:${attacker}"]`)).toHaveCount(1);
+    }
+    const confirm = page.getByRole("button", { name: "Confirm Blockers (3)", exact: true });
+    await settledCornerButton(page, confirm);
+    await point(page, confirm);
+    await expect(confirm).toHaveCount(0);
+    await settle(page);
+    // Eight attacks on this player go without saying in a two-player game.
+    await expectSteadyArrows(page, seats === 2 ? 3 : 11);
+  });
+}
 
 for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const) {
   // Red proof: freeAttackRoom in attackSlide.ts, which shortens the step to what is free inside the attacker's own area

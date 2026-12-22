@@ -2,10 +2,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import {
-  ARROW_ENDPOINT_GAP,
-  ARROW_HEAD_TIP_PROJECTION,
-} from "../src/components/targeting/arrowVisuals.ts";
+import { PLATE_GAP } from "../src/arrows/arrowGeometry.ts";
 
 // An attack that connects swings the attacking card at the player it attacked. The board is restored through the shipped Load Game
 // State UI into the real WASM engine, blocks already declared; one pass reaches combat damage, and the swing the engine's own
@@ -208,26 +205,14 @@ const gap = (a: Box, boxes: Box[]) => Math.min(...boxes.map((b) => {
   return x > 0 && y > 0 ? Math.hypot(x, y) : Math.max(x, y);
 }));
 
-/** The visible arrowhead tip of every attack arrow: the path end plus the
- *  marker tip's projection along the end tangent. */
-const arrowTips = (page: Page) => page.evaluate((tipProjection) => Array.from(
-  document.querySelectorAll<SVGPathElement>('path[marker-end="url(#attack-arrow-head)"]'),
-  (path) => {
-    const length = path.getTotalLength();
-    const transform = path.getScreenCTM()!;
-    const end = path.getPointAtLength(length).matrixTransform(transform);
-    const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
-    const dx = end.x - before.x;
-    const dy = end.y - before.y;
-    const magnitude = Math.hypot(dx, dy) || 1;
-    const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
-    const projection = tipProjection * strokeWidth;
-    return {
-      x: end.x + (dx / magnitude) * projection,
-      y: end.y + (dy / magnitude) * projection,
-    };
+/** The tip of every attack arrow's head. */
+const arrowTips = (page: Page) => page.evaluate(() => Array.from(
+  document.querySelectorAll<SVGPathElement>("[data-arrow-key*='->'] [data-arrow-head]"),
+  (head) => {
+    const { e, f } = head.getScreenCTM()!;
+    return { x: e, y: f };
   },
-), ARROW_HEAD_TIP_PROJECTION);
+));
 
 /** Move the opponent's life total by a few pixels inside its own HUD plate. */
 const moveLifeInsidePlate = (page: Page, seat: number) => page.evaluate((seat) => {
@@ -296,7 +281,7 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
   const pairs = moved ? [[1, 0]] : [[0, seats - 1], [1, 0]];
   for (const [attacking, defending] of pairs) {
     test(`${width}x${height} ${seats} seats ${layout}, log ${log}${moved ? ", life total moved" : ""}: seat ${attacking}'s swing lands on seat ${defending}'s life and its arrow stops at the HUD`, async ({ page }) => {
-      const scale = Math.max(1, Math.min(width / 1920, height / 1080));
+      const plateGap = PLATE_GAP * Math.max(0.75, width / 1920 + 0.15);
       await page.setViewportSize({ width, height });
       await load(page, layout, log, board(seats, 8, attacking, defending));
       if (layout === "focused" && seats > 2 && attacking > 0) {
@@ -340,17 +325,14 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
             // The viewer's bar: the visible tip is at the life total's x and one
             // scaled gap above the bar's top edge, never on a control inside it.
             expect.soft(Math.abs(tip.x - lifeCenterX), "px from the viewer arrow's tip to the life total's x").toBeLessThanOrEqual(2);
-            expect.soft(Math.abs(tip.y - (plate.top - ARROW_ENDPOINT_GAP * scale)), "px from the viewer arrow's tip to the bar's top edge").toBeLessThanOrEqual(2);
+            expect.soft(Math.abs(tip.y - (plate.top - plateGap)), "px from the viewer arrow's tip to the bar's top edge").toBeLessThanOrEqual(2);
           } else {
             // An opponent's plate: the visible tip is outside the life number and
-            // outside the plate. trimArrowToAim pulls the tip back one scaled gap
-            // along the aim line from where it enters the plate, so the
-            // perpendicular gap to the plate edge is at most the gap and can be
-            // near zero when the line meets the edge at a shallow angle.
+            // just outside the plate, level with the life total.
             expect.soft(gap(point, [lifeBox!]), "px from the opponent arrow's tip to the life number").toBeGreaterThan(0);
             const edge = gap(point, [plate]);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeGreaterThan(0);
-            expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
+            expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
           }
         }
         if (defending !== 0) {
@@ -377,7 +359,7 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
             expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
             const edge = gap(point, [movedTarget!.plate]);
             expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
-            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
+            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
           }
         }
       }

@@ -1,0 +1,332 @@
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AttackTarget, GameState, ObjectId, PlayerId } from "../../adapter/types.ts";
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { useAnimationStore, type QueuedStep } from "../../stores/animationStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
+import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
+import { ArrowLayer } from "../ArrowLayer.tsx";
+
+const HILL_GIANT = 100;
+const SERRA_ANGEL = 101;
+const JACE = 50;
+const SEATS = [0, 1, 2, 3];
+
+describe("ArrowLayer", () => {
+  let boxes: Map<Element, DOMRect>;
+  let frames: Map<number, FrameRequestCallback>;
+  let clock: number;
+
+  beforeEach(() => {
+    boxes = new Map();
+    frames = new Map();
+    clock = 0;
+    let id = 0;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.set(++id, callback);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => { frames.delete(frame); });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return boxes.get(this) ?? new DOMRect();
+    });
+    useGameStore.setState((state) => ({ gameMode: "local", gameSessionGeneration: state.gameSessionGeneration + 1 }));
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1, vfxQuality: "full" });
+    useUiStore.setState({ blockerAssignments: new Map() });
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const element of boxes.keys()) element.remove();
+    act(() => {
+      useGameStore.setState({ gameState: null, waitingFor: null });
+      useAnimationStore.setState({ activeStep: null, isPlaying: false });
+    });
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function place(attribute: "objectId" | "playerHud", id: number, x: number, y: number): HTMLElement {
+    const element = document.createElement("div");
+    element.dataset[attribute] = String(id);
+    if (attribute === "objectId") element.dataset.permanentCard = String(id);
+    boxes.set(element, new DOMRect(x, y, 160, attribute === "objectId" ? 120 : 40));
+    document.body.append(element);
+    return element;
+  }
+
+  /** One frame of the browser, 16 ms after the last. */
+  function frame() {
+    clock += 16;
+    const due = [...frames.values()];
+    frames.clear();
+    act(() => { for (const callback of due) callback(clock); });
+  }
+
+  function settle() {
+    for (let count = 0; count < 80 && frames.size > 0; count++) frame();
+    expect(frames.size, "the layer sleeps once nothing moves").toBe(0);
+  }
+
+  /** Lets the page tell the layer that something moved. */
+  const moved = () => act(() => { window.dispatchEvent(new Event("resize")); });
+
+  function game(attacks: Record<ObjectId, AttackTarget>, extra: { blocks?: [ObjectId, ObjectId][]; done?: boolean; seats?: PlayerId[] } = {}): GameState {
+    return buildGameState({
+      players: buildPlayers(extra.seats ?? SEATS),
+      seat_order: extra.seats ?? SEATS,
+      objects: buildObjectMap(
+        buildGameObject({ name: "Hill Giant", id: HILL_GIANT, controller: 0 }),
+        buildGameObject({ name: "Serra Angel", id: SERRA_ANGEL, controller: 0 }),
+        buildGameObject({ name: "Grizzly Bears", id: 20, controller: 1 }),
+        buildGameObject({ name: "Jace Beleren", id: JACE, controller: 2 }),
+      ),
+      derived: { attack_targets: attacks, blocker_assignment_pairs: extra.blocks ?? [] },
+      combat: {
+        attackers: Object.entries(attacks).map(([id, target]) => ({
+          object_id: Number(id), defending_player: target.type === "Player" ? target.data : 2, attack_target: target,
+        })),
+        blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+        damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [],
+        regular_damage_done: extra.done ?? false,
+      },
+    });
+  }
+
+  const show = (gameState: GameState) => act(() => {
+    useGameStore.setState({ gameState, waitingFor: { type: "Priority", data: { player: 0 } } });
+  });
+  const arrow = (key: string) => document.querySelector<SVGGElement>(`[data-arrow-key="${key}"]`);
+  const strength = (key: string) => Number(arrow(key)?.getAttribute("opacity"));
+  const start = (key: string) => {
+    const [x, y] = arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+    return { x, y };
+  };
+  const tip = (key: string) => {
+    const [x, y] = arrow(key)!.querySelector("[data-arrow-head]")!.getAttribute("transform")!.match(/-?[\d.]+/g)!.map(Number);
+    return { x, y };
+  };
+  const inside = ({ x, y }: { x: number; y: number }, box: DOMRect) =>
+    x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+
+  const ON_SEAT_1: AttackTarget = { type: "Player", data: 1 };
+  const ON_SEAT_2: AttackTarget = { type: "Player", data: 2 };
+  const ON_JACE: AttackTarget = { type: "Planeswalker", data: JACE };
+
+  function twoAttackers() {
+    const giant = place("objectId", HILL_GIANT, 200, 500);
+    const angel = place("objectId", SERRA_ANGEL, 500, 500);
+    const seat1 = place("playerHud", 1, 100, 20);
+    const seat2 = place("playerHud", 2, 600, 20);
+    const jace = place("objectId", JACE, 800, 150);
+    render(<ArrowLayer />);
+    return { giant, angel, seat1, seat2, jace };
+  }
+
+  it("paints below dialogs and asks for no frames while there is no arrow", () => {
+    twoAttackers();
+    const overlay = document.querySelector("[data-arrow-overlay]");
+    expect(overlay).toHaveClass(GAME_Z_LAYER.combatArrow);
+    moved();
+    expect(frames.size).toBe(0);
+  });
+
+  it("starts on the card and ends on the target in every frame while both move", () => {
+    const { giant, jace } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    frame();
+    const element = arrow("100->o50");
+    for (let step = 0; step < 30; step++) {
+      boxes.set(giant, new DOMRect(200 + step * 25, 500 - step * 4, 160, 120));
+      boxes.set(jace, new DOMRect(800 - step * 9, 150, 160 + step, 120 + step));
+      moved();
+      frame();
+      expect(inside(start("100->o50"), boxes.get(giant)!), `start, step ${step}`).toBe(true);
+      // The head travels out along the line for the first 260 ms.
+      if (step > 17) expect(inside(tip("100->o50"), boxes.get(jace)!), `tip, step ${step}`).toBe(true);
+    }
+    expect(arrow("100->o50")).toBe(element);
+    settle();
+    expect(strength("100->o50")).toBe(1);
+  });
+
+  it("shows the whole line at once and only sends the head out along it", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    frame();
+    frame();
+    expect(tip("100->p1").y, "the head has just left").toBeGreaterThan(300);
+    const faint = arrow("100->p1")!.querySelectorAll("path")[2];
+    expect(faint.getAttribute("visibility")).toBe("inherit");
+    settle();
+    expect(faint.getAttribute("visibility")).toBe("hidden");
+    expect(tip("100->p1").y).toBeLessThan(80);
+  });
+
+  it("turns the same arrow to the attack's new target", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const element = arrow("100->p1");
+    const before = tip("100->p1");
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    frame();
+    expect(document.querySelectorAll("[data-arrow-key]")).toHaveLength(1);
+    expect(arrow("100->o50")).toBe(element);
+    expect(strength("100->o50")).toBe(1);
+    expect(Math.abs(tip("100->o50").x - before.x), "it glides, it doesn't jump").toBeLessThan(200);
+    settle();
+    expect(tip("100->o50").x).toBeGreaterThan(800);
+  });
+
+  it("keeps a chosen block's arrow through its confirmation", () => {
+    const { giant } = twoAttackers();
+    place("objectId", 20, 250, 200);
+    show(game({}));
+    act(() => { useUiStore.setState({ blockerAssignments: new Map([[20, new Set([HILL_GIANT])]]) }); });
+    settle();
+    const element = arrow("20:100");
+    expect(inside(tip("20:100"), boxes.get(giant)!)).toBe(true);
+    show(game({}, { blocks: [[20, HILL_GIANT]] }));
+    act(() => { useUiStore.setState({ blockerAssignments: new Map() }); });
+    settle();
+    expect(arrow("20:100")).toBe(element);
+    expect(strength("20:100")).toBe(1);
+  });
+
+  it("glides to the seat's plate when the card leaves the screen, as the same arrow", () => {
+    const { jace, seat2 } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    const element = arrow("100->o50");
+    boxes.set(jace, new DOMRect());
+    moved();
+    frame();
+    expect(tip("100->o50").x, "still near the card").toBeGreaterThan(780);
+    settle();
+    expect(arrow("100->o50")).toBe(element);
+    const plate = boxes.get(seat2)!;
+    expect(tip("100->o50").x).toBeGreaterThanOrEqual(plate.left);
+    expect(tip("100->o50").x).toBeLessThanOrEqual(plate.right);
+    expect(tip("100->o50").y).toBeCloseTo(plate.bottom, -1);
+  });
+
+  it("holds its place while a card is briefly gone, and fades when it stays gone", () => {
+    const { giant, seat1 } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const at = start("100->p1");
+    giant.remove();
+    moved();
+    for (let count = 0; count < 10; count++) frame();
+    expect(strength("100->p1")).toBe(1);
+    expect(start("100->p1")).toEqual(at);
+    document.body.append(giant);
+    moved();
+    settle();
+    expect(strength("100->p1")).toBe(1);
+    seat1.remove();
+    moved();
+    settle();
+    expect(strength("100->p1")).toBe(0);
+  });
+
+  it("sets the tips of two attacks on one plate, and two blocks into one pile, side by side", () => {
+    twoAttackers();
+    const pile = place("objectId", 30, 600, 300);
+    pile.dataset.groupedIds = "30 31";
+    place("objectId", 20, 500, 200);
+    place("objectId", 21, 900, 200);
+    show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_1 }, { blocks: [[20, 30], [21, 31]] }));
+    settle();
+    expect(tip("101->p1").x - tip("100->p1").x).toBeGreaterThanOrEqual(12);
+    expect(Math.hypot(tip("21:31").x - tip("20:30").x, tip("21:31").y - tip("20:30").y)).toBeGreaterThanOrEqual(12);
+  });
+
+  it("leaves once, without a trace", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_2 }));
+    settle();
+    const kept = arrow("100->p1");
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    frame();
+    frame();
+    expect(strength("101->p2")).toBeLessThan(1);
+    settle();
+    expect(arrow("101->p2")).toBeNull();
+    expect(arrow("100->p1")).toBe(kept);
+  });
+
+  const strike = {
+    duration: 900, snapshotSeq: 1,
+    effects: [{ duration: 900, event: { type: "DamageDealt", data: { source_id: HILL_GIANT, target: { Player: 1 }, amount: 3, is_combat: true } } }],
+  } as unknown as QueuedStep;
+
+  it("makes way for combat damage and returns if the combat goes on", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    const element = arrow("100->p1");
+    act(() => { useAnimationStore.setState({ activeStep: strike, isPlaying: true }); });
+    for (let count = 0; count < 20; count++) frame();
+    expect(strength("100->p1")).toBe(0);
+    act(() => { useAnimationStore.setState({ activeStep: null, isPlaying: false }); });
+    settle();
+    expect(arrow("100->p1")).toBe(element);
+    expect(strength("100->p1")).toBe(1);
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }, { done: true }));
+    settle();
+    expect(strength("100->p1"), "all damage is dealt").toBe(0);
+  });
+
+  it("doesn't send out arrows that an undo or a loaded game brings back", () => {
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    act(() => { useGameStore.setState((state) => ({ rewindCount: state.rewindCount + 1, gameState: game({ [SERRA_ANGEL]: ON_SEAT_2 }) })); });
+    frame();
+    expect(strength("101->p2")).toBe(1);
+    expect(tip("101->p2").y).toBeLessThan(80);
+  });
+
+  it("shows every change at once at animation speed 0", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    frame();
+    expect(strength("100->p1")).toBe(1);
+    expect(tip("100->p1").y).toBeLessThan(80);
+    show(game({}));
+    frame();
+    expect(arrow("100->p1")).toBeNull();
+  });
+
+  it("dashes a blocked attack and drops the glow at minimal effects", () => {
+    twoAttackers();
+    const state = game({ [HILL_GIANT]: ON_SEAT_1 });
+    state.combat!.attackers[0].blocked = true;
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    show(state);
+    settle();
+    const [, glow] = arrow("100->p1")!.querySelectorAll("path");
+    expect(arrow("100->p1")!.querySelector("[data-arrow-line]")).toHaveAttribute("stroke-dasharray");
+    expect(glow).toHaveAttribute("visibility", "hidden");
+  });
+
+  it("steps the other arrows back while the mouse rests on an attacker", () => {
+    const { angel } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1, [SERRA_ANGEL]: ON_SEAT_2 }));
+    settle();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(angel);
+    act(() => { angel.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    frame();
+    expect(strength("100->p1"), "not yet").toBe(1);
+    act(() => { vi.advanceTimersByTime(250); });
+    settle();
+    expect([strength("100->p1"), strength("101->p2")]).toEqual([0.3, 1]);
+  });
+});

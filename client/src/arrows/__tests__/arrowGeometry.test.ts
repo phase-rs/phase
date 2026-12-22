@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, plateTipPoint, pointOn, reachToward,
+  tailPoint, type Box, type Label,
+} from "../arrowGeometry.ts";
+
+const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
+const ALONE = { slot: 0, count: 1 };
+
+describe("ends on cards", () => {
+  it.each([0, 7, 90, -90])("start and land inside a card turned by %i degrees, however many share it", (turn) => {
+    const count = 19;
+    for (let index = 0; index < count; index++) {
+      const place = { slot: index - (count - 1) / 2, count };
+      expect(contains(card(400, 700, turn), tailPoint(card(400, 700, turn), place, 1.15))).toBe(true);
+      for (const [from, sideways] of [[{ x: 400, y: 900 }, false], [{ x: 900, y: 700 }, true]] as const) {
+        expect(contains(card(400, 700, turn), cardTipPoint(card(400, 700, turn), from, place, sideways, 1.15))).toBe(true);
+      }
+    }
+  });
+
+  it("lands on the side it comes from", () => {
+    expect(cardTipPoint(card(400, 200), { x: 400, y: 800 }, ALONE, false, 1).y).toBeGreaterThan(200);
+    expect(cardTipPoint(card(400, 200), { x: 0, y: 200 }, ALONE, true, 1).x).toBeLessThan(400);
+  });
+
+  it("reaches the edge of a turned card", () => {
+    expect(reachToward(card(0, 0), { x: 500, y: 0 })).toBeCloseTo(80);
+    expect(reachToward(card(0, 0, 90), { x: 500, y: 0 })).toBeCloseTo(60);
+  });
+
+  it("takes a turned card's own size from its outline", () => {
+    expect(boxOf({ left: 0, top: 0, width: 120, height: 160, outline: { width: 160, height: 120, angleDeg: 90 } }))
+      .toEqual({ x: 60, y: 80, width: 160, height: 120, turn: Math.PI / 2 });
+  });
+});
+
+describe("plateTipPoint", () => {
+  const plate = { left: 300, top: 20, width: 200, height: 40 };
+
+  it("stops just short of the plate, level with the life total", () => {
+    expect(plateTipPoint(plate, 350, { x: 900, y: 800 }, ALONE, 1)).toEqual({ x: 350, y: 64 });
+    expect(plateTipPoint({ ...plate, top: 900 }, 350, { x: 900, y: 100 }, ALONE, 1)).toEqual({ x: 350, y: 896 });
+    expect(plateTipPoint(plate, 350, { x: 900, y: 40 }, ALONE, 1)).toEqual({ x: 504, y: 40 });
+  });
+
+  it("keeps many tips apart and on the plate", () => {
+    const tips = Array.from({ length: 30 }, (_, index) => plateTipPoint(plate, 350, { x: 900, y: 800 }, { slot: index - 14.5, count: 30 }, 1).x);
+    expect(Math.min(...tips)).toBeGreaterThanOrEqual(300);
+    expect(Math.max(...tips)).toBeLessThanOrEqual(500);
+    expect(tips[29]).toBeGreaterThan(tips[0]);
+  });
+});
+
+describe("chooseBow", () => {
+  const from = { x: 200, y: 700 };
+  const tip = { x: 200, y: 100 };
+  const crossed = (bow: number, labels: readonly Label[]) => labels.filter((label) =>
+    Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
+
+  it("is shallow with nothing in the way", () => {
+    expect(chooseBow(from, tip, [], [])).toBe(0.07);
+  });
+
+  it("goes round another card's name, but not round its own", () => {
+    const labels = cardLabels(card(260, 420), ["7"]);
+    expect(crossed(0.07, labels)).not.toHaveLength(0);
+    expect(crossed(chooseBow(from, tip, labels, ["9"]), labels)).toHaveLength(0);
+    expect(chooseBow(from, tip, labels, ["7"])).toBe(0.07);
+  });
+});
+
+it("draws a growing part of the same curve", () => {
+  const whole = curveOf({ x: 0, y: 0 }, { x: 100, y: 200 }, 0.2);
+  const half = drawnPart(whole, 0.5);
+  expect(half.tip).toEqual(pointOn(whole, 0.5));
+  const { x, y } = pointOn(half, 0.5);
+  expect(x).toBeCloseTo(pointOn(whole, 0.25).x);
+  expect(y).toBeCloseTo(pointOn(whole, 0.25).y);
+});
