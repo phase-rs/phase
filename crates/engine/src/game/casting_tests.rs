@@ -836,6 +836,117 @@ fn priority_probe_filter_land_route_memo_matches_the_uncached_witness() {
     assert!(feasible_with(&resumed, &payable));
 }
 
+/// CR 605.3a + CR 106.12: The narrowed sweep must return the full
+/// enumeration's costed-tap rows, in order. By the printed text those are
+/// Mystic Gate's "{W/U}, {T}: Add {W}{W}, {W}{U}, or {U}{U}." (its second
+/// ability) and Azorius Signet's "{1}, {T}: Add {W}{U}.", minus the producer's
+/// own source. Mystic Gate's "{T}: Add {C}." costs no mana, Simic Signet is
+/// tapped, and Sunken Ruins is the opponent's.
+#[test]
+fn route_filter_selections_match_the_full_enumeration_on_real_cards() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let confluence = scenario.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    let birds = scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Kinnan, Bonder Prodigy", Zone::Battlefield, db);
+    let gate = scenario.add_real_card(P0, "Mystic Gate", Zone::Battlefield, db);
+    let signet = scenario.add_real_card(P0, "Azorius Signet", Zone::Battlefield, db);
+    let tapped_signet = scenario.add_real_card(P0, "Simic Signet", Zone::Battlefield, db);
+    scenario
+        .state
+        .objects
+        .get_mut(&tapped_signet)
+        .unwrap()
+        .tapped = true;
+    scenario.add_real_card(P1, "Sunken Ruins", Zone::Battlefield, db);
+    crate::game::layers::flush_layers(&mut scenario.state);
+    let state = &scenario.state;
+
+    let mut walked = HashSet::new();
+    for producer in filter_land_route_producers(state, P0) {
+        for after in exact_cast_payment_mana_successors(state.clone(), P0, &producer) {
+            let routed = route_filter_selections(&after, P0, &producer);
+            let full: Vec<_> =
+                crate::game::mana_sources::activatable_mana_source_selections(&after, P0)
+                    .into_iter()
+                    .filter(|row| {
+                        row.source != producer.source && is_costed_tap_mana_selection(&after, row)
+                    })
+                    .collect();
+            assert_eq!(routed, full, "after {producer:?}");
+
+            let mut activations: Vec<_> = routed
+                .iter()
+                .map(|row| (row.source.object_id, row.ability_index))
+                .collect();
+            activations.dedup();
+            let printed: Vec<_> = [(gate, Some(1)), (signet, Some(0))]
+                .into_iter()
+                .filter(|(source, _)| *source != producer.source.object_id)
+                .collect();
+            assert_eq!(activations, printed, "after {producer:?}");
+            assert!(
+                routed
+                    .iter()
+                    .any(|row| row.source.object_id == signet && !row.taps_for_mana.is_empty()),
+                "Kinnan's added mana must be a choice on Azorius Signet's rows after {producer:?}"
+            );
+            walked.insert(producer.source.object_id);
+        }
+    }
+    assert_eq!(
+        walked,
+        HashSet::from([island, confluence, birds, gate]),
+        "every ordinary producer must start a route"
+    );
+}
+
+/// The sweep for a route's second activation runs once per successor of every
+/// producer, so it must not evaluate the abilities of permanents it would then
+/// discard. With Simic Signet ("{1}, {T}: Add {G}{U}.") tapped, no permanent
+/// can continue a route and no mana ability reaches its activation
+/// restrictions; the full enumeration evaluates every untapped source.
+#[test]
+fn route_filter_selections_skip_permanents_without_a_costed_tap_ability() {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let plain = ["Forest", "Mana Confluence", "Birds of Paradise"];
+    for name in plain {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let signet = scenario.add_real_card(P0, "Simic Signet", Zone::Battlefield, db);
+    scenario.state.objects.get_mut(&signet).unwrap().tapped = true;
+    crate::game::layers::flush_layers(&mut scenario.state);
+    let state = &scenario.state;
+    let producer = filter_land_route_producers(state, P0)
+        .into_iter()
+        .find(|producer| producer.source.object_id == island)
+        .expect("Island must start a route while its controller has a Signet");
+    let after = exact_cast_payment_mana_successors(state.clone(), P0, &producer)
+        .pop()
+        .expect("tapping Island for mana must resolve");
+
+    crate::game::perf_counters::reset();
+    assert!(route_filter_selections(&after, P0, &producer).is_empty());
+    assert_eq!(
+        crate::game::perf_counters::snapshot().restriction_static_mode_gate_scans,
+        0,
+        "permanents without a costed-tap mana ability must be skipped before evaluation"
+    );
+
+    crate::game::perf_counters::reset();
+    assert!(!crate::game::mana_sources::activatable_mana_source_selections(&after, P0).is_empty());
+    assert!(
+        crate::game::perf_counters::snapshot().restriction_static_mode_gate_scans
+            >= plain.len() as u64,
+        "the full enumeration must evaluate every untapped source, or the zero above proves nothing"
+    );
+}
+
 #[test]
 fn castability_follows_a_manual_nonland_producer_through_a_filter_land_payment() {
     let mut state = setup_game_at_main_phase();
