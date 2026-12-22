@@ -392,9 +392,7 @@ describe("work in flight when Undo is pressed", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
 
-    // The engine answers in call order: the second pass, then the restore. So
-    // the pass commits before the undo does, and the undo's commit takes its
-    // log lines and its checkpoint back with the rest of the undone timeline.
+    // The engine answers in call order: the second pass, then the restore.
     finishSecondPass();
     await secondPass;
     await vi.advanceTimersByTimeAsync(0);
