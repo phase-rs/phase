@@ -21,7 +21,8 @@ export interface ThemeTrack {
 
 /** A single SFX entry mapping a GameEvent type to an audio file. */
 export interface ThemeSfx {
-  /** GameEvent type string (e.g., "DamageDealt", "SpellCast"). */
+  /** GameEvent type string (e.g., "DamageDealt", "SpellCast"), or "PermanentArrived"
+   *  for a permanent an effect puts onto the battlefield. */
   eventType: string;
   url: string;
   /** Loudness of this sound relative to the file, 0 to 1. Defaults to 1. */

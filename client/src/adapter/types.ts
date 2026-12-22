@@ -4378,6 +4378,8 @@ export type GameEvent =
           arrival?: { owner: PlayerId };
           entered_incarnation?: number | null;
           played_from_zone?: Zone | null;
+          core_types?: CoreType[];
+          is_token?: boolean;
         };
       };
     }

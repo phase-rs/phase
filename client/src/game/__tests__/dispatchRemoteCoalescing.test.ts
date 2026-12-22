@@ -497,10 +497,17 @@ describe("processRemoteUpdate queue coalescing", () => {
     { type: "SpellCast", position: "the original tail", turns: [6] },
     { type: "SpellCast", position: "an overflow update", turns: [7] },
     { type: "TokenCreated", position: "both tail and overflow", turns: [6, 7] },
+    { type: "PermanentArrived", position: "both tail and overflow", turns: [6, 7] },
+    { type: "LandPlayed", position: "an overflow update", turns: [7] },
   ] as const)("plays $type from $position once through visible catch-up", async ({ type, turns }) => {
-    const summon = (id: number): GameEvent => type === "SpellCast"
-      ? { type, data: { card_id: id, controller: 1, object_id: id } }
-      : { type, data: { object_id: id, name: "Bear", source_id: 9 } };
+    // The last two are what an effect puts onto the battlefield, which reports only the move.
+    const entry = (id: number, core_type: "Creature" | "Land"): GameEvent =>
+      ({ type: "ZoneChanged", data: { object_id: id, from: "Library", to: "Battlefield", record: { core_types: [core_type] } } });
+    const summon = (id: number): GameEvent => {
+      if (type === "SpellCast") return { type, data: { card_id: id, controller: 1, object_id: id } };
+      if (type === "TokenCreated") return { type, data: { object_id: id, name: "Bear", source_id: 9 } };
+      return entry(id, type === "LandPlayed" ? "Land" : "Creature");
+    };
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
     const playbackCount = () => playSfx.mock.calls.filter(([key]) => key === type).length;
 

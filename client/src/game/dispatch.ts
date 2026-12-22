@@ -8,8 +8,9 @@ import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallation
 import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
-import { normalizeEvents } from "../animation/eventNormalizer";
+import { arrivalSounds, normalizeEvents } from "../animation/eventNormalizer";
 import { director } from "../animation/director";
+import type { ArrivalSound } from "../animation/types";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
@@ -176,7 +177,7 @@ interface PendingLocalAction {
   reject: (err: unknown) => void;
 }
 
-type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated">;
+type SummonCue = Extract<GameEvent["type"], "SpellCast" | "TokenCreated" | "LandPlayed"> | ArrivalSound;
 
 interface RewindPublication {
   seq: number;
@@ -1806,9 +1807,9 @@ async function processRemoteUpdateInner(
   if (!isCurrentDispatchGeneration(generation)) return;
 
   if (queued?.summonCues && !stale && !isDocumentHidden() && isCurrentDispatchGeneration(generation)) {
-    for (const [cue, seq] of queued.summonCues) {
-      if (seq >= committedSeqBefore) audioManager.playSfx(cue);
-    }
+    audioManager.playSummonCues(
+      [...queued.summonCues].flatMap(([cue, seq]) => (seq >= committedSeqBefore ? [cue] : [])),
+    );
   }
 
   // 6. Play victory/defeat stinger on GameOver
@@ -1850,10 +1851,11 @@ export async function processRemoteUpdate(
   }
 }
 
-function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], seq: number): void {
+function collectSummonCues(cues: Map<SummonCue, number>, events: GameEvent[], { seq, state }: EngineSnapshot): void {
   for (const event of events) {
     if (event.type === "SpellCast" || event.type === "TokenCreated") cues.set(event.type, seq);
   }
+  for (const sound of arrivalSounds(events, state).values()) cues.set(sound, seq);
 }
 
 /**
@@ -1909,7 +1911,7 @@ function enqueueRemoteUpdate(
     // The original tail loses its ordinary beats on the first merge, even if
     // the arriving snapshot is older and contributes only history.
     if (!last.merged && !last.hiddenAtArrival) {
-      collectSummonCues((last.summonCues ??= new Map()), last.events, last.snapshot.seq);
+      collectSummonCues((last.summonCues ??= new Map()), last.events, last.snapshot);
     }
     const incomingIsNewest = snapshot.seq >= last.snapshot.seq;
     if (incomingIsNewest) {
@@ -1919,7 +1921,7 @@ function enqueueRemoteUpdate(
       if (hiddenAtArrival) {
         last.summonCues = undefined;
       } else {
-        collectSummonCues((last.summonCues ??= new Map()), events, snapshot.seq);
+        collectSummonCues((last.summonCues ??= new Map()), events, snapshot);
       }
     }
     // From its first merge the entry owns its sidecar arrays (the first

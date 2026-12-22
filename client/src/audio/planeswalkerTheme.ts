@@ -34,6 +34,8 @@ export const PLANESWALKER_THEME: AudioThemeManifest = {
     { eventType: "LifeGained", url: "/audio/sfx/sfx_life_gain_001.m4a" },
     { eventType: "LifeLost", url: "/audio/sfx/sfx_life_loss_001.m4a" },
     { eventType: "SpellCast", url: "/audio/sfx/sfx_spell_cast_001.m4a" },
+    // A permanent an effect puts onto the battlefield.
+    { eventType: "PermanentArrived", url: "/audio/sfx/sfx_spell_cast_001.m4a" },
     { eventType: "CreatureDestroyed", url: "/audio/sfx/sfx_creature_destroy_001.m4a" },
     { eventType: "AttackersDeclared", url: "/audio/sfx/sfx_attack_declare_001.m4a" },
     { eventType: "BlockersDeclared", url: "/audio/sfx/sfx_combat_block_001.m4a" },
