@@ -4,6 +4,7 @@ import { act, useState, type ReactNode } from "react";
 
 import { PopoverMenu } from "../PopoverMenu.tsx";
 import { FolderActionsMenu } from "../FolderActionsMenu.tsx";
+import { registerMovingCallout } from "../../stack/calloutPress.ts";
 import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -512,6 +513,36 @@ describe("PopoverMenu", () => {
 
     if (originalWidth === undefined) delete (window as { innerWidth?: number }).innerWidth;
     else Object.defineProperty(window, "innerWidth", originalWidth);
+  });
+
+  it("leaves a press on its trigger in the moving stack bubble to the trigger, and closes for one beside it", () => {
+    render(
+      <div data-testid="bubble">
+        <PopoverMenu ariaLabel="All targets" variant="dialog">{() => <p>Targets</p>}</PopoverMenu>
+        <p>Ability text</p>
+      </div>,
+    );
+    const trigger = screen.getByRole("button", { name: "All targets" });
+    const unregister = registerMovingCallout({ current: screen.getByTestId("bubble") });
+    let painted: Element = trigger;
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => painted });
+    try {
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog", { name: "All targets" })).toBeInTheDocument();
+      // The bubble takes no pointer, so the press is aimed at the board beneath it.
+      fireEvent.pointerDown(document.body);
+      expect(screen.getByRole("dialog", { name: "All targets" })).toBeInTheDocument();
+      fireEvent.click(trigger);
+      expect(screen.queryByRole("dialog", { name: "All targets" })).not.toBeInTheDocument();
+
+      fireEvent.click(trigger);
+      painted = screen.getByText("Ability text");
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole("dialog", { name: "All targets" })).not.toBeInTheDocument();
+    } finally {
+      unregister();
+      Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 
   it.each([300, 700])("matches a scaled HUD trigger and clamps the panel in a %spx viewport", (width) => {

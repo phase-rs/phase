@@ -22,7 +22,7 @@ export function registerMovingCallout(callout: RefObject<HTMLElement | null>): (
  * with the bubble taking the pointer for the length of the test: this also respects its
  * rounded corners, a hidden bubble and a menu drawn over it, with no geometry of our own.
  */
-function movingCalloutAt(clientX: number, clientY: number): Element | null {
+export function movingCalloutAt(clientX: number, clientY: number): Element | null {
   for (const { current: bubble } of movingCallouts) {
     if (!bubble) continue;
     const previous = bubble.style.pointerEvents;

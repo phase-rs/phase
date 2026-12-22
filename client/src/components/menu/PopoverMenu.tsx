@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { movingCalloutAt } from "../stack/calloutPress.ts";
 import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 
 /** The element Tab reaches after `anchor` in the page's tab order, outside any open menu. */
@@ -238,7 +239,9 @@ export function PopoverMenu({
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
+      // The trigger can be in the stack's bubble, which lets the pointer through while it moves:
+      // the event's target is then what the bubble is drawn over.
+      const target = movingCalloutAt(event.clientX, event.clientY) ?? event.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       close();
     };
