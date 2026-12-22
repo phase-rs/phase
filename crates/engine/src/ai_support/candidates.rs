@@ -1516,6 +1516,7 @@ pub fn candidate_actions_broad_with_probe(
                 selectable_cards,
                 sizes,
                 constraint.as_ref(),
+                crate::game::effects::choose_from_zone::TotalManaValueReading::OffStackCard,
             )
         }
         // CR 401.2 + CR 401.4 + CR 608.2c: the submission is a full
@@ -1777,6 +1778,9 @@ pub fn candidate_actions_broad_with_probe(
                     cards,
                     sizes,
                     constraint.as_ref(),
+                    crate::game::effects::choose_from_zone::choose_from_zone_total_mv_reading(
+                        state,
+                    ),
                 )
             }
         }
@@ -6002,15 +6006,17 @@ fn constrained_select_card_candidates(
     cards: &[ObjectId],
     sizes: impl IntoIterator<Item = usize>,
     constraint: Option<&ChooseFromZoneConstraint>,
+    mv_reading: crate::game::effects::choose_from_zone::TotalManaValueReading,
 ) -> Vec<CandidateAction> {
     let Some(constraint) = constraint else {
         return bounded_select_card_candidates(player, cards, sizes);
     };
     let is_legal = |selection: &Vec<ObjectId>| {
-        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
+        crate::game::effects::choose_from_zone::selection_satisfies_constraint_with_mv_reading(
             state,
             selection,
             Some(constraint),
+            mv_reading,
         )
     };
     let mut legal_by_size: Vec<_> = sizes

@@ -37171,6 +37171,36 @@ fn resolve_chain_body(
             !matches!(ability.effect, Effect::RollDie { .. } | Effect::Clash)
                 && state.active_ability_continuation().is_some()
                 && state.active_ability_continuation() != pending_continuation_before.as_ref();
+        // CR 608.2c + CR 608.2g + CR 707.12: CastCopyOfCard installs its own
+        // resume continuation (`sub_ability: None`) when pausing on either
+        // `ChooseFromZoneChoice` or ANY casting prompt returned by
+        // `casting::initiate_resolution_election` (`TargetSelection`,
+        // `ModalFaceChoice`, `ModeChoice`, `ManaPayment`, `PayCost`,
+        // `ChooseAnnouncingOpponent`, etc. — every such prompt classifies as
+        // `progress.is_pending()` via `spell_cast_in_flight`,
+        // `waits_for_resolution_choice`, or `installed_continuation`).
+        // The remaining copies must finish casting BEFORE `ability.sub_ability`
+        // (e.g., "Exile Mizzix's Mastery", "Exile Spelltwine") runs, so append
+        // `sub_clone` AFTER the installed resume continuation rather than dropping
+        // it on non-`PayCost` casting prompts or prepending it ahead of remaining
+        // copies on `PayCost`.
+        if continuation_installed_by_this_effect
+            && matches!(ability.effect, Effect::CastCopyOfCard { .. })
+            && progress.is_pending()
+        {
+            let mut sub_clone = sub.as_ref().clone();
+            if should_propagate_parent_targets(ability, &sub_clone) {
+                sub_clone.replace_target_occurrences(inherited_parent_occurrences(ability, sub));
+            }
+            apply_parent_chain_context(
+                &mut sub_clone,
+                ability,
+                effect_context_object.as_ref(),
+                state,
+            );
+            append_to_pending_continuation(state, Some(Box::new(sub_clone)));
+            return Ok(progress);
+        }
         if continuation_installed_by_this_effect && !waits_for_resolution_choice(&state.waiting_for)
         {
             return Ok(progress);

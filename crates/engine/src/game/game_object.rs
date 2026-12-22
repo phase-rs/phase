@@ -943,6 +943,14 @@ impl CastOrigin {
             zone_owner: obj.owner,
         }
     }
+
+    /// CR 707.12: A copy of a card is created in the original's zone and cast
+    /// from there. When synthesized physically in `Zone::Exile`, `copied_from_zone`
+    /// records the logical cast origin (zone + zone owner); all non-copy objects
+    /// fall back to their current `(zone, owner)`.
+    pub fn effective(obj: &GameObject) -> Self {
+        obj.copied_from_zone.unwrap_or_else(|| Self::of(obj))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

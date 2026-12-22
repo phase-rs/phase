@@ -19921,6 +19921,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
             )
         })
         .map(|cleanup| cleanup.source_id);
+    // CR 202.3d + CR 608.2g + CR 707.12: Capture the elected resolution cast's
+    // source ID before the stack move drops its `ExileWithAltCost` permission,
+    // so post-commit CastCopyOfCard budget deduction targets only its own
+    // parked resume continuation.
+    let resolution_cast_copy_source = casting_permission_index
+        .and(resolution_cast_cleanup)
+        .map(|cleanup| cleanup.source_id);
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard
@@ -20198,6 +20205,34 @@ fn finalize_cast_with_phyrexian_choices_inner(
             .pending
             .chain
             .set_first_optional_effect_performed_gate(true);
+    }
+
+    // CR 202.3d + CR 608.2g + CR 707.12: When a paused CastCopyOfCard copy
+    // completes full payment and commits onto the stack, deduct its cast spell
+    // mana value from the remaining total-MV budget on the matching parked
+    // CastCopyOfCard resume continuation (`source_id == cleanup_source_id`,
+    // `controller == player`, `target == TargetFilter::None`).
+    // Synchronous CastCopyOfCard commits have no matching parked resume node
+    // yet (and any unrelated outer CastCopyOfCard continuation has a different
+    // source/player or unstarted TrackedSet target), so they never double-deduct
+    // or corrupt outer budgets here; cancelled/rejected casts never reach this
+    // commit site, so their budget stays intact.
+    if let Some(cleanup_source_id) = resolution_cast_copy_source {
+        if let Some(cast_mv) = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.is_copy && obj.zone == Zone::Stack)
+            .map(crate::game::game_object::GameObject::spell_mana_value)
+        {
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                crate::game::effects::cast_copy_of_card::deduct_total_mv_budget_in_chain(
+                    &mut frame.pending.chain,
+                    cleanup_source_id,
+                    player,
+                    cast_mv,
+                );
+            }
+        }
     }
 
     // A grant whose Oracle wording authorizes ONE cast ("you may cast a creature
@@ -21036,6 +21071,9 @@ fn handle_resolution_cast_rejection(
     // zone move in `finalize_cast_with_phyrexian_choices`.
     super::casting::remove_announced_spell_from_stack(state, object_id);
     withdraw_legacy_spell_graveyard_replacement(state, object_id);
+    // CR 704.5e + CR 707.12: an ephemeral card copy rejected before final
+    // payment ceases to exist rather than remaining in exile.
+    crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, object_id);
 
     let needs_choice = match reject_action {
         // CR 702.85a: Cascade — misses + the hit (declined at cast time) all

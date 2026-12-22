@@ -3004,10 +3004,57 @@ fn resolve_empty_reciprocal_producer(
     Ok(())
 }
 
+/// CR 709.4b vs CR 202.3d + CR 709.3a + CR 709.3c: how
+/// `ChooseFromZoneConstraint::TotalManaValue` reads each candidate's mana
+/// value. Off-stack card selections (CR 709.4b) use the combined off-stack mana
+/// value; spell-copy casts (CR 202.3d + CR 709.3c) evaluate against prospective
+/// castable spell faces via `casting::resolution_spell_face_mana_values`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TotalManaValueReading {
+    OffStackCard,
+    CastSpellFace,
+}
+
+fn continuation_chain_contains_cast_copy_of_card(chain: &ResolvedAbility) -> bool {
+    let mut cursor = Some(chain);
+    while let Some(node) = cursor {
+        if matches!(node.effect, Effect::CastCopyOfCard { .. }) {
+            return true;
+        }
+        cursor = node.sub_ability.as_deref();
+    }
+    false
+}
+
+pub(crate) fn choose_from_zone_total_mv_reading(state: &GameState) -> TotalManaValueReading {
+    if state
+        .active_ability_continuation()
+        .is_some_and(|cont| continuation_chain_contains_cast_copy_of_card(&cont.chain))
+    {
+        TotalManaValueReading::CastSpellFace
+    } else {
+        TotalManaValueReading::OffStackCard
+    }
+}
+
 pub fn selection_satisfies_constraint(
     state: &GameState,
     chosen: &[ObjectId],
     constraint: Option<&ChooseFromZoneConstraint>,
+) -> bool {
+    selection_satisfies_constraint_with_mv_reading(
+        state,
+        chosen,
+        constraint,
+        TotalManaValueReading::OffStackCard,
+    )
+}
+
+pub(crate) fn selection_satisfies_constraint_with_mv_reading(
+    state: &GameState,
+    chosen: &[ObjectId],
+    constraint: Option<&ChooseFromZoneConstraint>,
+    mv_reading: TotalManaValueReading,
 ) -> bool {
     match constraint {
         None => true,
@@ -3035,14 +3082,76 @@ pub fn selection_satisfies_constraint(
             })
         }),
         Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value }) => {
-            // CR 202.3 + CR 608.2d: validate the whole set before moving any
-            // card. Missing objects and arithmetic overflow cannot authorize a pick.
-            let total = chosen.iter().try_fold(0_i32, |total, id| {
-                let mana_value =
-                    i32::try_from(state.objects.get(id)?.effective_mana_value()).ok()?;
-                total.checked_add(mana_value)
-            });
-            total.is_some_and(|total| comparator.evaluate(total, *value))
+            use crate::types::ability::Comparator;
+            match mv_reading {
+                TotalManaValueReading::OffStackCard => {
+                    // CR 202.3 + CR 709.4b + CR 608.2d: validate the whole set
+                    // using off-stack mana value before moving any card.
+                    let total = chosen.iter().try_fold(0_i32, |total, id| {
+                        let mana_value =
+                            i32::try_from(state.objects.get(id)?.effective_mana_value()).ok()?;
+                        total.checked_add(mana_value)
+                    });
+                    total.is_some_and(|total| comparator.evaluate(total, *value))
+                }
+                TotalManaValueReading::CastSpellFace => {
+                    // CR 202.3d + CR 709.3a + CR 709.3c: for spell copies cast
+                    // onto the stack, each card contributes the mana value of
+                    // one of its castable spell faces, never the combined
+                    // off-stack split-card total.
+                    let mut per_card_faces = Vec::with_capacity(chosen.len());
+                    for id in chosen {
+                        let faces =
+                            crate::game::casting::resolution_spell_face_mana_values(state, *id);
+                        if faces.is_empty() {
+                            return false;
+                        }
+                        per_card_faces.push(faces);
+                    }
+                    match comparator {
+                        Comparator::LE | Comparator::LT => {
+                            let min_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
+                                let min_mv = faces.iter().copied().min()?;
+                                let mv = i32::try_from(min_mv).ok()?;
+                                total.checked_add(mv)
+                            });
+                            min_sum.is_some_and(|sum| comparator.evaluate(sum, *value))
+                        }
+                        Comparator::GE | Comparator::GT => {
+                            let max_sum = per_card_faces.iter().try_fold(0_i32, |total, faces| {
+                                let max_mv = faces.iter().copied().max()?;
+                                let mv = i32::try_from(max_mv).ok()?;
+                                total.checked_add(mv)
+                            });
+                            max_sum.is_some_and(|sum| comparator.evaluate(sum, *value))
+                        }
+                        Comparator::EQ | Comparator::NE => {
+                            let mut reachable = vec![0_i32];
+                            for faces in &per_card_faces {
+                                let mut next = Vec::new();
+                                for &acc in &reachable {
+                                    for &face_mv in faces {
+                                        if let Ok(mv) = i32::try_from(face_mv) {
+                                            if let Some(sum) = acc.checked_add(mv) {
+                                                next.push(sum);
+                                            }
+                                        }
+                                    }
+                                }
+                                next.sort_unstable();
+                                next.dedup();
+                                reachable = next;
+                                if reachable.is_empty() {
+                                    return false;
+                                }
+                            }
+                            reachable
+                                .into_iter()
+                                .any(|sum| comparator.evaluate(sum, *value))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3185,6 +3294,139 @@ mod tests {
             &[ids[1], ids[3]],
             Some(&constraint)
         ));
+    }
+
+    #[test]
+    fn total_mana_value_split_card_distinguishes_off_stack_from_cast_spell_face() {
+        use crate::game::game_object::BackFaceData;
+        use crate::types::ability::{Comparator, QuantityExpr};
+        use crate::types::card::LayoutKind;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(42);
+        let hedron = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Hedron Archive".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hedron).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.mana_cost = ManaCost::generic(4);
+        }
+        let divination = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Divination".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&divination).unwrap();
+            obj.card_types.core_types.push(CoreType::Sorcery);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::Blue],
+            };
+        }
+        // Fire // Ice: Fire ({1}{R}, MV 2) // Ice ({1}{U}, MV 2), combined off-stack MV 4.
+        let fire_ice = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&fire_ice).unwrap();
+            obj.card_types.core_types.push(CoreType::Instant);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Blue],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            });
+        }
+        let constraint = ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        };
+
+        // CR 709.4b: Off-stack combined MV is 4 + 4 = 8 > 6.
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, fire_ice],
+            Some(&constraint),
+            TotalManaValueReading::OffStackCard,
+        ));
+        // CR 202.3d + CR 709.3c: Cast spell face MV is 4 + 2 = 6 <= 6.
+        assert!(selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, fire_ice],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+        // Over-budget under both readings (4 + 3 = 7 > 6).
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, divination],
+            Some(&constraint),
+            TotalManaValueReading::OffStackCard,
+        ));
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, divination],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+
+        // Continuation chain walk detects CastCopyOfCard at both head and nested sub_ability.
+        assert_eq!(
+            choose_from_zone_total_mv_reading(&state),
+            TotalManaValueReading::OffStackCard
+        );
+        let cast_copy = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(constraint.clone()),
+            },
+            Vec::new(),
+            hedron,
+            PlayerId(0),
+        );
+        assert!(continuation_chain_contains_cast_copy_of_card(&cast_copy));
+        let wrapped = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            hedron,
+            PlayerId(0),
+        )
+        .sub_ability(cast_copy);
+        assert!(continuation_chain_contains_cast_copy_of_card(&wrapped));
+        super::super::append_to_pending_continuation(&mut state, Some(Box::new(wrapped)));
+        assert_eq!(
+            choose_from_zone_total_mv_reading(&state),
+            TotalManaValueReading::CastSpellFace
+        );
     }
 
     #[test]

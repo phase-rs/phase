@@ -11874,7 +11874,11 @@ fn prepare_spell_cast_announced_inner(
             _ => None,
         };
 
-    if aftermath_prohibits_cast_from_zone(state, object_id, obj.zone) {
+    if aftermath_prohibits_cast_from_zone(
+        state,
+        object_id,
+        crate::game::game_object::CastOrigin::effective(obj).zone,
+    ) {
         return Err(EngineError::ActionNotAllowed(
             "A spell face with aftermath can only be cast from a graveyard".to_string(),
         ));
@@ -13041,7 +13045,11 @@ fn prepare_spell_cast_announced_inner(
         }
     }
 
-    let origin_zone = obj.zone;
+    // CR 707.12: Card copies synthesized physically in exile carry their logical
+    // cast origin (`copied_from_zone`), which governs `cast_from_zone`,
+    // `SpellCast` events, and cast-origin triggers while physical movement still
+    // reads `obj.zone`.
+    let origin_zone = crate::game::game_object::CastOrigin::effective(obj).zone;
     Ok(PreparedSpellCast {
         linked_exile: Vec::new(),
         object_id,
@@ -18410,7 +18418,7 @@ fn map_prospective_spell_faces<T>(
             } else {
                 object.cast_face_committed = true;
             }
-            object.zone
+            crate::game::game_object::CastOrigin::effective(object).zone
         };
         if zone != Zone::Graveyard
             && super::keywords::object_has_effective_keyword_kind(
@@ -18550,7 +18558,11 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             ..
         })
     );
-    let capped_free_cast = policy.constraint.is_some()
+    // CR 118.9d + CR 601.2h + CR 707.12: Constrained resolution free casts and
+    // card-copy free casts both run the affordability/additional-cost trial so
+    // unpayable mandatory additional costs (e.g., Thrill of Possibility) reject
+    // cleanly before announcement instead of failing mid-cast.
+    let capped_free_cast = (policy.constraint.is_some() || original.is_copy)
         && original
             .casting_permissions
             .get(permission_index.0)
@@ -18583,7 +18595,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             } else {
                 object.cast_face_committed = true;
             }
-            object.zone
+            crate::game::game_object::CastOrigin::effective(object).zone
         };
         // CR 702.127a: a broad resolution-time permission does not make the
         // aftermath half castable from Hand, Exile, or Library.  Ask after
@@ -22322,7 +22334,7 @@ fn selected_resolution_spell_face_is_allowed(
     super::filter::matches_target_filter_for_zone(
         state,
         object_id,
-        object.zone,
+        crate::game::game_object::CastOrigin::effective(object).zone,
         &policy.filter,
         &context,
     ) && cast_permission_constraint_allows_cast(

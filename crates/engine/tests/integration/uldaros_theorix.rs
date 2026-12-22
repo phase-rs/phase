@@ -4,13 +4,16 @@
 //! - Class C: `Effect::CastCopyOfCard` whole-set `TotalManaValue` constraint, permanent-spell copy → token, Aura copy announcement, and `{X}` → X=0 — CR 707.12 + CR 707.12a + CR 707.10f + CR 608.3c/f + CR 303.4a + CR 107.3b + CR 202.3e
 
 use engine::ai_support::{candidate_actions, legal_actions};
+use engine::game::game_object::BackFaceData;
+use engine::game::printed_cards::{apply_card_face_to_back_face, apply_card_face_to_object};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{ChooseFromZoneConstraint, Comparator, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
-use engine::types::game_state::{
-    CastPaymentMode, CopyChoiceMode, TargetSelectionConstraint, WaitingFor,
-};
+use engine::types::card::{CardFace, LayoutKind};
+use engine::types::card_type::{CardType, CoreType};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, TargetSelectionConstraint, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -30,12 +33,73 @@ const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or blo
 const BLAZE: &str = "Blaze deals X damage to any target.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const TARFIRE: &str = "Tarfire deals 2 damage to any target.";
-const OPT: &str = "Scry 1.\nDraw a card.";
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
 const DIVINATION: &str = "Draw two cards.";
+const COUNTERSPELL: &str = "Counter target spell.";
+const ORNITHOPTER: &str = "Flying";
+const THRILL_OF_POSSIBILITY: &str =
+    "As an additional cost to cast this spell, discard a card.\nDraw two cards.";
+const HEDRON_ARCHIVE: &str = "{T}: Add {C}{C}.\n{2}, {T}, Sacrifice this artifact: Draw two cards.";
+const WORN_POWERSTONE: &str = "This artifact enters tapped.\n{T}: Add {C}{C}.";
+const FIRE: &str = "Fire deals 2 damage divided as you choose among one or two targets.";
+const ICE: &str = "Tap target permanent.\nDraw a card.";
+const ALIVE: &str = "Create a 3/3 green Centaur creature token.\nFuse (You may cast one or both halves of this card from your hand.)";
+const WELL: &str = "You gain 2 life for each creature you control.\nFuse (You may cast one or both halves of this card from your hand.)";
+const WILD_GROWTH: &str =
+    "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
 const SOL_RING: &str = "{T}: Add {C}{C}.";
-const CLING_TO_DUST: &str = "Exile target card from a graveyard. If it was a creature card, you gain 3 life. Otherwise, you draw a card.\nEscape—{3}{B}, Exile five other cards from your graveyard.";
+const CLING_TO_DUST: &str = "Exile target card from a graveyard. If it was a creature card, you gain 3 life. Otherwise, you draw a card.\nEscape—{3}{B}, Exile five other cards from your graveyard. (You may cast this card from your graveyard for its escape cost.)";
 const ZOMBIFY: &str = "Return target creature card from your graveyard to the battlefield.";
 const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+
+fn build_split_face(
+    name: &str,
+    core_type: CoreType,
+    mana_cost: ManaCost,
+    oracle_text: &str,
+) -> CardFace {
+    let type_name = match core_type {
+        CoreType::Instant => "Instant",
+        CoreType::Sorcery => "Sorcery",
+        other => panic!("unexpected split face core type: {other:?}"),
+    };
+    let parsed = parse_oracle_text(oracle_text, name, &[], &[type_name.to_string()], &[]);
+    CardFace {
+        name: name.to_string(),
+        mana_cost,
+        card_type: CardType {
+            core_types: vec![core_type],
+            ..Default::default()
+        },
+        oracle_text: Some(oracle_text.to_string()),
+        keywords: parsed.extracted_keywords,
+        abilities: parsed.abilities,
+        triggers: parsed.triggers,
+        static_abilities: parsed.statics,
+        replacements: parsed.replacements,
+        additional_cost: parsed.additional_cost,
+        ..Default::default()
+    }
+}
+
+fn attach_split_card(
+    runner: &mut GameRunner,
+    id: ObjectId,
+    front: &CardFace,
+    back: &CardFace,
+    _fuse: bool,
+) {
+    let obj = runner
+        .state_mut()
+        .objects
+        .get_mut(&id)
+        .expect("split card exists");
+    apply_card_face_to_object(obj, front);
+    let mut back_data = BackFaceData::default();
+    apply_card_face_to_back_face(&mut back_data, back);
+    back_data.layout_kind = Some(LayoutKind::Split);
+    obj.back_face = Some(back_data);
+}
 
 fn uldaros_mana_cost() -> ManaCost {
     ManaCost::Cost {
@@ -793,7 +857,7 @@ fn uldaros_theorix_total_mv_budget_enforced_and_originals_remain_exiled() {
     // Multi-authority fixture: seed an unrelated exiled card & tracked set
     // prior to Uldaros resolving; it must NOT leak into Uldaros's choice.
     let unrelated = sc
-        .add_spell_to_exile(P0, "Unrelated Exiled Card", true)
+        .add_spell_to_exile(P0, "Opt", true)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Blue],
             generic: 0,
@@ -1092,13 +1156,14 @@ fn cast_copy_of_permanent_with_activated_and_etb_abilities_becomes_token() {
 
 #[test]
 fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
-    // Part A: With a creature on the battlefield, Pacifism copy opens
-    // CopyRetarget { mode: Some(Announce) } and attaches as a token Aura.
+    // Part A: With two creatures on the battlefield, Pacifism copy opens
+    // `WaitingFor::TargetSelection` and attaches as a token Aura.
     {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
         sc.with_mana_pool(P0, uldaros_mana_pool());
         let host = sc.add_creature(P1, "Hill Giant", 3, 3).id();
+        let _other_creature = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
         let uldaros = add_uldaros_to_hand(&mut sc, P0);
         let pacifism = sc
             .add_spell_to_graveyard(P0, "Pacifism", false)
@@ -1133,18 +1198,15 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
             })
             .expect("choose Pacifism copy to cast");
 
-        // Must pause in CopyRetarget(Announce) offering the battlefield creatures (including Hill Giant).
+        // Must pause in TargetSelection offering the battlefield creatures (including Hill Giant).
         match &runner.state().waiting_for {
-            WaitingFor::CopyRetarget {
-                mode, target_slots, ..
-            } => {
-                assert_eq!(*mode, Some(CopyChoiceMode::Announce));
+            WaitingFor::TargetSelection { target_slots, .. } => {
                 assert_eq!(target_slots.len(), 1);
                 assert!(target_slots[0]
-                    .legal_alternatives
+                    .legal_targets
                     .contains(&TargetRef::Object(host)));
             }
-            other => panic!("expected CopyRetarget(Announce) for Pacifism copy, got {other:?}"),
+            other => panic!("expected TargetSelection for Pacifism copy, got {other:?}"),
         }
         runner
             .act(GameAction::ChooseTarget {
@@ -1169,8 +1231,9 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
     }
 
     // Part B (Hostile): Enchantment Aura whose host filter has NO legal target
-    // ("Enchant land" with zero lands on battlefield) is filtered out by
-    // `copy_castable_from_original_zone` so it never crashes.
+    // ("Enchant land" with zero lands on battlefield) is offered at choice time
+    // (deferred target legality, CR 608.2g) and rejected cleanly when selected,
+    // ceasing its ephemeral copy (CR 704.5e) with Wild Growth left in exile.
     {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
@@ -1180,10 +1243,7 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
             .add_spell_to_graveyard(P0, "Wild Growth", false)
             .as_enchantment()
             .with_subtypes(vec!["Aura"])
-            .from_oracle_text_with_keywords(
-                &["Enchant"],
-                "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.",
-            )
+            .from_oracle_text_with_keywords(&["Enchant"], WILD_GROWTH)
             .with_mana_cost(ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 0,
@@ -1207,11 +1267,26 @@ fn cast_copy_of_aura_announces_enchant_target_and_attaches_as_token() {
             .expect("target Wild Growth in graveyard");
         advance_to_prompt_or_empty_stack(&mut runner);
 
+        match &runner.state().waiting_for {
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => {
+                assert_eq!(cards, &vec![land_aura]);
+            }
+            other => panic!("expected ChooseFromZoneChoice offering Wild Growth, got {other:?}"),
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![land_aura],
+            })
+            .expect("selecting untargetable Wild Growth rejects cleanly");
         assert!(runner.state().stack.is_empty());
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-            "untargetable Aura copy must be filtered out cleanly, got {:?}",
+            "untargetable Aura copy must reject cleanly to Priority, got {:?}",
             runner.state().waiting_for
+        );
+        assert!(
+            !runner.state().objects.values().any(|obj| obj.is_copy),
+            "rejected ephemeral Wild Growth copy must cease to exist (CR 704.5e)"
         );
         assert_eq!(runner.state().objects[&land_aura].zone, Zone::Exile);
     }
@@ -1266,24 +1341,28 @@ fn cast_copy_of_x_spell_sets_x_to_zero_for_mv_and_resolution() {
         })
         .expect("Blaze (MV 1) + Grizzly Bears (MV 2) fit within MV 6 budget");
 
-    // Blaze opens CopyRetarget(Announce) for its "any target" slot with cost_x_paid == Some(0).
+    // Blaze opens TargetSelection for its "any target" slot with chosen_x == Some(0).
     let copy_id = match &runner.state().waiting_for {
-        WaitingFor::CopyRetarget { copy_id, mode, .. } => {
-            assert_eq!(*mode, Some(CopyChoiceMode::Announce));
-            *copy_id
+        WaitingFor::TargetSelection { pending_cast, .. } => {
+            assert_eq!(
+                pending_cast.ability.chosen_x,
+                Some(0),
+                "CR 107.3b: Blaze copy cast without paying mana cost must choose X=0"
+            );
+            pending_cast.object_id
         }
-        other => panic!("expected CopyRetarget(Announce) for Blaze copy, got {other:?}"),
+        other => panic!("expected TargetSelection for Blaze copy, got {other:?}"),
     };
-    assert_eq!(
-        runner.state().objects[&copy_id].cost_x_paid,
-        Some(0),
-        "CR 107.3b: Blaze copy cast without paying mana cost must stamp cost_x_paid = Some(0)"
-    );
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Player(P1)),
         })
         .expect("target P1 with Blaze copy");
+    assert_eq!(
+        runner.state().objects[&copy_id].cost_x_paid,
+        Some(0),
+        "CR 107.3b: Blaze copy cast without paying mana cost must stamp cost_x_paid = Some(0)"
+    );
     advance_to_prompt_or_empty_stack(&mut runner);
 
     assert_eq!(
@@ -1414,5 +1493,1015 @@ fn ai_legal_actions_respect_distinct_card_types_and_mv_budget() {
         let mut clone = runner.state().clone();
         engine::game::engine::apply(&mut clone, P0, action.clone())
             .expect("every AI choice action must be accepted by apply()");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Row F1: Deferred target legality — later copy targets earlier copy on stack
+// (CR 608.2g + CR 707.12, Spelltwine 2012-07-01 ruling)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uldaros_theorix_later_copy_targets_earlier_copy_on_stack() {
+    // Sub-case A: empty stack, [Divination (Sorcery, 3), Counterspell (Instant, 2)].
+    // Both are offered; selecting [divination, counterspell] commits Divination
+    // onto the stack first, then Counterspell auto-targets the Divination copy
+    // (sole legal spell target) and counters it -> P0 draws 0 cards.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let divination = sc
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
+            })
+            .from_oracle_text(DIVINATION)
+            .id();
+        let counterspell = sc
+            .add_spell_to_graveyard(P0, "Counterspell", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 0,
+            })
+            .from_oracle_text(COUNTERSPELL)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        let hand_after_cast = runner.state().players[0].hand.len();
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [divination, counterspell] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        match &runner.state().waiting_for {
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => {
+                assert!(cards.contains(&divination), "Divination offered");
+                assert!(
+                    cards.contains(&counterspell),
+                    "Counterspell must be offered even on an empty stack (deferred target check)"
+                );
+            }
+            other => panic!("expected ChooseFromZoneChoice, got {other:?}"),
+        }
+
+        let res = runner
+            .act(GameAction::SelectCards {
+                cards: vec![divination, counterspell],
+            })
+            .expect("cast Divination then Counterspell targeting Divination");
+        let spell_casts: Vec<ObjectId> = res
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::SpellCast { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            spell_casts.len(),
+            2,
+            "both Divination and Counterspell copies must emit SpellCast"
+        );
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            hand_after_cast,
+            "Counterspell copy countered Divination copy -> 0 cards drawn"
+        );
+    }
+
+    // Sub-case B: [Ornithopter (0), Divination (3), Counterspell (2)] (total 5 <= 6).
+    // Two earlier copies on stack -> Counterspell opens WaitingFor::TargetSelection
+    // offering BOTH Ornithopter copy and Divination copy; choose Divination copy ->
+    // Ornithopter enters as a token, Divination is countered (0 cards drawn).
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let ornithopter = sc
+            .add_creature_to_graveyard(P0, "Ornithopter", 0, 2)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Thopter"])
+            .with_mana_cost(ManaCost::generic(0))
+            .from_oracle_text_with_keywords(&["Flying"], ORNITHOPTER)
+            .id();
+        let divination = sc
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
+            })
+            .from_oracle_text(DIVINATION)
+            .id();
+        let counterspell = sc
+            .add_spell_to_graveyard(P0, "Counterspell", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 0,
+            })
+            .from_oracle_text(COUNTERSPELL)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        let hand_after_cast = runner.state().players[0].hand.len();
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [ornithopter, divination, counterspell] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![ornithopter, divination, counterspell],
+            })
+            .expect("cast Ornithopter, Divination, then prompt Counterspell");
+
+        let div_copy = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { target_slots, .. } => {
+                assert_eq!(target_slots.len(), 1);
+                let legal = &target_slots[0].legal_targets;
+                assert_eq!(
+                    legal.len(),
+                    2,
+                    "both Ornithopter copy and Divination copy must be legal spell targets, got {legal:?}"
+                );
+                legal
+                    .iter()
+                    .find_map(|t| match t {
+                        TargetRef::Object(id)
+                            if runner.state().objects[id].name == "Divination" =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .expect("Divination copy must be offered as a legal target")
+            }
+            other => panic!("expected TargetSelection for Counterspell, got {other:?}"),
+        };
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(div_copy)),
+            })
+            .expect("target Divination copy with Counterspell");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            hand_after_cast,
+            "Divination copy was countered -> 0 cards drawn"
+        );
+        assert!(
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|&id| runner.state().objects[&id].name == "Ornithopter"
+                    && runner.state().objects[&id].is_token),
+            "Ornithopter copy must resolve as a token"
+        );
+    }
+
+    // Sub-case C (Control): casting [divination] alone draws 2 cards.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let divination = sc
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
+            })
+            .from_oracle_text(DIVINATION)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        let hand_after_cast = runner.state().players[0].hand.len();
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(divination)),
+            })
+            .expect("target Divination");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![divination],
+            })
+            .expect("cast Divination alone");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert_eq!(runner.state().players[0].hand.len(), hand_after_cast + 2);
+    }
+
+    // Sub-case D (Hostile reversed order): [counterspell, divination] rejects
+    // Counterspell cleanly (ceasing its ephemeral copy, zero stray copies in exile)
+    // and still casts Divination (+2 cards).
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let divination = sc
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
+            })
+            .from_oracle_text(DIVINATION)
+            .id();
+        let counterspell = sc
+            .add_spell_to_graveyard(P0, "Counterspell", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 0,
+            })
+            .from_oracle_text(COUNTERSPELL)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        let hand_after_cast = runner.state().players[0].hand.len();
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [divination, counterspell] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![counterspell, divination],
+            })
+            .expect("Counterspell rejects cleanly and Divination casts");
+        assert!(
+            !runner
+                .state()
+                .objects
+                .values()
+                .any(|obj| obj.is_copy && obj.zone == Zone::Exile),
+            "rejected Counterspell copy must cease rather than linger in exile"
+        );
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().players[0].hand.len(), hand_after_cast + 2);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Row F2: Mandatory additional costs on copies (CR 118.9d + CR 601.2h)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uldaros_theorix_enforces_mandatory_additional_cost_on_thrill_of_possibility() {
+    // Part A (empty hand): Thrill of Possibility rejected cleanly, copy ceases,
+    // 0 cards drawn, zero SpellCast for Thrill.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Forest"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let thrill = sc
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        assert!(
+            runner.state().players[0].hand.is_empty(),
+            "reach-guard: P0 has 0 cards in hand after casting Uldaros"
+        );
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(thrill)),
+            })
+            .expect("target Thrill of Possibility");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        let res = runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("unpayable Thrill rejects cleanly");
+        assert!(
+            !res.events
+                .iter()
+                .any(|e| matches!(e, GameEvent::SpellCast { .. })),
+            "unpayable Thrill must not emit SpellCast"
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(
+            !runner.state().objects.values().any(|obj| obj.is_copy),
+            "rejected ephemeral Thrill copy must cease to exist"
+        );
+        assert!(runner.state().players[0].hand.is_empty());
+    }
+
+    // Part B (Forest in hand): opens PayCost offering Forest -> discard Forest -> draw 2.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp", "Mountain"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let forest = sc.add_land_to_hand(P0, "Forest").id();
+        let thrill = sc
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(thrill)),
+            })
+            .expect("target Thrill");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("selecting Thrill opens PayCost");
+        match &runner.state().waiting_for {
+            WaitingFor::PayCost { choices, .. } => {
+                assert!(choices.contains(&forest), "PayCost must offer Forest");
+            }
+            other => panic!("expected PayCost for Thrill discard, got {other:?}"),
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest],
+            })
+            .expect("discard Forest to pay Thrill additional cost");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            2,
+            "P0 discarded Forest and drew 2 cards"
+        );
+    }
+
+    // Part C (CancelCast at PayCost): Forest stays in hand, copy ceases, empty stack.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let forest = sc.add_land_to_hand(P0, "Forest").id();
+        let thrill = sc
+            .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            })
+            .from_oracle_text(THRILL_OF_POSSIBILITY)
+            .id();
+        let mut runner = sc.build();
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(thrill)),
+            })
+            .expect("target Thrill");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thrill],
+            })
+            .expect("open PayCost");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { .. }
+        ));
+        runner
+            .act(GameAction::CancelCast)
+            .expect("CancelCast aborts Thrill cleanly");
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+        assert!(
+            !runner.state().objects.values().any(|obj| obj.is_copy),
+            "cancelled ephemeral Thrill copy must cease to exist"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Row B3(e): Cancelling a commit-time-cost copy preserves full total-MV budget
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uldaros_theorix_cancelling_commit_time_cost_copy_preserves_budget() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, uldaros_mana_pool());
+    let uldaros = add_uldaros_to_hand(&mut sc, P0);
+    let forest = sc.add_land_to_hand(P0, "Forest").id();
+    let bear = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let thrill = sc
+        .add_spell_to_graveyard(P0, "Thrill of Possibility", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .from_oracle_text(THRILL_OF_POSSIBILITY)
+        .id();
+    let alive_well = sc.add_spell_to_graveyard(P0, "Alive", false).id();
+    let pacifism = sc
+        .add_spell_to_graveyard(P0, "Pacifism", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], PACIFISM)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    let mut runner = sc.build();
+    let alive_face = build_split_face(
+        "Alive",
+        CoreType::Sorcery,
+        ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Green],
+        },
+        ALIVE,
+    );
+    let well_face = build_split_face(
+        "Well",
+        CoreType::Sorcery,
+        ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::White],
+        },
+        WELL,
+    );
+    attach_split_card(&mut runner, alive_well, &alive_face, &well_face, true);
+
+    cast_from_hand(&mut runner, uldaros);
+    advance_to_prompt_or_empty_stack(&mut runner);
+    for card in [thrill, alive_well, pacifism] {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(card)),
+            })
+            .expect("target GY card");
+    }
+    advance_to_prompt_or_empty_stack(&mut runner);
+
+    // Min sum = 2 (Thrill) + 1 (Well) + 2 (Pacifism) = 5 <= 6.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![thrill, alive_well, pacifism],
+        })
+        .expect("select [thrill, alive_well, pacifism]");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "Thrill must pause at PayCost, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // CancelCast Thrill: budget must remain 6 (NOT 4), so Alive (4) + Pacifism (2) both fit!
+    runner
+        .act(GameAction::CancelCast)
+        .expect("CancelCast Thrill preserves budget 6");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "Alive // Well must open ModalFaceChoice with both halves legal under budget 6, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("choose Alive (MV 4, budget 6 -> 2)");
+    // Pacifism (MV 2 <= 2) auto-targets sole creature `bear` or prompts if multiple (Uldaros + bear = 2!).
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bear)),
+            })
+            .expect("attach Pacifism to Grizzly Bears");
+    }
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .any(|&id| runner.state().objects[&id].name == "Centaur"
+                && runner.state().objects[&id].is_token),
+        "Alive must create 3/3 Centaur token"
+    );
+    let token_pacifism = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|&id| {
+            runner.state().objects[&id].name == "Pacifism" && runner.state().objects[&id].is_token
+        })
+        .expect("Pacifism (MV 2) must resolve because cancelled Thrill deducted 0 from budget 6");
+    assert_eq!(
+        runner.state().objects[&token_pacifism].attached_to,
+        Some(AttachTarget::Object(bear))
+    );
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+    assert!(
+        !runner.state().objects.values().any(|obj| obj.is_copy),
+        "zero stray copies in exile"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Row B1: Permanent copy keeps printed replacement effects (CR 707.2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uldaros_theorix_copied_permanent_keeps_printed_replacement_effect() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, uldaros_mana_pool());
+    let uldaros = add_uldaros_to_hand(&mut sc, P0);
+    let powerstone = sc
+        .add_artifact_to_graveyard(P0, "Worn Powerstone")
+        .with_mana_cost(ManaCost::generic(3))
+        .from_oracle_text(WORN_POWERSTONE)
+        .id();
+    let mut runner = sc.build();
+
+    cast_from_hand(&mut runner, uldaros);
+    advance_to_prompt_or_empty_stack(&mut runner);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(powerstone)),
+        })
+        .expect("target Worn Powerstone");
+    advance_to_prompt_or_empty_stack(&mut runner);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![powerstone],
+        })
+        .expect("cast copy of Worn Powerstone");
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    let token_stone = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|&id| runner.state().objects[&id].name == "Worn Powerstone")
+        .expect("Worn Powerstone token copy must enter battlefield");
+    assert!(runner.state().objects[&token_stone].is_token);
+    assert!(
+        runner.state().objects[&token_stone].tapped,
+        "CR 707.2: Worn Powerstone copy must retain printed enters-tapped replacement effect"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Row F3: Split-card TotalManaValue budget counts only the cast half
+// (CR 202.3d + CR 709.3a + CR 709.3c)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uldaros_theorix_split_card_budget_counts_only_cast_half() {
+    let fire_face = build_split_face(
+        "Fire",
+        CoreType::Instant,
+        ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        },
+        FIRE,
+    );
+    let ice_face = build_split_face(
+        "Ice",
+        CoreType::Instant,
+        ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Blue],
+        },
+        ICE,
+    );
+    let alive_face = build_split_face(
+        "Alive",
+        CoreType::Sorcery,
+        ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Green],
+        },
+        ALIVE,
+    );
+    let well_face = build_split_face(
+        "Well",
+        CoreType::Sorcery,
+        ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::White],
+        },
+        WELL,
+    );
+
+    // Part A & C & E: Hedron Archive (4) + Fire // Ice (Fire=2, Ice=2) + Divination (3).
+    // Verify AI legal_actions/candidate_actions include [hedron, fire_ice] and exclude
+    // [hedron, divination]; reject over-budget [hedron, divination]; cast Hedron + Fire (total 6).
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp"]);
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let hedron = sc
+            .add_artifact_to_graveyard(P0, "Hedron Archive")
+            .with_mana_cost(ManaCost::generic(4))
+            .from_oracle_text(HEDRON_ARCHIVE)
+            .id();
+        let fire_ice = sc.add_spell_to_graveyard(P0, "Fire", true).id();
+        let divination = sc
+            .add_spell_to_graveyard(P0, "Divination", false)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .from_oracle_text(DIVINATION)
+            .id();
+        let mut runner = sc.build();
+        attach_split_card(&mut runner, fire_ice, &fire_face, &ice_face, false);
+        let p1_life_before = runner.state().players[1].life;
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [hedron, fire_ice, divination] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { .. }
+        ));
+
+        // Part E (AI): legal_actions & candidate_actions include [hedron, fire_ice]
+        // and exclude [hedron, divination].
+        let has_pair = |actions: &[GameAction], a: ObjectId, b: ObjectId| {
+            actions.iter().any(|act| match act {
+                GameAction::SelectCards { cards } if cards.len() == 2 => {
+                    cards.contains(&a) && cards.contains(&b)
+                }
+                _ => false,
+            })
+        };
+        let ai_legal = legal_actions(runner.state());
+        let ai_cand: Vec<GameAction> = candidate_actions(runner.state())
+            .into_iter()
+            .map(|c| c.action)
+            .collect();
+        assert!(
+            has_pair(&ai_legal, hedron, fire_ice),
+            "legal_actions must include [hedron, fire_ice] (4 + 2 = 6)"
+        );
+        assert!(
+            has_pair(&ai_cand, hedron, fire_ice),
+            "candidate_actions must include [hedron, fire_ice] (4 + 2 = 6)"
+        );
+        assert!(
+            !has_pair(&ai_legal, hedron, divination),
+            "legal_actions must exclude [hedron, divination] (4 + 3 = 7 > 6)"
+        );
+        assert!(
+            !has_pair(&ai_cand, hedron, divination),
+            "candidate_actions must exclude [hedron, divination] (4 + 3 = 7 > 6)"
+        );
+
+        // Part C: Over-budget [hedron, divination] rejected.
+        assert!(
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![hedron, divination],
+                })
+                .is_err(),
+            "Hedron Archive (4) + Divination (3) = 7 > 6 must be rejected"
+        );
+
+        // Part A: Select [hedron, fire_ice] -> Hedron commits (6 -> 2), Fire // Ice opens ModalFaceChoice -> choose Fire (2).
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![hedron, fire_ice],
+            })
+            .expect("Hedron (4) + Fire // Ice (2) fits MV <= 6");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ModalFaceChoice { .. }
+            ),
+            "Fire // Ice must open ModalFaceChoice with both halves legal under remaining budget 2, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseModalFace { back_face: false })
+            .expect("choose Fire (MV 2)");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DistributeAmong { .. }
+        ) {
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: vec![(TargetRef::Player(P1), 2)],
+                })
+                .expect("deal 2 damage to P1 with Fire");
+        } else if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                })
+                .expect("target P1 with Fire");
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DistributeAmong { .. }
+            ) {
+                runner
+                    .act(GameAction::DistributeAmong {
+                        distribution: vec![(TargetRef::Player(P1), 2)],
+                    })
+                    .expect("distribute 2 damage to P1");
+            }
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().players[1].life, p1_life_before - 2);
+        let token_hedron = runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|&id| runner.state().objects[&id].name == "Hedron Archive")
+            .expect("Hedron Archive token must enter battlefield");
+        assert!(runner.state().objects[&token_hedron].is_token);
+        assert!(
+            !runner.state().objects[&token_hedron].tapped,
+            "paired reach-guard for B1: Hedron Archive enters untapped"
+        );
+    }
+
+    // Part B: Hedron Archive (4) + Fire // Ice -> choose Ice (2), taps target permanent & draws 1 card.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        sc.with_library_top(P0, &["Island", "Swamp"]);
+        let bear = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let hedron = sc
+            .add_artifact_to_graveyard(P0, "Hedron Archive")
+            .with_mana_cost(ManaCost::generic(4))
+            .from_oracle_text(HEDRON_ARCHIVE)
+            .id();
+        let fire_ice = sc.add_spell_to_graveyard(P0, "Fire", true).id();
+        let mut runner = sc.build();
+        attach_split_card(&mut runner, fire_ice, &fire_face, &ice_face, false);
+
+        cast_from_hand(&mut runner, uldaros);
+        let hand_after_cast = runner.state().players[0].hand.len();
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [hedron, fire_ice] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![hedron, fire_ice],
+            })
+            .expect("select [hedron, fire_ice]");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ));
+        runner
+            .act(GameAction::ChooseModalFace { back_face: true })
+            .expect("choose Ice (MV 2)");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(bear)),
+                })
+                .expect("tap Grizzly Bears with Ice");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(
+            runner.state().objects[&bear].tapped,
+            "Ice tapped Grizzly Bears"
+        );
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            hand_after_cast + 1,
+            "Ice drew a card"
+        );
+    }
+
+    // Part D: Alive // Well asymmetric halves (Alive=4, Well=1) in BOTH orders.
+    // D1: [hedron_archive (4), alive_well] -> remaining budget 2 -> Well (1) auto-elected!
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let hedron = sc
+            .add_artifact_to_graveyard(P0, "Hedron Archive")
+            .with_mana_cost(ManaCost::generic(4))
+            .from_oracle_text(HEDRON_ARCHIVE)
+            .id();
+        let alive_well = sc.add_spell_to_graveyard(P0, "Alive", false).id();
+        let mut runner = sc.build();
+        attach_split_card(&mut runner, alive_well, &alive_face, &well_face, true);
+        let p0_life_before = runner.state().players[0].life;
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [hedron, alive_well] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![hedron, alive_well],
+            })
+            .expect("Hedron (4) leaves budget 2 -> auto-elects Well (1)");
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "with only Well (1 <= 2) legal, ModalFaceChoice must NOT open; got {:?}",
+            runner.state().waiting_for
+        );
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            runner.state().players[0].life,
+            p0_life_before + 2,
+            "Well gained 2 life for Uldaros Theorix (1 creature)"
+        );
+        assert!(
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|&id| runner.state().objects[&id].name == "Hedron Archive"
+                    && runner.state().objects[&id].is_token),
+            "Hedron Archive token entered"
+        );
+    }
+
+    // D2: [alive_well, hedron_archive] -> choosing Alive (4) deducts 6 -> 2 at commit
+    // and rejects Hedron Archive (4 > 2) cleanly with zero stray copies.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let hedron = sc
+            .add_artifact_to_graveyard(P0, "Hedron Archive")
+            .with_mana_cost(ManaCost::generic(4))
+            .from_oracle_text(HEDRON_ARCHIVE)
+            .id();
+        let alive_well = sc.add_spell_to_graveyard(P0, "Alive", false).id();
+        let mut runner = sc.build();
+        attach_split_card(&mut runner, alive_well, &alive_face, &well_face, true);
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+        for card in [hedron, alive_well] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(card)),
+                })
+                .expect("target GY card");
+        }
+        advance_to_prompt_or_empty_stack(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![alive_well, hedron],
+            })
+            .expect("Alive // Well opens ModalFaceChoice under budget 6");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ));
+        runner
+            .act(GameAction::ChooseModalFace { back_face: false })
+            .expect("choose Alive (4) -> deducts 6->2 -> rejects Hedron Archive (4)");
+        advance_to_prompt_or_empty_stack(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|&id| runner.state().objects[&id].name == "Centaur"
+                    && runner.state().objects[&id].is_token),
+            "Alive created 3/3 Centaur token"
+        );
+        assert!(
+            !runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|&id| runner.state().objects[&id].name == "Hedron Archive"),
+            "Hedron Archive (MV 4 > remaining budget 2) must be rejected"
+        );
+        assert!(
+            !runner.state().objects.values().any(|obj| obj.is_copy),
+            "rejected Hedron Archive copy must cease to exist"
+        );
     }
 }

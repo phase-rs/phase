@@ -488,17 +488,18 @@ pub(crate) fn replay_remove_linked_prepared_copy_if_idle(
 /// layer pass re-seeds: printed front-face metadata, `intensity`,
 /// `perpetual_mods`, `transformation_count`, `trigger_occurrence_state` and
 /// `timestamp`.
-fn strip_non_copiable_state(copy: &mut GameObject) {
+pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     // CR 400.7: the battlefield-exit authority clears the designations, cast
     // provenance, cast-payment stamps and merge identity that belong to the
     // permanent, not to a new object built from its card.
     copy.reset_for_battlefield_exit();
 
-    // CR 707.2 + CR 722.3c: a Prepare copy acquires the prepare spell's
-    // characteristics, not the donor's live resolution effects. Face writers
-    // preserve those effects for same-object changes, so clear them here at the
-    // distinct-object construction boundary before installing the copied face.
-    copy.replacement_definitions.clear();
+    // CR 707.2: a copy inherits the source's printed (characteristic)
+    // replacement effects (e.g., "enters tapped", "enters with N counters"),
+    // NOT resolution-installed riders or shields on the source object.
+    copy.replacement_definitions
+        .retain(|r| !r.is_resolution_installed());
+    crate::game::casting_costs::retire_spell_graveyard_replacement_rider(copy);
 
     // CR 707.2 + CR 110.5: status (tapped, flipped, face down, phased out),
     // counters and stickers are not copied.
@@ -622,6 +623,10 @@ fn synthesize_prepared_copy_object(
     copy_obj.prepared_copy_source = Some(source_id);
     // Do not re-enter alternative-face casting logic for this synthetic copy.
     copy_obj.back_face = None;
+    // CR 722.3c: a Prepare copy has only the prepare spell's characteristics,
+    // not the permanent's printed front-face replacements. Clear them before
+    // installing the prepare face.
+    copy_obj.replacement_definitions.clear();
     apply_back_face_to_object(&mut copy_obj, back.clone());
     copy_obj.casting_permissions.clear();
     copy_obj
@@ -648,6 +653,16 @@ fn synthesize_prepared_copy_object(
     crate::game::zones::resolve_and_apply_copy_creation(state, copy_obj);
 
     Ok((copy_id, card_id))
+}
+
+/// CR 704.5e + CR 707.12: Cease an ephemeral uncast card-copy object if it
+/// remains off the stack and is not a retained CR 722.3c prepared copy.
+pub(crate) fn cease_ephemeral_uncast_copy(state: &mut GameState, object_id: ObjectId) {
+    if state.objects.get(&object_id).is_some_and(|obj| {
+        obj.is_copy && obj.zone != Zone::Stack && !is_retained_linked_prepared_copy(state, obj)
+    }) {
+        cleanup_failed_prepared_copy_cast(state, object_id);
+    }
 }
 
 fn can_cast_prepared_copy_now_in_simulated_state(
@@ -1457,8 +1472,29 @@ mod tests {
             name: "Jump".to_string(),
             ..Default::default()
         });
+        let printed_replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .description("This permanent enters tapped.".to_string());
+        let mut resolution_replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .description("Resolution rider".to_string());
+        resolution_replacement.origin = crate::types::ability::DefinitionOrigin::Resolution;
+        obj.replacement_definitions.push(printed_replacement);
+        obj.replacement_definitions.push(resolution_replacement);
 
         strip_non_copiable_state(&mut obj);
+
+        // CR 707.2: Printed characteristic replacement survives copy stripping;
+        // resolution-installed replacement riders are removed.
+        assert_eq!(obj.replacement_definitions.len(), 1);
+        assert!(
+            !obj.replacement_definitions[0].is_resolution_installed(),
+            "printed characteristic replacement must survive strip_non_copiable_state"
+        );
+        assert_eq!(
+            obj.replacement_definitions[0].description.as_deref(),
+            Some("This permanent enters tapped.")
+        );
 
         assert!(obj.counters(Reader::Outside).is_empty());
         assert!(obj.stickers.is_empty());
