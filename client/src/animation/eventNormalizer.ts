@@ -256,11 +256,13 @@ function meldPresentedZoneChanges(events: GameEvent[]): Set<number> {
 }
 
 /**
- * The moves onto the battlefield that nothing else makes a sound for: a
- * permanent an effect puts there. A resolving spell (CR 608.3) had its cast
- * sound, a token (CR 111.1) has `TokenCreated`, a played land (CR 305.1) has
+ * The moves onto the battlefield that get an arrival sound: a permanent an
+ * effect puts there. A spell that was cast (CR 608.3) had its cast sound, a
+ * created token (CR 111.1) has `TokenCreated`, a played land (CR 305.1) has
  * `LandPlayed` — in this batch, or stamped on the object by the engine when an
- * entry choice reports the play in a later one — and a meld has its own cue.
+ * entry choice reports the play in a later one — and a presented meld has its
+ * own strikes. A resolving copy of a permanent spell also comes from the stack
+ * and stays silent.
  * `state` is the state after `events`.
  */
 export function arrivalSounds(events: GameEvent[], state?: GameState | null): Map<GameEvent, ArrivalSound> {
