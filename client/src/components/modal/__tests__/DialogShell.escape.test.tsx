@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogShell } from "../DialogShell.tsx";
 import { HelpSheet } from "../../help/HelpSheet.tsx";
+import { PopoverMenu } from "../../menu/PopoverMenu.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 
@@ -157,4 +158,46 @@ describe("DialogShell and HelpSheet Escape layering", () => {
       expect(screen.queryByRole("dialog", { name: "Choose how to pay" })).not.toBeInTheDocument();
     },
   );
+});
+
+// The other direction: something above Help answers first, as it does without this
+// change; Help claims nothing for itself.
+describe("a game menu above HelpSheet above a prompt", () => {
+  afterEach(() => {
+    cleanup();
+    useUiStore.setState({ helpSheetOpen: false, selectedCardIds: [] });
+  });
+
+  it("closes one layer per press: the menu, then Help, then the prompt", () => {
+    const cancelCast = vi.fn();
+    render(
+      <>
+        <LayeredEscapeHarness cancelCast={cancelCast} />
+        <PopoverMenu ariaLabel="Priority control" ownsActivationKeys>
+          {() => <button type="button" role="menuitem">Full control</button>}
+        </PopoverMenu>
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open prompt" }));
+    act(() => {
+      useUiStore.setState({ helpSheetOpen: true });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Priority control" }));
+    const press = () => {
+      fireEvent.keyDown(document.body, { key: "Escape", code: "Escape" });
+      fireEvent.keyUp(document.body, { key: "Escape", code: "Escape" });
+    };
+
+    press();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(useUiStore.getState().helpSheetOpen).toBe(true);
+    expect(cancelCast).not.toHaveBeenCalled();
+
+    press();
+    expect(useUiStore.getState().helpSheetOpen).toBe(false);
+    expect(cancelCast).not.toHaveBeenCalled();
+
+    press();
+    expect(cancelCast).toHaveBeenCalledTimes(1);
+  });
 });
