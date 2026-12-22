@@ -60826,6 +60826,25 @@ mod eliminated_seat_grace_tests {
                     .all(|&seat| !session.state.players[seat].is_eliminated)
             })
             .await;
+            self.takeback_settled().await;
+        }
+
+        /// Waits until the takeback's handler and its save have let go of the
+        /// game: a sweep passes over a game that is held. The save is asked
+        /// for before the resolution is sent.
+        async fn takeback_settled(&mut self) {
+            let socket = self.sockets[0].as_mut().expect("seated");
+            while !matches!(
+                recv_server_message(socket).await,
+                ServerMessage::TakebackResolved { .. }
+            ) {}
+            within("the save", async {
+                while self.app.game_db.full_saves.pending_games() > 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            drop(lock_session(&self.app.sessions, &self.code).await);
         }
 
         /// Whether a lapse may end the game now.
