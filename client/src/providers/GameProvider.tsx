@@ -1191,6 +1191,8 @@ export function GameProvider({
           if (event.type === "guestConnected") {
             notifyOpponentJoined(tRef.current);
           }
+          // An engine fault ends a peer-to-peer game without a loss event.
+          if (event.type === "error") cutAnnouncements();
           if (event.type === "terminalResult"
             && !(adapter instanceof P2PHostAdapter && adapter.usesNativeEngine())) {
             void clearGame(gameId);

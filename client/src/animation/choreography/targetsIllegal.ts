@@ -88,9 +88,8 @@ export function presentTargetsIllegal(effect: StepEffect, context: ChoreographyC
   }
   const hold = holdTargetsIllegal(event.data.object_id, pace, context.presentationLifetime);
   if (hold) {
-    // Keep the card hidden everywhere but its stack slot for the whole hold.
-    // The stack entry renders the held grey copy itself; other zones can show
-    // the committed card when there is no flight to veil.
+    // Keep the graveyard pile from drawing the committed card while the stack
+    // slot shows the held grey copy.
     const releaseVeil = holdFlightVeil(event.data.object_id, "except-Stack");
     hold.whenEnded(() => releaseVeil());
     followBoard(hold, context.snapshotSeq);
