@@ -351,6 +351,11 @@ impl<T> LazyBoxedVec<T> {
         self.0.as_deref().map_or(&[], Vec::as_slice)
     }
 
+    /// Swap the contents with another `LazyBoxedVec`.
+    pub fn swap(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.0, &mut other.0);
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, T> {
         self.as_slice().iter()
     }
@@ -14027,6 +14032,18 @@ impl From<EntryEventReplay> for bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyEntryPendingCounters {
     pub exceptions: Option<Vec<ContinuousModification>>,
+    /// CR 614.1c + CR 122.6 + CR 707.5: the entry counters a card's
+    /// battlefield delivery had already collected when the copied linked
+    /// choice paused it: other permanents' "enters with" replacements (Renata,
+    /// Called to the Hunt), additional-counter statics, pending ETB counters,
+    /// and the copy's intrinsic loyalty, defense or lore (CR 306.5b,
+    /// CR 310.4b, CR 714.3a). They are placed with the copy's own
+    /// choice-dependent counters in one placement once the choice is answered.
+    /// `None` when delivery collected none (liminal and token copies, and
+    /// saves from wire version 26 or earlier); the counter step then derives
+    /// the intrinsic counters itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_counters: Option<Vec<(CounterType, u32)>>,
     pub replay_entry_events: EntryEventReplay,
 }
 
@@ -43865,18 +43882,10 @@ pub(crate) fn validate_restored_event_context_pins(state: &GameState) -> Result<
     })
 }
 
-/// A historical activated tap selection never announced an exact tap count.
-/// It cannot be resumed by trusting X from some other leg of its proposal.
+/// A saved tap-X prompt resumes only beside the payment authority that binds
+/// its count, and every saved tap prompt names its selection mode.
 fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), String> {
     use serde_json::Value;
-
-    fn has_legacy_tap_count(cost: &Value) -> bool {
-        crate::types::ability::is_legacy_tap_count_x(cost)
-            || (matches!(cost["type"].as_str(), Some("Composite" | "OneOf"))
-                && cost["costs"]
-                    .as_array()
-                    .is_some_and(|legs| legs.iter().any(has_legacy_tap_count)))
-    }
 
     /// Where a tap prompt sits, which decides the payment authority it can show.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43940,16 +43949,6 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         _ => {}
                     }
-                }
-
-                if has_legacy_tap_count(&value["activation_cost"])
-                    || (fields.contains_key("ability_snapshot")
-                        && fields.contains_key("source_id")
-                        && has_legacy_tap_count(&value["ability_snapshot"]["cost"]))
-                {
-                    return Err(format!(
-                        "{path}: legacy tap X activation did not lock an exact count"
-                    ));
                 }
 
                 let resolution = value
