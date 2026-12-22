@@ -466,8 +466,7 @@ fn first_named_token_image(
     let batch_departure = batch.last_battlefield_departure(object_id);
     // The batch's own record comes before the turn's: a turn that starts later in the batch
     // clears the turn's records.
-    let departure =
-        || batch_departure.or_else(|| terminal_battlefield_departure_row(after, object_id));
+    let turn_departure = || terminal_battlefield_departure_row(after, object_id);
     let record = match live {
         Some(object) if object.zone == Zone::Battlefield => return live_token_image(object, name),
         // CR 400.2: a token in a hidden zone (a hand, a Horde library) shows only the picture it
@@ -476,11 +475,13 @@ fn first_named_token_image(
         // CR 704.5d: a token that left the battlefield stays in `objects` until state-based
         // actions remove it, already turned face up and with its own name back. So its departure
         // record, if there is one, decides instead of the object.
-        Some(object) => match departure() {
+        Some(object) => match batch_departure.or_else(turn_departure) {
             None => return live_token_image(object, name),
             record => record,
         },
-        None => departure().or_else(|| batch.creation_off_battlefield(object_id)),
+        None => batch_departure
+            .or_else(|| batch.creation_off_battlefield(object_id))
+            .or_else(turn_departure),
     };
     recorded_token_image(record?, name)
 }
