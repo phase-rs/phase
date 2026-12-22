@@ -22,7 +22,9 @@ function sendKey(held: boolean, onSettled: () => void): boolean {
     { type: "SetLoopRecordingKey", data: { key } },
     adapter,
     gameSessionGeneration,
-  ).finally(onSettled);
+  ).catch(() => {
+    // dispatchAction reports engine failures.
+  }).finally(onSettled);
   return true;
 }
 

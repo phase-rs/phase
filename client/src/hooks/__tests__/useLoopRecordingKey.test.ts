@@ -138,6 +138,25 @@ describe("useLoopRecordingKey", () => {
     expect(keySends()).toEqual(["Released"]);
   });
 
+  it("leaves no unhandled rejection when the engine refuses a key edge", async () => {
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      vi.mocked(dispatchActionForGameSession).mockRejectedValue(new Error("refused"));
+      useGameStore.setState({ gameState: engineState("Tournament") });
+      renderHook(() => useLoopRecordingKey());
+
+      key("keydown", "Control");
+      key("keyup", "Control");
+      await waitFor(() => expect(keySends()).toEqual(["Held", "Released"]));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  });
+
   it("reads an own-turn engine entry as no key down", async () => {
     useGameStore.setState({ gameState: engineState("Tournament", { 0: "OwnTurn" }) });
     renderHook(() => useLoopRecordingKey());

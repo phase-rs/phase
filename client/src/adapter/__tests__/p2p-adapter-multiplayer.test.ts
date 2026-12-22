@@ -8536,16 +8536,18 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     it.each([
       ["Tournament", 1],
+      ["Interactive", 0],
       ["Off", 0],
     ] as const)("releases a disconnected guest's key in the engine while play is paused (%s)", async (mode, releases) => {
       const { adapter, emitConnection } = makeHost(3, 5_000, undefined, undefined, {
         match_type: "Bo1",
-        loop_detection: { type: mode },
+        loop_detection: { type: "Off" },
       });
       await adapter.initialize();
       const guest = await joinGuest(emitConnection, EMPTY_DECK);
       await joinGuest(emitConnection, EMPTY_DECK);
       await adapter.initializeGame();
+      mockGetState.mockResolvedValue({ ...remoteState("live"), loop_detection: { type: mode } });
       mockSubmitAction.mockClear();
 
       guest.simulateClose();
@@ -13791,6 +13793,37 @@ describe("P2P takeback transport", () => {
       t.adapter.dispose();
     },
   );
+
+  it.each([
+    ["Tournament", 1],
+    ["Off", 0],
+  ] as const)("B7b: an approval that brings back a departed guest releases its key in the engine (%s)", async (mode, releases) => {
+    const t = await browserTable();
+    const board = (eliminated: number[]) => mockGetState.mockResolvedValue({
+      ...remoteState("board"),
+      eliminated_players: eliminated,
+      loop_detection: { type: mode },
+      loop_keys_held: { 1: "AllTurns" },
+    });
+    board([1]);
+    t.p1.simulateClose();
+    await t.adapter.concedeDisconnected(1);
+    expect(internals(t.adapter).eliminatedSeats.has(1)).toBe(true);
+
+    await openVote(t.adapter, t.events);
+    board([]);
+    mockSubmitAction.mockClear();
+    mocks.respondTakeback.mockResolvedValueOnce({ status: "resolved", resolution: "approved", resolvedBy: 2 });
+    await t.p2.simulateData({ type: "respond_takeback", approve: true });
+    await vi.waitFor(() => expect(t.events).toContainEqual({ type: "takebackResolved", resolution: "approved", resolvedBy: 2 }));
+    await flushPromises(20);
+
+    expect(internals(t.adapter).disconnectedSeats.has(1)).toBe(true);
+    expect(mockSubmitAction.mock.calls.filter(([action]) => (action as GameAction).type === "SetLoopRecordingKey")).toEqual(
+      Array.from({ length: releases }, () => [{ type: "SetLoopRecordingKey", data: { key: "Released" } }, 1]),
+    );
+    t.adapter.dispose();
+  });
 
   it.each([
     [{ requester: 0, voters: [1, 2] }, ["reconnect_ack", "takeback_requested"]],
