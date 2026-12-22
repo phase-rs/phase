@@ -322,7 +322,7 @@
       "explain": {
         "cardRule": "B{{tier}} allows up to {{allowed}}; this deck has {{observed}}.",
         "cardRuleNone": "B{{tier}} allows none; this deck has {{observed}}.",
-        "comboStandalone": "B1 and B2 don't allow intentional two-card infinite combos.",
+        "comboStandalone": "B1–B3 don't allow two-card combos that create a loop, lock, or win.",
         "comboEarly": "B3 allows two-card combos only if they come together late (more than {{ceiling}} mana).",
         "ownerAnswer": "phase can't check this answer; it uses what you said. Change it in the combo question above."
       },
@@ -351,6 +351,7 @@
     "addCommander": "Add a commander to see your bracket estimate.",
     "axis": {
       "gameChangers": "Game Changers",
+      "permanentFastMana": "Permanent Fast Mana",
       "massLandDenial": "Mass Land Denial",
       "extraTurns": "Extra Turns",
       "efficientTutors": "Efficient Tutors"
@@ -405,15 +406,11 @@
     }
   },
   "comboBarometer": {
-    "ariaLabel": "Two-card infinite combo",
-    "question": "Intentional two-card infinite combo?",
+    "ariaLabel": "Two-card combo that creates a loop, lock, or win",
+    "question": "Intentional two-card combo that creates a loop, lock, or win?",
     "undeclared": "Not answered",
     "noneIntended": "None intended",
-    "intended": "Intended",
-    "windowAriaLabel": "When can it assemble?",
-    "windowUnstated": "Unstated",
-    "windowEarly": "Early game",
-    "windowLate": "Late game only"
+    "intended": "Intended"
   },
   "warnings": {
     "commanderCount": "Deck has {{count}} cards (need exactly {{expected}})",
