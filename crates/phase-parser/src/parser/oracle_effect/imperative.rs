@@ -16549,6 +16549,43 @@ fn parse_assimilate_operand(lower: &str, ctx: &mut ParseContext) -> Option<Assim
     }
 }
 
+/// "Soospect <target>" (The Miniaturizer) is no Comprehensive Rules keyword
+/// action; the card defines it in reminder text: "It gains first strike and
+/// can't block. This is different than suspecting." So it is an ordinary
+/// continuous effect, not the CR 701.60 designation. No duration is stated, so
+/// it lasts until the end of the game (CR 611.2a), which for one object means
+/// until it changes zones (CR 400.7).
+///
+/// Anchored on the verb and its trailing space; fails closed when the target
+/// phrase is missing or leaves text unconsumed.
+fn parse_soospect(lower: &str, ctx: &mut ParseContext) -> Option<Effect> {
+    let (rest, _) = alt((tag::<_, _, OracleError<'_>>("soospect "), tag("soospects ")))
+        .parse(lower.trim())
+        .ok()?;
+    let (target, remainder) =
+        ctx.with_player_antecedents(|scoped| parse_target_with_ctx(rest, scoped));
+    if matches!(target, TargetFilter::Any) || !terminal_punctuation_only(remainder) {
+        return None;
+    }
+    Some(Effect::GenericEffect {
+        static_abilities: vec![StaticDefinition::continuous()
+            .affected(TargetFilter::ParentTarget)
+            .modifications(vec![
+                ContinuousModification::AddKeyword {
+                    keyword: crate::types::keywords::Keyword::FirstStrike,
+                },
+                // CR 509.1b: "can't block" is a blocking restriction.
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBlock,
+                },
+            ])
+            .description("gains first strike and can't block".to_string())],
+        duration: Some(Duration::Permanent),
+        target: Some(target),
+        end_cost: None,
+    })
+}
+
 /// CR 205.1a + CR 205.1b + CR 613.1d + CR 611.2a: the "It's a Borg artifact
 /// creature and loses all other creature types" step every `assimilate` ends
 /// with — a `Duration::Permanent` layer-4 type override on the assimilated
@@ -17457,6 +17494,12 @@ pub(super) fn parse_imperative_family_ast(
         return Some(ImperativeFamilyAst::Assimilate { operand });
     }
 
+    // "Soospect <target>": an anchored nom production beside `assimilate` for the
+    // same family (B) reason.
+    if let Some(effect) = parse_soospect(lower, ctx) {
+        return Some(ImperativeFamilyAst::GainKeyword(effect));
+    }
+
     // CR 508.7: "reselect which player or permanent <target> is attacking".
     // Anchored nom production beside `assimilate` for the same family (B)
     // reason: no new string-literal `match first_word` arm.
@@ -18282,37 +18325,6 @@ pub(super) fn parse_imperative_family_ast(
             Some(ImperativeFamilyAst::GainKeyword(Effect::Suspect {
                 target,
                 scope: EffectScope::Single,
-            }))
-        }
-        // "Soospect <target>" (The Miniaturizer) is no Comprehensive Rules keyword
-        // action; the card defines it in reminder text: "It gains first strike and
-        // can't block. This is different than suspecting." So it is an ordinary
-        // continuous effect, not the CR 701.60 designation. No duration is
-        // stated, so it lasts until the end of the game (CR 611.2a), which for one
-        // object means until it changes zones (CR 400.7).
-        "soospect" | "soospects" => {
-            let rest = lower[first_word.len()..].trim();
-            let (target, remainder) =
-                ctx.with_player_antecedents(|scoped| parse_target_with_ctx(rest, scoped));
-            if matches!(target, TargetFilter::Any) || !terminal_punctuation_only(remainder) {
-                return None;
-            }
-            Some(ImperativeFamilyAst::GainKeyword(Effect::GenericEffect {
-                static_abilities: vec![StaticDefinition::continuous()
-                    .affected(TargetFilter::ParentTarget)
-                    .modifications(vec![
-                        ContinuousModification::AddKeyword {
-                            keyword: crate::types::keywords::Keyword::FirstStrike,
-                        },
-                        // CR 509.1b: "can't block" is a blocking restriction.
-                        ContinuousModification::AddStaticMode {
-                            mode: StaticMode::CantBlock,
-                        },
-                    ])
-                    .description("gains first strike and can't block".to_string())],
-                duration: Some(Duration::Permanent),
-                target: Some(target),
-                end_cost: None,
             }))
         }
         // CR 701.35a: "detain target creature an opponent controls"

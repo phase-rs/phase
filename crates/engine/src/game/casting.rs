@@ -475,11 +475,8 @@ fn runtime_granted_cycling_abilities(
 /// authoritative (AddKeyword grants land there); printed equip keywords are
 /// excluded because card-load synthesis already turned them into an
 /// `obj.abilities` entry, so re-synthesizing them would double-offer equip.
-///
-/// CR 707.9a: an equip keyword a copy exception gave a token (The Miniaturizer:
-/// "Its equip cost is equal to its mana cost") is a base keyword too, but no
-/// card load ever synthesized its ability, so it is synthesized here. The base
-/// set alone can't tell the two apart; the Equip-tagged ability can.
+/// CR 707.2: under a copy effect the "printed" keywords are the copied ones,
+/// whose abilities were copied with them.
 fn runtime_granted_equip_abilities(
     state: &GameState,
     source_id: ObjectId,
@@ -497,17 +494,13 @@ fn runtime_granted_equip_abilities(
     // OCCURRENCE (not value-wide membership): consume one printed instance per
     // matching live keyword, and synthesize the rest. This keeps a granted
     // Equip {1} offered even when the object also prints an identical Equip {1}.
-    let synthesized_at_load = obj
-        .abilities
-        .iter()
-        .filter(|ability| ability.ability_tag == Some(AbilityTag::Equip))
-        .count();
-    // Copy exceptions append to the copied keywords, so the printed ones lead.
-    let mut unconsumed_printed: Vec<&Keyword> = obj
-        .base_keywords
+    let characteristic_keywords = obj
+        .layer1_copy_effect
+        .and_then(|copy_effect| super::effects::become_copy::copy_effect_values(state, copy_effect))
+        .map_or(&obj.base_keywords, |values| &values.keywords);
+    let mut unconsumed_printed: Vec<&Keyword> = characteristic_keywords
         .iter()
         .filter(|keyword| matches!(keyword, Keyword::Equip(_)))
-        .take(synthesized_at_load)
         .collect();
     obj.keywords
         .iter()
@@ -522,15 +515,6 @@ fn runtime_granted_equip_abilities(
                 // A printed equip already lives in `obj.abilities`; consume it so
                 // any additionally granted copies are still synthesized below.
                 unconsumed_printed.remove(index);
-                return None;
-            }
-            // CR 118.6: an equip cost equal to the mana cost of an object with no
-            // mana cost is unpayable. Concretizing it would yield
-            // `ManaCost::NoCost`, which the payment path reads as free, so the
-            // ability is never offered.
-            if matches!(keyword, Keyword::Equip(cost)
-                if super::keywords::self_mana_cost_is_unpayable(state, source_id, cost))
-            {
                 return None;
             }
             crate::database::synthesis::equip_ability_for_keyword(keyword).map(|mut ability| {

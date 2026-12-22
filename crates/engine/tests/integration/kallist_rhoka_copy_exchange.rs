@@ -27,6 +27,9 @@ const SLIPPERY_BOGLE: &str =
 const ELVISH_VISIONARY: &str = "When this creature enters, draw a card.";
 const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
 const COUNTERSPELL: &str = "Counter target spell.";
+const LITHOFORM_ENGINE: &str =
+    "{4}, {T}: Copy target permanent spell you control. (The copy becomes a token.)";
+const SPELL_COPIER: &str = "Whenever you cast a creature spell, copy that spell.";
 
 fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
     vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
@@ -342,4 +345,121 @@ fn a_spell_countered_first_still_gives_its_values_to_the_chosen_permanent() {
     assert_is_kallist(&runner, bogle, P1);
     assert_is_kallist(&runner, kallist, P0);
     assert_eq!(runner.state().objects[&kallist].zone, Zone::Graveyard);
+}
+
+/// The one token on the battlefield, which must be a Hill Giant.
+#[track_caller]
+fn assert_one_hill_giant_token(runner: &GameRunner) {
+    let state = runner.state();
+    let tokens: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token)
+        .collect();
+    let [token] = tokens[..] else {
+        panic!("expected one token, got {tokens:?}");
+    };
+    let object = &state.objects[&token];
+    assert_eq!(object.name, "Hill Giant");
+    assert_eq!(object.mana_cost, parse_mtgjson_mana_cost("{3}{R}"));
+    assert_eq!(object.card_types.subtypes, vec!["Giant"]);
+    assert!(object.card_types.supertypes.is_empty());
+    assert_eq!(object.power(Reader::Outside), Some(3));
+    assert_eq!(object.toughness(Reader::Outside), Some(3));
+    assert!(!object.has_keyword(&Keyword::Deathtouch));
+    assert!(!object.has_keyword(&Keyword::Prowess));
+}
+
+fn opposing_hill_giant(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P1, "Hill Giant", 3, 3)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"))
+        .with_subtypes(vec!["Giant"])
+        .id()
+}
+
+/// CR 707.10 + CR 707.2: a copy of the spell copies the values it has as a copy,
+/// not the printed card.
+#[test]
+fn a_copy_of_the_swapped_spell_is_a_copy_of_what_it_became() {
+    let (mut scenario, kallist) = board();
+    let giant = opposing_hill_giant(&mut scenario);
+    let engine = scenario
+        .add_artifact_from_oracle(P0, "Lithoform Engine", LITHOFORM_ENGINE)
+        .id();
+    let mut runner = scenario.build();
+    cast(&mut runner, kallist);
+    swap_with(&mut runner, giant);
+    for unit in mana(ManaType::Colorless, 4) {
+        runner.state_mut().players[0].mana_pool.add(unit);
+    }
+    runner.activate(engine, 0).target_object(kallist).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_one_hill_giant_token(&runner);
+    let original = &runner.state().objects[&kallist];
+    assert_eq!(original.zone, Zone::Battlefield);
+    assert_eq!(original.name, "Hill Giant");
+    assert_is_kallist(&runner, giant, P1);
+}
+
+/// CR 608.2h: a spell countered before it is copied is copied as it last existed
+/// on the stack, which was as a copy.
+#[test]
+fn a_copy_of_a_departed_swapped_spell_uses_its_last_known_copy_values() {
+    let (mut scenario, kallist) = board();
+    let giant = opposing_hill_giant(&mut scenario);
+    scenario.add_artifact_from_oracle(P0, "Spell Copier", SPELL_COPIER);
+    let counterspell = give_opponent_a_counterspell(&mut scenario);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&kallist].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: kallist,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    // Order the two cast triggers so that the swap resolves above the copy.
+    let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for else {
+        panic!("{:?}", runner.state().waiting_for);
+    };
+    let swap = triggers
+        .iter()
+        .position(|trigger| trigger.source_id == kallist)
+        .expect("Kallist's cast trigger");
+    runner
+        .act(GameAction::OrderTriggers {
+            order: vec![1 - swap, swap],
+        })
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 3);
+
+    swap_with(&mut runner, giant);
+    assert_eq!(runner.state().objects[&kallist].name, "Hill Giant");
+    assert_eq!(runner.state().stack.len(), 2, "the copy trigger remains");
+    runner.act(GameAction::PassPriority).unwrap();
+    let card_id = runner.state().objects[&counterspell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: counterspell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.choose_first_legal_target().unwrap();
+    }
+    // The chosen creature is now P1's Kallist Rhoka, so its prowess is on top.
+    runner.resolve_top();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&kallist].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1, "the copy trigger remains");
+    runner.advance_until_stack_empty();
+
+    assert_one_hill_giant_token(&runner);
+    assert_is_kallist(&runner, kallist, P0);
 }

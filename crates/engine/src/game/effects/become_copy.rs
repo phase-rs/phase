@@ -1,4 +1,6 @@
-use crate::database::synthesis::install_changeling_cda_for_keywords;
+use crate::database::synthesis::{
+    install_changeling_cda_for_keywords, install_copy_exception_equip_ability,
+};
 use crate::game::effects::token_copy::{
     copies_own_source, copy_source, CopySource, CopySourceReferent,
 };
@@ -995,7 +997,7 @@ fn activated_definition(
         // supplied the slot, so an ability lost in layer 6 in response is
         // still "this ability".
         AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(copy_effect)) => {
-            definition_for_usage_key(copy_effect_abilities(state, copy_effect)?, key)
+            definition_for_usage_key(&copy_effect_values(state, copy_effect)?.abilities, key)
         }
         AbilityProvenance::Granted => selected
             .cloned()
@@ -1033,12 +1035,11 @@ fn donor_definition_for_text(
         .cloned()
 }
 
-/// CR 707.2 + CR 613.1a: the abilities in the `CopyValues` payload of one
-/// installed copy effect.
-fn copy_effect_abilities(
+/// CR 707.2 + CR 613.1a: the `CopyValues` payload of one installed copy effect.
+pub(crate) fn copy_effect_values(
     state: &GameState,
     copy_effect: CopyEffectInstanceRef,
-) -> Option<&[AbilityDefinition]> {
+) -> Option<&CopiableValues> {
     let effect = state
         .transient_continuous_effects
         .iter()
@@ -1048,7 +1049,7 @@ fn copy_effect_abilities(
     else {
         return None;
     };
-    Some(values.abilities.as_slice())
+    Some(values)
 }
 
 /// CR 707.9a + CR 602.5c + CR 609.4b: retain the selected ability with its
@@ -1183,12 +1184,20 @@ impl FoldableCopyException<'_> {
             Self::SetPower { value } => values.power = Some(*value),
             Self::SetToughness { value } => values.toughness = Some(*value),
             Self::AddKeyword { keyword } => {
+                let added = !values.keywords.contains(keyword);
                 crate::game::keywords::grant_keyword_instance_into(
                     &mut values.keywords,
                     keyword.clone(),
                     |keyword| keyword,
                     crate::game::keywords::RedundantGrant::KeepEarlier,
                 );
+                if added {
+                    install_copy_exception_equip_ability(
+                        keyword,
+                        &values.mana_cost,
+                        &mut values.abilities,
+                    );
+                }
                 // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect
                 // (Omni-Changeling's "except it has changeling") is the
                 // characteristic-defining ability, which applies first in layer 4
@@ -1396,11 +1405,12 @@ mod tests {
 
     use super::*;
     use crate::database::synthesis::KeywordTriggerInstaller;
+    use crate::game::game_object::GameObject;
     use crate::game::layers::{compute_current_copiable_values, evaluate_layers};
     use crate::game::printed_cards::intrinsic_copiable_values;
     use crate::game::turns::execute_cleanup;
     use crate::game::zones::{create_object, move_to_zone};
-    use crate::types::ability::{Effect, StaticCondition, TargetFilter, TargetRef};
+    use crate::types::ability::{AbilityCost, Effect, StaticCondition, TargetFilter, TargetRef};
     use crate::types::card::PrintedLoyalty;
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::counter::CounterType;
@@ -3962,5 +3972,59 @@ mod tests {
                 >= 1,
             "Persist copy must re-enter with a -1/-1 counter"
         );
+    }
+
+    /// CR 707.9a + CR 702.6a: the folded (copy effect) and stamped (copy token,
+    /// extra keyword) exception paths give an added equip keyword the same ability,
+    /// written with the object's mana cost, and none without a mana cost (CR 118.6).
+    #[test]
+    fn every_copy_exception_path_installs_the_equip_ability() {
+        let keyword = Keyword::Equip(ManaCost::SelfManaCost);
+        for (mana_cost, expected) in [
+            (ManaCost::generic(3), Some(ManaCost::generic(3))),
+            (ManaCost::NoCost, None),
+        ] {
+            let mut object = GameObject::new(
+                ObjectId(1),
+                CardId(1),
+                PlayerId(0),
+                "Copy".to_string(),
+                Zone::Battlefield,
+            );
+            object.mana_cost = mana_cost.clone();
+
+            let mut values = crate::game::printed_cards::intrinsic_copiable_values(&object);
+            values.mana_cost = mana_cost.clone();
+            FoldableCopyException::AddKeyword { keyword: &keyword }.apply(&mut values, None, &[]);
+
+            let mut stamped = object.clone();
+            crate::game::effects::token_copy::apply_immediate_copy_token_modifications_to_object(
+                &mut stamped,
+                &[ContinuousModification::AddKeyword {
+                    keyword: keyword.clone(),
+                }],
+                &[],
+            );
+            let mut extra = object.clone();
+            crate::game::effects::token::grant_copy_extra_keywords(
+                &mut extra,
+                std::slice::from_ref(&keyword),
+            );
+
+            for abilities in [
+                &values.abilities,
+                &stamped.abilities,
+                &stamped.base_abilities,
+                &extra.abilities,
+                &extra.base_abilities,
+            ] {
+                let costs: Vec<_> = abilities.iter().map(|a| a.cost.clone()).collect();
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|cost| Some(AbilityCost::Mana { cost: cost.clone() }))
+                    .collect();
+                assert_eq!(costs, expected, "{mana_cost:?}");
+            }
+        }
     }
 }
