@@ -62,6 +62,20 @@ describe("a token with no official printing", () => {
     await waitFor(() => expect(result.current.src).toBe("/token-art/banana.webp"));
   });
 
+  it("leaves a creature that only shares the name as a text tile", async () => {
+    const { ownTokenArt } = await import("../../services/ownTokenArt.ts");
+
+    expect(ownTokenArt("Banana", null)).toBe("/token-art/banana.webp");
+    expect(ownTokenArt("Banana", 1)).toBeNull();
+  });
+
+  // A token may be named anything, an object property's name included.
+  it("finds nothing for a token named Constructor", async () => {
+    const { ownTokenArt } = await import("../../services/ownTokenArt.ts");
+
+    expect(ownTokenArt("Constructor", null)).toBeNull();
+  });
+
   it("stays a text tile when we have drawn nothing for it", async () => {
     const result = await renderToken("Camarid", noPrinting);
 
