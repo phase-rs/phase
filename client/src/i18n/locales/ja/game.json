@@ -3378,8 +3378,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "マナ{{total}}点",
     "detailsTitle": "バーの詳細",
-    "moreAria": "バーの詳細を表示"
+    "moreAria": "バーの詳細を表示",
+    "phaseGroupBeginning": "開始",
+    "phaseGroupCombat": "戦闘",
+    "phaseGroupEnding": "終了",
+    "phaseGroupSteps": "ステップ"
   },
   "stateDisplay": {
     "turn": {

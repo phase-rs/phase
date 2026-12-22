@@ -3378,8 +3378,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}}点法术力",
     "detailsTitle": "栏详情",
-    "moreAria": "显示更多栏详情"
+    "moreAria": "显示更多栏详情",
+    "phaseGroupBeginning": "开始",
+    "phaseGroupCombat": "战斗",
+    "phaseGroupEnding": "结束",
+    "phaseGroupSteps": "步骤"
   },
   "stateDisplay": {
     "turn": {

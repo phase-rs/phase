@@ -3378,8 +3378,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} many",
     "detailsTitle": "Szczegóły paska",
-    "moreAria": "Pokaż więcej szczegółów paska"
+    "moreAria": "Pokaż więcej szczegółów paska",
+    "phaseGroupBeginning": "Początek",
+    "phaseGroupCombat": "Walka",
+    "phaseGroupEnding": "Koniec",
+    "phaseGroupSteps": "Kroki"
   },
   "stateDisplay": {
     "turn": {
