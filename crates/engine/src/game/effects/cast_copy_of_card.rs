@@ -489,6 +489,7 @@ mod tests {
         id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_printed_card_in_zone(
         state: &mut GameState,
         owner: PlayerId,
