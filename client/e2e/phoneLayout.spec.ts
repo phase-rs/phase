@@ -539,11 +539,14 @@ for (const { width, height } of PHONES) {
       await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Grizzly Bears" }).first().tap();
       const prompt = page.getByText("Select the attacker this blocker should defend against");
       await expectOnScreen(page, prompt, "the English prompt");
+      // It is a note, not a control: a tap on it reaches the board under it.
+      await expect(prompt).toHaveCSS("pointer-events", "none");
       const handle = (await prompt.elementHandle())!;
       for (const language of ["de", "es", "fr", "it", "ja", "pl", "pt", "zh"]) {
         const { actionButton } = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as { actionButton: { selectAttackerForBlocker: string } };
         const box = await handle.evaluate((element, text) => {
           element.textContent = text;
+          if (!element.isConnected) throw new Error("the prompt left the page");
           const { left, top, right } = element.getBoundingClientRect();
           return { left, top, right, width: window.innerWidth };
         }, actionButton.selectAttackerForBlocker);
