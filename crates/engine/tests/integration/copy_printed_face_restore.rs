@@ -1444,7 +1444,8 @@ fn an_enters_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
     };
     let runner = token_trigger(WEAVE);
     check(&mut wrong, "token copy", &runner, goblin, &[(0, ART)]);
-    // Only in play: a save with a face-down token copy that has a trigger does not load.
+    // Only in play. No save loads while a token copy with a trigger is face down, whether or not an
+    // ability waits. That is a separate bug, older than this test.
     let face_down = made(&mut token_trigger(CYBER), goblin.0, goblin.1);
     if face_down != [(0, ART)] {
         wrong.push(format!("face-down token copy: {face_down:?}"));

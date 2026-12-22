@@ -2110,8 +2110,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // resolution can resume after the branch selection. Like every other
     // resolved continuation, that carrier can contain private object IDs and
     // last-known information; clients need only the branch presentation.
-    if let WaitingFor::ChooseOneOfBranch { continuation, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::ChooseOneOfBranch {
+        continuation,
+        context,
+        ..
+    } = &mut filtered.waiting_for
+    {
         *continuation = None;
+        // CR 708.5: the source may be face down by now.
+        context.copied_face = None;
     }
     // The provenance journal contains exact source identities, restrictions,
     // and cost-recipient relationships. It is server authority and must not
@@ -9692,6 +9699,54 @@ mod tests {
         let mut pending = dummy_pending_cast(fixture.paid, CardId(13), fixture.owner);
         pending.ability = Box::new(fixture.ability.clone());
         pending
+    }
+
+    /// CR 708.5: the card that an ability keeps for its tokens is for the engine alone, also in a
+    /// choice prompt and in a prevention shield's follow-up.
+    #[test]
+    fn no_view_names_a_kept_card_in_a_choice_prompt_or_a_rider() {
+        use crate::types::ability::{Effect, ResolvedAbility, SpellContext};
+        let face = crate::types::card::PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Hex Parasite".to_string(),
+        };
+        let mut state = GameState::new_two_player(42);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        rider.set_copied_face_recursive(Some(face.clone()));
+        state.replacement_continuations.push_back(rider);
+        state.waiting_for = WaitingFor::ChooseOneOfBranch {
+            player: PlayerId(0),
+            controller: PlayerId(0),
+            source_id: ObjectId(1),
+            branches: Vec::new(),
+            branch_descriptions: Vec::new(),
+            parent_occurrences: Default::default(),
+            context: SpellContext {
+                copied_face: Some(Box::new(face)),
+                ..Default::default()
+            },
+            continuation: None,
+            replacement_applied: Default::default(),
+            remaining_players: Vec::new(),
+            trigger_context: None,
+        };
+        let faces = |state: &GameState| {
+            let json = serde_json::to_string(state).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&state), 2);
+        for view in [
+            filter_state_for_viewer(&state, PlayerId(0)),
+            filter_state_for_viewer(&state, PlayerId(1)),
+            filter_state_for_unseated_viewer(&state),
+        ] {
+            assert_eq!(view.replacement_continuations.len(), 1);
+            assert!(matches!(
+                view.waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+            assert_eq!(faces(&view), 0);
+        }
     }
 
     /// CR 601.2h + CR 113.7a + CR 118.12a + CR 400.2: every prompt-held and root-held
