@@ -397,6 +397,38 @@ describe("useArrowFocusTarget", () => {
     expect(result.current).toEqual({ kind: "object", id: "7" });
   });
 
+  it("remembers a tap made before there were any arrows", () => {
+    const card = mountCard("7");
+    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: ARROWS.slice(0, 0) } });
+    dispatchPointer(document.body, "pointerdown", { pointerType: "touch", x: 100 });
+    dispatchPointer(document.body, "pointerup", { pointerType: "touch", x: 100 });
+    rerender({ arrows: ARROWS });
+    dispatchPointer(card, "pointerover", { x: 130 });
+    wait(1000);
+    expect(result.current).toBeNull();
+  });
+
+  it("does not single out arrows because the mouse already lay on a card when they came", () => {
+    const card = mountCard("7");
+    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: ARROWS.slice(0, 0) } });
+    dispatchPointer(card, "pointerover");
+    rest();
+    rerender({ arrows: ARROWS });
+    wait(1000);
+    expect(result.current).toBeNull();
+  });
+
+  it("forgets the card looked at once the last arrow is gone", () => {
+    const card = mountCard("7");
+    const { result, rerender } = renderHook(({ arrows }) => useArrowFocusTarget(arrows), { initialProps: { arrows: ARROWS } });
+    dispatchPointer(card, "pointerover");
+    rest();
+    expect(result.current).not.toBeNull();
+    rerender({ arrows: ARROWS.slice(0, 0) });
+    rerender({ arrows: ARROWS });
+    expect(result.current).toBeNull();
+  });
+
   it("measures a trembling hand from where its rest began", () => {
     const card = mountCard("7");
     const { result } = renderFocus();

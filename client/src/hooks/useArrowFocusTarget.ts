@@ -200,6 +200,8 @@ function near(from: { x: number; y: number }, event: PointerEvent): boolean {
 
 function restAt(event: PointerEvent): void {
   enterSession();
+  // A look at arrows begins when there are some.
+  if (drawn.size === 0) return;
   const touch = event.pointerType === "touch";
   // The element a finger landed on goes on receiving its events wherever it slides.
   const over = anchorOf(touch ? document.elementFromPoint(event.clientX, event.clientY) : event.target);
@@ -264,6 +266,7 @@ function cancelKeyboardRest(): void {
 
 function restKeyboard(next: ArrowFocusTarget | null): void {
   cancelKeyboardRest();
+  if (drawn.size === 0) return;
   const session = currentSession();
   keyboardTimer = window.setTimeout(() => {
     keyboardTimer = null;
@@ -335,10 +338,6 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function subscribeToNothing(): () => void {
-  return () => {};
-}
-
 /**
  * The card, HUD or stack entry the player is examining, as a display-only
  * signal shared by every arrow layer. Arrows attached to it stay at full
@@ -360,7 +359,9 @@ export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFoc
   const enabled = arrows.length > 0;
   const waitingType = useGameStore((s) => s.waitingFor?.type);
   const isChoosing = useCanActForWaitingState() && waitingType !== "Priority";
-  const target = useSyncExternalStore(enabled ? subscribe : subscribeToNothing, restedOnArrow);
+  // Listens before there are arrows too: the tap that declares an attack comes first, and
+  // the browser may report a mouse over whatever lay under the button.
+  const target = useSyncExternalStore(subscribe, restedOnArrow);
 
   useEffect(() => {
     if (arrows.length === 0) return undefined;
@@ -371,6 +372,9 @@ export function useArrowFocusTarget(arrows: readonly ArrowEndpoints[]): ArrowFoc
       emit();
     };
   }, [arrows, layer]);
+
+  // With the last arrow gone, the next combat's arrows start without a card singled out.
+  useEffect(() => () => { if (drawn.size === 0) forgetRests(); }, [enabled]);
 
   useEffect(() => (isChoosing ? startChoosing() : undefined), [isChoosing]);
 
