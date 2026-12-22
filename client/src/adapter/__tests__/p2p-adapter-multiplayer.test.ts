@@ -1448,6 +1448,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       for (const s of AuditSocket.sockets) s.frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
     };
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    // Whole boards, as the sidecar sends: the presenter reads more of them than `remoteState` fills in.
+    const before = buildGameState({ turn_number: 1 });
+    const after = buildGameState({ turn_number: 2 });
     try {
       const init = adapter.initialize();
       await attach(0);
@@ -1458,7 +1461,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const start = adapter.initializeGame();
       await vi.waitFor(() => expect(AuditSocket.sockets[0].sent.some((m) => m.type === "SeatMutate")).toBe(true));
       for (const [pid, s] of AuditSocket.sockets.entries()) {
-        s.frame("GameStarted", { state_revision: 1, state: remoteState("before the spell"), your_player: pid, full_key: fullKey });
+        s.frame("GameStarted", { state_revision: 1, state: before, your_player: pid, full_key: fullKey });
       }
       AuditSocket.sockets[0].frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
       await start;
@@ -1471,14 +1474,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         published.push(event.events.map(({ type }) => type));
         void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
       });
-      useGameStore.setState({ gameMode: "p2p-host", gameState: remoteState("before the spell"), adapter });
+      useGameStore.setState({ gameMode: "p2p-host", gameState: before, adapter });
       const hostSocket = AuditSocket.sockets[0];
       const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
       await vi.waitFor(() => expect(hostSocket.sent.some((m) => m.type === "Action")).toBe(true));
       const commandId = hostSocket.sent.find((m) => m.type === "Action")!.command_id;
       expect(commandId).toBeDefined();
       const update = {
-        state_revision: 2, state: remoteState("after the spell"), log_entries: [], full_key: fullKey,
+        state_revision: 2, state: after, log_entries: [], full_key: fullKey,
         events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
       };
       AuditSocket.sockets[1].frame("StateUpdate", update);
