@@ -26,11 +26,13 @@ use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
+    CopiedCardData, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
@@ -416,7 +418,8 @@ fn flicker_of_fate_returns_copy_enchantment_unsolved_when_it_declines_to_copy() 
             .unwrap();
         assert_eq!(has_solve_on_stack(&runner, copy), solve_pending);
 
-        // CR 400.7 + CR 719.3b: leaving the battlefield ends the old object's designation.
+        // CR 400.7 + CR 719.3b: the returned permanent is a new object. Entering clears the
+        // designation too, so the reset on leaving is covered by the next test.
         let returned = &runner.state().objects[&copy];
         assert_eq!(runner.state().objects[&flicker].zone, Zone::Graveyard);
         assert_eq!(returned.zone, Zone::Battlefield);
@@ -431,6 +434,27 @@ fn flicker_of_fate_returns_copy_enchantment_unsolved_when_it_declines_to_copy() 
         assert_settled(&runner);
         assert!(!is_solved(&runner, copy));
     }
+}
+
+/// CR 719.3b: a permanent stays solved only until it leaves the battlefield.
+#[test]
+fn a_solved_case_destroyed_is_no_longer_solved_in_the_graveyard() {
+    let (mut scenario, original) = crimson_pulse_scenario();
+    let disenchant = scenario.add_real_card(P1, "Disenchant", Zone::Hand, db());
+    for _ in 0..2 {
+        scenario.add_real_card(P1, "Plains", Zone::Battlefield, db());
+    }
+    let mut runner = build(scenario);
+    solve_original(&mut runner, original);
+    runner.pass_holding_team().unwrap();
+    runner.cast(disenchant).target_object(original).commit();
+    runner.resolve_top();
+
+    assert_eq!(runner.state().objects[&original].zone, Zone::Graveyard);
+    assert!(
+        !is_solved(&runner, original),
+        "a card in the graveyard is not solved"
+    );
 }
 
 #[test]
@@ -718,4 +742,243 @@ fn a_solved_case_turned_face_down_shows_the_opponent_solved_but_not_its_conditio
     let object = serde_json::to_value(&opponent.objects[&case]).unwrap();
     assert_eq!(object["case_state"]["is_solved"], true);
     assert!(object["case_state"].get("solve_condition").is_none());
+}
+
+/// "You control no suspected Skeletons." Its condition counts permanents, so it is checked again
+/// even after the Case has left or phased out.
+const STASHED_SKELETON: &str = "Case of the Stashed Skeleton";
+
+/// Stops with the solve trigger of P0's Case waiting and P1 holding `spell`. With `mirrored`,
+/// the Case is a Mirage Mirror that copies P1's.
+fn waiting_solve_trigger(
+    case: &str,
+    mirrored: bool,
+    spell: &str,
+    extra: &[&str],
+    older_recording: bool,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let owner = if mirrored { P1 } else { P0 };
+    let original = scenario.add_real_card(owner, case, Zone::Battlefield, db());
+    let mirror =
+        mirrored.then(|| scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db()));
+    let spell = scenario.add_real_card(P1, spell, Zone::Hand, db());
+    for name in extra {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    // Enough cards that the draws of a returned Case don't end the game.
+    for player in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_real_card(player, "Island", Zone::Library, db());
+        }
+    }
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    }
+    for land in ["Plains", "Plains", "Plains", "Island", "Island"] {
+        scenario.add_real_card(P1, land, Zone::Battlefield, db());
+    }
+    let mut runner = build(scenario);
+    if older_recording {
+        runner.state_mut().copied_card_data = CopiedCardData::HeldByPermanent;
+    }
+    let source = match mirror {
+        Some(mirror) => {
+            runner.activate(mirror, 0).target_object(original).resolve();
+            assert_settled(&runner);
+            assert_eq!(runner.state().objects[&mirror].name, case);
+            mirror
+        }
+        None => original,
+    };
+    assert_eq!(hand_count(&runner, P0), 0);
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().active_player, P0);
+    (runner, source, spell)
+}
+
+/// P0 passes and P1 casts `spell` on the Case while its solve trigger waits.
+fn respond_to_solve_trigger(runner: &mut GameRunner, source: ObjectId, spell: ObjectId) {
+    assert!(has_solve_on_stack(runner, source));
+    runner.pass_holding_team().unwrap();
+    runner.cast(spell).target_object(source).commit();
+    runner.resolve_top();
+    assert!(has_solve_on_stack(runner, source));
+}
+
+const WAITING_CASES: [(&str, bool); 4] = [
+    (STASHED_SKELETON, true),
+    (STASHED_SKELETON, false),
+    (CRIMSON_PULSE, true),
+    (CRIMSON_PULSE, false),
+];
+
+/// CR 400.7: the permanent that returns is a new object, which the waiting trigger can't mark.
+#[test]
+fn a_waiting_solve_trigger_does_not_solve_a_flickered_permanent() {
+    for (case, mirrored) in WAITING_CASES {
+        let (mut runner, source, flicker) =
+            waiting_solve_trigger(case, mirrored, "Flicker of Fate", &[], false);
+        let before = runner.state().objects[&source].incarnation;
+        respond_to_solve_trigger(&mut runner, source, flicker);
+        assert_ne!(runner.state().objects[&source].incarnation, before);
+
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
+        assert!(
+            !is_solved(&runner, source),
+            "{case}, mirrored: {mirrored}: the returned permanent is not solved"
+        );
+    }
+}
+
+/// CR 702.26b: a phased-out permanent can't be affected.
+#[test]
+fn a_waiting_solve_trigger_does_not_mark_a_phased_out_permanent() {
+    for (case, mirrored) in WAITING_CASES {
+        let (mut runner, source, slip) =
+            waiting_solve_trigger(case, mirrored, "Slip Out the Back", &["Opalescence"], false);
+        respond_to_solve_trigger(&mut runner, source, slip);
+        assert!(runner.state().objects[&source].is_phased_out());
+
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert!(runner.state().objects[&source].is_phased_out());
+        assert!(
+            !is_solved(&runner, source),
+            "{case}, mirrored: {mirrored}: a phased-out permanent is not marked"
+        );
+    }
+}
+
+/// CR 113.7a + CR 603.4 + CR 719.3a: the trigger exists without its source's abilities, and its
+/// condition is checked again. CR 708.2a changes characteristics, not which object this is, and
+/// CR 719.3b lets any permanent have the solved designation. So the face-down permanent is solved.
+#[test]
+fn a_waiting_solve_trigger_solves_its_source_after_it_is_turned_face_down() {
+    for (case, mirrored) in WAITING_CASES {
+        let (mut runner, source, conversion) =
+            waiting_solve_trigger(case, mirrored, "Cyber Conversion", &["Opalescence"], false);
+        respond_to_solve_trigger(&mut runner, source, conversion);
+        let face_down = &runner.state().objects[&source];
+        assert!(face_down.face_down);
+        assert!(!has_solve_ability(face_down));
+
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert!(runner.state().objects[&source].face_down);
+        assert!(
+            is_solved(&runner, source),
+            "{case}, mirrored: {mirrored}: the face-down permanent is solved"
+        );
+    }
+}
+
+/// CR 603.4 + CR 719.3a: "not solved" is read from the permanent when the trigger resolves. Strionic
+/// Resonator makes a second solve trigger, and the one that resolves last does nothing.
+#[test]
+fn a_second_waiting_solve_trigger_does_nothing_once_the_case_is_solved() {
+    for (case, mirrored) in WAITING_CASES {
+        let (mut runner, source, _) = waiting_solve_trigger(
+            case,
+            mirrored,
+            "Disenchant",
+            &["Strionic Resonator", "Island", "Island"],
+            false,
+        );
+        let waiting = |runner: &GameRunner| {
+            runner
+                .state()
+                .stack
+                .iter()
+                .filter(|entry| entry.source_id == source)
+                .count()
+        };
+        let trigger = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.source_id == source)
+            .expect("the solve trigger waits")
+            .id;
+        let resonator = runner
+            .state()
+            .objects
+            .values()
+            .find(|object| object.name == "Strionic Resonator")
+            .unwrap()
+            .id;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: resonator,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .unwrap();
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(trigger)),
+                })
+                .unwrap();
+        }
+        runner.pass_both_players();
+        assert_eq!(waiting(&runner), 2, "{case}: the copy of the trigger waits");
+        runner.pass_both_players();
+        assert!(is_solved(&runner, source));
+        assert_eq!(waiting(&runner), 1);
+
+        let mut events = Vec::new();
+        while !runner.state().stack.is_empty() {
+            events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+        }
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::SolveCase,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "{case}, mirrored: {mirrored}: the second trigger does not resolve"
+        );
+    }
+}
+
+#[test]
+fn an_older_recording_does_not_solve_a_mirage_mirror_copy_of_a_case() {
+    for case in [STASHED_SKELETON, CRIMSON_PULSE] {
+        let (mut runner, source, _) = waiting_solve_trigger(case, true, "Disenchant", &[], true);
+        assert!(
+            !has_solve_on_stack(&runner, source),
+            "{case}: the copy has no solve trigger in an older recording"
+        );
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert!(
+            !is_solved(&runner, source),
+            "{case}: the copy is not solved in an older recording"
+        );
+    }
+}
+
+/// Recordings from before replay format version 13 marked whichever Case had the id when the
+/// trigger resolved, here the one that Flicker of Fate returned.
+#[test]
+fn an_older_recording_solves_a_flickered_case() {
+    let (mut runner, source, flicker) =
+        waiting_solve_trigger(STASHED_SKELETON, false, "Flicker of Fate", &[], true);
+    respond_to_solve_trigger(&mut runner, source, flicker);
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        is_solved(&runner, source),
+        "an older recording marks the returned Case"
+    );
 }

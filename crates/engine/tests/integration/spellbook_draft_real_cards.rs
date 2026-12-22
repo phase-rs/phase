@@ -1525,6 +1525,39 @@ fn face_down_spellbook_sources_hide_their_books_and_do_not_pass_them_to_a_copy()
         .any(|name| name == "Cyberman"));
     assert!(token.trigger_definitions.is_empty());
     assert!(token.spellbook.is_empty());
+
+    // CR 113.7a + CR 708.5: a trigger that waits on the stack when its source is turned face down
+    // shows the opponent no list.
+    let mut game = scenario(Phase::Untap, db);
+    let arms = game.add_real_card(P0, "Arms Scavenger", Zone::Battlefield, db);
+    let conversion = game.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    for _ in 0..3 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    let mut runner = build(game, db);
+    // The permanents came in on an earlier turn.
+    runner.state_mut().zone_changes_this_turn.clear();
+    runner.advance_to_upkeep();
+    assert_only_draft_trigger(runner.state(), arms);
+    runner.cast(conversion).target_object(arms).commit();
+    runner.pass_both_players();
+    assert!(runner.state().objects[&arms].face_down);
+    let waiting_list = |state: &GameState| match state.stack.back().unwrap().ability() {
+        Some(ability) => match &ability.effect {
+            Effect::DraftFromSpellbook { book, .. } => book.as_deref().cloned(),
+            other => panic!("expected the draft trigger, got {other:?}"),
+        },
+        None => panic!("expected the waiting trigger"),
+    };
+    assert_eq!(
+        waiting_list(runner.state()),
+        Some(names(&ARMS_SCAVENGER_SPELLBOOK))
+    );
+    assert_eq!(
+        waiting_list(&filter_state_for_viewer(runner.state(), P1)),
+        None,
+        "the opponent sees no list on the waiting trigger"
+    );
 }
 
 const KEY: &str = "Key to the Archive";
@@ -1728,16 +1761,16 @@ fn weftwinders_trigger_uses_only_the_slivers_spellbook() {
     }
 }
 
-/// CR 707.2: Sliver Weftwinder enters as a copy of Predatory Sliver, which has no spellbook, and
-/// still conjures a Sliver with the trigger that the other Weftwinder grants.
+/// CR 707.2: Grizzly Bears enters as a copy of Predatory Sliver. Neither has a spellbook, and it
+/// still conjures a Sliver with the trigger that Sliver Weftwinder grants.
 #[test]
-fn weftwinder_entering_as_predatory_sliver_conjures_from_the_slivers_spellbook() {
+fn a_creature_entering_as_predatory_sliver_conjures_from_the_slivers_spellbook() {
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
     let slivers = slivers_spellbook(db);
     let mut game = scenario(Phase::PreCombatMain, db);
     game.add_real_card(P0, "Sliver Weftwinder", Zone::Battlefield, db);
     let predatory = game.add_real_card(P0, "Predatory Sliver", Zone::Battlefield, db);
-    let entrant = game.add_real_card(P0, "Sliver Weftwinder", Zone::Hand, db);
+    let entrant = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let reflection = game.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
     for land in [
         "Island", "Island", "Plains", "Island", "Swamp", "Mountain", "Forest",
@@ -1746,12 +1779,10 @@ fn weftwinder_entering_as_predatory_sliver_conjures_from_the_slivers_spellbook()
     }
     let mut runner = build(game, db);
     runner.cast(reflection).target_object(predatory).resolve();
-    runner
-        .cast(entrant)
-        .alternative_cast(AlternativeCastDecision::Normal)
-        .commit();
+    runner.cast(entrant).commit();
     runner.pass_both_players();
     assert_eq!(runner.state().objects[&entrant].name, "Predatory Sliver");
+    assert!(runner.state().objects[&entrant].spellbook.is_empty());
     assert_only_draft_trigger(runner.state(), entrant);
     let conjured = conjured_until_settled(&mut runner);
     assert_eq!(conjured.len(), 1);
@@ -1818,14 +1849,16 @@ fn a_clone_of_weftwinder_conjures_from_the_slivers_spellbook() {
     }
 }
 
-/// CR 603.6a + CR 113.7a: Flash puts Sliver Weftwinder onto the battlefield and sacrifices it in the
-/// same resolution. Its enters trigger is put on the stack after it left and still conjures.
+/// CR 603.6a + CR 113.7a: Flash puts Predatory Sliver onto the battlefield and sacrifices it in the
+/// same resolution. The enters trigger that Sliver Weftwinder grants it is put on the stack after it
+/// left and still conjures from the Slivers Spellbook, although Predatory Sliver has no spellbook.
 #[test]
-fn weftwinder_sacrificed_to_flash_conjures_from_the_slivers_spellbook() {
+fn a_sliver_sacrificed_to_flash_conjures_from_the_slivers_spellbook() {
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
     let slivers = slivers_spellbook(db);
     let mut game = scenario(Phase::PreCombatMain, db);
-    let weftwinder = game.add_real_card(P0, "Sliver Weftwinder", Zone::Hand, db);
+    game.add_real_card(P0, "Sliver Weftwinder", Zone::Battlefield, db);
+    let sliver = game.add_real_card(P0, "Predatory Sliver", Zone::Hand, db);
     let flash = game.add_real_card(P0, "Flash", Zone::Hand, db);
     for _ in 0..2 {
         game.add_real_card(P0, "Island", Zone::Battlefield, db);
@@ -1843,7 +1876,7 @@ fn weftwinder_sacrificed_to_flash_conjures_from_the_slivers_spellbook() {
                 GameAction::DecideOptionalEffect { accept: true }
             }
             WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards {
-                cards: vec![weftwinder],
+                cards: vec![sliver],
             },
             WaitingFor::UnlessPayment { .. } => GameAction::PayUnlessCost { pay: false },
             other => panic!("unexpected prompt {other:?}"),
@@ -1851,7 +1884,8 @@ fn weftwinder_sacrificed_to_flash_conjures_from_the_slivers_spellbook() {
         events.extend(runner.act(action).unwrap().events);
     }
     assert!(settled(runner.state()));
-    assert_eq!(runner.state().objects[&weftwinder].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&sliver].zone, Zone::Graveyard);
+    assert!(runner.state().objects[&sliver].spellbook.is_empty());
     let conjured = conjured_names(&events);
     assert_eq!(conjured.len(), 1);
     assert!(slivers.contains(&conjured[0]));
@@ -2864,15 +2898,21 @@ fn a_copy_of_an_older_key_token_drafts_after_a_load() {
     finish_key_draft(&mut runner, steel, first_pick, &book, "copy of the token");
 }
 
-/// CR 702.140e: Gemrazer over Goblin Influx Array, in an older save, shows a card without a
-/// spellbook. The Array's trigger still conjures from the Array's list.
+/// CR 702.140e + CR 707.2: Gemrazer over Goblin Influx Array, in an older save, shows a card
+/// without a spellbook. A Clone of the pile, which has none either, still conjures from the
+/// Array's list after the pile has left.
 #[test]
-fn an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
+fn a_clone_of_an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
     let mut game = scenario(Phase::PreCombatMain, db);
     game.add_real_card(P0, "Opalescence", Zone::Battlefield, db);
     let array = game.add_real_card(P0, "Goblin Influx Array", Zone::Battlefield, db);
     let gemrazer = game.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let clone = game.add_real_card(P0, "Clone", Zone::Hand, db);
+    let unsummon = game.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    for _ in 0..8 {
+        game.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
     for _ in 0..3 {
         game.add_real_card(P0, "Forest", Zone::Battlefield, db);
     }
@@ -2900,6 +2940,18 @@ fn an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
     assert!(settled(runner.state()));
     assert_eq!(runner.state().objects[&array].name, "Gemrazer");
 
+    drive_until(&mut runner, |state| {
+        state.phase == Phase::PostCombatMain && settled(state)
+    });
+    runner.cast(clone).commit();
+    runner.pass_both_players();
+    choose_copy(&mut runner, clone, array);
+    assert!(runner.state().objects[&clone].spellbook.is_empty());
+    runner.cast(unsummon).target_object(array).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&array].zone, Zone::Hand);
+    assert!(settled(runner.state()));
+
     let mut save =
         serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
     strip_new_spellbook_keys(&mut save);
@@ -2907,7 +2959,7 @@ fn an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
     drive_until(&mut runner, |state| {
         state.phase == Phase::End && !state.stack.is_empty()
     });
-    assert_only_draft_trigger(runner.state(), array);
+    assert_only_draft_trigger(runner.state(), clone);
     let conjured = conjured_until_settled(&mut runner);
     assert_eq!(conjured.len(), 1);
     assert!(book.contains(&conjured[0]));
