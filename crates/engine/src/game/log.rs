@@ -363,21 +363,25 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// card that left one face down had no name (CR 406.3a).
 ///
 /// CR 608.2b + CR 715.3b: a row about a spell that didn't resolve already has the name it had on
-/// the stack, so a later move of the card (Stomp, then Bonecrusher Giant) must not rename it.
+/// the stack, so a later move of the card (Stomp, then Bonecrusher Giant) must not rename it. A
+/// failed ability has an id of its own, so its source still takes the later name.
 fn name_at_event_time(
     segments: &mut [LogSegment],
     event: &GameEvent,
     batch: &BatchIndex,
     from_index: usize,
 ) {
-    let named_on_the_stack = matches!(event, GameEvent::StackResolved { .. });
+    let failed = match event {
+        GameEvent::StackResolved { object_id, .. } => Some(*object_id),
+        _ => None,
+    };
     for segment in segments {
         let LogSegment::CardName { name, object_id } = segment else {
             continue;
         };
         if let Some(&(_, Some(from), record)) = batch.next_move(*object_id, from_index) {
             if departed_face_up(from, record) {
-                if !named_on_the_stack {
+                if failed != Some(*object_id) {
                     record.name.clone_into(name);
                 }
             } else if from.is_public() {
@@ -4701,26 +4705,34 @@ mod tests {
                 record,
             }
         };
-        let rename = |later: &[GameEvent]| {
+        let rename_for = |event: GameEvent, later: &[GameEvent]| {
             let mut segments = vec![LogSegment::CardName {
                 name: "After Name".to_string(),
                 object_id: card,
             }];
-            name_at_event_time(
-                &mut segments,
-                &GameEvent::PermanentTapped {
-                    object_id: card,
-                    caused_by: None,
-                    incarnation: None,
-                },
-                &BatchIndex::new(later, &state),
-                0,
-            );
+            name_at_event_time(&mut segments, &event, &BatchIndex::new(later, &state), 0);
             match &segments[0] {
                 LogSegment::CardName { name, .. } => name.clone(),
                 other => panic!("{other:?}"),
             }
         };
+
+        let tapped = || GameEvent::PermanentTapped {
+            object_id: card,
+            caused_by: None,
+            incarnation: None,
+        };
+        let rename = |later: &[GameEvent]| rename_for(tapped(), later);
+
+        // A failed spell keeps its stack name. A failed ability of this card doesn't: Dimir
+        // Doppelganger may have become a copy of Grizzly Bears before the ability failed.
+        let failed = |object_id| GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        };
+        let died = [named_move(Zone::Battlefield, Zone::Graveyard, "Later Name")];
+        assert_eq!(rename_for(failed(card), &died), "After Name");
+        assert_eq!(rename_for(failed(ObjectId(99)), &died), "Later Name");
 
         assert_eq!(
             rename(&[named_move(Zone::Stack, Zone::Exile, "Stack Name")]),

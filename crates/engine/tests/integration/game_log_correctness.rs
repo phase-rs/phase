@@ -3,7 +3,7 @@
 use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
-use engine::game::engine::apply_with_rejection;
+use engine::game::engine::{apply_with_rejection, select_priority_passing_mode};
 use engine::game::game_object::{AttachTarget, BackFaceData, DisplaySource};
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
@@ -24,7 +24,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
     GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
-    StackEntryKind, TriggerSourceContext, TurnBoundary, WaitingFor,
+    PriorityPassingMode, StackEntryKind, TriggerSourceContext, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::{Keyword, WardCost};
@@ -3721,23 +3721,13 @@ fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action()
     runner.cast(calm).commit();
     assert_eq!(runner.state().stack.len(), 2);
 
-    let mut last = None;
-    for _ in 0..4 {
-        if runner.state().stack.is_empty() {
-            break;
-        }
-        last = Some(
-            runner
-                .act(GameAction::SetAutoPass {
-                    mode: AutoPassRequest::UntilTurnBoundary {
-                        until: TurnBoundary::EndOfCurrentTurn,
-                        first_pass: Default::default(),
-                    },
-                })
-                .expect("auto-pass"),
-        );
+    // A standing Auto-pass, so that the one pass below also takes the windows over Planar Void's
+    // trigger.
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
     }
-    let last = last.expect("the stack was not empty");
+    let last = runner.act(GameAction::PassPriority).expect("P1 passes");
     let position = |wanted: &dyn Fn(&GameEvent) -> bool| last.events.iter().position(wanted);
     let failed = position(&|event| {
         matches!(event, GameEvent::StackResolved { object_id, outcome }
