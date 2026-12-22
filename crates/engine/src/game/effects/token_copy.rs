@@ -1533,10 +1533,7 @@ fn is_cast_payment_gated_trigger(trig: &TriggerDefinition) -> bool {
 fn strip_spell_casting_copiable_characteristics(obj: &mut GameObject) {
     obj.keywords.retain(|kw| !kw.is_spell_casting_only());
     obj.base_keywords.retain(|kw| !kw.is_spell_casting_only());
-    obj.trigger_definitions
-        .retain(|entry| !is_cast_payment_gated_trigger(entry.definition()));
-    Arc::make_mut(&mut obj.base_trigger_definitions)
-        .retain(|trig| !is_cast_payment_gated_trigger(trig));
+    obj.retain_trigger_base_definitions(|trig| !is_cast_payment_gated_trigger(trig));
 }
 
 /// CR 111.10 + CR 702.175a: When a card-related token preset exists (Offspring,

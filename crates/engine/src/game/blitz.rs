@@ -105,7 +105,8 @@ fn grant_dies_draw_trigger(obj: &mut GameObject) {
         }
         return;
     }
-    std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(build_dies_draw_trigger());
+    // No card prints this trigger, so it gets no printed origin.
+    obj.push_synthesized_trigger(build_dies_draw_trigger());
     obj.materialize_base_trigger_definitions();
 }
 
