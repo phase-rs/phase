@@ -2439,7 +2439,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
         // A reply older than the delivered board is dropped, so the board a caller reads is a newer one.
         await expect(outcome()).resolves.toEqual({ resolvedWith: plain
           ? { events: [], log_entries: undefined }
-          : { events: [], log_entries: undefined, delivery: "advanced" } });
+          : { events: [], log_entries: undefined, delivery: "advanced", stale: true } });
       } finally {
         seat.dispose();
       }

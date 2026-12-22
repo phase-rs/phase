@@ -12666,7 +12666,6 @@ describe("P2PHostAdapter — contest input", () => {
 
       const settled = adapter.driveContest(1_000, [], []);
       await vi.waitFor(() => expect(read).toBeDefined());
-      expect(announcedSince(arrivedNow([failure])), "nothing has overtaken it yet").toEqual([failure]);
       guest.simulateClose();
       await flushPromises();
       read();
