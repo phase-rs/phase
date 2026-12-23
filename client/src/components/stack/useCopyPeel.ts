@@ -53,11 +53,9 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     if (!flight || !card?.animate) return;
     const { copy, speed: pace } = flight;
     const doc = card.ownerDocument;
-    // A grouped spell carries its members' ids on the one card drawn for them.
-    const id = copy.data.original_id;
-    const original = doc.querySelector<HTMLElement>(`[data-stack-entry="${id}"], [data-grouped-ids~="${id}"]`);
-    if (!original) return;
     flown.add(copy);
+    // A spell that copied itself, or was countered since, is leaving or gone: there is nothing to lift off.
+    if (!spellOnStack(doc, copy.data.original_id)) return arrive(card, pace);
     // Unseen until the resolving spell has left and the pile has come to rest.
     card.style.visibility = "hidden";
     let frame = 0;
@@ -74,12 +72,12 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
         frame = requestAnimationFrame(settle);
         return;
       }
-      // Motion switched off while it waited, or the original scrolled out of sight: just show the copy.
-      if (!(usePreferencesStore.getState().animationSpeedMultiplier > 0) || !inSight(original)) {
-        card.style.visibility = "";
-        return;
-      }
-      undo = fly(card, original, pace);
+      card.style.visibility = "";
+      // Motion switched off while it waited: just show the copy.
+      if (!(usePreferencesStore.getState().animationSpeedMultiplier > 0)) return;
+      // Looked up again: the original may have left the stack, or been drawn anew, while this waited.
+      const original = spellOnStack(doc, copy.data.original_id);
+      undo = original && inSight(original) ? fly(card, original, pace) : arrive(card, pace);
     };
     frame = requestAnimationFrame(settle);
     return () => {
@@ -89,6 +87,21 @@ export function useCopyPeel(entryId: ObjectId, ref: RefObject<HTMLElement | null
     };
   }, [flight, ref]);
   return flight !== null;
+}
+
+/** The card that shows a spell still on the stack. A grouped spell carries its members' ids on one card. */
+function spellOnStack(doc: Document, id: ObjectId): HTMLElement | null {
+  const live = ":not([data-stack-departing])";
+  return doc.querySelector<HTMLElement>(`[data-stack-entry="${id}"]${live}, [data-grouped-ids~="${id}"]${live}`);
+}
+
+/** The arrival of any other entry, for a copy with no original in sight. Returns how to end it early. */
+function arrive(card: HTMLElement, speed: number): () => void {
+  const arrival = card.animate(
+    [{ opacity: 0, translate: "30px 0px", scale: "0.9" }, { opacity: 1, translate: "0px 0px", scale: "1" }],
+    { duration: COPY_PEEL_MS * Math.min(speed, 1), easing: "ease-out" },
+  );
+  return () => arrival.cancel();
 }
 
 /** Whether no scrolling box around `element` has it scrolled wholly out of view. */
@@ -125,7 +138,6 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number): () => voi
   const close = () => {
     for (const [node, was] of opened.splice(0)) node.style.overflow = was;
   };
-  card.style.visibility = "";
   const glow = (size: number) => `drop-shadow(0 0 ${size}px #67e8f9)`;
   // `translate` and `scale`, not `transform`: the entry's own layout motion keeps that one.
   const flight = card.animate(
