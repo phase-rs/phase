@@ -19731,8 +19731,9 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 
 /// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
 /// pass itself opened — a state-based action's paused choice
-/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
-/// replacement's ordering choice (`ReplacementChoice`).
+/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`,
+/// `SectorAssignment`) or a replacement's ordering choice
+/// (`ReplacementChoice`).
 ///
 /// CR 117.5 runs state-based actions before triggers are placed, so at a
 /// state-based-action pause the announcement's batch is NOT yet placed: it is
@@ -19751,6 +19752,7 @@ pub(super) fn is_settlement_pass_prompt(
         WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ReplacementChoice { .. }
     )
 }
@@ -60505,6 +60507,10 @@ pub mod tests {
                 player: PlayerId(1),
                 battle_id: ObjectId(1),
                 candidates: vec![PlayerId(0), PlayerId(2)],
+            },
+            WaitingFor::SectorAssignment {
+                player: PlayerId(1),
+                creatures: vec![ObjectId(1), ObjectId(2)],
             },
             WaitingFor::ReplacementChoice {
                 player: PlayerId(1),
