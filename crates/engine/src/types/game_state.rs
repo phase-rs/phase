@@ -14185,14 +14185,14 @@ pub enum PendingCounterPostAction {
     },
     /// CR 614.12a + CR 707.2: finish a NON-liminal copy-token entry whose
     /// copied as-enters life payment (Minion of the Wastes / Nameless Race
-    /// via Saw in Half) paused it between the body's materialization and its
-    /// CR 733 birth record.
+    /// via Saw in Half) or color choice (Diamond Mare via Littjara Mirrorlake)
+    /// paused it between the body's materialization and its CR 733 birth record.
     ///
     /// Deliberately NOT `ContinueCopyTokenEntryAfterAuraHost`: that pause
     /// happens AFTER the birth is journaled and resumes straight at the aura
     /// attach, while this pause happens BEFORE it — the resume must journal
-    /// the birth with the answered amount (`entry_choices`) first, or the
-    /// record would permanently miss the payment. Reusing the aura variant
+    /// the birth with the answer (`entry_choices`) first, or the record would
+    /// permanently miss it. Reusing the aura variant
     /// would either double-record or record without the answer.
     ContinueNonLiminalCopyTokenAfterEntryPayment {
         object_id: ObjectId,

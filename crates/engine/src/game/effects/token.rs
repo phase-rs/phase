@@ -2397,12 +2397,27 @@ pub fn apply_resolved_token_creation(
     // mirrors both live token births (`token.rs` Spec loop, `token_copy.rs`
     // finish); `flush_layers` escalates when the token sources effects or
     // carries counters.
-    state
+    let token = state
         .objects
         .get_mut(&object_id)
-        .expect("the token was materialized above")
+        .expect("the token was materialized above");
+    token
         .chosen_attributes
         .extend(command.entry_choices.iter().cloned());
+    // CR 607.2d: a recorded color is the answer of the token's own linked pair.
+    if let Some(color) = command
+        .entry_choices
+        .iter()
+        .find_map(|choice| match choice {
+            ChosenAttribute::Color(color) => Some(*color),
+            _ => None,
+        })
+    {
+        token.linked_color = crate::game::game_object::LinkedColor::Chosen {
+            color,
+            set: token.characteristic_set(),
+        };
+    }
     if command.entry_zone.is_none() {
         crate::game::layers::mark_layers_entered(state, object_id);
     }

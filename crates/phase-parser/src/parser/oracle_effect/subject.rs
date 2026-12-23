@@ -4058,7 +4058,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -5941,6 +5952,19 @@ fn copy_recipient_for_application(
 /// recipient would again shift the copy source onto a slot that does not exist.
 fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
+}
+
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
 }
 
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {

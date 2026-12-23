@@ -6670,6 +6670,42 @@ fn surface_copy_entry_pause(
     waiting_for
 }
 
+/// CR 614.12a + CR 707.6: ask for the color a token copy chooses as it enters,
+/// for a copy placed directly on the battlefield (one that enters with counters).
+/// `post_actions` holds the rest of its entry and runs once the color is chosen.
+/// Returns whether the prompt is open.
+pub(super) fn surface_placed_copy_color_choice(
+    state: &mut GameState,
+    token_id: ObjectId,
+    post_actions: &[PendingCounterPostAction],
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    let choice = {
+        let board = super::replacement::copy_entry_board(state, token_id);
+        super::replacement::current_self_enter_color_choice(&board, token_id)
+    };
+    let Some(choice) = choice else {
+        return false;
+    };
+    let waiting_for = surface_copy_entry_pause(state, token_id, post_actions, |state| {
+        apply_post_replacement_effect(
+            state,
+            &choice,
+            // CR 109.5: this self-scoped replacement belongs to the entrant.
+            ContinuationSubjects::affected_only(Some(token_id)),
+            None,
+            Some(&ReplacementEvent::Moved),
+            HashSet::new(),
+            events,
+        )
+    });
+    let Some(waiting_for) = waiting_for else {
+        return false;
+    };
+    state.set_waiting_for(waiting_for);
+    true
+}
+
 /// Park `source_id`'s battlefield-entry events from `delivery_events` without
 /// discarding any already-parked sibling occurrence (such as a played land's
 /// `LandPlayed` event for City of Traitors).

@@ -16793,6 +16793,23 @@ pub(super) fn current_self_enter_replacement_choice(
         .cloned()
 }
 
+/// CR 614.12a + CR 707.6: [`current_self_enter_replacement_choice`], only when it
+/// is "as this enters, choose a color".
+pub(super) fn current_self_enter_color_choice(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AbilityDefinition> {
+    current_self_enter_replacement_choice(state, source_id).filter(|choice| {
+        matches!(
+            &*choice.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Color { .. },
+                ..
+            }
+        )
+    })
+}
+
 /// CR 614.1c + CR 607.2d: the linked-path choice, without the counter tail the
 /// copy-entry counter plan folds in, so ordinary chain resolution does not place
 /// it a second time. A choice offered after counters keeps its whole chain.

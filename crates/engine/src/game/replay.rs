@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
+use crate::types::ability::{ChoiceType, Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::{EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
@@ -28,8 +28,9 @@ use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION,
+    PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::ResolutionFrame;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
@@ -471,6 +472,7 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded,
             )?;
+            reject_pre_placed_copy_color_recording(self.log.format_version, &state, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -505,6 +507,11 @@ impl ReplayPlayer {
                     &state,
                     &fast_forward.events,
                     recorded,
+                )?;
+                reject_pre_placed_copy_color_recording(
+                    self.log.format_version,
+                    &state,
+                    recorded.seq,
                 )?;
             }
         }
@@ -1056,6 +1063,61 @@ fn reject_pre_explore_completion_recording(
         }),
         None => Ok(()),
     }
+}
+
+/// CR 614.12a + CR 707.6: a recording made before
+/// `PLACED_COPY_COLOR_FORMAT_VERSION` created a token copy that enters with
+/// counters without asking for its copied color choice, so it has no answer for
+/// the prompt that is open now. Every other color prompt was recorded with its
+/// answer and replays.
+fn reject_pre_placed_copy_color_recording(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < PLACED_COPY_COLOR_FORMAT_VERSION)
+        && placed_copy_color_prompt_is_open(state)
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {PLACED_COPY_COLOR_FORMAT_VERSION}: a \
+                 token copy that enters with counters was created without choosing its color, \
+                 and now asks for it (CR 614.12a, CR 707.6)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Whether the open prompt is the color choice of a token copy whose entry waits
+/// behind it (`engine_replacement::surface_placed_copy_color_choice`).
+fn placed_copy_color_prompt_is_open(state: &GameState) -> bool {
+    let WaitingFor::NamedChoice {
+        choice_type: ChoiceType::Color { .. },
+        source: Some(source),
+        ..
+    } = &state.waiting_for
+    else {
+        return false;
+    };
+    let entrant = source.prompt.identity.reference.object_id;
+    state.resolution_stack.iter().any(|frame| {
+        let ResolutionFrame::CounterAdditions(queue) = frame else {
+            return false;
+        };
+        queue.completion.as_ref().is_some_and(|completion| {
+            completion.post_actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
+                        object_id,
+                        ..
+                    } if *object_id == entrant
+                )
+            })
+        })
+    })
 }
 
 /// Verify owned passes against the pre-action window. Only untyped passes

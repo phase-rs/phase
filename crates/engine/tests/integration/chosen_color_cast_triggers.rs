@@ -15,6 +15,7 @@ use engine::game::effects::token::apply_resolved_token_creation;
 use engine::game::game_object::GameObject;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
@@ -33,6 +34,9 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replay::{
+    ReplayHeader, ReplayLog, PLACED_COPY_COLOR_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+};
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -661,14 +665,21 @@ const PROBE_COLORS: [(char, Option<ManaColor>); 4] = [
 ];
 
 fn probe_set(scenario: &mut GameScenario) -> ProbeSet {
-    PROBE_COLORS.map(|(_, color)| filler(scenario, P0, color.as_slice()))
+    probe_set_of(scenario, P0)
+}
+
+fn probe_set_of(scenario: &mut GameScenario, player: PlayerId) -> ProbeSet {
+    PROBE_COLORS.map(|(_, color)| filler(scenario, player, color.as_slice()))
 }
 
 /// P0's main phase, with mana for the spells a test casts and cards to draw.
 fn real_board() -> GameScenario {
-    let mut scenario = GameScenario::new();
+    stocked(GameScenario::new(), &[P0, P1], P0)
+}
+
+fn stocked(mut scenario: GameScenario, players: &[PlayerId], caster: PlayerId) -> GameScenario {
     scenario.at_phase(Phase::PreCombatMain);
-    for player in [P0, P1] {
+    for &player in players {
         for _ in 0..8 {
             scenario.add_real_card(player, "Island", Zone::Library, db());
         }
@@ -686,7 +697,7 @@ fn real_board() -> GameScenario {
         (0..count).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![]))
     })
     .collect();
-    scenario.with_mana_pool(P0, units);
+    scenario.with_mana_pool(caster, units);
     scenario
 }
 
@@ -1020,6 +1031,7 @@ fn mirrorweave_board() -> Mirrorweave {
     cast_at(&mut runner, mirrorweave, mare_b, &[]);
     assert_eq!(stored_colors(&runner, wickermaw), [ManaColor::Red]);
     assert!(is_mare_copy(&runner, mare_a) && is_mare_copy(&runner, wickermaw));
+    assert!(!is_mare_copy(&runner, mare_b), "each OTHER creature");
     Mirrorweave {
         runner,
         ring,
@@ -1060,7 +1072,11 @@ fn mirrorweave_copy_ignores_its_own_earlier_choice() {
         &mut board.runner,
         "during Mirrorweave",
         board.probes[0],
-        &[("Prism Ring", board.ring), ("Mare A", board.mare_a)],
+        &[
+            ("Prism Ring", board.ring),
+            ("Mare A", board.mare_a),
+            ("Mare B", board.mare_b),
+        ],
     );
     end_turn(&mut board.runner);
     seen.extend(reading(
@@ -1078,6 +1094,7 @@ fn mirrorweave_copy_ignores_its_own_earlier_choice() {
         [
             "during Mirrorweave: Prism Ring R",
             "during Mirrorweave: Mare A -",
+            "during Mirrorweave: Mare B G",
             "after cleanup: Mare A R",
             "after cleanup: Mare B G",
             "after cleanup: Wickermaw -",
@@ -1455,6 +1472,543 @@ fn replayed_quasiduplicate_birth_is_not_the_performed_one() {
             ("Grizzly Bears", differs("Grizzly Bears", &[])),
         ],
         [(MARE, true), ("Grizzly Bears", false)]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Paths that must not be worse than ignoring the color: effects that copy "each
+// other" creature, token copies that enter with counters, and conjured cards.
+// ---------------------------------------------------------------------------
+
+const P2: PlayerId = PlayerId(2);
+
+const LOKI: &str = "{U}, {T}: Choose target creature you control. Each creature you control other \
+than the chosen creature becomes a copy of that creature until end of turn, except it isn't \
+legendary. Activate only as a sorcery.";
+const PROTOTYPE_X8: &str = "This spell costs {2} less to cast for each creature card in your \
+graveyard.\n\
+Whenever another creature you control enters, if you cast it, sacrifice it. If you do, conjure a \
+duplicate of it onto the battlefield. The duplicate perpetually becomes a Robot artifact in \
+addition to its other types.";
+const THREE_TREE_BATTALION: &str = "Look at the top six cards of your library. You may put a \
+creature card with mana value 3 or less from among them onto the battlefield, then conjure a \
+duplicate of that card onto the battlefield. The duplicate perpetually has base power and \
+toughness 1/1. Put the rest on the bottom of your library in a random order.";
+
+/// CR 608.2c: in a three-player game "each other creature" is every player's,
+/// and still not the target.
+#[test]
+fn mirrorweave_leaves_its_target_alone_with_three_players() {
+    let mut scenario = stocked(GameScenario::new_n_player(3, 42), &[P0, P1, P2], P0);
+    let mare_a = in_hand(&mut scenario, MARE);
+    let mare_b = in_hand(&mut scenario, MARE);
+    let mirrorweave = in_hand(&mut scenario, "Mirrorweave");
+    let bears = [P1, P2]
+        .map(|player| scenario.add_real_card(player, "Grizzly Bears", Zone::Battlefield, db()));
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare_a, "Red");
+    enter_real(&mut runner, mare_b, "Green");
+    cast_at(&mut runner, mirrorweave, mare_b, &[]);
+    let copies = [mare_a, bears[0], bears[1], mare_b].map(|id| is_mare_copy(&runner, id));
+    let seen = reading(
+        &mut runner,
+        "during",
+        probes,
+        &[("Mare A", mare_a), ("Mare B", mare_b)],
+    );
+    assert_eq!(
+        (copies, seen),
+        (
+            [true, true, true, false],
+            vec!["during: Mare A -".to_string(), "during: Mare B G".into()]
+        )
+    );
+}
+
+/// CR 707.2: "Each nonland permanent you control" has no "other", so the target
+/// becomes a copy too. Its choice belongs to the abilities the copy replaced.
+#[test]
+fn mirrorform_still_copies_its_target() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    let mirrorform = in_hand(&mut scenario, "Mirrorform");
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Green");
+    cast_at(&mut runner, mirrorform, mare, &[]);
+    assert_eq!(
+        [mare, bears].map(|id| is_mare_copy(&runner, id)),
+        [true, true]
+    );
+}
+
+fn activate(runner: &mut GameRunner, source: ObjectId, is_wanted: impl Fn(&Effect) -> bool) {
+    let ability_index = runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| is_wanted(&ability.effect))
+        .expect("the ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: Default::default(),
+        })
+        .expect("activate the ability");
+}
+
+/// CR 608.2c: "other than the chosen creature" leaves the chosen Mare its own
+/// answer.
+#[test]
+fn loki_leaves_the_chosen_creature_alone() {
+    let mut scenario = real_board();
+    let mare_a = in_hand(&mut scenario, MARE);
+    let mare_b = in_hand(&mut scenario, MARE);
+    let loki = scenario
+        .add_creature_from_oracle(P0, "Loki, Lord of Misrule", 3, 3, LOKI)
+        .as_legendary()
+        .id();
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare_a, "Red");
+    enter_real(&mut runner, mare_b, "Green");
+    activate(&mut runner, loki, |effect| {
+        matches!(effect, Effect::TargetOnly { .. })
+    });
+    drive(&mut runner, Some(mare_b), &[]);
+    let copies = [mare_a, loki, mare_b].map(|id| is_mare_copy(&runner, id));
+    let seen = reading(
+        &mut runner,
+        "during",
+        probes,
+        &[("Mare A", mare_a), ("Loki", loki), ("Mare B", mare_b)],
+    );
+    assert_eq!(
+        (copies, seen),
+        (
+            [true, true, false],
+            vec![
+                "during: Mare A -".to_string(),
+                "during: Loki -".into(),
+                "during: Mare B G".into(),
+            ]
+        )
+    );
+}
+
+/// Activate Littjara Mirrorlake's copy ability.
+fn activate_mirrorlake(runner: &mut GameRunner, lake: ObjectId) {
+    activate(runner, lake, |effect| {
+        matches!(effect, Effect::CopyTokenOf { .. })
+    });
+}
+
+/// Pass, or choose `target`, up to a color prompt or an empty stack. Every
+/// action taken is added to `log`.
+fn play_on(runner: &mut GameRunner, target: ObjectId, log: &mut Vec<(PlayerId, GameAction)>) {
+    for _ in 0..40 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::NamedChoice { .. } => return,
+            WaitingFor::Priority { .. } if state.stack.is_empty() => return,
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                GameAction::PassPriority
+            }
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        let actor = state.waiting_for.acting_player().expect("a player to act");
+        runner.act(action.clone()).expect("play on");
+        log.push((actor, action));
+    }
+    panic!("no color prompt and no empty stack");
+}
+
+/// The open color prompt: who is asked, and for which object.
+fn color_prompt(runner: &GameRunner) -> (PlayerId, ObjectId) {
+    let WaitingFor::NamedChoice {
+        player,
+        source: Some(source),
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("no color prompt: {:?}", runner.state().waiting_for);
+    };
+    (*player, source.prompt.identity.reference.object_id)
+}
+
+fn choose(runner: &mut GameRunner, color: &str) {
+    runner
+        .act(GameAction::ChooseOption {
+            choice: color.to_string(),
+        })
+        .expect("choose the color");
+}
+
+fn growth(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn token_count(runner: &GameRunner) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].is_token)
+        .count()
+}
+
+/// CR 614.12a + CR 707.6: Littjara Mirrorlake's token enters with a counter, and
+/// still chooses its own color first. The cost is paid once, and the token enters
+/// once.
+#[test]
+fn mirrorlake_token_chooses_a_color_and_enters_once() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db());
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Red");
+    let (life, mana) = (runner.life(P0), runner.state().players[0].mana_pool.total());
+    activate_mirrorlake(&mut runner, lake);
+    play_on(&mut runner, mare, &mut Vec::new());
+    let (asked, token) = color_prompt(&runner);
+    choose(&mut runner, "Green");
+    assert_eq!(drive(&mut runner, None, &[]), []);
+    let facts = (
+        asked,
+        token_count(&runner),
+        growth(&runner, token),
+        runner.life(P0) - life,
+        mana - runner.state().players[0].mana_pool.total(),
+        runner.state().objects[&lake].zone,
+    );
+    assert_eq!(
+        facts,
+        (P0, 1, 1, 1, 5, Zone::Graveyard),
+        "asked, tokens, counters, Soul Warden life, mana spent, Mirrorlake"
+    );
+    assert_eq!(
+        reading(
+            &mut runner,
+            "entered",
+            probes,
+            &[("Mare", mare), ("token", token)]
+        ),
+        ["entered: Mare R", "entered: token G"]
+    );
+}
+
+/// Two tokens choose one after the other. The game is saved and loaded at each
+/// prompt.
+#[test]
+fn doubled_mirrorlake_tokens_choose_in_turn_across_reloads() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Parallel Lives", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Soul Warden", Zone::Battlefield, db());
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Red");
+    let life = runner.life(P0);
+    activate_mirrorlake(&mut runner, lake);
+    play_on(&mut runner, mare, &mut Vec::new());
+
+    let mut tokens = Vec::new();
+    for color in ["Green", "Blue"] {
+        runner = load(save(&mut runner));
+        tokens.push(color_prompt(&runner).1);
+        choose(&mut runner, color);
+    }
+    assert_eq!(drive(&mut runner, None, &[]), []);
+    let [first, second] = tokens[..] else {
+        panic!("two prompts: {tokens:?}");
+    };
+    assert_ne!(first, second);
+    assert_eq!(
+        (
+            token_count(&runner),
+            growth(&runner, first),
+            growth(&runner, second),
+            runner.life(P0) - life,
+        ),
+        (2, 1, 1, 2),
+        "tokens, counters on each, Soul Warden life"
+    );
+    assert_eq!(
+        reading(
+            &mut runner,
+            "entered",
+            probes,
+            &[("Mare", mare), ("first", first), ("second", second)]
+        ),
+        ["entered: Mare R", "entered: first G", "entered: second U"]
+    );
+}
+
+/// CR 109.5: the token's controller chooses, here the second of three players.
+#[test]
+fn mirrorlake_asks_the_tokens_controller_with_three_players() {
+    let mut scenario = stocked(GameScenario::new_n_player(3, 42), &[P0, P1, P2], P1);
+    let mare = scenario.add_real_card(P1, MARE, Zone::Hand, db());
+    let lake = scenario.add_real_card(P1, "Littjara Mirrorlake", Zone::Battlefield, db());
+    let probes = probe_set_of(&mut scenario, P1);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    enter_real(&mut runner, mare, "Red");
+    activate_mirrorlake(&mut runner, lake);
+    play_on(&mut runner, mare, &mut Vec::new());
+    let (asked, token) = color_prompt(&runner);
+    choose(&mut runner, "Green");
+    assert_eq!(drive(&mut runner, None, &[]), []);
+    let mut seen = vec![format!("asked {asked:?}")];
+    seen.extend(reading(
+        &mut runner,
+        "entered",
+        probes,
+        &[("Mare", mare), ("token", token)],
+    ));
+    assert_eq!(
+        seen,
+        ["asked PlayerId(1)", "entered: Mare R", "entered: token G"]
+    );
+}
+
+/// Counters another permanent adds take the token down the same path.
+#[test]
+fn quasiduplicate_token_with_grumgully_chooses_a_color() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    let quasiduplicate = in_hand(&mut scenario, "Quasiduplicate");
+    scenario.add_real_card(P0, "Grumgully, the Generous", Zone::Battlefield, db());
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Red");
+    let token = token_copy(&mut runner, quasiduplicate, mare, "Green");
+    assert_eq!(growth(&runner, token), 1);
+    assert_eq!(
+        reading(
+            &mut runner,
+            "entered",
+            probes,
+            &[("Mare", mare), ("token", token)]
+        ),
+        ["entered: Mare R", "entered: token G"]
+    );
+}
+
+/// CR 614.12 + CR 607.5a: under Dress Down the token has no choice to make, and
+/// then no chosen color.
+#[test]
+fn mirrorlake_token_under_dress_down_is_not_asked() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    let dress_down = in_hand(&mut scenario, "Dress Down");
+    let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Red");
+    begin_cast(&mut runner, dress_down);
+    drive(&mut runner, None, &[]);
+    activate_mirrorlake(&mut runner, lake);
+    drive(&mut runner, Some(mare), &[]);
+    let token = only_token(&runner);
+    pass_until(&mut runner, |state| {
+        state.objects[&dress_down].zone == Zone::Graveyard
+    });
+    assert_eq!(
+        reading(
+            &mut runner,
+            "after Dress Down",
+            probes,
+            &[("Mare", mare), ("token", token)]
+        ),
+        ["after Dress Down: Mare R", "after Dress Down: token -"]
+    );
+}
+
+fn only_token(runner: &GameRunner) -> ObjectId {
+    let state = runner.state();
+    let tokens: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].is_token)
+        .collect();
+    assert_eq!(tokens.len(), 1);
+    tokens[0]
+}
+
+/// A recording made before the token was asked has no answer for the prompt, so
+/// playback stops there and says why. A current one plays through, and so does an
+/// old one whose color prompt already existed (Quasiduplicate).
+#[test]
+fn an_old_recording_stops_at_the_new_color_prompt() {
+    let outcome = |with_mirrorlake: bool, version: u32| {
+        let mut scenario = real_board();
+        let mare = in_hand(&mut scenario, MARE);
+        let quasiduplicate = in_hand(&mut scenario, "Quasiduplicate");
+        let lake = scenario.add_real_card(P0, "Littjara Mirrorlake", Zone::Battlefield, db());
+        let mut runner = scenario.build();
+        enter_real(&mut runner, mare, "Red");
+        let checkpoint = runner.state().clone();
+
+        let first = if with_mirrorlake {
+            GameAction::ActivateAbility {
+                source_id: lake,
+                ability_index: runner.state().objects[&lake]
+                    .abilities
+                    .iter()
+                    .position(|ability| matches!(&*ability.effect, Effect::CopyTokenOf { .. }))
+                    .expect("the copy ability"),
+                payment_mode: Default::default(),
+            }
+        } else {
+            GameAction::CastSpell {
+                object_id: quasiduplicate,
+                card_id: runner.state().objects[&quasiduplicate].card_id,
+                targets: Vec::new(),
+                payment_mode: Default::default(),
+            }
+        };
+        runner.act(first.clone()).expect("start the copy");
+        let mut played = vec![(P0, first)];
+        play_on(&mut runner, mare, &mut played);
+        let prompt_step = played.len() - 1;
+        let (player, token) = color_prompt(&runner);
+        choose(&mut runner, "Green");
+        played.push((
+            player,
+            GameAction::ChooseOption {
+                choice: "Green".to_string(),
+            },
+        ));
+
+        let mut log = ReplayLog::new(ReplayHeader {
+            format_config: checkpoint.format_config.clone(),
+            match_config: checkpoint.match_config,
+            player_count: 2,
+            first_player: Some(0),
+            seed: 42,
+            deck_data: None,
+            accepted_registrations: None,
+        });
+        log.format_version = Some(version);
+        for (actor, action) in played {
+            log.push_action(actor, action);
+        }
+        let mut player = ReplayPlayer::from_test_checkpoint(log, checkpoint);
+        let end = player.len();
+        let outcome = match player.seek(end) {
+            Ok(state) => format!("{:?}", state.objects[&token].chosen_color()),
+            Err(ReplayError::Desync { index, message }) => {
+                assert_eq!(index as usize, prompt_step);
+                assert!(message.contains("choosing its color"), "{message}");
+                "stopped at the prompt".to_string()
+            }
+            Err(other) => panic!("{other}"),
+        };
+        outcome
+    };
+    assert_eq!(
+        [
+            outcome(true, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
+            outcome(true, REPLAY_FORMAT_VERSION),
+            outcome(false, PLACED_COPY_COLOR_FORMAT_VERSION - 1),
+        ],
+        ["stopped at the prompt", "Some(Green)", "Some(Green)"],
+        "old Mirrorlake, current Mirrorlake, old Quasiduplicate"
+    );
+}
+
+/// The one Diamond Mare on the battlefield besides `original`.
+fn conjured_mare(runner: &GameRunner, original: ObjectId) -> ObjectId {
+    let state = runner.state();
+    let mares: Vec<_> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| *id != original && state.objects[id].name == MARE)
+        .collect();
+    assert_eq!(mares.len(), 1, "one conjured Mare");
+    mares[0]
+}
+
+/// A conjured card is not asked for a color yet. Until it is, its trigger ignores
+/// the color instead of going silent, also after a reload.
+#[test]
+fn conjured_mare_that_was_not_asked_fires_on_every_color() {
+    let mut scenario = real_board();
+    let mare = in_hand(&mut scenario, MARE);
+    scenario.add_creature_from_oracle(P0, "Prototype X-8", 4, 4, PROTOTYPE_X8);
+    let probes = [probe_set(&mut scenario), probe_set(&mut scenario)];
+    let mut runner = scenario.build();
+    enter_real(&mut runner, mare, "Red");
+    let conjured = conjured_mare(&runner, mare);
+    let sources = [("conjured Mare", conjured)];
+    let mut seen = reading(&mut runner, "conjured", probes[0], &sources);
+    let mut runner = load(save(&mut runner));
+    seen.extend(reading(&mut runner, "loaded", probes[1], &sources));
+    assert_eq!(
+        seen,
+        ["conjured: conjured Mare RGUC", "loaded: conjured Mare RGUC"]
+    );
+}
+
+/// CR 607.5a: a Mare conjured while Dress Down removes its abilities owed no
+/// choice, so its color is undefined and it stays silent.
+#[test]
+fn mare_conjured_under_dress_down_never_fires() {
+    let mut scenario = real_board();
+    let dress_down = in_hand(&mut scenario, "Dress Down");
+    let battalion = scenario
+        .add_spell_to_hand_from_oracle(P0, "Three Tree Battalion", false, THREE_TREE_BATTALION)
+        .id();
+    // Two Mares: Dress Down draws the first.
+    let mares = [0, 1].map(|_| scenario.add_real_card(P0, MARE, Zone::Library, db()));
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    let library = &mut runner.state_mut().players[0].library;
+    library.retain(|id| !mares.contains(id));
+    for mare in mares.into_iter().rev() {
+        library.insert(0, mare);
+    }
+    begin_cast(&mut runner, dress_down);
+    drive(&mut runner, None, &[]);
+    begin_cast(&mut runner, battalion);
+    while !matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }) {
+        runner.act(GameAction::PassPriority).expect("resolve");
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![mares[1]],
+        })
+        .expect("put the Mare onto the battlefield");
+    drive(&mut runner, None, &[]);
+    let conjured = conjured_mare(&runner, mares[1]);
+    pass_until(&mut runner, |state| {
+        state.objects[&dress_down].zone == Zone::Graveyard
+    });
+    assert_eq!(
+        reading(
+            &mut runner,
+            "after Dress Down",
+            probes,
+            &[("conjured Mare", conjured)]
+        ),
+        ["after Dress Down: conjured Mare -"]
     );
 }
 

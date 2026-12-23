@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "ChosenColorBy::SourceLinked and GameObject.linked_color"
+  "reason": "ChosenColorBy::SourceLinked, GameObject.linked_color, and the color prompt of a token copy that enters with counters"
 }

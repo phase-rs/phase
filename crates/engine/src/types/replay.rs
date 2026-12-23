@@ -52,7 +52,16 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// Version 13 asks for a copied "as this enters, choose a color" when a token
+/// copy enters with counters (Littjara Mirrorlake copying Diamond Mare; CR
+/// 614.12a + CR 707.6). Earlier versions created the token without asking, so
+/// `ReplayPlayer` rejects an older recording at the step that opens the prompt
+/// (see `PLACED_COPY_COLOR_FORMAT_VERSION`).
+pub const REPLAY_FORMAT_VERSION: u32 = PLACED_COPY_COLOR_FORMAT_VERSION;
+
+/// First format version in which a token copy that enters with counters asks for
+/// its copied color choice.
+pub const PLACED_COPY_COLOR_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
