@@ -508,6 +508,7 @@ face = [
   { key = "dragon's smile", class = "dropped_qualifier", clauses = ["Once during each of your turns, you may pay {0} rather than pay the mana cost for a spell you cast from exile."] },
   { key = "dragon-kami's egg", class = "dropped_qualifier", clauses = ["you may cast a creature spell from among cards you own in exile with hatching counters on them without paying its mana cost."] },
   { key = "dragonblood twins", class = "extra_effect", clauses = ["Double team"] },
+  { key = "dragonbroods' relic", class = "wrong_object", clauses = ["{3}{W}{U}{B}{R}{G}, Sacrifice this artifact: Create a 4/4 Dragon creature token named Reliquary Dragon that's all colors.", "It has flying, lifelink, and \"When this token enters, it deals 3 damage to any target.\""] },
   { key = "dragonclaw strike", class = "wrong_object", clauses = ["Then it fights up to one target creature an opponent controls."] },
   { key = "dragonhawk, fate's tempest", class = "wrong_count", clauses = ["At the beginning of your next end step, Dragonhawk deals 2 damage to each opponent for each of those cards that are still exiled."] },
   { key = "dragonlord kolaghan", class = "condition_wrong", clauses = ["Whenever an opponent casts a creature or planeswalker spell with the same name as a card in their graveyard, that player loses 10 life."] },
