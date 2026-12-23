@@ -1,0 +1,363 @@
+// Shared production casts for the native, hosted WASM and server boundaries.
+use engine::database::card_db::CardDatabase;
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
+};
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::{
+    AbilityCost, AdditionalCost, AdditionalCostInstance, AdditionalCostInstancePayment as Payment,
+    AdditionalCostOrigin as Origin, AdditionalCostRepeatability, TargetRef,
+};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionResponse, InteractionSessionId,
+    InteractionSubmission,
+};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub trait Transport {
+    fn install(&mut self, state: GameState);
+    fn state(&self) -> GameState;
+    fn act(&mut self, actor: PlayerId, action: GameAction) -> bool;
+    fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool;
+    fn view(&self, state: &GameState, seat: PlayerId) -> Value;
+}
+
+fn acceptance(state: &GameState, seat: PlayerId) -> InteractionSubmission {
+    let filtered = filter_state_for_viewer(state, seat);
+    let interaction = derive_viewer_interaction(state, &filtered, seat);
+    let offer = &interaction.opportunities[0];
+    let InteractionOpportunityResponse::ExactChoices { choices } = &offer.response else {
+        panic!()
+    };
+    choices
+        .iter()
+        .map(|choice| InteractionSubmission {
+            interaction_id: offer.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: choice.id.clone(),
+            },
+        })
+        .find(|input| {
+            matches!(
+                resolve_interaction_response(state, seat, input),
+                Ok(GameAction::DecideOptionalCost { index: 0 })
+            )
+        })
+        .unwrap()
+}
+
+pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
+    for (name, origin, color, budget, hidden, depth) in [
+        (
+            "Arco-Flagellant",
+            Origin::Squad,
+            ManaColor::Black,
+            7,
+            false,
+            2,
+        ),
+        ("Pyromatics", Origin::Replicate, ManaColor::Red, 8, false, 2),
+        ("Pyromatics", Origin::Replicate, ManaColor::Red, 6, false, 1),
+        ("Pyromatics", Origin::Replicate, ManaColor::Red, 5, false, 1),
+        ("Pyromatics", Origin::Replicate, ManaColor::Red, 6, true, 1),
+        ("Pyromatics", Origin::Replicate, ManaColor::Red, 5, true, 1),
+    ] {
+        for delegated in [false, true] {
+            if hidden && delegated {
+                continue;
+            }
+            let seat = if delegated { P1 } else { P0 };
+            let mut s = GameScenario::new_n_player(3, 42);
+            s.at_phase(Phase::PreCombatMain);
+            let id = s.add_real_card(
+                if hidden { P1 } else { P0 },
+                name,
+                if hidden { Zone::Library } else { Zone::Hand },
+                db,
+            );
+            for player in [P0, P1, PlayerId(2)] {
+                for _ in 0..3 {
+                    s.add_real_card(player, "Forest", Zone::Library, db);
+                }
+            }
+            let other = s.add_basic_land(P1, ManaColor::Red);
+            let mut lands = vec![];
+            let units =
+                |m| ManaUnit::new(m, engine::types::identifiers::ObjectId(0), false, vec![]);
+            let gonti = if hidden {
+                let mut mana = vec![
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::Black,
+                    ManaType::Black,
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::Red,
+                    ManaType::Red,
+                ];
+                if budget == 6 {
+                    mana.push(ManaType::Red);
+                }
+                s.with_mana_pool(P0, mana.into_iter().map(units).collect());
+                Some(s.add_real_card(P0, "Gonti, Lord of Luxury", Zone::Hand, db))
+            } else {
+                for _ in 0..budget {
+                    lands.push(s.add_basic_land(P0, color));
+                }
+                None
+            };
+            let slaver = delegated.then(|| {
+                s.with_mana_pool(P1, (0..4).map(|_| units(ManaType::Colorless)).collect());
+                s.add_real_card(P1, "Mindslaver", Zone::Battlefield, db)
+            });
+            let mut r = s.build();
+            engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+            engine::game::install_card_db(r.state_mut(), db.clone());
+            bind_interaction_authority(r.state_mut(), InteractionSessionId("repeat".into()))
+                .unwrap();
+            if let Some(slaver) = slaver {
+                r.act(GameAction::PassPriority).unwrap();
+                r.activate(slaver, 0)
+                    .target_player(P0)
+                    .pay_with(&[slaver])
+                    .resolve();
+                for _ in 0..200 {
+                    if r.state().turn_decision_controller == Some(P1)
+                        && r.state().active_player == P0
+                        && r.state().phase == Phase::PreCombatMain
+                    {
+                        break;
+                    }
+                    let action = match r.state().waiting_for {
+                        WaitingFor::Priority { .. } => GameAction::PassPriority,
+                        WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                            attacks: vec![],
+                            bands: vec![],
+                        },
+                        _ => panic!("{}", r.waiting_for_kind()),
+                    };
+                    r.act(action).unwrap();
+                }
+                assert_eq!(r.state().turn_decision_controller, Some(P1));
+            }
+            if let Some(g) = gonti {
+                r.act(GameAction::CastSpell {
+                    object_id: g,
+                    card_id: r.state().objects[&g].card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .unwrap();
+                r.resolve_top();
+                if matches!(
+                    r.state().waiting_for,
+                    WaitingFor::TriggerTargetSelection { .. }
+                ) {
+                    r.act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .unwrap();
+                }
+                r.resolve_top();
+                assert!(
+                    matches!(&r.state().waiting_for,WaitingFor::DigChoice{cards,..} if cards.contains(&id))
+                );
+                r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
+                assert!(r.state().objects[&id].face_down);
+                assert_eq!(r.state().players[0].mana_pool.total(), budget);
+                assert_eq!(
+                    r.state().players[0].mana_pool.count_color(ManaType::Red),
+                    budget - 3
+                );
+            }
+            let initial = r.state();
+            let target = TargetRef::Player(if hidden { P1 } else { PlayerId(2) });
+            let pre = origin == Origin::Replicate;
+            let price = parse_mtgjson_mana_cost(if pre { "{1}{R}" } else { "{2}" });
+            let branches: &[(u32, bool)] = match (budget, depth) {
+                (5, _) => &[(1, false)],
+                (_, 2) => &[(2, false), (0, true), (0, false), (1, false)],
+                _ => &[(1, false), (0, true), (0, false)],
+            };
+            for &(n, cancel) in branches {
+                t.install(initial.clone());
+                assert!(t.act(
+                    seat,
+                    GameAction::CastSpell {
+                        object_id: id,
+                        card_id: initial.objects[&id].card_id,
+                        targets: vec![],
+                        payment_mode: CastPaymentMode::Auto
+                    }
+                ));
+                for i in 0..=n {
+                    let state = t.state();
+                    if budget == 5 && i == 1 {
+                        assert!(matches!(
+                            state.waiting_for,
+                            WaitingFor::TargetSelection { .. }
+                        ));
+                        break;
+                    }
+                    let WaitingFor::OptionalCostChoice {
+                        player,
+                        pending_cast: p,
+                        times_kicked,
+                        origin: o,
+                        cost,
+                        ..
+                    } = &state.waiting_for
+                    else {
+                        panic!("missing {name} {i}")
+                    };
+                    assert_eq!((*player, *times_kicked, *o), (P0, i, origin));
+                    assert_eq!(
+                        (p.deferred_target_selection, p.keyword_queue_before_targets),
+                        (pre, pre)
+                    );
+                    assert!(p.ability.targets.is_empty());
+                    assert_eq!(
+                        p.ability.context.additional_cost_payments,
+                        vec![Payment::new(origin, 1); i as usize]
+                    );
+                    assert_eq!(p.declared_mana_additions, vec![price.clone(); i as usize]);
+                    let expected = AdditionalCostInstance::new(
+                        origin,
+                        AdditionalCost::Optional {
+                            cost: AbilityCost::Mana {
+                                cost: price.clone(),
+                            },
+                            repeatability: AdditionalCostRepeatability::Repeatable,
+                            printed_additional_cost_ordinal: None,
+                        },
+                    );
+                    assert_eq!(cost, &expected.cost);
+                    assert_eq!(p.additional_cost_prompt, Some(expected.key()));
+                    assert_eq!(p.additional_cost_queue, [expected]);
+                    if hidden {
+                        assert!(initial.objects[&id]
+                            .casting_permissions
+                            .get(p.casting_permission_index.unwrap().0)
+                            .is_some());
+                    }
+                    for viewer in [P0, P1, PlayerId(2)] {
+                        let view = t.view(&state, viewer);
+                        assert_eq!(
+                            view,
+                            json!(ClientGameStateRef::wrap(&state, Some(viewer)))["derived"]
+                                ["choice_presentation"]
+                        );
+                        if viewer == seat && !hidden {
+                            assert_eq!(
+                                view["question"],
+                                json!({"type":"PayKeywordCost","cost":price,"family":{"type":"Repeatable","keyword":origin,"declared":i,"next_total":i+1}})
+                            );
+                            assert_eq!(
+                                view["interaction_id"],
+                                json!(state.active_interaction_slots[0].interaction_id)
+                            );
+                            assert_eq!(view["source"]["object_id"], json!(id));
+                        } else {
+                            assert!(view.is_null());
+                        }
+                    }
+                    assert!(json!(ClientGameStateRef::wrap(&state, None))["derived"]
+                        ["choice_presentation"]
+                        .is_null());
+                    assert!(!t.act(
+                        if delegated { P0 } else { P1 },
+                        GameAction::DecideOptionalCost { index: 0 }
+                    ));
+                    assert_eq!(t.state().waiting_for, state.waiting_for);
+                    if cancel {
+                        assert!(t.act(seat, GameAction::CancelCast));
+                        break;
+                    }
+                    if i == n {
+                        assert!(t.act(seat, GameAction::DecideOptionalCost { index: 1 }));
+                        break;
+                    }
+                    let input = acceptance(&state, seat);
+                    assert!(t.submit(seat, input.clone()));
+                    let after = t.state();
+                    assert_ne!(
+                        after.active_interaction_slots,
+                        state.active_interaction_slots
+                    );
+                    assert!(!t.submit(seat, input));
+                    assert_eq!(t.state().waiting_for, after.waiting_for);
+                }
+                if pre && !cancel {
+                    assert!(matches!(
+                        t.state().waiting_for,
+                        WaitingFor::TargetSelection { .. }
+                    ));
+                    assert!(t.act(
+                        seat,
+                        GameAction::SelectTargets {
+                            targets: vec![target.clone()]
+                        }
+                    ));
+                }
+                let state = t.state();
+                let o = &state.objects[&id];
+                assert!(!state.objects[&other].tapped);
+                assert!(
+                    state.pending_cast.is_none()
+                        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+                );
+                if cancel {
+                    assert_eq!(o.zone, initial.objects[&id].zone);
+                    assert_eq!(
+                        o.casting_permissions,
+                        initial.objects[&id].casting_permissions
+                    );
+                    assert!(state.stack.is_empty() && o.additional_cost_payments.is_empty());
+                    assert_eq!(state.players[0].mana_pool, initial.players[0].mana_pool);
+                    assert!(lands.iter().all(|l| !state.objects[l].tapped));
+                    continue;
+                }
+                let spent = if pre { 2 + 2 * n } else { 3 + 2 * n };
+                let entry = state.stack.iter().find(|e| e.id == id).unwrap();
+                let StackEntryKind::Spell {
+                    actual_mana_spent,
+                    ability,
+                    ..
+                } = &entry.kind
+                else {
+                    panic!()
+                };
+                assert_eq!(*actual_mana_spent, spent);
+                assert_eq!(
+                    o.additional_cost_payments,
+                    vec![Payment::new(origin, 1); n as usize]
+                );
+                if pre {
+                    assert_eq!(
+                        ability.as_ref().unwrap().targets.as_slice(),
+                        std::slice::from_ref(&target)
+                    );
+                }
+                if hidden {
+                    assert_eq!(state.players[0].mana_pool.total(), budget - spent as usize);
+                } else {
+                    assert_eq!(
+                        lands.iter().filter(|l| state.objects[l].tapped).count(),
+                        spent as usize
+                    );
+                }
+            }
+        }
+    }
+}
