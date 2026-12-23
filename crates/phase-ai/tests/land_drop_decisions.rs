@@ -36,6 +36,8 @@ impl Row {
         if matches!(
             self.name,
             "kraken"
+                | "cathedral"
+                | "cathedral_control"
                 | "bell"
                 | "bell_control"
                 | "living"
@@ -157,6 +159,12 @@ rows! {
     tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
     exploration: &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], NotRanked, &[];
     exploration_last: &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], Fix, &["Simic Guildgate"];
+    cathedral: &["Swamp", "Mountain", "Grizzly Bears"], &["Cathedral of War", "Blackcleave Cliffs"], &[], NotRanked, &[];
+    cathedral_control: &["Swamp", "Mountain", "Grizzly Bears"], &["Restless Ridgeline", "Blackcleave Cliffs"], &[], Fix, &["Blackcleave Cliffs"];
+    arch: &["Island"; 9], &["Arch of Orazca", "Dimir Guildgate"], &[], NotRanked, &[];
+    arch_control: &["Island"; 8], &["Arch of Orazca", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    delver: &[], &["Forest", "Simic Guildgate"], &["Delver of Secrets"], NotRanked, &[];
+    delver_control: &[], &["Forest", "Simic Guildgate"], &["Air Elemental"], Fix, &["Simic Guildgate"];
     bell: &["Kormus Bell", "Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], NotRanked, &[];
     bell_control: &["Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
     living: &["Island", "Island", "Living Lands"], &["Forest", "Dimir Guildgate"], &[], NotRanked, &[];
@@ -287,6 +295,8 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
                 (1, "bell" | "bell_control") => 1,
                 (1, "crasher" | "crasher_control") => 5,
                 (1, "kraken") => 6,
+                (1, "cathedral" | "cathedral_control") => 3,
+                (0, "cathedral" | "cathedral_control") => 20,
                 (
                     _,
                     "kraken" | "bell" | "bell_control" | "living" | "living_control" | "crasher"
@@ -386,7 +396,9 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         assert_eq!(o.zone, Zone::Battlefield);
         o.tapped = matches!(
             row.name,
-            "rift_win"
+            "arch"
+                | "arch_control"
+                | "rift_win"
                 | "rift"
                 | "rift_control"
                 | "rift_tie"
@@ -427,7 +439,11 @@ fn run(row: &Row, report: bool) {
         }
         // Public scoring is deterministic under this fixed measurement config.
         let mut scores = score_candidates(&s, P0, &config);
-        let ordinary = matches!(row.name, "bell" | "living" | "raceway" | "crasher").then(|| {
+        let ordinary = matches!(
+            row.name,
+            "bell" | "living" | "raceway" | "crasher" | "cathedral" | "arch" | "delver"
+        )
+        .then(|| {
             let mut stable = scores.clone();
             stable.sort_by(|a, b| a.0.cmp_stable(&b.0));
             stable
@@ -609,6 +625,7 @@ fn fixes_are_nonempty() {
 }
 
 #[test]
+#[ignore = "Report the count inside the blocking filter separately"]
 fn kraken_filter_observation() {
     let row = Row {
         name: "kraken",

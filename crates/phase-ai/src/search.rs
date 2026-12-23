@@ -4362,7 +4362,8 @@ fn score_candidates_core_for_root(
         );
 
         #[cfg(test)]
-        if let Some(deadline) = root_scoring.before_rung {
+        if let Some(deadline) = root_scoring.before_rung.take() {
+            root_scoring.deadline = Some(deadline);
             services.deadline = deadline;
         }
         match run_iterative_deepening(state, ranked, tactical_weight, config, &mut services) {
@@ -29525,44 +29526,51 @@ mod land_root_tests {
     }
 
     #[test]
-    fn observed_easy() {
-        let cfg =
-            create_config_for_players(AiDifficulty::Easy, Platform::Native, 4).into_measurement(42);
-        assert!(!cfg.search.enabled);
-        // Admission removed, seeds 0..64. P passes, F plays Forest, R plays Ridgeline.
-        for (lands, expected) in [
+    fn observed_heuristic_only() {
+        for (difficulty, forward, reverse) in [
             (
-                ["Forest", "Restless Ridgeline"],
-                "PFPFFFFPFPFRFPFRFFRRFPFRFPPPFRPFRFPFRPPRRFFFFPPFPFRFRFRFRFRPRPRF",
+                AiDifficulty::VeryEasy,
+                "PFPFFFFPFPFRFPFRFPRRFPFRFPPPFRPFRFPFRPPRRPFFFPPFPPRFRPRPRPRPRPRF",
+                "PFPFRFRPRPRFRPRFRPFFRPRFRPPPRFPRFFPRFPPFFPRRRPPRPPFRFPFPFPFPFPFR",
             ),
             (
-                ["Restless Ridgeline", "Forest"],
+                AiDifficulty::Easy,
+                "PFPFFFFPFPFRFPFRFFRRFPFRFPPPFRPFRFPFRPPRRFFFFPPFPFRFRFRFRFRPRPRF",
                 "PFPFFFRPRPRFFPRFFRFFRPRFRPPPRFPRFFPRFPPFFRFFRPPRPRFRFRFRFRFPFPFF",
             ),
         ] {
-            let (state, _, _) = setup(
-                &["Mountain"],
-                &lands,
-                &["Cultivate"],
-                Phase::PreCombatMain,
-                FormatConfig::standard(),
-            );
-            LAND_ANALYSES.set(0);
-            let draws = (0..64)
-                .map(|seed| {
-                    match choose_action(&state, P0, &cfg, &mut ChaCha20Rng::seed_from_u64(seed))
-                        .unwrap()
-                    {
-                        GameAction::PlayLand { object_id, .. } => {
-                            state.objects[&object_id].name.chars().next().unwrap()
+            let cfg =
+                create_config_for_players(difficulty, Platform::Native, 4).into_measurement(42);
+            assert!(!cfg.search.enabled);
+            // Admission removed, seeds 0..64. P passes, F plays Forest, R plays Ridgeline.
+            for (lands, expected) in [
+                (["Forest", "Restless Ridgeline"], forward),
+                (["Restless Ridgeline", "Forest"], reverse),
+            ] {
+                let (state, _, _) = setup(
+                    &["Mountain"],
+                    &lands,
+                    &["Cultivate"],
+                    Phase::PreCombatMain,
+                    FormatConfig::standard(),
+                );
+                LAND_ANALYSES.set(0);
+                let draws = (0..64)
+                    .map(|seed| {
+                        match choose_action(&state, P0, &cfg, &mut ChaCha20Rng::seed_from_u64(seed))
+                            .unwrap()
+                        {
+                            GameAction::PlayLand { object_id, .. } => {
+                                state.objects[&object_id].name.chars().next().unwrap()
+                            }
+                            GameAction::PassPriority => 'P',
+                            other => panic!("{other:?}"),
                         }
-                        GameAction::PassPriority => 'P',
-                        other => panic!("{other:?}"),
-                    }
-                })
-                .collect::<String>();
-            assert_eq!(draws, expected);
-            assert_eq!(LAND_ANALYSES.get(), 0);
+                    })
+                    .collect::<String>();
+                assert_eq!(draws, expected, "{difficulty:?} {lands:?}");
+                assert_eq!(LAND_ANALYSES.get(), 0);
+            }
         }
     }
 
@@ -29586,7 +29594,7 @@ mod land_root_tests {
                     &RootPriorityDomain::new(&state, P0),
                     &config,
                     &AiSession::arc_from_game(&state),
-                    Some(deadline),
+                    deadline,
                     context,
                     RootReuse::Fresh,
                     RootScoringPass {
@@ -29596,7 +29604,7 @@ mod land_root_tests {
                 )
             };
             let base = score(
-                Deadline::after(0),
+                Some(Deadline::after(0)),
                 &mut RootScoringContext::default(),
                 LandAdmission::Disabled,
             );
@@ -29606,24 +29614,27 @@ mod land_root_tests {
             );
             let mut expired = RootScoringContext::default();
             assert_eq!(
-                score(Deadline::after(0), &mut expired, LandAdmission::Search),
+                score(
+                    Some(Deadline::after(0)),
+                    &mut expired,
+                    LandAdmission::Search
+                ),
                 base
             );
             assert_eq!(expired.accepted_depths, [None]);
             assert_eq!(expired.land_selection, LandSelection::Ordinary);
 
             // An already expired forecast refuses admission. Also expire the
-            // budget at the first rung guard, after a successful forecast.
+            // shared budget once after a successful forecast. The retry must
+            // inherit it without an override or a second injection.
             let mut late = RootScoringContext {
                 before_rung: Some(Deadline::after(0)),
                 ..Default::default()
             };
             LAND_ANALYSES.set(0);
-            assert_eq!(
-                score(Deadline::none(), &mut late, LandAdmission::Search),
-                base
-            );
+            assert_eq!(score(None, &mut late, LandAdmission::Search), base);
             assert_eq!(LAND_ANALYSES.get(), 1);
+            assert!(late.before_rung.is_none());
             assert_eq!(late.accepted_depths, [None, None]);
             assert_eq!(late.land_selection, LandSelection::Ordinary);
         }
@@ -29881,7 +29892,10 @@ mod land_root_tests {
             let duel = ginger
                 || matches!(
                     name,
-                    "bell"
+                    "cathedral"
+                        | "cathedral_control"
+                        | "kraken"
+                        | "bell"
                         | "bell_control"
                         | "living"
                         | "living_control"
@@ -29905,6 +29919,9 @@ mod land_root_tests {
                 .iter()
                 .map(|card| scenario.add_real_card(P0, card, Zone::Battlefield, db()))
                 .collect::<Vec<_>>();
+            if name == "kraken" {
+                scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db());
+            }
             let mut hand = lands.iter().chain(spells).collect::<Vec<_>>();
             if reverse {
                 hand.reverse();
@@ -29932,6 +29949,8 @@ mod land_root_tests {
             if duel {
                 state.players[0].life = 20;
                 state.players[1].life = match name {
+                    "cathedral" | "cathedral_control" => 3,
+                    "kraken" => 6,
                     "bell" | "bell_control" => 1,
                     "crasher" | "crasher_control" => 5,
                     "living" | "living_control" | "raceway" | "raceway_control" => 20,
@@ -29940,7 +29959,7 @@ mod land_root_tests {
             } else if rift {
                 state.players[1].life = 3;
             }
-            if ginger || rift || name == "rift_win" {
+            if ginger || rift || matches!(name, "rift_win" | "arch" | "arch_control") {
                 for id in board_ids {
                     state.objects.get_mut(&id).unwrap().tapped = true;
                 }
@@ -30054,6 +30073,13 @@ mod land_root_tests {
     free_turn_rows! {
         presence_undamaged: "undamaged", &["Maro"], &["Island","Forest","Swamp"], &[], &[];
         presence_undamaged_control: "undamaged_control", &["Grizzly Bears"], &["Island","Forest","Swamp"], &[], &[U,U,U];
+        observed_cathedral: "cathedral", &["Swamp", "Mountain", "Grizzly Bears"], &["Cathedral of War", "Blackcleave Cliffs"], &[], &[];
+        observed_cathedral_control: "cathedral_control", &["Swamp", "Mountain", "Grizzly Bears"], &["Restless Ridgeline", "Blackcleave Cliffs"], &[], &[T_LEFT,LEFT];
+        observed_arch: "arch", &["Island"; 9], &["Arch of Orazca", "Dimir Guildgate"], &[], &[];
+        observed_arch_control: "arch_control", &["Island"; 8], &["Arch of Orazca", "Dimir Guildgate"], &[], &[LEFT,T];
+        observed_delver: "delver", &[], &["Forest", "Simic Guildgate"], &["Delver of Secrets"], &[];
+        observed_delver_control: "delver_control", &[], &["Forest", "Simic Guildgate"], &["Air Elemental"], &[LEFT,T];
+        observed_kraken: "kraken", &["Island", "Island", "Kraken of the Straits"], &["Island", "Dimir Guildgate"], &[], &[LEFT,T];
         observed_bell: "bell", &["Kormus Bell", "Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], &[];
         observed_bell_control: "bell_control", &["Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], &[LEFT,T];
         observed_living: "living", &["Island", "Island", "Living Lands"], &["Forest", "Dimir Guildgate"], &[], &[];

@@ -418,6 +418,8 @@ fn modal_face_first_drop_is_unsupported() {
     let (mut r, ids) = position(&[], &["Branchloft Pathway"]);
     let analysis = analyze(r.state());
     assert!(matches!(analysis.lands.as_slice(), [None]));
+    assert_eq!(analysis.work.timing_checks, 0);
+    assert_eq!(analysis.work.entry_simulations, 1);
     assert_eq!(analysis.work.continuation_submissions, 0);
     play(&mut r, ids[0]);
     // CR 712.12: the player chooses a land face before it enters.
@@ -588,12 +590,14 @@ fn e4_outlook_and_e5_consumed_witness() {
 }
 
 #[test]
-fn review_adventure_enabled() {
-    let (r, ids) = position(&["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"]);
-    let a = analyze(r.state());
-    // CR 715.3a: Lasting Fayth is cast using its Adventure characteristics.
-    assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[0]]));
-    assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
+fn land_front_with_an_adventure_refuses_before_entry() {
+    let (mut r, ids) = position(&["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"]);
+    assert_timing_refusal(r.state(), 0);
+    play_to_priority(&mut r, ids[1]);
+    // CR 715.3a: the casting authority still offers Lasting Fayth after the sixth land.
+    assert!(candidate_actions(r.state())
+        .iter()
+        .any(|c| matches!(c.action, GameAction::CastSpell {object_id, ..} if object_id == ids[0])));
 }
 
 #[test]
@@ -758,7 +762,7 @@ fn review_prohibited_modal_back() {
     prohibited_hand(4, "Tangled Florahedron", "Tangled Vale");
 }
 
-fn assert_timing_refusal(state: &GameState) {
+fn assert_timing_refusal(state: &GameState, checks: u32) {
     let lands = issued(state);
     assert_eq!(lands.len(), 2);
     let mut work = LandAnalysisWork::default();
@@ -766,37 +770,34 @@ fn assert_timing_refusal(state: &GameState) {
         analyze_land_plays_with_work(state, P0, &lands, LIMITS, Deadline::none(), &mut work)
             .is_none()
     );
-    assert!(work.timing_checks > 0);
+    assert_eq!(work.timing_checks, checks);
     assert_eq!(work.entry_simulations, 0);
     assert_eq!(work.priority_queries, 0);
 }
 
 #[test]
-fn timing_checks_every_spell_face_before_entry() {
+fn timing_refuses_second_spell_faces_before_entry() {
     for name in [
         "Counterspell",
         "Ambush Viper",
         "Hypnotic Sprite",
+        "Horn of Valhalla",
+        "Delver of Secrets",
         "Discovery",
         "Flamescroll Celebrant",
     ] {
         let (r, _) = position(&["Island"; 2], &["Island", "Dimir Guildgate", name]);
-        assert_timing_refusal(r.state());
+        assert_timing_refusal(r.state(), 1);
     }
     let (r, _) = position(
         &["Teferi, Mage of Zhalfir", "Island"],
         &["Island", "Dimir Guildgate", "Air Elemental"],
     );
-    assert_timing_refusal(r.state());
-    for name in ["Air Elemental", "Horn of Valhalla"] {
-        let (r, _) = position(&["Island"], &["Island", "Dimir Guildgate", name]);
-        let analysis = analyze(r.state());
-        assert_eq!(analysis.work.entry_simulations, 2);
-        assert_eq!(
-            analysis.work.timing_checks,
-            if name == "Air Elemental" { 1 } else { 2 }
-        );
-    }
+    assert_timing_refusal(r.state(), 1);
+    let (r, _) = position(&["Island"], &["Island", "Dimir Guildgate", "Air Elemental"]);
+    let analysis = analyze(r.state());
+    assert_eq!(analysis.work.entry_simulations, 2);
+    assert_eq!(analysis.work.timing_checks, 1);
 }
 
 #[test]
@@ -819,7 +820,7 @@ fn timing_only_includes_the_actors_own_commanders() {
             .unwrap()
             .is_commander = true;
         if owner == P0 {
-            assert_timing_refusal(runner.state());
+            assert_timing_refusal(runner.state(), 1);
         } else {
             assert_eq!(analyze(runner.state()).work.entry_simulations, 2);
         }
@@ -989,7 +990,7 @@ fn e6_new_casts() {
         let ruins = s.add_real_card(P0, "Foreboding Ruins", Zone::Hand, db);
         let spell = s.add_real_card(P0, "Bedevil", Zone::Hand, db);
         let mut runner = s.build();
-        assert_timing_refusal(runner.state());
+        assert_timing_refusal(runner.state(), 1);
         play(&mut runner, ruins);
         assert!(
             matches!(&runner.state().waiting_for,WaitingFor::RevealChoice{player:P0,cards,..} if cards.contains(&mountain))
@@ -1156,6 +1157,7 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
                     changed_objects: 1,
                     changed_players: dies,
                     changed_statics: dies,
+                    ..Default::default()
                 }
             );
         }
@@ -1176,6 +1178,95 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
             } else {
                 Zone::Battlefield
             }
+        );
+    }
+}
+
+#[test]
+fn attack_trigger_must_watch_the_land_itself() {
+    use engine::types::{ability::TargetFilter, triggers::TriggerMode};
+    let db = shared_card_db().unwrap();
+    for (name, self_only) in [("Cathedral of War", false), ("Restless Ridgeline", true)] {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_life(P1, 3);
+        for n in ["Swamp", "Mountain", "Grizzly Bears"] {
+            s.add_real_card(P0, n, Zone::Battlefield, db);
+        }
+        let land = s.add_real_card(P0, name, Zone::Hand, db);
+        let cliffs = s.add_real_card(P0, "Blackcleave Cliffs", Zone::Hand, db);
+        let r = s.build();
+        let state = r.state();
+        assert!(!state.objects[&state.battlefield[2]].tapped);
+        // CR 702.83a: exalted can trigger on another creature attacking alone.
+        let [trigger] = state.objects[&land].base_trigger_definitions.as_slice() else {
+            panic!("expected one attack trigger on {name}")
+        };
+        assert_eq!(trigger.mode, TriggerMode::Attacks);
+        assert_eq!(
+            matches!(trigger.valid_card, Some(TargetFilter::SelfRef)),
+            self_only
+        );
+        let facts = analyze(state);
+        assert_eq!(fact(&facts, cliffs).entry, EtbTapState::Untapped);
+        assert_eq!(
+            facts.work.entry_simulations,
+            1 + u32::from(self_only),
+            "{name}"
+        );
+        assert_eq!(
+            facts.lands.iter().flatten().any(|f| f.land == land),
+            self_only
+        );
+    }
+}
+
+#[test]
+fn arch_observes_the_blessing_at_ten_permanents() {
+    for count in [8, 9] {
+        let (mut r, ids) = position(
+            &vec!["Island"; count],
+            &["Arch of Orazca", "Dimir Guildgate"],
+        );
+        for id in r.state().battlefield.clone() {
+            r.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        }
+        assert!(r.state().city_blessing.is_empty());
+        let facts = analyze(r.state());
+        for id in ids.iter().copied() {
+            let mut fork = GameRunner::from_state(r.state().clone());
+            play_to_priority(&mut fork, id);
+            // CR 702.131b: ascend on a permanent grants the blessing at ten permanents.
+            let blessed = id == ids[0] && count == 9;
+            assert_eq!(fork.state().city_blessing.contains(&P0), blessed);
+            assert_eq!(
+                fact(&facts, id).side_effects,
+                LandSideEffects {
+                    changed_designations: usize::from(blessed),
+                    ..Default::default()
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn artifact_land_can_grant_an_enduring_story() {
+    let (r, ids) = position(
+        &["Bombur, Gentle Dreamer", "Great Furnace"],
+        &["Seat of the Synod", "Island"],
+    );
+    assert!(r.state().enduring_story.is_empty());
+    let facts = analyze(r.state());
+    for id in ids.iter().copied() {
+        let mut fork = GameRunner::from_state(r.state().clone());
+        play_to_priority(&mut fork, id);
+        // CR 702.195a: only the artifact land is a third qualifying permanent.
+        let storied = id == ids[0];
+        assert_eq!(fork.state().enduring_story.contains(&P0), storied);
+        assert_eq!(
+            fact(&facts, id).side_effects.changed_designations,
+            usize::from(storied)
         );
     }
 }

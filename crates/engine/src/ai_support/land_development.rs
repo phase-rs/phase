@@ -7,7 +7,6 @@ use crate::game::{
     },
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
-    printed_cards::swap_object_faces,
     replacement,
     restrictions::spell_confined_to_sorcery_timing,
     turn_control,
@@ -15,7 +14,6 @@ use crate::game::{
 use crate::types::{
     ability::{AbilityCost, ReplacementMode, ResolvedAbility, TargetFilter, TriggerDefinition},
     actions::GameAction,
-    card::LayoutKind,
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, StackEntryKind, WaitingFor},
     identifiers::ObjectId,
@@ -83,9 +81,12 @@ fn entry_definitions(face: &GameObject) -> Option<SelfEntryTrigger> {
     ) {
         if is_etb_self_trigger(trigger) {
             entry = SelfEntryTrigger::Present;
-        } else if trigger.mode != TriggerMode::Attacks {
+        } else if trigger.mode != TriggerMode::Attacks
+            || !matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
+        {
             // CR 603.2: later events can trigger obligations invisible at entry,
-            // including cumulative upkeep (CR 702.24a).
+            // including cumulative upkeep (CR 702.24a) and exalted (CR 702.83a).
+            // Only an attack by this land itself is exempt.
             return None;
         }
     }
@@ -121,6 +122,8 @@ pub struct LandSideEffects {
     pub changed_objects: usize,
     /// Seats changed beyond the hand play and land count.
     pub changed_players: usize,
+    /// Player designation sets that changed outside the Player records.
+    pub changed_designations: usize,
     /// Battlefield definitions that started or stopped applying.
     pub changed_statics: usize,
 }
@@ -177,6 +180,9 @@ impl LandSideEffects {
         Self {
             changed_objects: changed_or_gone + appeared,
             changed_players,
+            // CR 702.131c + CR 702.195b: each designation is held independently by players.
+            changed_designations: usize::from(root.city_blessing != next.city_blessing)
+                + usize::from(root.enduring_story != next.enduring_story),
             changed_statics: root_statics
                 .symmetric_difference(&applying_statics(next))
                 .count(),
@@ -287,7 +293,7 @@ pub fn analyze_land_plays_with_work(
         return None;
     }
     // CR 903.8: include only this player's commanders. Freeze source identities before simulation.
-    // CR 715.3a: a land front can have a castable Adventure. Let the cast verdict check every hand object.
+    // CR 715.3a: include land fronts so the timing fence sees their Adventures.
     let sources = hand
         .iter()
         .copied()
@@ -442,10 +448,12 @@ impl Forecast<'_> {
         )
     }
 
-    // CR 304.1 + CR 702.8a: asked once, at the root. Printed and granted flash are read by presence; an alternative-cost, offering or target-dependent flash route (CR 601.3c, CR 118.9, CR 702.48a) is read only as it stands now.
+    /// CR 304.1 + CR 702.8a: ask about instant timing on the current object at the root.
+    /// Casting owns face projection. To avoid duplicating it, any second nonland
+    /// face turns off the preference, including Adventure, Omen, split and modal
+    /// double-faced spells. This also excludes transforming cards even when the
+    /// back cannot be cast (CR 712.11). A land back leaves front timing unchanged.
     fn spell_timing(&mut self, state: &GameState, id: ObjectId) -> Option<SpellTiming> {
-        use crate::game::keywords::object_has_effective_keyword_kind;
-        use crate::types::keywords::KeywordKind;
         let obj = state.objects.get(&id)?;
         if !obj.card_types.core_types.contains(&CoreType::Land) {
             count(self.deadline, &mut self.work.timing_checks)?;
@@ -453,37 +461,10 @@ impl Forecast<'_> {
                 return Some(SpellTiming::InstantPossible);
             }
         }
-        // CR 715.3a + CR 720.3a + CR 709.3a + CR 712.11c: evaluate the elected
-        // characteristics, using the same face swap as the casting pipeline.
-        let Some(back) = &obj.back_face else {
-            return Some(SpellTiming::SorceryOnly);
-        };
-        match back.layout_kind {
-            Some(
-                LayoutKind::Adventure | LayoutKind::Omen | LayoutKind::Split | LayoutKind::Modal,
-            ) => {
-                if back.card_types.core_types.contains(&CoreType::Land) {
-                    return Some(SpellTiming::SorceryOnly);
-                }
-            }
-            None => return Some(SpellTiming::InstantPossible),
-            Some(
-                LayoutKind::Single
-                | LayoutKind::Transform
-                | LayoutKind::Flip
-                | LayoutKind::Meld
-                | LayoutKind::Prepare,
-            ) => return Some(SpellTiming::SorceryOnly),
-        }
-        count(self.deadline, &mut self.work.timing_checks)?;
-        let mut projected = state.clone();
-        swap_object_faces(projected.objects.get_mut(&id)?);
-        // CR 702.127a: an aftermath half cannot be cast from hand or command.
-        // CR 702.102b: the timing query cannot project combined fused characteristics.
-        if (!object_has_effective_keyword_kind(&projected, id, KeywordKind::Aftermath)
-            && !spell_confined_to_sorcery_timing(&projected, self.actor, id))
-            || (obj.zone == Zone::Hand
-                && object_has_effective_keyword_kind(state, id, KeywordKind::Fuse))
+        if obj
+            .back_face
+            .as_ref()
+            .is_some_and(|back| !back.card_types.core_types.contains(&CoreType::Land))
         {
             return Some(SpellTiming::InstantPossible);
         }
