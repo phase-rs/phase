@@ -73,7 +73,7 @@ use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment}
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
-    TokenSpec,
+    TokenBlockingChoice, TokenSpec,
 };
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
@@ -10708,8 +10708,34 @@ impl PendingBatchDeliveries {
         let Some(staged) = &self.staged else {
             return Ok(());
         };
-        if staged.population_devour_snapshot.is_some() && !self.is_change_zone_population() {
-            return Err("only a ChangeZone population owns a Devour snapshot".to_string());
+        if staged.population_devour_snapshot.is_some()
+            && !self.is_change_zone_population()
+            && !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+        {
+            return Err(
+                "only a battlefield-entering staged batch owns a pre-entry snapshot".to_string(),
+            );
+        }
+        if !staged.pre_choice_player_life.is_empty() {
+            if !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+            {
+                return Err(
+                    "only a battlefield-entering staged batch owns a pre-choice life snapshot"
+                        .to_string(),
+                );
+            }
+            let mut seen_players = HashSet::new();
+            for entry in &staged.pre_choice_player_life {
+                if !seen_players.insert(entry.player) {
+                    return Err("staged batch pre-choice life lists a player twice".to_string());
+                }
+            }
         }
         let members = &staged.members;
         if members.is_empty() {
@@ -11860,6 +11886,14 @@ pub struct StagedBatchDelivery {
     /// after every approved sibling has delivered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_library_shuffles: Vec<StagedLibraryShuffle>,
+    /// CR 614.12 + CR 616.1: each player's life state captured before the
+    /// batch's first replacement choice for multi-member battlefield entries,
+    /// so a life payment on one co-entrant (e.g. a shock land) does not alter
+    /// entry replacement conditions on another co-entrant (e.g. Lakeside Shack).
+    /// Payment affordability (`can_pay_life_cost`, `as_enters_pay_terms`) still
+    /// reads live life (CR 118.3 + CR 119.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_choice_player_life: Vec<PreChoicePlayerLife>,
     /// Derived lookup only. Cache warmth is neither persisted nor game state.
     #[serde(skip)]
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
@@ -11891,6 +11925,7 @@ impl PartialEq for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         *stage == other.stage
@@ -11902,6 +11937,7 @@ impl PartialEq for StagedBatchDelivery {
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
             && *deferred_library_shuffles == other.deferred_library_shuffles
+            && *pre_choice_player_life == other.pre_choice_player_life
     }
 }
 
@@ -11922,6 +11958,28 @@ pub struct StagedLibraryShuffle {
     pub count: std::num::NonZeroUsize,
 }
 
+/// CR 614.12 + CR 616.1: one player's life total captured before the first
+/// replacement choice of a multi-member simultaneous battlefield entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreChoicePlayerLife {
+    pub player: PlayerId,
+    pub life: i32,
+}
+
+/// CR 614.12: the pre-entry facts of a staged multi-member battlefield entry,
+/// published while its owner is off `resolution_stack`
+/// (`zone_pipeline::with_detached_staged_entry`). Every member's entry is
+/// decided against them, at approval and at delivery alike.
+#[derive(Debug, Clone)]
+pub(crate) struct DetachedStagedEntry {
+    /// The batch's members. An unrelated nested entry is not among them.
+    pub(crate) members: Vec<ObjectId>,
+    /// [`StagedBatchDelivery::pre_choice_player_life`].
+    pub(crate) pre_choice_player_life: Vec<PreChoicePlayerLife>,
+    /// [`StagedBatchDelivery::population_devour_snapshot`].
+    pub(crate) pre_entry_battlefield: Option<HashSet<ObjectId>>,
+}
+
 /// Renders what `PartialEq` compares; the lookup cache is neither.
 impl std::fmt::Debug for StagedBatchDelivery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -11935,6 +11993,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         formatter
@@ -11948,6 +12007,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             .field("population_devour_snapshot", population_devour_snapshot)
             .field("replacement_destructions", replacement_destructions)
             .field("deferred_library_shuffles", deferred_library_shuffles)
+            .field("pre_choice_player_life", pre_choice_player_life)
             .finish()
     }
 }
@@ -13825,6 +13885,10 @@ pub struct PendingTokenBattlefieldEntry {
     /// CR 509.4: the bound attacker to block at completed battlefield entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker: Option<ObjectIncarnationRef>,
+    /// CR 509.4: whether the blocking attacker is pinned or the token
+    /// controller's choice (`Pinned` default omitted).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
 }
 
 /// Synchronous access to the exact batch owner parked by a paused move.
@@ -14107,6 +14171,15 @@ pub enum PendingCounterPostAction {
         source_id: ObjectId,
         controller: PlayerId,
     },
+    /// CR 509.4 + CR 506.3e: finish an entrant's controller-chosen blocking
+    /// attacker before its entry events publish. Re-parked by the drain when
+    /// the prompt pauses; a resumed run sees the block already placed by the
+    /// answer handler (or recomputes 0/1 live attackers and clears the choice
+    /// on the parked entry).
+    SettleEntryBlocking {
+        object_id: ObjectId,
+        controller: PlayerId,
+    },
     FinalizeOutsideGameCardEntry {
         object_id: ObjectId,
         source_id: ObjectId,
@@ -14138,6 +14211,8 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
     },
@@ -14160,8 +14235,14 @@ pub enum PendingCounterPostAction {
         attack_destination: EntryAttackDestination,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         source_id: ObjectId,
         controller: PlayerId,
+        /// CR 508.4: this entrant's attack request is `ChooseDefender`; the
+        /// attack prompt owed before any blocking prompt.
+        #[serde(default)]
+        choose_defender: bool,
         remaining_modifications: Vec<ContinuousModification>,
         /// CR 608.2h + CR 707.9b: donor incarnation carried across the
         /// counter pause so resumed dynamic-P/T stamps halve donor values.
@@ -14211,6 +14292,8 @@ pub enum PendingCounterPostAction {
         /// CR 509.4: the bound attacker to block at completed battlefield entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocking_attacker: Option<ObjectIncarnationRef>,
+        #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+        blocking_choice: TokenBlockingChoice,
         attach_to: Option<AttachTarget>,
         sacrifice_at: Option<Duration>,
         created_ids: Vec<ObjectId>,
@@ -22964,7 +23047,7 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
         fn parked_chain(&mut self, node: &ResolvedAbility, mirrored: bool) -> Result<(), String> {
             if let Some(owner) = node.context.damage_delivery_owner {
                 self.reserve(owner)?;
-                match (&node.effect, node.context.direct_damage_result) {
+                match (&node.effect, node.context.direct_damage_result.as_ref()) {
                     (Effect::ResumeDamageBatch { .. }, _) => {
                         if !self.batches.insert(owner) {
                             return Err("unrelated parked damage batches share an owner".into());
@@ -29905,6 +29988,17 @@ pub enum WaitingFor {
         )]
         purpose: AttackTargetChoicePurpose,
     },
+    /// CR 509.4 + CR 506.3e: choose which attacking creature a token put onto
+    /// the battlefield blocking blocks as it enters. The engine supplies the
+    /// complete live legal set (creatures still attacking the token
+    /// controller, a planeswalker they control, or a battle they protect);
+    /// blocking restrictions do not apply (CR 509.4b). Answered with the
+    /// existing `GameAction::ChooseTarget` object pick, never a declaration.
+    EntryBlockingAttackerChoice {
+        player: PlayerId,
+        object_id: ObjectId,
+        valid_attackers: Vec<ObjectId>,
+    },
     /// CR 103.5 + 103.5b: London mulligan — each un-kept player decides
     /// simultaneously. The `pending` list holds every player who has not yet
     /// finished the flow, each with their current mulligan count and a
@@ -33724,6 +33818,7 @@ impl WaitingFor {
             WaitingFor::MeldPairChoice { .. } => "MeldPairChoice",
             WaitingFor::MeldAttackTargetChoice { .. } => "MeldAttackTargetChoice",
             WaitingFor::EntryAttackTargetChoice { .. } => "EntryAttackTargetChoice",
+            WaitingFor::EntryBlockingAttackerChoice { .. } => "EntryBlockingAttackerChoice",
             WaitingFor::MulliganDecision { .. } => "MulliganDecision",
             WaitingFor::OpeningHandBottomCards { .. } => "OpeningHandBottomCards",
             WaitingFor::ManaPayment { .. } => "ManaPayment",
@@ -33903,6 +33998,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { player, .. }
             | WaitingFor::MeldAttackTargetChoice { player, .. }
             | WaitingFor::EntryAttackTargetChoice { player, .. }
+            | WaitingFor::EntryBlockingAttackerChoice { player, .. }
             | WaitingFor::ManaPayment { player, .. }
             | WaitingFor::ManaSourceSelection { player, .. }
             | WaitingFor::ChooseXValue { player, .. }
@@ -34187,6 +34283,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -34489,6 +34586,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -34706,6 +34804,7 @@ impl WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }
@@ -37728,6 +37827,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
+    ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
         $view.$field.clone_from(&$live.$field);
     };
@@ -38205,6 +38305,12 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
+    /// CR 614.12: what the entry readers need from a staged battlefield batch
+    /// whose owner is off `resolution_stack` while the scheduler consults or
+    /// delivers its members. Restored within one call; never serialized (a
+    /// paused owner is back on the stack and is read there).
+    #[serde(skip)]
+    pub(crate) detached_staged_entry: Option<Box<DetachedStagedEntry>>,
     /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
     /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
@@ -40265,6 +40371,16 @@ declare_game_state! {
     /// `last_reveal_choice_found_nothing` — per the PR #5834/#5836 review.)
     #[serde(skip)]
     pub last_parent_target_missing_reason: Option<crate::types::ability::ParentTargetMissingReason>,
+
+    /// CR 701.23a + CR 608.2c: The player whose zones the search instruction
+    /// just resolved examined, from `search_library::prepare_effective_search`.
+    /// Written by `search_library::resolve`, taken by `effects::resolve_chain_body`
+    /// right after that dispatch to bind a synchronously completed search's
+    /// "that player" readers (a paused search binds from
+    /// `active_search_decision_controls` at its handoff).
+    /// Transient resolution bookkeeping — not serialized.
+    #[serde(skip)]
+    pub(crate) last_searched_zone_owner: Option<PlayerId>,
 
     /// CR 701.20e: Cards the controller is privately "looking at" during the
     /// current resolution — the looker-scoped peek window of a bare
@@ -43139,6 +43255,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -47025,7 +47142,14 @@ impl GameState {
     /// CR 614.12 + CR 614.1c: the battlefield as it stood before the active
     /// simultaneous entry began, when the entry captured one (a co-entering
     /// Devour sacrifice pool or population-counting as-enters replacement).
-    /// The same frame-owned snapshot as [`Self::active_devour_eligible_snapshot`].
+    /// The same snapshot as [`Self::active_devour_eligible_snapshot`].
+    ///
+    /// A paused entry's owner is read from `resolution_stack`. A staged batch
+    /// delivers with its owner off the stack, so its members (a Clone reading
+    /// the entry replacements it copied) read [`Self::detached_staged_entry`].
+    /// The stack is read first: a snapshot frame there was raised by the
+    /// detached batch's own delivery, or by an enclosing entry whose snapshot
+    /// kept the batch from capturing one.
     pub fn active_pre_entry_battlefield_snapshot(&self) -> Option<&HashSet<ObjectId>> {
         self.resolution_stack
             .active_change_zone_or_post_replacement_child()
@@ -47033,8 +47157,54 @@ impl GameState {
             .or_else(|| {
                 self.resolution_stack
                     .active_batch_delivery_or_post_replacement_child()
-                    .and_then(|batch| batch.pre_entry_battlefield.as_ref())
+                    .and_then(|batch| {
+                        batch.pre_entry_battlefield.as_ref().or_else(|| {
+                            batch
+                                .staged
+                                .as_ref()
+                                .and_then(|staged| staged.population_devour_snapshot.as_ref())
+                        })
+                    })
             })
+            .or_else(|| {
+                self.detached_staged_entry
+                    .as_deref()
+                    .and_then(|entry| entry.pre_entry_battlefield.as_ref())
+            })
+    }
+
+    /// CR 614.12 + CR 616.1: the pre-choice player life snapshot for a staged
+    /// multi-member battlefield entry that owns `entering_object`.
+    ///
+    /// Checking membership against `entering_object` ensures an unrelated nested
+    /// entry never inherits an outer batch's life totals, while any member of
+    /// this batch reads the batch's pre-choice life totals whether the owner is
+    /// detached (consultation, recheck, delivery) or parked on
+    /// `resolution_stack` (answer resume). Delivery reads them too: a permanent
+    /// entering as a copy (CR 707.5) checks its copied entry conditions then,
+    /// after a co-entrant's life payment.
+    pub(crate) fn pre_choice_player_life_for_entry(
+        &self,
+        entering_object: ObjectId,
+    ) -> Option<&[PreChoicePlayerLife]> {
+        if let Some(entry) = self.detached_staged_entry.as_deref() {
+            if !entry.pre_choice_player_life.is_empty() && entry.members.contains(&entering_object)
+            {
+                return Some(entry.pre_choice_player_life.as_slice());
+            }
+        }
+        self.resolution_stack
+            .staged_batch_owners()
+            .filter_map(|batch| {
+                let staged = batch.staged.as_ref()?;
+                (!staged.pre_choice_player_life.is_empty()
+                    && staged
+                        .members
+                        .iter()
+                        .any(|member| member.identity.object_id == entering_object))
+                .then_some(staged.pre_choice_player_life.as_slice())
+            })
+            .last()
     }
 
     /// Begins a Devour co-entry in a frame that remains authoritative even
@@ -47159,6 +47329,18 @@ impl GameState {
         self.resolution_stack
             .park_batch_owner_below_children(owner, boundary)
             .expect("staged batch re-parks its exact owner below its delivery children");
+    }
+
+    pub(crate) fn park_staged_batch_owner_below_children(
+        &mut self,
+        owner: PendingBatchDeliveries,
+        boundary: ChildStackDepth,
+    ) -> ParkedBatchOwner {
+        ParkedBatchOwner(
+            self.resolution_stack
+                .park_batch_owner_below_children(owner, boundary)
+                .expect("staged batch parks its exact owner below its delivery children"),
+        )
     }
 
     /// CR 608.2c: retire the ChangeZone marker frame that awaits
@@ -51564,6 +51746,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
+            detached_staged_entry: None,
             staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
@@ -51813,6 +51996,7 @@ impl GameState {
             scoped_reveal_sets: HashMap::new(),
             tracked_set_publication_generation: 0,
             last_parent_target_missing_reason: None,
+            last_searched_zone_owner: None,
             private_look_ids: Vec::new(),
             private_look_player: None,
             private_library_piles: None,
@@ -56352,6 +56536,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
+            detached_staged_entry: _,
             staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
@@ -56560,6 +56745,7 @@ impl GameState {
             last_revealed_ids: _,
             revealed_publications: _,
             last_parent_target_missing_reason: _,
+            last_searched_zone_owner: _,
             private_look_ids: _,
             private_look_player: _,
             last_zone_changed_ids: _,
@@ -57768,6 +57954,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
+        detached_staged_entry: _,
         staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
@@ -58013,6 +58200,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_revealed_ids: _,
         revealed_publications: _,
         last_parent_target_missing_reason: _,
+        last_searched_zone_owner: _,
         private_look_ids: _,
         private_look_player: _,
         private_library_piles: _,
@@ -60638,6 +60826,7 @@ mod tests {
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&object_id],
             )),
@@ -60671,6 +60860,7 @@ mod tests {
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id,
                 name: "Goblin".to_string(),
                 enters_attacking: true,
@@ -60694,6 +60884,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: crate::types::proposed_event::TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -61005,6 +61196,7 @@ mod tests {
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),
                         display: Default::default(),
                         extra_keywords: vec![Keyword::Haste],
@@ -80690,6 +80882,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -81932,6 +82125,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(json["data"]["purpose"]["cost"]["type"], "EffectCost");
         assert!(json["data"].get("gift_kind").is_none());
         let back: WaitingFor = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, prompt);
+    }
+
+    /// CR 509.4: the blocking-attacker choice prompt carries public object ids
+    /// only and round-trips through its tagged wire shape.
+    #[test]
+    fn entry_blocking_attacker_choice_round_trips() {
+        let prompt = WaitingFor::EntryBlockingAttackerChoice {
+            player: PlayerId(0),
+            object_id: ObjectId(42),
+            valid_attackers: vec![ObjectId(10), ObjectId(11)],
+        };
+        let json = serde_json::to_value(&prompt).expect("serialize blocking prompt");
+        assert_eq!(json["type"], "EntryBlockingAttackerChoice");
+        assert_eq!(json["data"]["player"], serde_json::json!(0));
+        assert_eq!(json["data"]["object_id"], serde_json::json!(42));
+        assert_eq!(json["data"]["valid_attackers"], serde_json::json!([10, 11]));
+        let back: WaitingFor = serde_json::from_value(json).expect("deserialize blocking prompt");
         assert_eq!(back, prompt);
     }
 

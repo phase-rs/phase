@@ -32,6 +32,7 @@
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "endTurn": "结束回合",
+    "passAll": "全部让过",
     "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点或完全操控中断。其他牌手施放咒语或起动非法术力异能时，你会获得优先权；在“减少停顿”下，仅当你能响应时。快捷键：Enter。",
     "passing": "让过中…",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
@@ -1697,6 +1698,8 @@
       "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "saveLog": "保存对局日志",
+      "saveReplay": "保存回放",
       "reviewBanner": "游戏结束：正在查看战场",
       "showResults": "查看结果",
       "turns": "回合数：{{count}}",
@@ -2309,6 +2312,22 @@
       "pay": "支付繁衍费用",
       "without": "不支付繁衍费用并继续"
     },
+    "repeat": {
+      "squad": {
+        "question": "支付小队费用{{cost}}？",
+        "again": "再次支付小队费用{{cost}}？",
+        "once": "支付一次小队费用",
+        "without": "不支付小队费用并继续"
+      },
+      "replicate": {
+        "question": "支付覆诵费用{{cost}}？",
+        "again": "再次支付覆诵费用{{cost}}？",
+        "once": "支付一次覆诵费用",
+        "without": "不支付覆诵费用并继续"
+      },
+      "more": "再支付一次（共{{total}}次）",
+      "stop": "支付{{declared}}次后停止"
+    },
     "buyback": {
       "question": "支付购回费用{{cost}}？",
       "pay": "支付购回费用",
@@ -2892,6 +2911,8 @@
     "dockRight": "将堆叠停靠在右侧",
     "expandPanelWithCount": "显示堆叠（{{count}}），下一个：{{next}}",
     "allTargets": "全部目标",
+    "allTargetsIllegal": "所有目标均不合法",
+    "allTargetsIllegalAnnouncement": "{{name}}：所有目标均不合法",
     "moreTargets_one": "另有{{count}}个",
     "moreTargets_other": "另有{{count}}个",
     "moreTargets_few": "另有{{count}}个",
@@ -2986,6 +3007,8 @@
     "chooseTargetForCopySlot": "为复制品选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTargetOf": "选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTokenHost": "选择一个衍生物的宿主",
+    "chooseBlockingAttacker": "选择{{name}}阻挡的攻击生物",
+    "chooseBlockingAttackerUnnamed": "选择其阻挡的攻击生物",
     "chooseOneHighlighted": "从高亮选项中选择一个",
     "chooseUpToOneHighlighted": "从高亮选项中最多选择一个",
     "collapseDescription": "收起",

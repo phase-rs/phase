@@ -260,6 +260,7 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "endTurn": "ターンを終了",
+    "passAll": "すべてパス",
     "stopPassing": "パスを停止",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
     "passing": "パス中…",
@@ -930,6 +931,8 @@
     "collapsePanel": "スタックパネルを折りたたむ",
     "expandPanelWithCount": "スタックを表示（{{count}}件）、次: {{next}}",
     "allTargets": "すべての対象",
+    "allTargetsIllegal": "すべての対象が不適正",
+    "allTargetsIllegalAnnouncement": "{{name}}：すべての対象が不適正",
     "moreTargets_one": "他{{count}}件",
     "moreTargets_other": "他{{count}}件",
     "moreTargets_few": "他{{count}}件",
@@ -990,6 +993,8 @@
     "chooseCreatureTokenToPopulate": "居住でコピーするクリーチャー・トークンを選択",
     "chooseReturnAsAuraTarget": "エンチャントするパーマネントを選択",
     "chooseTokenHost": "トークンをつけるホストを選択",
+    "chooseBlockingAttacker": "{{name}}がブロックする攻撃クリーチャーを選択",
+    "chooseBlockingAttackerUnnamed": "ブロックする攻撃クリーチャーを選択",
     "chooseOneHighlighted": "強調表示された候補から1つを選択",
     "chooseUpToOneHighlighted": "強調表示された候補から最大1つを選択",
     "tapUntappedCreatures_one": "アンタップ状態のクリーチャー{{count}}体をタップ",
@@ -1330,6 +1335,8 @@
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
       "rematch": "再戦",
+      "saveLog": "ログを保存",
+      "saveReplay": "リプレイを保存",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
       "reviewBanner": "ゲーム終了：盤面を確認中",
@@ -2305,6 +2312,22 @@
       "question": "新生コスト{{cost}}を支払いますか？",
       "pay": "新生コストを支払う",
       "without": "新生なしで続ける"
+    },
+    "repeat": {
+      "squad": {
+        "question": "分隊コスト{{cost}}を支払いますか？",
+        "again": "分隊コスト{{cost}}をもう一度支払いますか？",
+        "once": "分隊コストを1回支払う",
+        "without": "分隊コストを支払わずに続ける"
+      },
+      "replicate": {
+        "question": "複製コスト{{cost}}を支払いますか？",
+        "again": "複製コスト{{cost}}をもう一度支払いますか？",
+        "once": "複製コストを1回支払う",
+        "without": "複製コストを支払わずに続ける"
+      },
+      "more": "もう1回支払う（合計{{total}}回）",
+      "stop": "{{declared}}回で止める"
     },
     "buyback": {
       "question": "バイバック・コスト{{cost}}を支払いますか？",

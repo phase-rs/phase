@@ -2749,7 +2749,13 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
-  | { type: "PayKeywordCost"; keyword: "Buyback" | "Offspring"; cost: ManaCost }
+  | {
+      type: "PayKeywordCost";
+      cost: ManaCost;
+      family:
+        | { type: "Once"; keyword: "Buyback" | "Offspring" }
+        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+    }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
@@ -3413,6 +3419,7 @@ export type WaitingFor =
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
   | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
+  | { type: "EntryBlockingAttackerChoice"; data: { player: PlayerId; object_id: ObjectId; valid_attackers: ObjectId[] } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";
@@ -5493,6 +5500,8 @@ export interface DerivedViews {
    * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
    */
   teammates?: Record<number, PlayerId[]>;
+  /** Engine-projected winning side, including departed teammates. Omitted before a result and on draws. */
+  game_winners?: PlayerId[];
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */
@@ -6967,6 +6976,11 @@ export type AiProposalSubmission =
 export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
 
 export interface EngineAdapter {
+  /**
+   * True when this seat's own accepted replies also reach the remote-update
+   * listener (a native engine sidecar), which then presents them.
+   */
+  readonly presentsOwnReplies?: boolean;
   initialize(): Promise<void>;
   initializeGame(
     deckData?: unknown,

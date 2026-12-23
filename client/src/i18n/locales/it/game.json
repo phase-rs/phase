@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
     "endTurn": "Termina turno",
+    "passAll": "Passa tutto",
     "stopPassing": "Non passare",
     "passToEndTooltip": "Continua a passare la priorità fino alla fine di questo turno, a meno che una scelta, uno stop o il Controllo totale non interrompa. Quando un altro giocatore lancia una magia o attiva un'abilità che non sia di mana, ricevi la priorità; con Meno soste, solo se puoi rispondere. Scorciatoia: Invio.",
     "passing": "Passaggio…",
@@ -894,6 +895,8 @@
     "collapsePanel": "Comprimi il pannello della pila",
     "expandPanelWithCount": "Mostra la pila ({{count}}), prossimo: {{next}}",
     "allTargets": "Tutti i bersagli",
+    "allTargetsIllegal": "Tutti i bersagli sono illegali",
+    "allTargetsIllegalAnnouncement": "{{name}}: tutti i bersagli sono illegali",
     "moreTargets_one": "+{{count}} altro",
     "moreTargets_other": "+{{count}} altri",
     "moreTargets_few": "+{{count}} altri",
@@ -952,6 +955,8 @@
     "chooseCreatureTokenToPopulate": "Scegli una pedina creatura da popolare",
     "chooseReturnAsAuraTarget": "Scegli un permanente da incantare",
     "chooseTokenHost": "Scegli un ospite per la pedina",
+    "chooseBlockingAttacker": "Scegli quale attaccante blocca {{name}}",
+    "chooseBlockingAttackerUnnamed": "Scegli quale attaccante blocca",
     "chooseOneHighlighted": "Scegli una delle opzioni evidenziate",
     "chooseUpToOneHighlighted": "Scegli fino a una delle opzioni evidenziate",
     "tapUntappedCreatures_one": "TAPpa {{count}} creatura STAPpata",
@@ -1294,6 +1299,8 @@
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
       "rematch": "Rivincita",
+      "saveLog": "Salva registro",
+      "saveReplay": "Salva replay",
       "viewBoard": "Vedi il campo",
       "showResults": "Mostra i risultati",
       "reviewBanner": "Partita finita: revisione del campo",
@@ -2264,6 +2271,22 @@
       "question": "Pagare il costo di prole di {{cost}}?",
       "pay": "Paga prole",
       "without": "Continua senza prole"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pagare squadra {{cost}}?",
+        "again": "Pagare di nuovo squadra {{cost}}?",
+        "once": "Paga squadra una volta",
+        "without": "Continua senza squadra"
+      },
+      "replicate": {
+        "question": "Pagare replicare {{cost}}?",
+        "again": "Pagare di nuovo replicare {{cost}}?",
+        "once": "Paga replicare una volta",
+        "without": "Continua senza replicare"
+      },
+      "more": "Paga ancora una volta ({{total}} in totale)",
+      "stop": "Fermati a {{declared}}"
     },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",

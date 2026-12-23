@@ -4456,6 +4456,60 @@ mod codec_bridge_tests {
         clear_game_state();
     }
 
+    mod transport {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../engine/tests/integration/choice_presentation/repeatable/transport.rs"
+        ));
+    }
+    #[test]
+    fn repeatable_transport() {
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::GameState;
+        use engine::types::interaction::InteractionSubmission;
+        use engine::types::player::PlayerId;
+        struct Hosted;
+        impl transport::Transport for Hosted {
+            fn install(&mut self, state: GameState) {
+                clear_game_state();
+                install_game_state(Some(state));
+            }
+            fn state(&self) -> GameState {
+                with_installed_state(GameState::clone).unwrap()
+            }
+            fn act(&mut self, actor: PlayerId, action: GameAction) -> bool {
+                matches!(
+                    submit_action_inner(actor, action).unwrap(),
+                    SubmittedAction::Applied { .. }
+                )
+            }
+            fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool {
+                submit_interaction_inner(actor, input, Some(1))
+                    .unwrap()
+                    .is_ok()
+            }
+            fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
+                let filtered = filter_state_for_viewer(state, seat);
+                let envelope =
+                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                let prompt = &envelope["state"]["derived"]["choice_presentation"];
+                if seat == PlayerId(0) {
+                    assert_eq!(
+                        serde_json::to_value(local_seat_client_state(state)).unwrap()["derived"]
+                            ["choice_presentation"],
+                        *prompt
+                    );
+                }
+                prompt.clone()
+            }
+        }
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        let mut host = Hosted;
+        transport::run(&mut host, &db);
+        clear_game_state();
+    }
     #[test]
     fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
@@ -4634,7 +4688,7 @@ mod codec_bridge_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","keyword":keyword},"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
@@ -8038,7 +8092,10 @@ mod restored_card_db_requirements_tests {
             game_one.iter().all(|entry| entry.turn == 0),
             "game 1 ended before its first turn: {game_one:?}"
         );
-        assert!(logs_text(&game_one, "is eliminated"), "{game_one:?}");
+        assert!(
+            logs_text(&game_one, "loses the game: concession"),
+            "{game_one:?}"
+        );
         assert!(logs_text(&game_one, "Game over"), "{game_one:?}");
 
         // The loser's play/draw choice is made on game 1's position, so it
@@ -8065,7 +8122,10 @@ mod restored_card_db_requirements_tests {
         let prompt = user_prompt_of(&next_game);
         assert_eq!(prompt.matches("Game started").count(), 1, "{prompt}");
         assert!(!prompt.contains("Game over"), "game 1 leaked: {prompt}");
-        assert!(!prompt.contains("is eliminated"), "game 1 leaked: {prompt}");
+        assert!(
+            !prompt.contains("loses the game"),
+            "game 1 leaked: {prompt}"
+        );
 
         clear_game_state();
     }

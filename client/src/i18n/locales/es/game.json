@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "endTurn": "Terminar turno",
+    "passAll": "Pasar todo",
     "stopPassing": "Dejar de pasar",
     "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
     "passing": "Pasando…",
@@ -894,6 +895,8 @@
     "collapsePanel": "Contraer el panel de la pila",
     "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
     "allTargets": "Todos los objetivos",
+    "allTargetsIllegal": "Todos los objetivos son ilegales",
+    "allTargetsIllegalAnnouncement": "{{name}}: todos los objetivos son ilegales",
     "moreTargets_one": "+{{count}} más",
     "moreTargets_other": "+{{count}} más",
     "moreTargets_few": "+{{count}} más",
@@ -952,6 +955,8 @@
     "chooseCreatureTokenToPopulate": "Elige una ficha de criatura para poblar",
     "chooseReturnAsAuraTarget": "Elige un permanente para encantar",
     "chooseTokenHost": "Elige un anfitrión para la ficha",
+    "chooseBlockingAttacker": "Elige qué atacante bloquea {{name}}",
+    "chooseBlockingAttackerUnnamed": "Elige qué atacante bloquea",
     "chooseOneHighlighted": "Elige una de las opciones resaltadas",
     "chooseUpToOneHighlighted": "Elige hasta una de las opciones resaltadas",
     "tapUntappedCreatures_one": "Gira {{count}} criatura sin girar",
@@ -1294,6 +1299,8 @@
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
       "rematch": "Revancha",
+      "saveLog": "Guardar registro",
+      "saveReplay": "Guardar repetición",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
       "reviewBanner": "Fin de la partida: revisando el tablero",
@@ -2264,6 +2271,22 @@
       "question": "¿Pagar el coste de cría de {{cost}}?",
       "pay": "Pagar cría",
       "without": "Continuar sin cría"
+    },
+    "repeat": {
+      "squad": {
+        "question": "¿Pagar escuadra {{cost}}?",
+        "again": "¿Volver a pagar escuadra {{cost}}?",
+        "once": "Pagar escuadra una vez",
+        "without": "Continuar sin escuadra"
+      },
+      "replicate": {
+        "question": "¿Pagar reproducir {{cost}}?",
+        "again": "¿Volver a pagar reproducir {{cost}}?",
+        "once": "Pagar reproducir una vez",
+        "without": "Continuar sin reproducir"
+      },
+      "more": "Pagar una vez más ({{total}} en total)",
+      "stop": "Parar en {{declared}}"
     },
     "buyback": {
       "question": "¿Pagar el coste de recuperar de {{cost}}?",

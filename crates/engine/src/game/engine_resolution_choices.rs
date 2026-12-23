@@ -1218,6 +1218,56 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+/// CR 509.4 + CR 506.3e + CR 800.4a: recompute an entering blocker's live
+/// legal attackers after a departure removes attackers or changes their
+/// control. A sole attacker is forced, several re-offer the prompt, and none
+/// settles the token unblocking (CR 609.3). A vanished entrant's parked work
+/// is retired by resuming under a living priority seat; its departed creator's
+/// remaining tokens are not made (CR 800.4b).
+pub(crate) fn settle_entry_blocking_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EntryBlockingAttackerChoice {
+        player, object_id, ..
+    } = state.waiting_for.clone()
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let Some(controller) = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object.controller)
+        .filter(|controller| super::players::is_alive(state, *controller))
+    else {
+        // The unrecorded entrant ceased with its owner or controller (CR 800.4a): retire
+        // every queued finalizer/continuation for that object explicitly
+        // (CR 800.4b: its departed creator's remaining tokens are not made)
+        // instead of resuming work against a missing object. Then resume the
+        // surviving continuation for a living priority seat.
+        super::effects::token::retire_vanished_token_entry_continuation(state, object_id);
+        set_priority(state, super::engine::living_priority_seat(state));
+        resume_instructions_after_departure(state, events)?;
+        return Ok(DepartureSettlement::Settled);
+    };
+    // The entrant's current controller chooses (CR 109.5); if it survives,
+    // recompute live candidates and either force/clear or re-offer the prompt.
+    if super::combat::choose_entry_blocking_attacker_or_enter(state, object_id, controller, events)
+        .is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let holder = if super::players::is_alive(state, player) && player == controller {
+        player
+    } else {
+        controller
+    };
+    set_priority(state, holder);
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 800.4a + CR 608.2d: refresh the copy-source options after the
 /// departure removes objects or ends control effects. Revisit the current
 /// chooser through the normal walk so an impossible choice is skipped
@@ -2233,9 +2283,9 @@ fn finish_search_found_batch(
         ));
     }
     let player = batch.searcher;
-    state.active_search_decision_controls.remove(&player);
     match &batch.continuation {
         crate::types::game_state::PendingSearchFoundContinuation::Scoped => {
+            state.active_search_decision_controls.remove(&player);
             let retry_batch = batch.clone();
             if let Err(error) = effects::scoped_library_search::complete_replaced_selection(
                 state,
@@ -2256,6 +2306,7 @@ fn finish_search_found_batch(
         crate::types::game_state::PendingSearchFoundContinuation::Standard {
             split: Some(split),
         } => {
+            state.active_search_decision_controls.remove(&player);
             reveal_search_found_survivors(state, &batch, events);
             let split = split.clone();
             let survivors = live_search_found_ids(state, &batch.survivors);
@@ -2502,6 +2553,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::ScryChoice { .. }
             | WaitingFor::LibraryTopArrangement { .. }
             | WaitingFor::ArrangePlanarDeckTopChoice { .. }
@@ -3182,13 +3234,19 @@ fn hidden_search_audiences_for_search(
 /// Finalize the ordinary (non-partitioned) SearchChoice continuation. This is
 /// the single authority for both the synchronous selection path and a
 /// SearchFound batch resumed after one or more nested replacement pauses.
+/// It ends the search's decision control and binds the continuation's
+/// searched-player readers from it (CR 701.23a).
 fn finalize_standard_search_selection(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> ResolutionChoiceOutcome {
-    state.active_search_decision_controls.remove(&player);
+    // CR 701.23a: the search's decision ends here; its searched player binds the tail below.
+    let searched_zone_owner = state
+        .active_search_decision_controls
+        .remove(&player)
+        .map(|decision| decision.searched_zone_owner);
     set_priority(state, player);
     let events_before_drain = events.len();
     // CR 608.2c: Count cards still in hand immediately before a
@@ -3248,7 +3306,12 @@ fn finalize_standard_search_selection(
                 &frame.pending.chain,
             );
         state.resolving_continuation_attach_host = frame.pending.search_attach_host;
-        bind_standard_search_selection(&mut frame.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut frame.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         frame.pending.chain.parent_target_missing_reason = chosen
@@ -3267,7 +3330,12 @@ fn finalize_standard_search_selection(
             .outer_ability_continuation_of_active_post_replacement_draw_mut()
             .expect("checked paired continuation must remain resident while the draw is active");
         continuation.pending.search_attach_host = search_attach_host;
-        bind_standard_search_selection(&mut continuation.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut continuation.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         continuation.pending.chain.parent_target_missing_reason = chosen
@@ -3305,8 +3373,8 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
     split: Option<crate::types::ability::SearchDestinationSplit>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    state.active_search_decision_controls.remove(&player);
     if let Some(split) = split {
+        state.active_search_decision_controls.remove(&player);
         let source_id = state
             .active_ability_continuation()
             .map(|continuation| continuation.chain.source_id)
@@ -3712,6 +3780,63 @@ pub(super) fn handle_resolution_choice(
             state.set_waiting_for(WaitingFor::Priority { player });
             crate::game::meld::finish_meld_attack_choice(state, context, target, events);
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+        }
+        (
+            WaitingFor::EntryBlockingAttackerChoice {
+                player,
+                object_id,
+                valid_attackers,
+            },
+            GameAction::ChooseTarget {
+                target: Some(crate::types::ability::TargetRef::Object(attacker_id)),
+            },
+        ) => {
+            // CR 509.4 + CR 506.3e: choose one offered, currently legal
+            // attacker for the entering token to block. This is a choice, not
+            // a targeting action, so no targeting restriction applies.
+            if !valid_attackers.contains(&attacker_id) {
+                return Err(EngineError::InvalidAction(
+                    "blocking attacker is not one of the offered attackers".to_string(),
+                ));
+            }
+            let controller = state
+                .objects
+                .get(&object_id)
+                .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
+                .map(|object| object.controller)
+                .ok_or_else(|| {
+                    EngineError::InvalidAction(
+                        "the entering token is no longer on the battlefield".to_string(),
+                    )
+                })?;
+            let live = crate::game::combat::valid_entry_blocking_attackers(state, controller);
+            if !live.contains(&attacker_id) {
+                // A stale offered attacker is never accepted as a block:
+                // recompute through the shared entry authority, which seats a
+                // sole survivor or refreshes the prompt for several. With none
+                // left the token enters unblocking (CR 609.3).
+                if crate::game::combat::choose_entry_blocking_attacker_or_enter(
+                    state, object_id, controller, events,
+                )
+                .is_some()
+                {
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(
+                        state.waiting_for.clone(),
+                    ));
+                }
+                state.set_waiting_for(WaitingFor::Priority { player });
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    finish_with_continuation(state, player, events),
+                ));
+            }
+            crate::game::combat::place_blocking(state, object_id, attacker_id, events);
+            state.set_waiting_for(WaitingFor::Priority { player });
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
+        }
+        (WaitingFor::EntryBlockingAttackerChoice { .. }, GameAction::ChooseTarget { .. }) => {
+            return Err(EngineError::InvalidAction(
+                "choose one offered attacking creature for the entering token to block".to_string(),
+            ));
         }
         (
             WaitingFor::EntryAttackTargetChoice {
@@ -10554,7 +10679,7 @@ pub(super) fn handle_resolution_choice(
                     player_id: player,
                     source_id: source
                         .as_ref()
-                        .map(|source| source.prompt.identity.reference.object_id),
+                        .and_then(|source| naming_source(state, source)),
                     name: choice.clone(),
                 });
             }
@@ -12432,6 +12557,25 @@ fn record_own_player_choice(
     }
 }
 
+/// CR 400.7: the object a card is named for, or `None` if it is now a new object under the same
+/// id. The prompt of an activated ability records its source only as the ability resolves, and by
+/// then the source may have left (CR 113.7a), so it must also be the object that was activated.
+fn naming_source(
+    state: &GameState,
+    source: &crate::types::game_state::NamedChoiceSource,
+) -> Option<ObjectId> {
+    let prompted = source.prompt.identity.reference;
+    let activated = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(|entry| entry.ability())
+        .filter(|ability| ability.source_id == prompted.object_id)
+        .and_then(|ability| ability.announced_source_incarnation);
+    (prompted.is_current(state)
+        && activated.is_none_or(|incarnation| incarnation == prompted.incarnation))
+    .then_some(prompted.object_id)
+}
+
 pub(crate) fn finish_with_continuation(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
@@ -13889,12 +14033,17 @@ fn resume_with_error_propagation(
 fn bind_standard_search_selection(
     chain: &mut ResolvedAbility,
     player: crate::types::player::PlayerId,
+    searched_zone_owner: Option<crate::types::player::PlayerId>,
     chosen: &[ObjectId],
 ) {
     if !effects::bind_inherited_search_delivery(chain, player, chosen) {
         let targets = search_selection_targets(chain, player, chosen);
         chain.set_unpinned_targets(targets.clone());
         propagate_targets_through_search_shuffle(chain, &targets);
+        // CR 608.2c + CR 701.23a: the found set replaced the object binding; the search's own run reads "that player" as the searched player.
+        if let Some(owner) = searched_zone_owner {
+            effects::latch_searched_player_readers(chain, owner);
+        }
     }
 }
 
