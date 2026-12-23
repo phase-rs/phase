@@ -30,6 +30,8 @@ describe("prevented damage", () => {
     const cues = play([prevented(1, { Object: 9 }, 3), prevented(2, { Object: 9 }, 2)]);
 
     expect(cues).toHaveLength(1);
+    // It sits a little below the centre of its 168 px card.
+    expect(cues[0].drop).toBeCloseTo(168 * 0.18);
     expect(cues[0]).toMatchObject({ amount: 5, underBar: false, froms: [{ x: 1, y: 1 }, { x: 2, y: 2 }] });
   });
 

@@ -6,6 +6,8 @@ const MIN_SIZE = 40;
 const MAX_SIZE = 92;
 /** A player's shield hangs under the plate, so it can be large without covering life or name. */
 const PLAYER_SIZE = 76;
+/** How far below a card's centre its shield sits, by the card's height: two cards meet with their centres close. */
+const CARD_DROP = 0.18;
 
 type ShieldContext = Pick<ChoreographyContext, "classic" | "pace" | "reduceMotion">;
 
@@ -31,5 +33,5 @@ export function showPreventionShield(
   });
   const card = "Object" in target ? classic.objectRect(target.Object) : null;
   const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
-  usePreventionCues.getState().show({ at, ...("Object" in target && { on: target.Object }), underBar: "Player" in target, amount, froms, size, speed: pace });
+  usePreventionCues.getState().show({ at, ...("Object" in target && { on: target.Object }), drop: card ? card.height * CARD_DROP : 0, underBar: "Player" in target, amount, froms, size, speed: pace });
 }

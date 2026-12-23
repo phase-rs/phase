@@ -14,6 +14,8 @@ export interface PreventionCue {
   at: Point;
   /** The protected card: its shield stays on it while it swings or returns. */
   on?: ObjectId;
+  /** How far below its card's centre the shield sits, so a number on the card it fights stays readable. */
+  drop?: number;
   /** A player's shield hangs under the name bar, so name and life stay readable. */
   underBar: boolean;
   /** Damage prevented, all sources together (CR 615). */

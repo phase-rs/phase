@@ -45,7 +45,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
   }, [at, on]);
 
   const height = cue.size * 1.08;
-  const top = cue.underBar ? cue.at.y + cue.size * 0.45 : cue.at.y - height / 2;
+  const top = cue.underBar ? cue.at.y + cue.size * 0.45 : cue.at.y + (cue.drop ?? 0) - height / 2;
   const centre = { x: cue.at.x, y: top + height / 2 };
   return (
     <>
