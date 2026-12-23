@@ -2632,10 +2632,8 @@ fn reset_loyalty_activation_counts(state: &mut GameState) {
 /// CR 302.6: At the start of a player's turn, any permanent they have
 /// controlled continuously since before this moment has now been under
 /// their control "since that player's most recent turn began" — clear
-/// summoning sickness. CR 805.4a: on a shared team turn every living member
-/// takes the turn, so the clear covers the whole active team, not just the
-/// representative — a teammate's creatures would otherwise stay sick forever,
-/// since a teammate is never the active player.
+/// summoning sickness. CR 805.4 + CR 805.4a: when this sweep runs on a shared
+/// team turn, it covers every living member of the active team.
 /// Objects the sweep does not change are not written, so they stay shared
 /// with clones of the state.
 fn clear_summoning_sickness_controlled_by(state: &mut GameState, active: PlayerId) {
@@ -17140,10 +17138,8 @@ mod object_sweep_sharing_tests {
     }
 
     /// CR 302.6 + CR 805.4a: on a shared team turn the clear covers the whole
-    /// active team. A teammate is never the active player, so gating on the
-    /// representative alone left the teammate's creatures sick forever (the
-    /// 2HG ally-sickness report) — and sick creatures cannot attack, idling
-    /// the teammate in every combat.
+    /// active team. A representative-only sweep leaves the other teammate's
+    /// flag set (the 2HG ally-sickness report).
     #[test]
     fn summoning_sickness_clear_covers_the_active_team_on_shared_turns() {
         use crate::game::zones::create_object;
