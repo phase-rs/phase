@@ -10397,7 +10397,10 @@ mod tests {
         shares
     }
 
-    fn reported_shares(events: &[GameEvent]) -> Vec<(Vec<(u64, u32)>, Option<bool>)> {
+    /// The sources and amounts of one event, and whether it was combat damage.
+    type ReportedShares = (Vec<(u64, u32)>, Option<bool>);
+
+    fn reported_shares(events: &[GameEvent]) -> Vec<ReportedShares> {
         events
             .iter()
             .filter_map(|event| match event {
