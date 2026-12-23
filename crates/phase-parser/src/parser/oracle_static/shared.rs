@@ -5946,9 +5946,7 @@ pub(crate) fn parse_creatures_you_control_that_clause<'a>(
 /// CR 301.5a + CR 303.4b: "equipped" and "enchanted" qualify the creature
 /// noun by the presence of an Equipment or Aura attached to it.
 fn parse_controlled_attachment_subject(lower: &str) -> Option<TargetFilter> {
-    use nom::combinator::verify;
-
-    let adjective = verify(
+    let adjective = nom::combinator::verify(
         parse_attachment_kind_disjunction,
         |kinds: &[AttachmentKind]| kinds.len() == 1,
     );
