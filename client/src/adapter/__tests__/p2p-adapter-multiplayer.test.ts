@@ -44,7 +44,7 @@ import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { kickerActions } from "./kickerFixture";
-import { declarationCases, declarationProjection } from "./buybackFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
@@ -4681,6 +4681,32 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
+  it.each(repeatableFrames)("forwards each captured declaration once for %s", async (name) => {
+    const { wait, view } = capturedDeclaration(name);
+    const { chooser } = declarationProjection(name);
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    for (const action of kickerActions) {
+      mocks.getState.mockResolvedValueOnce({
+        players: [], objects: {}, waiting_for: structuredClone(wait), derived: { choice_presentation: structuredClone(view) },
+      } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+      expect(wait.data.player).toBe(chooser);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      const before = mocks.submitAction.mock.calls.length;
+      const interactions = mocks.submitInteraction.mock.calls.length;
+      if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
+      else await guest.simulateData({ type: "action", senderPlayerId: chooser, action: structuredClone(action) });
+      expect(mocks.submitAction.mock.calls.slice(before)).toEqual([[action, chooser]]);
+      expect(mocks.submitInteraction.mock.calls.slice(interactions)).toEqual([]);
+    }
+  });
+
   it.each([0, 1])("routes kicker declarations and cancellation from seat %i", async (seat) => {
     const { adapter, emitConnection } = makeHost(2);
     await adapter.initialize();
@@ -8840,6 +8866,34 @@ describe("P2P wire-protocol version gate", () => {
     expect(admitting.emitted).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "reconnectFailed" }),
     );
+  });
+
+  it.each(["game_setup", "reconnect_ack"] as const)("repeatable_version %s", async (type) => {
+    for (const version of [WIRE_PROTOCOL_VERSION - 1, WIRE_PROTOCOL_VERSION + 1, undefined, WIRE_PROTOCOL_VERSION]) {
+      const guest = makeGuest(new FakeDataConnection(), undefined, type === "reconnect_ack" ? "prior-token" : undefined);
+      const prior = version === WIRE_PROTOCOL_VERSION - 1;
+      const { wait, view } = capturedDeclaration(prior ? "Capsize" : "SquadAgain");
+      if (prior && view?.question.type === "PayKeywordCost") {
+        view.question = { type: "PayKeywordCost", keyword: "Buyback", cost: view.question.cost } as never;
+      }
+      const state = { ...bestowState(), waiting_for: wait, derived: { choice_presentation: view } };
+      try {
+        await guest.adapter.initialize();
+        await guest.conn.simulateData({ ...setupFrameAt(version), type, state });
+        if (version === WIRE_PROTOCOL_VERSION) {
+          await guest.adapter.initializeGame();
+          expect((await guest.adapter.getState()).derived?.choice_presentation).toEqual(view);
+        } else {
+          await expect(guest.adapter.initializeGame()).rejects.toMatchObject({ code: "P2P_REJECTED" });
+          await expect(guest.adapter.getState()).rejects.toThrow("No game state available");
+          for (const event of ["playerIdentity", "stateChanged"]) {
+            expect(guest.emitted).not.toHaveBeenCalledWith(expect.objectContaining({ type: event }));
+          }
+        }
+      } finally {
+        guest.adapter.dispose();
+      }
+    }
   });
 
   it("requires the current wire version before adopting a Ward Blight prompt", async () => {
