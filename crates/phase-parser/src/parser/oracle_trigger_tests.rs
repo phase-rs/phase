@@ -46063,7 +46063,7 @@ fn printed_limits_preserve_turn_windows() {
         ),
         (
             "Jet Collector",
-            "At the beginning of your second main phase, if there are four or more cards in your graveyard, conjure a card named Mox Jet into your hand. This ability triggers only once.\n{X}{B}: Return target creature card with mana value X from your graveyard to the battlefield with a finality counter on it. Activate only as a sorcery.",
+            "At the beginning of your second main phase, if four or more cards are in your graveyard, conjure a card named Mox Jet into your hand. This ability triggers only once.\n{X}{B}: Put target creature card with mana value X from your graveyard onto the battlefield with a finality counter on it. Activate only as a sorcery.",
             TriggerMode::Phase,
             TriggerConstraint::OncePerGame,
             during_your_turn(at_least_four(QuantityRef::GraveyardSize { player: PlayerScope::Controller })),
