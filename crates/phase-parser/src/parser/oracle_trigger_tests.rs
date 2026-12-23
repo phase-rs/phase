@@ -22057,6 +22057,11 @@ fn passive_voice_damage_trigger_possessive_binds_recipient_controller() {
 
     let def = parse_trigger_line(cases[3].1, cases[3].0);
     let execute = def.execute.as_deref().expect("execute");
+    assert!(execute.optional, "Expedited Inheritance's exile is a may");
+    assert_eq!(
+        execute.optional_player,
+        Some(TargetFilter::EventTargetController)
+    );
     let grant = execute.sub_ability.as_deref().expect("play grant");
     assert!(
         matches!(

@@ -4807,6 +4807,10 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         if let Some(unless) = link.unless_pay.as_mut() {
             rebind_parent_target_controller_in_filter(&mut unless.payer);
         }
+        // CR 608.2d: the player who makes this link's "may" choice is the same anaphor.
+        if let Some(player) = link.optional_player.as_mut() {
+            rebind_parent_target_controller_in_filter(player);
+        }
         if introduces_chosen_object_target(link.effect.as_ref()) {
             break;
         }

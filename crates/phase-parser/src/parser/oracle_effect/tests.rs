@@ -21647,6 +21647,72 @@ fn assassins_trophy_its_controller_may_search_chain() {
     );
 }
 
+/// CR 603.5 + CR 608.2d: a third-party subject's "may" survives every predicate lowering.
+/// Nearest printed card per row:
+/// ExileTop "its controller": Expedited Inheritance.
+/// ExileTop "that player": Benthic Infiltrator's ingest.
+/// RevealUntil: Polymorph.
+/// RevealTop: Aven Windreader.
+/// Manifest: Reality Shift.
+/// ExileFromTopUntil: Bismuth Mindrender.
+/// Generic tail (Draw): Edric, Spymaster of Trest.
+#[test]
+fn subject_may_survives_every_subject_predicate_lowering() {
+    use crate::types::ability::AbilityKind;
+    type Row = (&'static str, &'static str, fn(&Effect) -> bool);
+    let rows: [Row; 7] = [
+        (
+            "Its controller may exile that many cards from the top of their library.",
+            "Its controller exiles that many cards from the top of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "That player may exile the top card of their library.",
+            "That player exiles the top card of their library.",
+            |e| matches!(e, Effect::ExileTop { .. }),
+        ),
+        (
+            "Its controller may reveal cards from the top of their library until they reveal a creature card.",
+            "Its controller reveals cards from the top of their library until they reveal a creature card.",
+            |e| matches!(e, Effect::RevealUntil { .. }),
+        ),
+        (
+            "Its controller may reveal the top card of their library.",
+            "Its controller reveals the top card of their library.",
+            |e| matches!(e, Effect::RevealTop { .. }),
+        ),
+        (
+            "Its controller may manifest the top card of their library.",
+            "Its controller manifests the top card of their library.",
+            |e| matches!(e, Effect::Manifest { .. }),
+        ),
+        (
+            "Its controller may exile cards from the top of their library until they exile a nonland card.",
+            "Its controller exiles cards from the top of their library until they exile a nonland card.",
+            |e| matches!(e, Effect::ExileFromTopUntil { .. }),
+        ),
+        (
+            "Its controller may draw a card.",
+            "Its controller draws a card.",
+            |e| matches!(e, Effect::Draw { .. }),
+        ),
+    ];
+    let mut dropped_may = Vec::new();
+    for (may_text, plain_text, is_variant) in rows {
+        let def = parse_effect_chain(may_text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{may_text}: {:?}", def.effect);
+        if !def.optional || def.optional_player != Some(TargetFilter::ParentTargetController) {
+            dropped_may.push((may_text, def.optional, def.optional_player));
+        }
+
+        let def = parse_effect_chain(plain_text, AbilityKind::Spell);
+        assert!(is_variant(&def.effect), "{plain_text}: {:?}", def.effect);
+        assert!(!def.optional, "{plain_text}");
+        assert_eq!(def.optional_player, None, "{plain_text}");
+    }
+    assert!(dropped_may.is_empty(), "{dropped_may:#?}");
+}
+
 /// CR 701.21a + CR 701.23a + CR 608.2c (issue #5977): The Hunger Tide Rises
 /// chapter IV — sacrifice any number, then search library and/or graveyard for
 /// a creature with CMC ≤ sacrificed count and put it onto the battlefield,

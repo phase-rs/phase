@@ -448,14 +448,22 @@ fn druids_call_tokens_go_to_the_enchanted_creatures_controller() {
     assert_eq!(tokens_controlled_by(&runner, P0), 0, "P0 creates none");
 }
 
-/// CR 608.2c: Expedited Inheritance exiles from the damaged creature's
-/// controller's library, and that player is the one who may play the cards.
-#[test]
-fn expedited_inheritance_exiles_and_grants_to_the_damaged_creatures_controller() {
+struct ExpeditedFixture {
+    runner: engine::game::scenario::GameRunner,
+    expedited: engine::types::identifiers::ObjectId,
+    p0_library: [engine::types::identifiers::ObjectId; 2],
+    p1_library: [engine::types::identifiers::ObjectId; 3],
+}
+
+/// P0 controls Expedited Inheritance and Shocks P1's Hill Giant, then the
+/// trigger resolves up to its "may" prompt.
+fn shock_p1_creature_under_expedited_inheritance() -> ExpeditedFixture {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
-    scenario.add_enchantment_from_oracle(P0, "Expedited Inheritance", EXPEDITED_INHERITANCE_TEXT);
+    let expedited = scenario
+        .add_enchantment_from_oracle(P0, "Expedited Inheritance", EXPEDITED_INHERITANCE_TEXT)
+        .id();
     let host = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
     let p0_library = [
         scenario.add_card_to_library_top(P0, "P0 Card A"),
@@ -471,10 +479,53 @@ fn expedited_inheritance_exiles_and_grants_to_the_damaged_creatures_controller()
         .id();
 
     let mut runner = scenario.build();
-    runner.cast(shock).target_object(host).resolve();
-    runner.advance_until_stack_empty();
+    runner
+        .cast(shock)
+        .target_object(host)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    ExpeditedFixture {
+        runner,
+        expedited,
+        p0_library,
+        p1_library,
+    }
+}
 
-    assert_resolved(&runner);
+impl ExpeditedFixture {
+    fn p1_decides(&mut self, accept: bool) {
+        assert!(
+            matches!(
+                self.runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player, source_id, .. }
+                    if player == P1 && source_id == self.expedited
+            ),
+            "the damaged creature's controller decides, got {:?}",
+            self.runner.state().waiting_for
+        );
+        self.runner
+            .act(GameAction::DecideOptionalEffect { accept })
+            .expect("P1 answers the may");
+        self.runner.advance_until_stack_empty();
+        assert_resolved(&self.runner);
+    }
+}
+
+/// CR 603.5 + CR 608.2d + CR 608.2c: P0 controls the trigger, but P1 (the
+/// damaged creature's controller) chooses, exiles from their own library, and
+/// may play those cards.
+#[test]
+fn expedited_inheritance_exiles_and_grants_to_the_damaged_creatures_controller() {
+    let mut fixture = shock_p1_creature_under_expedited_inheritance();
+    fixture.p1_decides(true);
+    let ExpeditedFixture {
+        runner,
+        p0_library,
+        p1_library,
+        ..
+    } = fixture;
+
     for card in p0_library {
         assert_eq!(runner.state().objects[&card].zone, Zone::Library);
     }
@@ -498,5 +549,19 @@ fn expedited_inheritance_exiles_and_grants_to_the_damaged_creatures_controller()
             )),
             "P0 must not be granted the card"
         );
+    }
+}
+
+/// CR 603.5 + CR 608.2d: when P1 declines, nothing is exiled and nobody is
+/// granted anything.
+#[test]
+fn expedited_inheritance_decline_exiles_nothing() {
+    let mut fixture = shock_p1_creature_under_expedited_inheritance();
+    fixture.p1_decides(false);
+
+    for card in fixture.p0_library.iter().chain(&fixture.p1_library) {
+        let obj = &fixture.runner.state().objects[card];
+        assert_eq!(obj.zone, Zone::Library);
+        assert!(obj.casting_permissions.is_empty());
     }
 }
