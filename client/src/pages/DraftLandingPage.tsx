@@ -15,7 +15,8 @@ import {
 import {
   inspectActiveNativeDraft,
   loadActiveDraftGuest,
-  loadActiveDraftPod,
+  loadResolvedActiveDraftPod,
+  onActiveDraftPodChange,
   type ActiveDraftGuestMeta,
   type ActiveDraftPodMeta,
   type ActiveDraftPodPhase,
@@ -23,6 +24,7 @@ import {
 } from "../services/draftPersistence";
 import { loadGame } from "../services/gamePersistence";
 import { useEffectiveOffline } from "../stores/connectivityStore";
+import type { HostedPodRouteState } from "../stores/draftPodStore";
 import { assertNever } from "../utils/assertNever";
 
 const SET_LABELS: Record<string, string> = {
@@ -108,10 +110,27 @@ export function DraftLandingPage() {
   const [activeNativePod, setActiveNativePod] = useState<ActiveNativeDraftPointer | null>(null);
 
   useEffect(() => {
+    // The hosted pod card shows the pod its Resume opens, which the saved-pod
+    // resume reads from the stored locator by the same rule, and reads it again
+    // whenever that may have changed. A reply that arrives after this mount
+    // ended, or after a later read's reply, is dropped.
+    let cancelled = false;
+    let reads = 0;
+    const readActivePod = () => {
+      const read = ++reads;
+      void loadResolvedActiveDraftPod().then((pod) => {
+        if (!cancelled && read === reads) setActivePod(pod);
+      });
+    };
     setActiveDraft(loadActiveQuickDraft());
-    setActivePod(loadActiveDraftPod());
+    readActivePod();
+    const unsubscribe = onActiveDraftPodChange(readActivePod);
     setActiveGuestPod(loadActiveDraftGuest());
     setActiveNativePod(activeNativeDraftPointer());
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   return (
@@ -241,6 +260,8 @@ function ActivePodCard({ meta }: { meta: ActiveDraftPodMeta }) {
   // rendering, shared with the pod lobby header.
   const kindLabel = draftKindLabels(t);
   const presentation = activePodCardPresentation(meta.phase, t);
+  // The entry opens this pod or nothing.
+  const routeState: HostedPodRouteState = { hostedPod: { id: meta.id, roomCode: meta.roomCode } };
 
   return (
     <div className="mb-8">
@@ -249,7 +270,7 @@ function ActivePodCard({ meta }: { meta: ActiveDraftPodMeta }) {
       </h2>
       <button
         type="button"
-        onClick={() => navigate("/draft-pod?entry=host")}
+        onClick={() => navigate("/draft-pod?entry=host", { state: routeState })}
         className="group flex w-full cursor-pointer items-center gap-5 rounded-[20px] border border-cyan-300/20 bg-cyan-400/[0.06] p-5 text-left transition-colors hover:border-cyan-300/35 hover:bg-cyan-400/[0.10]"
       >
         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/8 bg-black/24">
