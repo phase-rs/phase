@@ -2288,6 +2288,12 @@
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
     },
+    "casualty": {
+      "question": "Todesopfer {{power}} bezahlen?",
+      "pay": "Todesopfer {{power}} bezahlen",
+      "description": "Opfere eine Kreatur mit Stärke {{power}} oder mehr",
+      "without": "Ohne Todesopfer fortfahren"
+    },
     "bargain": {
       "question": "Diesen Zauberspruch verhandeln?",
       "pay": "Diesen Zauberspruch verhandeln",

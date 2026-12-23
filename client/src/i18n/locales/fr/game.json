@@ -2288,6 +2288,12 @@
       "more": "Payer encore une fois ({{total}} au total)",
       "stop": "Arrêter à {{declared}}"
     },
+    "casualty": {
+      "question": "Payer victime {{power}} ?",
+      "pay": "Payer victime {{power}}",
+      "description": "Sacrifiez une créature de force supérieure ou égale à {{power}}",
+      "without": "Continuer sans victime"
+    },
     "bargain": {
       "question": "Négocier ce sort ?",
       "pay": "Négocier ce sort",

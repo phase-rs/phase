@@ -4773,7 +4773,15 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(active.waiting_for).toEqual(wait);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
       expect(wait.data.player).toBe(0);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
+      expect(active.derived?.choice_presentation).toEqual(view);
+      mocks.getState.mockResolvedValueOnce(active as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      mocks.getLegalActions.mockResolvedValueOnce({
+        actions: [], autoPassRecommended: false, viewerInteraction: interaction,
+      } as unknown as Awaited<ReturnType<typeof mocks.getLegalActions>>);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      if (interaction) expect(snapshot.legalResult.viewerInteraction).toEqual(interaction);
       const before = mocks.submitAction.mock.calls.length;
       const interactions = mocks.submitInteraction.mock.calls.length;
       if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
@@ -7385,6 +7393,62 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await adapter.initializeGame();
     return { adapter, conn };
   }
+
+  it.each(kickerActions.map(action => [action] as const))(
+    "sends the delegated Casualty answer once through the guest %j",
+    async (action) => {
+      const { wait, view, interaction } = capturedDeclaration("CasualtyDelegated");
+      const { chooser } = declarationProjection("CasualtyDelegated");
+      expect(chooser).toBe(1);
+      expect(wait.data.player).toBe(0);
+      const opportunity = interaction!.opportunities[0];
+      if (opportunity.response.type !== "exactChoices") throw Error("Expected exact choices");
+      const choice = opportunity.response.data.choices.find(({ surfaces }) =>
+        surfaces.some(surface => action.type === "DecideOptionalCost"
+          ? surface.type === "value" && surface.data.role === "pay" && surface.data.value === String(action.data.index)
+          : surface.type === "action" && surface.data.code === "cancelCast"));
+      if (!choice) throw Error("Missing captured answer");
+      const submission: InteractionSubmission = {
+        interactionId: opportunity.interactionId,
+        response: { type: "choose", data: { choiceId: choice.id } },
+      };
+      for (const type of ["action", "interaction"] as const) {
+        const { adapter, conn } = await joinedGuest();
+        try {
+          await conn.simulateData({
+            type: "state_update", revision: 5, events: [], legalActions: [], autoPassRecommended: false,
+            viewerInteraction: structuredClone(interaction),
+            state: { ...remoteState("delegated"), waiting_for: structuredClone(wait),
+              derived: { choice_presentation: structuredClone(view) } },
+          });
+          const state = await adapter.getState();
+          const snapshot = await adapter.getSnapshot();
+          for (const published of [state, snapshot.state]) {
+            expect(published.waiting_for).toEqual(wait);
+            expect(published.derived?.choice_presentation).toEqual(view);
+            expect(published.derived?.choice_presentation?.interaction_id).toBe(opportunity.interactionId);
+          }
+          expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
+          expect(snapshot.legalResult.viewerInteraction).toEqual(interaction);
+          await vi.waitFor(async () => expect(await conn.getSentMessages()).toContainEqual(
+            expect.objectContaining({ type: "state_ack", revision: 5 }),
+          ));
+          const before = (await conn.getSentMessages()).length;
+          const pending = type === "action"
+            ? adapter.submitAction(structuredClone(action), chooser)
+            : adapter.submitInteraction(structuredClone(submission), chooser);
+          const requestId = await lastRequestId(conn, type);
+          await conn.simulateData({ type: "action_noop", requestId });
+          await expect(pending).resolves.toMatchObject({ delivery: "no-op" });
+          expect((await conn.getSentMessages()).slice(before)).toEqual([
+            { type, senderPlayerId: chooser, requestId, ...(type === "action" ? { action } : { submission }) },
+          ]);
+        } finally {
+          adapter.dispose();
+        }
+      }
+    },
+  );
 
   const terminalPrinting = {
     set_code: "m21", collector_number: "272", automatic_art_catalog_version: 1,

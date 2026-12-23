@@ -771,7 +771,11 @@ describe("WebSocketAdapter", () => {
       expect(adapter.playerId).toBe(chooser);
       if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
       expect(wait.data.player).toBe(0);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
+      expect(active.derived?.choice_presentation).toEqual(view);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      if (interaction) expect(snapshot.legalResult.viewerInteraction).toEqual(interaction);
       const before = ws.send.mock.calls.length;
       const pending = adapter.submitAction(structuredClone(action), chooser);
       update(createMockState());

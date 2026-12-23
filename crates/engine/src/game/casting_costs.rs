@@ -4103,7 +4103,7 @@ fn recorded_targets_current(state: &GameState, a: &ResolvedAbility) -> bool {
 
 /// CR 601.2b + CR 601.2c: authenticate the pending declaration against
 /// the cast's announcement order and each target's declaring instruction.
-fn bargain_route(state: &GameState, d: &Declaration<'_>) -> bool {
+fn declaration_route(state: &GameState, d: &Declaration<'_>) -> bool {
     use super::ability_utils::{
         assign_targets_in_chain, declared_position_addresses, walk_announced_nodes_mut,
     };
@@ -4169,7 +4169,7 @@ fn bargain_route(state: &GameState, d: &Declaration<'_>) -> bool {
 
 /// CR 118.9a: only an elected grant can leave a source to consume.
 /// A declined grant retains its offer identity on the pending cast alone.
-fn bargain_election(state: &GameState, d: &Declaration<'_>) -> bool {
+fn declaration_election(state: &GameState, d: &Declaration<'_>) -> bool {
     use crate::types::game_state::SpellAlternativeCostElection::*;
     let p = d.pending;
     let pending = p.alt_cost_grant_source;
@@ -4229,14 +4229,67 @@ pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Opt
                 .count()
                 == 1
         })
-        || !bargain_route(state, &d)
-        || !bargain_election(state, &d)
+        || !declaration_route(state, &d)
+        || !declaration_election(state, &d)
         || !declaration_base(state, &d, None)
         || !additional_cost_declaration_is_offerable(state, d.player, p, offered.clone()).ok()?
     {
         return None;
     }
     Some(())
+}
+
+fn unique_casualty(keywords: &[Keyword]) -> Option<u32> {
+    let mut powers = keywords.iter().filter_map(|keyword| {
+        if let Keyword::Casualty(power) = keyword {
+            Some(*power)
+        } else {
+            None
+        }
+    });
+    let power = powers.next()?;
+    powers.next().is_none().then_some(power)
+}
+
+/// CR 702.153a + CR 702.153b: one printed instance sets the minimum power.
+/// The reconstructed queue authenticates the operand and preserves every grant.
+pub(super) fn casualty_declaration(state: &GameState, visible: &[Keyword]) -> Option<u32> {
+    let (d, offered) = keyed_declaration(
+        state,
+        AdditionalCostOrigin::Casualty,
+        AdditionalCostRepeatability::Once,
+    )?;
+    let p = d.pending;
+    let spell = &state.objects[&p.object_id];
+    let face = printed_declaration_face(state, &d)?;
+    let power = unique_casualty(&face.keywords)?;
+    // The queue enumerates live instances before grants, without merging.
+    // Its sole effective instance must therefore be this live keyword at
+    // ordinal zero with no grant source, including for equal-power grants.
+    if power == 0
+        || i32::try_from(power).is_err()
+        // CR 107.3a + CR 702.153a: a variable "Casualty X" (printed only on
+        // a planeswalker, Ob Nixilis, the Adversary) is exported as a fixed
+        // 1. The spell-type restriction keeps it on the legacy prompt.
+        || ![&face.card_type, &spell.base_card_types, &spell.card_types]
+            .iter()
+            .all(|ty| {
+                ty.core_types
+                    .iter()
+                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+            })
+        || ![spell.base_keywords.as_slice(), &spell.keywords, visible]
+            .iter()
+            .all(|tier| unique_casualty(tier) == Some(power))
+        || !declaration_obligations_clear(state, p)
+        || !declaration_route(state, &d)
+        || !declaration_election(state, &d)
+        || !declaration_base(state, &d, None)
+        || !additional_cost_declaration_is_offerable(state, d.player, p, offered.clone()).ok()?
+    {
+        return None;
+    }
+    Some(power)
 }
 
 /// CR 702.56b + CR 702.157b: each election belongs to its own instance.

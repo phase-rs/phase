@@ -2329,6 +2329,12 @@
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
     },
+    "casualty": {
+      "question": "Pay casualty {{power}}?",
+      "pay": "Pay casualty {{power}}",
+      "description": "Sacrifice a creature with power {{power}} or greater",
+      "without": "Continue without casualty"
+    },
     "bargain": {
       "question": "Bargain this spell?",
       "pay": "Bargain this spell",
