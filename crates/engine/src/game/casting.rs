@@ -18963,15 +18963,18 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             )
             .is_ok_and(|prepared| {
                 // CR 107.3b: a cost that forces X = 0 under the spell's floor is never
-                // offered. The trial spends `projected`, so the mana is judged before it. A
-                // trial of a spell with no required cost stops at its target prompt, before
-                // payment.
-                !alternative_cost_violates_announced_x_floor(projected, player, &prepared)
-                    && (mana_check == ResolutionManaCheck::LeftToPayment
-                        || alternative_cast_mana_is_payable(projected, player, &prepared))
-                    && (!capped_free_cast
-                        || !needs_capped_resolution_cast_trial(projected, &prepared)
-                        || trial_capped_resolution_cast(projected, player, prepared))
+                // offered.
+                if alternative_cost_violates_announced_x_floor(projected, player, &prepared) {
+                    return false;
+                }
+                // The trial spends `projected`, so the mana is judged first. A trial of a
+                // spell with no required cost stops at its target prompt, before payment.
+                let mana_payable = mana_check == ResolutionManaCheck::LeftToPayment
+                    || alternative_cast_mana_is_payable(projected, player, &prepared);
+                let trial_succeeds = !capped_free_cast
+                    || !needs_capped_resolution_cast_trial(projected, &prepared)
+                    || trial_capped_resolution_cast(projected, player, prepared);
+                mana_payable && trial_succeeds
             });
         if back_face {
             legality.back = allowed;
