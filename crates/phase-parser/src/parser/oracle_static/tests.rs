@@ -31078,8 +31078,8 @@ fn compound_owned_card_type_static_declines_other_predicates_and_subjects() {
         &parse_static_line(DUNE_CHANTER_DESERT_LINE).expect("the printed line must parse"),
     );
 
-    // A trailing keyword grant: layer writes do not give keywords to cards in
-    // other zones, so the whole line must be declined, not half accepted.
+    // A trailing keyword grant is outside this grammar, so the whole line must
+    // be declined, not half accepted.
     let with_keyword = "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types and have flying.";
     assert_eq!(parse_static_line(with_keyword), None);
 

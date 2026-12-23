@@ -81,8 +81,9 @@ fn parse_same_is_true_type_static_candidate_prefix(input: &str) -> OracleResult<
 ///
 /// CR 611.3a + CR 613.1d: one static ability with one dynamic affected set and
 /// one Layer 4 type addition, so it lowers to ONE `StaticDefinition`. Only
-/// subtype additions are accepted: layer writes reach card zones for type
-/// changes, not for granted abilities or keywords.
+/// subtype additions are accepted. Any other predicate declines the whole line,
+/// because no printed card pairs one with this subject and granted abilities are
+/// not maintained on cards outside the battlefield.
 pub(crate) fn parse_compound_owned_card_type_static(
     text: &str,
     lower: &str,
@@ -318,7 +319,7 @@ fn controlled_spell_filter(scope: ContinuationScope) -> TargetFilter {
     TargetFilter::Typed(typed)
 }
 
-/// CR 109.5 + CR 108.2b: "cards you own that aren't on the battlefield", for the
+/// CR 109.5 + CR 108.2 + CR 108.2b: "cards you own that aren't on the battlefield", for the
 /// given card type. "You" is the static source's controller, matched against the
 /// card's owner; `RepresentedByCard` excludes tokens and copies of cards.
 fn owned_card_filter(typed: TypedFilter) -> TargetFilter {

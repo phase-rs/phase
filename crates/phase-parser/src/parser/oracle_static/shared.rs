@@ -5478,10 +5478,12 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
 
     // NOTE: `parse_owned_off_battlefield_subject_filter` is deliberately NOT a
     // general fallback here. Callers of this function pair the subject with any
-    // continuous modification, and the layer pass writes only type, color and P/T
-    // changes to cards outside the battlefield, not granted abilities or keywords.
-    // Accepting the owned-card subject here would let an ability or keyword grant
-    // claim cards the engine does not write. Compound subjects with a type
+    // continuous modification. Off the battlefield the engine maintains type,
+    // color and P/T changes (the layer pass) and keyword grants (the layer pass
+    // for hand and stack, `off_zone_characteristics` for library, graveyard and
+    // exile), but not granted abilities. Accepting the owned-card subject here
+    // would let an ability grant claim cards the engine does not support.
+    // Compound subjects with a type
     // addition ("Lands you control and land cards you own that aren't on the
     // battlefield are Deserts ...") are handled by
     // `parse_compound_owned_card_type_static`, which accepts only that predicate.
