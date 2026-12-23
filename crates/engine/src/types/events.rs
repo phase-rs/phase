@@ -1951,6 +1951,16 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that received the counters,
+        /// read as they were put on it, so a display can tell it from a later
+        /// object under the same id. Absent for a recipient off the battlefield
+        /// and on events saved before the field existed. No rule reads it.
+        ///
+        /// Trust it only on the event delivered for the change itself. A copy kept
+        /// as a trigger's context can come from a repetition of a loop that was
+        /// applied without being performed, and then names an earlier permanent.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2048,6 +2058,12 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that lost the counters,
+        /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
+        /// a trigger's combined removal unless every member has the same number:
+        /// one member without a number is enough to leave it out.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     TokenCreated {
         object_id: ObjectId,
@@ -3260,6 +3276,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            battlefield_incarnation: Default::default(),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["instruction_lead"], 0);
@@ -3284,6 +3301,32 @@ mod tests {
             event
         );
         assert_eq!(serde_json::to_value(&event).unwrap(), json);
+    }
+
+    /// The number is read from the JSON, because `DisplayOnly` values always compare equal.
+    #[test]
+    fn counter_recipient_incarnation_round_trips_on_both_counter_events() {
+        for kind in ["CounterAdded", "CounterRemoved"] {
+            for stamp in [Some(7), Some(0), None] {
+                let mut json = serde_json::json!({
+                    "type": kind,
+                    "data": { "object_id": 3, "counter_type": "P1P1", "count": 2 },
+                });
+                if let Some(stamp) = stamp {
+                    json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+                }
+                let event: GameEvent = serde_json::from_value(json).unwrap();
+                let back = serde_json::to_value(&event).unwrap();
+                assert_eq!(back["type"], kind);
+                assert_eq!(back["data"]["object_id"], 3);
+                assert_eq!(back["data"]["count"], 2);
+                assert_eq!(
+                    back["data"].get("battlefield_incarnation"),
+                    stamp.map(|stamp| serde_json::json!(stamp)).as_ref(),
+                    "{kind} with {stamp:?}"
+                );
+            }
+        }
     }
 
     #[test]
