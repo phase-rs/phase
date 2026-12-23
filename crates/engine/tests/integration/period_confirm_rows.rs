@@ -21604,8 +21604,8 @@ fn a_shared_pile_liliana_self_mill_period_depletes_without_decking() {
 }
 
 /// CR 704.5c + CR 701.34a: shared-pile Kilo period — P0 proliferates, giving P1 poison.
-/// The non-holder's poison must be tracked in the snapshot. With P1 at 2 poison and 18 life,
-/// poison crosses on repetition 8 and life on 9.
+/// The non-holder's poison must be tracked in the snapshot. With P1 at 3 poison and 16 life,
+/// poison crosses on repetition 7 and life on 8.
 #[test]
 fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
     let Some(db) = shared_card_db() else { return };
@@ -21757,7 +21757,7 @@ fn measured_cascade_receipt_is_bound_to_the_installed_offer() {
 }
 
 /// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.
-/// With 7 cards in the pile at the offer, library binds before cleanup. Only P0's draw crosses.
+/// With 4 cards in the pile at the offer, library binds before cleanup. Only P0's draw crosses.
 #[test]
 fn shared_pile_time_warp_binds_on_library_before_cleanup() {
     let Some(db) = shared_card_db() else { return };

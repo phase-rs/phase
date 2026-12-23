@@ -730,8 +730,8 @@ pub struct InstructedMill {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedDraws {
     pub per_repetition: i64,
-    /// The cards other seats draw after this seat's last draw of the repetition, which that draw
-    /// still finds in the pile (CR 121.2c); 0 where the period's draw order was not recorded.
+    /// The cards other seats draw after this seat's last draw in the recorded repetition, which
+    /// that draw still finds in the pile; 0 where the period's draw order was not recorded.
     pub drawn_after: i64,
 }
 
@@ -2045,8 +2045,8 @@ impl PeriodicDelta {
                 0
             }
         };
-        // CR 121.2c: the cards drawn after this seat's last draw are still in the pile when it
-        // draws. A period whose loss grows states no later repetition's order, so it takes none.
+        // In the recorded order, the cards drawn after this seat's last draw are still in the pile
+        // when it draws. A period whose loss grows states no later repetition's order, so none.
         let drawn_after = shared_draws
             .filter(|_| !self.growth.library_delta.contains_key(&pile))
             .map_or(0, |draws| draws.drawn_after);
