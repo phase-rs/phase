@@ -3,9 +3,10 @@ use crate::support::{advance_until_stack_empty_and_collect_events, shared_card_d
 use engine::game::coverage::card_face_coverage;
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
@@ -165,4 +166,61 @@ fn empty_final_seat_after_hit() {
 fn all_empty() {
     check(&[None, None], &[]);
     check(&[None, None, None], &[]);
+}
+
+// CR 614.12a: Caprichrome's copy devours as it enters, before the return is
+// checked. What it sacrifices, or nothing, does not change what was revealed.
+#[test]
+fn devouring_copy_does_not_return_the_spell() {
+    let db = shared_card_db().unwrap();
+    for (other, devours) in [
+        ("Forest", true),
+        ("Forest", false),
+        (BEARS, true),
+        (BEARS, false),
+    ] {
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario.add_real_card(P0, SPELL, Zone::Hand, db);
+        let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Caprichrome", Zone::Library, db);
+        scenario.add_real_card(P1, other, Zone::Library, db);
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        advance_until_stack_empty_and_collect_events(&mut runner);
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::EffectZoneChoice { player: P0, cards, .. } if cards == &[ring]),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        let cards = if devours { vec![ring] } else { vec![] };
+        runner.act(GameAction::SelectCards { cards }).unwrap();
+        advance_until_stack_empty_and_collect_events(&mut runner);
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert_eq!(
+            state.objects[&spell].zone,
+            Zone::Graveyard,
+            "{other}, devours: {devours}"
+        );
+        let devoured = state.objects[&ring].zone == Zone::Graveyard;
+        assert_eq!(devoured, devours);
+        // CR 702.82a: the 1/1 copy has a counter for a devoured artifact.
+        let mut tokens: Vec<_> = state
+            .objects
+            .values()
+            .filter(|object| object.is_token)
+            .map(|token| (token.name.as_str(), token.power(Reader::Outside)))
+            .collect();
+        tokens.sort_unstable();
+        let mut expected = vec![("Caprichrome", Some(1 + i32::from(devours)))];
+        if other == BEARS {
+            expected.push((BEARS, Some(1)));
+        }
+        assert_eq!(tokens, expected);
+    }
 }

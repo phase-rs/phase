@@ -55159,23 +55159,17 @@ fn revealed_copy_operand(lower: &str) -> Option<QuantityRef> {
     super::oracle_quantity::parse_filtered_revealed_this_way(description)
 }
 
-// CR 701.20a: assembly demotes an unpatched public library Dig to
-// RevealTop. Its player and count must already be those of the scoped reveal.
-fn scoped_single_top_reveal(effect: &Effect) -> bool {
+// CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
+// an unpatched public library Dig to RevealTop, so both shapes are the reveal.
+fn single_top_reveal_player(effect: &Effect) -> Option<&TargetFilter> {
     match effect {
-        Effect::RevealTop {
-            player: TargetFilter::ScopedPlayer,
-            count: 1,
-        } => true,
+        Effect::RevealTop { player, count: 1 } => Some(player),
         Effect::Dig {
             count: QuantityExpr::Fixed { value: 1 },
             source,
             ..
-        } => {
-            source.is_library()
-                && plain_reveal_top_player(effect) == Some(&TargetFilter::ScopedPlayer)
-        }
-        _ => false,
+        } if source.is_library() => plain_reveal_top_player(effect),
+        _ => None,
     }
 }
 
@@ -55192,7 +55186,7 @@ fn bind_revealed_copies(clauses: &mut [ClauseIr], filter: &TargetFilter) -> Opti
     }) || reveal.player_scope != Some(PlayerFilter::All)
         || reveal.repeat_for.is_some()
         || reveal.condition.is_some()
-        || !scoped_single_top_reveal(&reveal.parsed.effect)
+        || single_top_reveal_player(&reveal.parsed.effect) != Some(&TargetFilter::ScopedPlayer)
         || copy.incoming_link(reveal.boundary) != SubAbilityLink::SequentialSibling
         || copy.player_scope.is_some()
         || copy.condition.is_some()
@@ -55260,26 +55254,16 @@ fn placed_library_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
-/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
-/// RevealTop. Only its immediate child receives that reveal's object.
+/// CR 701.20a + CR 608.2c: only a single reveal's immediate child receives
+/// that reveal's object.
 fn single_top_reveal(clause: &ClauseIr) -> bool {
-    let effect = &clause.parsed.effect;
     clause.disposition.is_plain_emit()
         && clause.parsed.sub_ability.is_none()
         && clause.repeat_for.is_none()
         && clause.player_scope.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
-        && (matches!(
-            effect,
-            Effect::RevealTop {
-                player: TargetFilter::Controller,
-                count: 1
-            }
-        ) || (is_plain_reveal_top_dig(effect)
-            && matches!(effect, Effect::Dig {
-                count: QuantityExpr::Fixed { value: 1 }, source, ..
-            } if source.is_library())))
+        && single_top_reveal_player(&clause.parsed.effect) == Some(&TargetFilter::Controller)
 }
 
 /// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
