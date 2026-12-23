@@ -4,8 +4,8 @@
 //! creature", was not supported. "Those tokens" and "them" then fell back to the chosen creatures:
 //! no token was made, and the original creatures gained haste and were exiled at the end step.
 //!
-//! Red Sun's Twilight ends with the same two sentences. Cast with no targets, it gave haste to the
-//! tokens an earlier spell made, and exiled them at the end step.
+//! Red Sun's Twilight ends with the same two sentences. Cast with X = 5 or more and no targets, it
+//! gave haste to the tokens an earlier spell made, and exiled them at the end step.
 //!
 //! Rulings the tests follow:
 //! - Hate Mirage: "If one of the two target creatures become illegal, you create one token that's
@@ -351,8 +351,8 @@ fn assert_in_p1s_hand(state: &GameState, card: ObjectId) {
     assert!(state.players[1].hand.contains(&card));
 }
 
-/// CR 707.2: each chosen creature gets one copy. The exile takes those copies only: not the
-/// creatures they copy, and not the tokens P0 made after them.
+/// CR 707.2: each copy has the copiable values of the chosen creature it copies. The exile takes
+/// those copies only: not the creatures they copy, and not the tokens P0 made after them.
 #[test]
 fn each_chosen_creature_gets_one_copy_until_the_end_step() {
     let mut board = Board::new();

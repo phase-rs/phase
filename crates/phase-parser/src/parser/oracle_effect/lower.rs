@@ -7030,10 +7030,11 @@ fn peel_for_each_prefix_count(text: &str) -> (Option<QuantityExpr>, Option<Quant
 /// CR 608.2c: peel a leading "for each of those <noun>, " / "for each of
 /// them, " prefix whose clause is exactly a demonstrative population
 /// ([`nom_quantity::parse_population_anaphor`]), returning the anaphor and the
-/// body in its original case. Context-free: whether the population has an
-/// admitted antecedent is the chunk loop's decision, which alone holds the
-/// chain's earlier clauses. Unlike [`strip_for_each_prefix_with_difference`],
-/// it yields no count — the population's own size is the count.
+/// body in its original case. Context-free: the caller decides whether the
+/// population has an antecedent. The chunk loop admits one that an earlier
+/// clause published; the clause parser takes the targets an earlier clause
+/// chose. Unlike [`strip_for_each_prefix_with_difference`], it yields no count
+/// — the population's own size is the count.
 pub(crate) fn strip_for_each_population_prefix(
     text: &str,
 ) -> Option<(nom_quantity::PopulationAnaphor, String)> {

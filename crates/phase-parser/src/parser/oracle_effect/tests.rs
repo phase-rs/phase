@@ -13505,8 +13505,7 @@ fn for_each_of_those_creatures_copies_each_chosen_target() {
     assert_eq!(*owner, TargetFilter::Controller);
     assert_eq!(*source_filter, None);
     assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-    // One step copies every target. A step repeated for each target would leave
-    // only its last token as "those tokens".
+    // One step copies every target, so it is not also repeated for each one.
     assert_eq!(copy.repeat_for, None);
     // Ruling: "If something copies one of these tokens, the copy won't have
     // haste", so haste is not part of the copy.
@@ -13558,7 +13557,7 @@ fn for_each_of_those_creatures_copies_each_chosen_target() {
     );
 }
 
-/// Checks that `chain` starts by choosing `chosen` targets and that the
+/// Checks that `chain` starts by choosing `chosen` objects and that the
 /// sentence after that is reported whole as a gap.
 fn assert_choice_then_unread_sentence(
     chain: &[&AbilityDefinition],
@@ -13588,8 +13587,8 @@ fn assert_choice_then_unread_sentence(
 /// chosen targets, so the sentence stays a reported gap and does not copy the
 /// wrong objects. The sentence is invented: every printed card that follows a
 /// choice with "for each of those <noun>" (Hate Mirage, the nearest one;
-/// Feather, Radiant Arbiter; Winter's Chill; Clarion Ultimatum) repeats the
-/// chosen type.
+/// Feather, Radiant Arbiter; Winter's Chill; Clarion Ultimatum; Sylvan
+/// Library) repeats the chosen noun.
 #[test]
 fn for_each_of_those_artifacts_after_choosing_creatures_stays_a_gap() {
     let parsed = parse_card(
@@ -13608,10 +13607,10 @@ fn for_each_of_those_artifacts_after_choosing_creatures_stays_a_gap() {
     );
 }
 
-/// Verbatim Oracle. Each sentence restates the chosen targets, but its
+/// Verbatim Oracle. Each sentence restates the chosen objects, but its
 /// instruction is not a token copy: Feather copies a spell, Winter's Chill
 /// offers a payment and Clarion Ultimatum searches. Those do not act once for
-/// each target by themselves, so the sentence stays a reported gap.
+/// each object by themselves, so the sentence stays a reported gap.
 #[test]
 fn for_each_of_those_chosen_objects_claims_only_a_token_copy() {
     for (name, keywords, types, text, chosen, sentence) in [
