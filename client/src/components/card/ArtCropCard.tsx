@@ -62,7 +62,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -90,8 +90,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
   if (!obj) return null;
 
-  const src = cardSrc;
-  const isLoading = renderCardBack ? false : cardLoading;
+  // A face-down tile without a marker is its back; anything else is its art once that has a source.
+  const artSrc = renderCardBack && !faceDownMarker ? null : src;
   // CR 712 vs CR 710: `back_face != null` is NOT "has a second face" — a
   // Kamigawa flip card stores its alternative half in the same slot and has no
   // face 1 to inspect. Use the engine-provided layout discriminant.
@@ -113,19 +113,6 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
       ptNumClass = "text-[12px] tracking-tight";
       ptSlashClass = "text-[11px]";
     }
-  }
-
-  // Genuinely still resolving art: pulse until the async lookup settles. A
-  // card re-resolving its art (a reload of the same card elsewhere, a printings
-  // fetch) keeps showing its last good image, which the hook hands back as `src`.
-  if (!renderCardBack && isLoading && !src) {
-    return (
-      <div className="relative" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
-        <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
-          <div className="w-full h-full rounded-[4.5px] bg-[#222] animate-pulse" />
-        </div>
-      </div>
-    );
   }
 
   const headerHeight = artCropHeaderHeight(isCompactHeight);
@@ -199,27 +186,29 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
             <div className="w-full h-full relative rounded-[1.5px] overflow-hidden border border-black/80 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)] bg-black">
               {/* Issue #6156: a token with no official paper printing (Kibo,
                   Uktabi Prince's Banana) resolves to a null src, as does any
-                  card whose art fetch is rejected. Swapping only the art —
-                  rather than returning a bare tile before the frame — keeps the
-                  header name, P/T box, counters and loyalty badge on screen, so
-                  an artless permanent loses its picture but never its game
-                  state. Face-down cards instead use marker-only art followed
-                  by the shared fixed-back presentation. */}
-              {renderCardBack && (!faceDownMarker || !src) ? (
-                <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
-              ) : src ? (
+                  card whose art fetch is rejected. Layering the art over a name
+                  tile inside the frame keeps the header name, P/T box, counters
+                  and loyalty badge on screen, so an artless permanent loses its
+                  picture but never its game state. Face-down cards layer their
+                  marker, if any, over the shared card back. */}
+              <div aria-hidden={artSrc ? true : undefined} className="absolute inset-0">
+                {renderCardBack ? (
+                  <CardBackFallback sleeve={sleeve} className="h-full w-full" />
+                ) : (
+                  <CardArtFallback name={cardName} variant="artCrop" className="h-full w-full" />
+                )}
+              </div>
+              {artSrc && (
                 <CardFoilImage
                   ownerFace={ownerFace}
                   foilHidden={foilHidden}
                   foilObjectId={objectId}
-                  src={src}
+                  src={artSrc}
                   alt={cardName}
                   draggable={false}
-                  onError={() => advanceFailedSource?.(src)}
+                  onError={() => advanceFailedSource?.(artSrc)}
                   className="absolute inset-0 w-full h-full object-cover"
                 />
-              ) : (
-                <CardArtFallback name={cardName} variant="artCrop" className="absolute inset-0 w-full h-full" />
               )}
 
               <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-black/50 to-transparent pointer-events-none" />
