@@ -1,5 +1,5 @@
 //! Radiance pumps from MTGJSON: Wojek Siren names both groups in one sentence;
-//! Rally the Righteous refers back to the creatures it untapped.
+//! Rally the Righteous refers back to the creatures named by its untap instruction.
 //!
 //! CR references (verified against docs/MagicCompRules.txt):
 //!   - CR 207.2c: Radiance is an ability word with no rules meaning.
