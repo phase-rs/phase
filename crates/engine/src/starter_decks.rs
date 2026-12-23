@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::bracket_estimate::{ComboDeclaration, CommanderBracketTier};
 use crate::types::card_printing::DeckPrinting;
+use crate::types::format::{GameFormat, WinRule};
 
 /// A deck specified as card name strings — the wire format used by clients
 /// and the starter deck module. Distinct from `PlayerDeckPayload` which
@@ -165,6 +166,26 @@ pub fn random_starter_deck() -> DeckData {
     starter_to_deck_data(&STARTER_DECKS[idx])
 }
 
+/// Pick a random starter deck legal for `format`: under the Star win rule the
+/// draw is uniform over the four mono-colour starters (indices 0..4 — Azorius
+/// Flyers is two-colour and never Star-legal), everywhere else today's full
+/// pool. Gated on the win rule, not a `GameFormat` match, so future variants
+/// add no exhaustiveness churn.
+pub fn random_starter_deck_for_format(format: GameFormat) -> DeckData {
+    if format.win_rule() == WinRule::StarEnemies {
+        let idx = rand::random_range(0..4);
+        starter_to_deck_data(&STARTER_DECKS[idx])
+    } else {
+        random_starter_deck()
+    }
+}
+
+/// The deterministic Star fallback when the bounded redraw finds no legal
+/// draw: Red Deck Wins (`STARTER_DECKS[0]`, pinned by this file's tests).
+pub fn star_fallback_starter_deck() -> DeckData {
+    starter_to_deck_data(&STARTER_DECKS[0])
+}
+
 /// Return all available starter deck names.
 pub fn starter_deck_names() -> Vec<&'static str> {
     STARTER_DECKS.iter().map(|d| d.name).collect()
@@ -262,5 +283,55 @@ mod tests {
         assert_eq!(names.len(), STARTER_DECKS.len());
         assert!(names.contains(&"Red Deck Wins"));
         assert!(names.contains(&"Green Stompy"));
+    }
+
+    /// Sole home of the Star pool index pins: the filtered draw reads
+    /// `0..4` and the fallback reads `[0]`, so a reorder that moves Red Deck
+    /// Wins or Azorius Flyers must redden here, not in a downstream suite.
+    #[test]
+    fn star_pool_index_pins() {
+        assert_eq!(STARTER_DECKS.len(), 5);
+        assert_eq!(STARTER_DECKS[0].name, "Red Deck Wins");
+        assert_eq!(STARTER_DECKS[4].name, "Azorius Flyers");
+    }
+
+    /// The Star draw only ever yields the four mono-colour starters — every
+    /// draw matches one of indices 0..4 by full list, so Azorius (index 4)
+    /// can never surface. Deterministic: membership, not distribution.
+    #[test]
+    fn star_draw_never_yields_azorius() {
+        let monos: Vec<DeckData> = STARTER_DECKS[0..4]
+            .iter()
+            .map(starter_to_deck_data)
+            .collect();
+        for _ in 0..200 {
+            let draw = random_starter_deck_for_format(GameFormat::Star);
+            assert_eq!(draw.main_deck.len(), 60);
+            assert!(
+                monos.iter().any(|mono| mono.main_deck == draw.main_deck),
+                "a Star draw must be one of the four monos"
+            );
+        }
+    }
+
+    /// The deterministic fallback is Red Deck Wins by full list, and every
+    /// Star draw is a 60-card list — the pool the redraw loop validates.
+    #[test]
+    fn star_fallback_is_red_deck_wins() {
+        assert_eq!(
+            star_fallback_starter_deck().main_deck,
+            starter_to_deck_data(&STARTER_DECKS[0]).main_deck
+        );
+    }
+
+    /// Outside Star the format-gated draw is today's full-pool draw: a
+    /// 60-card list (pool-membership is Azorius's structural pin in the
+    /// wasm suite — a volume assertion here would only re-roll the same die).
+    #[test]
+    fn non_star_draw_keeps_the_full_pool() {
+        for format in [GameFormat::Standard, GameFormat::Commander] {
+            let draw = random_starter_deck_for_format(format);
+            assert_eq!(draw.main_deck.len(), 60);
+        }
     }
 }

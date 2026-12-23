@@ -7873,8 +7873,43 @@ fn ai_seat_setups(
             effective_decks[*deck_index] = Some(entry.to_deck_data());
         }
     } else {
+        // Star: a single shared-helper draw is usually legal, but a sparse
+        // card database can strand a draw on unknown names — so draw,
+        // validate against the format, and redraw boundedly. Exhaustion falls
+        // back to deterministic Red Deck Wins (the post-loop validation below
+        // still refuses it honestly when even that is unresolvable). No
+        // Distinct pod constraint: four decks serve five or six seats, and
+        // the brief allows duplicate colours. Non-Star keeps today's
+        // single-draw body byte-identical.
+        let star = format_config.is_some_and(|config| {
+            config.format.win_rule() == engine::types::format::WinRule::StarEnemies
+        });
         for index in unresolved {
-            effective_decks[index] = Some(server_core::starter_decks::random_starter_deck());
+            let deck = if star {
+                let format = format_config.expect("the Star gate implies a format config");
+                let mut chosen = None;
+                for _ in 0..20 {
+                    let candidate =
+                        server_core::starter_decks::random_starter_deck_for_format(format.format);
+                    if validate_player_deck_for_format(
+                        db,
+                        candidate.clone().into(),
+                        &[],
+                        format,
+                        Some(match_type),
+                        usize::from(pc),
+                    )
+                    .is_ok()
+                    {
+                        chosen = Some(candidate);
+                        break;
+                    }
+                }
+                chosen.unwrap_or_else(server_core::starter_decks::star_fallback_starter_deck)
+            } else {
+                server_core::starter_decks::random_starter_deck()
+            };
+            effective_decks[index] = Some(deck);
         }
     }
 
@@ -21105,6 +21140,19 @@ impl DeckResolver for ServerDeckResolver<'_> {
         let deck = match choice {
             DeckChoice::Random if self.format_config.uses_commander => {
                 first_unoccupied_commander_deck(self.manifest, &self.occupied)?
+            }
+            // Star: Random AI seats draw from the four mono-colour starters
+            // (never Azorius) via the shared helper, so this transport cannot
+            // drift from local/P2P. Commander first, unchanged; legality is
+            // still enforced downstream at create (the resolver contract stays
+            // name-only).
+            DeckChoice::Random
+                if self.format_config.format.win_rule()
+                    == engine::types::format::WinRule::StarEnemies =>
+            {
+                server_core::starter_decks::random_starter_deck_for_format(
+                    self.format_config.format,
+                )
             }
             DeckChoice::Random => server_core::starter_decks::random_starter_deck(),
             DeckChoice::Named(name) => resolve_named_ai_deck(name, self.manifest)
@@ -34445,6 +34493,77 @@ mod issue_4548_full_create_tests {
         assert!(
             !message.contains("does not support AI seats"),
             "commander must pass the AI guard: {message}"
+        );
+    }
+
+    /// Positive control: Star with AI seats passes the AI guard — there is
+    /// no Star AI-seat refusal — so the empty host deck fails Star deck
+    /// validation instead. This proves guard pass-through only; the
+    /// load-bearing bulk-fill proof is the direct `ai_seat_setups` tests plus
+    /// the GameCreated E2E below.
+    #[tokio::test]
+    async fn full_create_star_ai_seats_reach_deck_validation() {
+        let mut frame = ai_create_frame(engine::types::format::FormatConfig::star());
+        let ClientMessage::CreateGameWithSettings { player_count, .. } = &mut frame else {
+            unreachable!()
+        };
+        *player_count = 5;
+        let reply = settings_create_first_reply(frame).await;
+        let ServerMessage::Error { message, code } = reply else {
+            panic!("empty Star deck must fail validation, got {reply:?}");
+        };
+        assert_eq!(code, Some(ServerErrorCode::DeckRejected));
+        assert!(
+            !message.contains("does not support AI seats"),
+            "Star must pass the AI guard: {message}"
+        );
+    }
+
+    /// End to end: a 5-seat Star create with a mono-red host and four Random
+    /// AI seats reaches GameCreated — every Random draw validated Star-legal
+    /// through the production create path.
+    #[tokio::test]
+    async fn full_create_star_random_ai_seats_reach_game_created() {
+        let db = super::ai_seat_setup_tests::color_faithful_starter_db();
+        let (url, server, _temp_dir, _game_db) = spawn_full_mode_server_with_db(db).await;
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut socket = connect_and_hello(url).await;
+            let frame = ClientMessage::CreateGameWithSettings {
+                deck: DeckData {
+                    main_deck: vec!["Mountain".to_string(); 60],
+                    ..Default::default()
+                },
+                display_name: "Alice".to_string(),
+                public: false,
+                password: None,
+                timer_seconds: None,
+                player_count: 5,
+                match_config: Default::default(),
+                ai_seats: (1..=4u8)
+                    .map(|seat_index| AiSeatRequest {
+                        seat_index,
+                        difficulty: AiDifficulty::Easy,
+                        deck_name: None,
+                        deck: Some(DeckChoice::Random),
+                    })
+                    .collect(),
+                format_config: Some(engine::types::format::FormatConfig::star()),
+                room_name: None,
+                host_peer_id: None,
+                draft_metadata: None,
+                start_when_full: false,
+                ranked: false,
+                requested_code: None,
+                booster_pack_pool: None,
+            };
+            create_outcome(&mut socket, &frame).await
+        })
+        .await;
+        server.abort();
+        let reply = result.expect("create reply must arrive before the timeout");
+        assert!(
+            matches!(reply, ServerMessage::GameCreated { .. }),
+            "Star 5-seat create with Random AI seats must reach GameCreated, got {reply:?}"
         );
     }
 
@@ -58902,6 +59021,8 @@ mod ai_seat_setup_tests {
 
     use engine::ai_deck_manifest::AiDeckManifest;
     use engine::database::{CardDatabase, ComboTable};
+    use engine::game::deck_loading::PlayerDeckList;
+    use engine::game::deck_validation::validate_player_deck_for_format;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType, Supertype};
     use engine::types::format::FormatConfig;
@@ -59278,6 +59399,452 @@ mod ai_seat_setup_tests {
         assert_eq!(
             ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
             3
+        );
+    }
+
+    /// Every starter card name with its true color — the monos by index
+    /// (0..4 = R/W/U/G), plus the four Azorius-only names. A starter edit
+    /// adding a name must extend this table (the builders assert coverage).
+    fn starter_color_table() -> BTreeMap<&'static str, &'static str> {
+        let mut colors: BTreeMap<&str, &str> = BTreeMap::new();
+        for (index, color) in ["Red", "White", "Blue", "Green"].iter().enumerate() {
+            for (name, _) in server_core::starter_decks::STARTER_DECKS[index].main_deck {
+                colors.insert(name, color);
+            }
+        }
+        for (name, color) in [
+            ("Suntail Hawk", "White"),
+            ("Serra Angel", "White"),
+            ("Favorable Winds", "Blue"),
+            ("Warden of Evos Isle", "Blue"),
+        ] {
+            colors.insert(name, color);
+        }
+        colors
+    }
+
+    /// A color-faithful database over `colors`: spells resolve with a
+    /// one-shard mana cost of their true color, basics with their subtype.
+    /// Honest here because these rows discriminate the DRAW FILTER and the
+    /// redraw loop, not color derivation (P1 owns derivation on real cards);
+    /// the real-fixture row below anchors the pool contents.
+    fn painted_starter_db(colors: &BTreeMap<&str, &str>) -> CardDatabase {
+        let entries: serde_json::Map<String, serde_json::Value> = colors
+            .iter()
+            .map(|(name, color)| {
+                let is_basic =
+                    matches!(*name, "Plains" | "Island" | "Swamp" | "Mountain" | "Forest");
+                let (mana_cost, card_type) = if is_basic {
+                    (
+                        serde_json::json!({ "type": "NoCost" }),
+                        serde_json::json!({
+                            "supertypes": ["Basic"],
+                            "core_types": ["Land"],
+                            "subtypes": [name],
+                        }),
+                    )
+                } else {
+                    (
+                        serde_json::json!({ "type": "Cost", "shards": [color], "generic": 0 }),
+                        serde_json::json!({
+                            "supertypes": [],
+                            "core_types": ["Creature"],
+                            "subtypes": [],
+                        }),
+                    )
+                };
+                (
+                    name.to_lowercase(),
+                    serde_json::json!({
+                        "name": name,
+                        "mana_cost": mana_cost,
+                        "card_type": card_type,
+                        "power": null,
+                        "toughness": null,
+                        "loyalty": null,
+                        "defense": null,
+                        "oracle_text": null,
+                        "abilities": [],
+                        "triggers": [],
+                        "static_abilities": [],
+                        "replacements": [],
+                        "keywords": [],
+                        "legalities": {}
+                    }),
+                )
+            })
+            .collect();
+        CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
+            .expect("fixture database parses")
+    }
+
+    /// The full color-faithful starter database, shared with the create-path
+    /// tests (guard mirror + GameCreated E2E).
+    pub(super) fn color_faithful_starter_db() -> CardDatabase {
+        let table = starter_color_table();
+        for deck in server_core::starter_decks::STARTER_DECKS {
+            for (name, _) in deck.main_deck {
+                assert!(
+                    table.contains_key(name),
+                    "the color table must cover every starter name, missing {name}"
+                );
+            }
+        }
+        painted_starter_db(&table)
+    }
+
+    fn expand_starter(index: usize) -> Vec<String> {
+        server_core::starter_decks::STARTER_DECKS[index]
+            .main_deck
+            .iter()
+            .flat_map(|(name, count)| std::iter::repeat_n(name.to_string(), *count as usize))
+            .collect()
+    }
+
+    fn assert_star_legal(db: &CardDatabase, deck: &PlayerDeckList, pc: usize) {
+        validate_player_deck_for_format(
+            db,
+            deck.clone(),
+            &[],
+            &FormatConfig::star(),
+            Some(MatchType::Bo1),
+            pc,
+        )
+        .expect("a Star Random setup must validate Star-legal");
+    }
+
+    fn setup_deck_lists(setups: &[server_core::session::AiSeatSetup]) -> Vec<PlayerDeckList> {
+        setups
+            .iter()
+            .map(|setup| {
+                let DeckChoice::DeckList(deck) = &setup.choice else {
+                    panic!(
+                        "a Random setup must record its deck list, got {:?}",
+                        setup.choice
+                    );
+                };
+                PlayerDeckList::from(deck.as_ref().clone())
+            })
+            .collect()
+    }
+
+    /// Star 5-seat bulk fill: four Random AI seats all resolve Star-legal
+    /// mono decks — re-validated each, none Azorius.
+    #[test]
+    fn star_random_seats_draw_legal_mono_decks_at_five_seats() {
+        let db = color_faithful_starter_db();
+        let setups = ai_seat_setups(
+            &db,
+            &ComboTable::default(),
+            &random_requests(4),
+            5,
+            Some(&FormatConfig::star()),
+            MatchType::Bo1,
+            7,
+            AiDeckManifest::bundled(),
+        )
+        .expect("Star 5-seat bulk fill resolves");
+        assert_eq!(setups.len(), 4);
+        let azorius = expand_starter(4);
+        for deck in &setup_deck_lists(&setups) {
+            assert_star_legal(&db, deck, 5);
+            assert_ne!(
+                deck.main_deck, azorius,
+                "a Star setup must never be Azorius Flyers"
+            );
+        }
+    }
+
+    /// Star 6-seat bulk fill: five Random AI seats, all Star-legal — and with
+    /// four decks serving five seats a duplicate must occur (no Distinct pod
+    /// constraint; the brief allows duplicate colours).
+    #[test]
+    fn star_random_seats_draw_legal_mono_decks_at_six_seats() {
+        let db = color_faithful_starter_db();
+        let setups = ai_seat_setups(
+            &db,
+            &ComboTable::default(),
+            &random_requests(5),
+            6,
+            Some(&FormatConfig::star()),
+            MatchType::Bo1,
+            11,
+            AiDeckManifest::bundled(),
+        )
+        .expect("Star 6-seat bulk fill resolves");
+        assert_eq!(setups.len(), 5);
+        let lists = setup_deck_lists(&setups);
+        for deck in &lists {
+            assert_star_legal(&db, deck, 6);
+        }
+        let mut mains: Vec<&Vec<String>> = lists.iter().map(|deck| &deck.main_deck).collect();
+        mains.sort();
+        mains.dedup();
+        assert!(
+            mains.len() < lists.len(),
+            "five draws from four decks must duplicate (no Distinct constraint)"
+        );
+    }
+
+    /// Star redraw under a sparse database: only Red Deck Wins resolves, so
+    /// every setup lands on it — by redraw or by the deterministic fallback —
+    /// and the create succeeds.
+    #[test]
+    fn star_partial_gap_db_redraws_to_red_deck_wins() {
+        let rdw: BTreeMap<&str, &str> = starter_color_table()
+            .into_iter()
+            .filter(|(name, _)| {
+                server_core::starter_decks::STARTER_DECKS[0]
+                    .main_deck
+                    .iter()
+                    .any(|(rdw_name, _)| rdw_name == name)
+            })
+            .collect();
+        assert!(
+            !rdw.is_empty(),
+            "reach-guard: the partial table must actually cover Red Deck Wins"
+        );
+        let db = painted_starter_db(&rdw);
+        let setups = ai_seat_setups(
+            &db,
+            &ComboTable::default(),
+            &random_requests(4),
+            5,
+            Some(&FormatConfig::star()),
+            MatchType::Bo1,
+            13,
+            AiDeckManifest::bundled(),
+        )
+        .expect("a partial-gap Star fill still resolves");
+        assert_eq!(setups.len(), 4);
+        let rdw_list = expand_starter(0);
+        for deck in setup_deck_lists(&setups) {
+            assert_eq!(
+                deck.main_deck, rdw_list,
+                "every setup must land on Red Deck Wins"
+            );
+        }
+    }
+
+    /// Star redraw honesty: with no starter name resolvable even the fallback
+    /// fails validation, and the create is refused with the seat and the
+    /// Star legality reason — never a silent substitution.
+    #[test]
+    fn star_total_gap_db_refuses_the_create_honestly() {
+        let db = db_with(&[]);
+        let reason = ai_seat_setups(
+            &db,
+            &ComboTable::default(),
+            &random_requests(4),
+            5,
+            Some(&FormatConfig::star()),
+            MatchType::Bo1,
+            17,
+            AiDeckManifest::bundled(),
+        )
+        .expect_err("a total-gap Star fill must refuse");
+        assert!(
+            reason.contains("not legal for Star"),
+            "unexpected refusal: {reason}"
+        );
+    }
+
+    /// The pool contents are what the filter assumes, on real printed cards:
+    /// the four monos validate Star-legal and Azorius is refused for mixing
+    /// colours. Three starter names are absent from the committed fixtures
+    /// (Volcanic Hammer, Garruk's Companion, Warden of Evos Isle), so those
+    /// resolve from color-faithful synthetic entries — recorded in the
+    /// phase-3 addenda. A future starter edit adding a gold card to a mono
+    /// reds this row.
+    #[test]
+    fn star_pool_contents_match_the_filter_on_real_fixtures() {
+        use serde_json::Value;
+
+        // (shard, wanted keys). Every starter name's first letter is covered
+        // except `v`: its only starter name is a known fixture gap.
+        let shards: &[(&str, &[&str])] = &[
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/a.jsonl"),
+                &["air elemental"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/b.jsonl"),
+                &["benalish marshal"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/c.jsonl"),
+                &["counterspell", "cancel"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/d.jsonl"),
+                &["divination"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/e.jsonl"),
+                &["elite vanguard", "essence scatter", "elvish mystic"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/f.jsonl"),
+                &["firebolt", "favorable winds", "forest"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/g.jsonl"),
+                &[
+                    "goblin guide",
+                    "glorious anthem",
+                    "giant growth",
+                    "grizzly bears",
+                    "giant spider",
+                ],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/h.jsonl"),
+                &["honor of the pure"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/i.jsonl"),
+                &["island"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/j.jsonl"),
+                &["jackal pup"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/k.jsonl"),
+                &["kalonian tusker"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/l.jsonl"),
+                &["lightning bolt", "llanowar elves", "leatherback baloth"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/m.jsonl"),
+                &["monastery swiftspear", "mountain"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/n.jsonl"),
+                &["negate"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/o.jsonl"),
+                &["opt"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/p.jsonl"),
+                &["precinct captain", "plains"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/r.jsonl"),
+                &["raging goblin", "raise the alarm", "rancor"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/s.jsonl"),
+                &[
+                    "shock",
+                    "searing spear",
+                    "savannah lions",
+                    "swords to plowshares",
+                    "soldier of the pantheon",
+                    "serra angel",
+                    "suntail hawk",
+                ],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/u.jsonl"),
+                &["unsummon"],
+            ),
+            (
+                include_str!("../../engine/tests/fixtures/integration_cards/w.jsonl"),
+                &["wind drake"],
+            ),
+        ];
+        let mut cards = serde_json::Map::new();
+        for (fixture, keys) in shards {
+            for line in fixture.lines() {
+                let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if keys.contains(&entry["key"].as_str().unwrap_or_default()) {
+                    cards.insert(
+                        entry["key"].as_str().unwrap().to_owned(),
+                        entry["card"].clone(),
+                    );
+                }
+            }
+        }
+        // Fixture gaps (absent from the committed shards): color-faithful
+        // synthetic entries in the same CardFace shape.
+        for (name, core_type, shard) in [
+            ("Volcanic Hammer", "Sorcery", "Red"),
+            ("Garruk's Companion", "Creature", "Green"),
+            ("Warden of Evos Isle", "Creature", "Blue"),
+        ] {
+            cards.insert(
+                name.to_lowercase(),
+                serde_json::json!({
+                    "name": name,
+                    "mana_cost": { "type": "Cost", "shards": [shard], "generic": 0 },
+                    "card_type": {
+                        "supertypes": [],
+                        "core_types": [core_type],
+                        "subtypes": [],
+                    },
+                    "power": null,
+                    "toughness": null,
+                    "loyalty": null,
+                    "defense": null,
+                    "oracle_text": null,
+                    "abilities": [],
+                    "triggers": [],
+                    "static_abilities": [],
+                    "replacements": [],
+                    "keywords": [],
+                    "legalities": {}
+                }),
+            );
+        }
+        // Reach-guard: every starter name resolves in this database.
+        for deck in server_core::starter_decks::STARTER_DECKS {
+            for (name, _) in deck.main_deck {
+                assert!(
+                    cards.contains_key(&name.to_lowercase()),
+                    "the real-fixture database must resolve {name}"
+                );
+            }
+        }
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).expect("db parses");
+
+        for index in 0..4 {
+            let deck = server_core::starter_decks::find_starter_deck(
+                server_core::starter_decks::STARTER_DECKS[index].name,
+            )
+            .expect("starter resolves by name");
+            validate_player_deck_for_format(
+                &db,
+                PlayerDeckList::from(deck),
+                &[],
+                &FormatConfig::star(),
+                Some(MatchType::Bo1),
+                5,
+            )
+            .expect("a mono starter must validate Star-legal on real fixtures");
+        }
+        let azorius = server_core::starter_decks::find_starter_deck("Azorius Flyers")
+            .expect("Azorius resolves by name");
+        let reasons = validate_player_deck_for_format(
+            &db,
+            PlayerDeckList::from(azorius),
+            &[],
+            &FormatConfig::star(),
+            Some(MatchType::Bo1),
+            5,
+        )
+        .expect_err("Azorius must refuse Star validation");
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("only one color")),
+            "Azorius must refuse for mixing colours, got {reasons:?}"
         );
     }
 
