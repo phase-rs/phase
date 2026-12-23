@@ -56,8 +56,6 @@ import { jetGeometry, jetLength, jetPoint, MIST, WATER } from "./waterEffects.ts
 
 /** The impact, in seconds before pace: both causes land together. */
 const IMPACT_S = DAMAGE_CAUSE_IMPACT_MS / 1000;
-/** A strike a shield caught goes out against it, before its impact can spread. */
-const CAUGHT_TAIL_S = 0.08;
 /** The fireball gathers at its source this long, then flies until the impact. */
 export const FIRE_CHARGE_S = 0.14;
 /** A bolt takes this long to draw from its source to its target. */
@@ -522,6 +520,8 @@ interface CauseContext extends EffectParts {
   scale: number;
   share: number;
   boardLight: boolean;
+  /** A shield caught it: it flies and its trail fades, but nothing bursts on the target. */
+  caught: boolean;
 }
 
 // The fireball gathers at its source, flies a bowed path, and bursts on the target.
@@ -549,7 +549,8 @@ function fireTrailMaterial(clock: { value: number }) {
   });
 }
 
-function fireCause({ group, unit, clock, S, T, span, scale, share, boardLight }: CauseContext): EffectFrame {
+function fireCause({ group, unit, clock, S, T, span, scale, share, boardLight, caught }: CauseContext): EffectFrame {
+  const burstGain = caught ? 0 : 1;
   const dx = T[0] - S[0];
   const dy = T[1] - S[1];
   const dist = Math.hypot(dx, dy) || 1;
@@ -597,7 +598,7 @@ function fireCause({ group, unit, clock, S, T, span, scale, share, boardLight }:
       L.smoke.push({ pos: [px, py, pz], vel: [rand(-25, 25), rand(-25, 25), rand(10, 40)], spawn: ts + 0.05, life: rand(0.5, 0.9), drag: 2, s0: 10 * scale, s1: rand(30, 46) * scale });
     }
   }
-  burst(T, IMPACT_S, scale, L, { core: count(14, share), fire: count(90 + 30 * scale, share), smoke: count(30, share), sparks: count(50 * scale, share) });
+  if (!caught) burst(T, IMPACT_S, scale, L, { core: count(14, share), fire: count(90 + 30 * scale, share), smoke: count(30, share), sparks: count(50 * scale, share) });
   group.add(
     particleLayer(L.smoke, "SMOKE", clock, { accZ: 40, gain: 0.34, order: 3 }),
     particleLayer(L.flames, "FLAME", clock, { accZ: 220, gain: 0.55 + 0.75 * GLOW, cool: 1.7, order: 5 }),
@@ -626,21 +627,22 @@ function fireCause({ group, unit, clock, S, T, span, scale, share, boardLight }:
     if (headShadow) place(headShadow, hx + 0.32 * hz, hy - 0.42 * hz, 0, 30 * scale + hz * 0.25, flying ? 0.28 * kc : 0);
     const k = t - IMPACT_S;
     const env = k < 0 ? 0 : k < 0.03 ? k / 0.03 : Math.exp(-(k - 0.03) / 0.09);
-    place(flash, T[0], T[1], 24, 320 * scale, env * (0.35 + 0.9 * GLOW));
-    if (light) place(light, T[0], T[1], 0, 760 * scale, k >= 0 ? 0.32 * GLOW * Math.exp(-k / 0.35) * Math.min(k / 0.03, 1) : 0);
+    place(flash, T[0], T[1], 24, 320 * scale, burstGain * env * (0.35 + 0.9 * GLOW));
+    if (light) place(light, T[0], T[1], 0, 760 * scale, k >= 0 ? burstGain * 0.32 * GLOW * Math.exp(-k / 0.35) * Math.min(k / 0.03, 1) : 0);
     const rp = clamp01(k / 0.34);
-    place(ring, T[0], T[1], 2, (0.5 + 2.6 * (1 - (1 - rp) ** 3)) * span * scale, k >= 0 && rp < 1 ? (1 - rp) ** 2 * (0.35 + 0.65 * GLOW) : 0);
+    place(ring, T[0], T[1], 2, (0.5 + 2.6 * (1 - (1 - rp) ** 3)) * span * scale, k >= 0 && rp < 1 ? burstGain * (1 - rp) ** 2 * (0.35 + 0.65 * GLOW) : 0);
   };
 }
 
 // The source crackles, then a bolt strikes the target and re-strikes twice on
 // fresh paths, like the flicker of a real discharge.
-function lightningCause({ group, unit, clock, S, T, span, scale, share, boardLight }: CauseContext): EffectFrame {
+function lightningCause({ group, unit, clock, S, T, span, scale, share, boardLight, caught }: CauseContext): EffectFrame {
+  const burstGain = caught ? 0 : 1;
   const strikes = RESTRIKES_S.map((s) => IMPACT_S - STRIKE_REVEAL_S + s);
   const tStrike = strikes[0];
   const dist = Math.hypot(T[0] - S[0], T[1] - S[1]);
   const L: Layers = { flames: [], smoke: [], sparks: [] };
-  burst(T, IMPACT_S, scale * 0.8, L, { core: count(6, share), fire: count(30, share), smoke: count(12, share), sparks: count(70 * scale, share) });
+  if (!caught) burst(T, IMPACT_S, scale * 0.8, L, { core: count(6, share), fire: count(30, share), smoke: count(12, share), sparks: count(70 * scale, share) });
   group.add(
     particleLayer(L.smoke, "SMOKE", clock, { accZ: 40, gain: 0.3, order: 3 }),
     particleLayer(L.flames, "FLAME", clock, { accZ: 220, gain: 0.5 + 0.6 * GLOW, cool: 1.9, order: 5 }),
@@ -674,11 +676,11 @@ function lightningCause({ group, unit, clock, S, T, span, scale, share, boardLig
     place(spark, S[0], S[1], 12, 70 * scale, t < tStrike ? Math.random() * 0.9 * (t / tStrike) : env * 0.8);
     const k = t - IMPACT_S;
     const fenv = k < 0 ? 0 : k < 0.02 ? k / 0.02 : Math.exp(-(k - 0.02) / 0.08);
-    place(flash, T[0], T[1], 24, 300 * scale, Math.max(fenv, k >= 0 ? env * 0.6 : 0) * (0.35 + 0.9 * GLOW));
-    if (light) place(light, T[0], T[1], 0, 700 * scale, k >= 0 ? 0.3 * GLOW * Math.exp(-k / 0.3) : 0);
+    place(flash, T[0], T[1], 24, 300 * scale, burstGain * Math.max(fenv, k >= 0 ? env * 0.6 : 0) * (0.35 + 0.9 * GLOW));
+    if (light) place(light, T[0], T[1], 0, 700 * scale, k >= 0 ? burstGain * 0.3 * GLOW * Math.exp(-k / 0.3) : 0);
     if (sky) place(sky, (S[0] + T[0]) / 2, (S[1] + T[1]) / 2, 0, dist * 1.6, 0.1 * GLOW * env);
     const rp = clamp01(k / 0.3);
-    place(ring, T[0], T[1], 2, (0.5 + 2.2 * (1 - (1 - rp) ** 3)) * span * scale, k >= 0 && rp < 1 ? (1 - rp) ** 2 * (0.3 + 0.6 * GLOW) : 0);
+    place(ring, T[0], T[1], 2, (0.5 + 2.2 * (1 - (1 - rp) ** 3)) * span * scale, k >= 0 && rp < 1 ? burstGain * (1 - rp) ** 2 * (0.3 + 0.6 * GLOW) : 0);
   };
 }
 
@@ -709,7 +711,8 @@ function frostBoltMaterial(length: number) {
 }
 
 // A compact ice lance leaves a cold vapour trail and fractures on impact.
-function waterCause({ group, unit, clock, S, T, span, scale, share }: CauseContext): EffectFrame {
+function waterCause({ group, unit, clock, S, T, span, scale, share, caught }: CauseContext): EffectFrame {
+  const burstGain = caught ? 0 : 1;
   const dx = T[0] - S[0];
   const dy = T[1] - S[1];
   const dist = Math.hypot(dx, dy) || 1;
@@ -739,7 +742,7 @@ function waterCause({ group, unit, clock, S, T, span, scale, share }: CauseConte
     drops.push({ pos: [px, py, 12], vel: [up[0] * side - dir[0] * 35, up[1] * side - dir[1] * 35, rand(5, 30)], spawn: ts, life: rand(0.2, 0.4), drag: 4, s0: rand(3, 6) * scale });
     mist.push({ pos: [px, py, 5], vel: [up[0] * side * 0.2, up[1] * side * 0.2, 8], spawn: ts, life: 0.4, drag: 3, s0: 16 * scale, s1: 38 * scale });
   }
-  for (let i = 0; i < count(85, share); i++) {
+  for (let i = 0; i < count(85, share) * burstGain; i++) {
     const a = rand(0, Math.PI * 2);
     const speed = rand(140, 500) * scale;
     drops.push({ pos: [T[0], T[1], 8], vel: [Math.cos(a) * speed, Math.sin(a) * speed, rand(50, 180)], spawn: IMPACT_S + rand(0, 0.04), life: rand(0.35, 0.75), drag: 3, s0: rand(9, 20) * scale, s1: 2 });
@@ -766,11 +769,11 @@ function waterCause({ group, unit, clock, S, T, span, scale, share }: CauseConte
     const gathered = 1 - clamp01((t - FIRE_CHARGE_S) / 0.2);
     place(swell, S[0], S[1], 2, (0.6 + 0.8 * kc) * 48 * scale, 0.6 * kc * gathered);
     const impactAge = t - IMPACT_S;
-    place(flash, T[0], T[1], 14, 180 * scale, impactAge >= 0 ? 0.8 * Math.exp(-impactAge / 0.12) : 0);
+    place(flash, T[0], T[1], 14, 180 * scale, impactAge >= 0 ? burstGain * 0.8 * Math.exp(-impactAge / 0.12) : 0);
     rings.forEach((ring, i) => {
       const rp = clamp01((t - IMPACT_S - RIPPLE_RINGS_S[i]) / 0.6);
       const on = t >= IMPACT_S + RIPPLE_RINGS_S[i] && rp < 1;
-      place(ring, T[0], T[1], 2, (0.2 + 2.2 * (1 - (1 - rp) ** 2)) * span * scale, on ? (1 - rp) ** 2 * 0.7 : 0);
+      place(ring, T[0], T[1], 2, (0.2 + 2.2 * (1 - (1 - rp) ** 2)) * span * scale, on ? burstGain * (1 - rp) ** 2 * 0.7 : 0);
     });
   };
 }
@@ -862,7 +865,7 @@ export function createDamageStrike(
   const { cause, to, tier, pace, onImpact, awaited, caught } = params;
   const contact = { atS: IMPACT_S, land: onImpact, redrawWhenLate: awaited };
   const timeline = new EffectClock(null, pace, contact);
-  const timing = { endS: IMPACT_S + (caught ? CAUGHT_TAIL_S : TAIL_S[cause]), pace, impact: contact, startMs: null, timeline };
+  const timing = { endS: IMPACT_S + TAIL_S[cause], pace, impact: contact, startMs: null, timeline };
   const look = (parts: EffectParts) =>
     CAUSES[cause]({
       ...parts,
@@ -872,6 +875,7 @@ export function createDamageStrike(
       scale: params.cause === "lightning" ? scale : scale * 1.65,
       share: PARTICLE_SHARE[tier],
       boardLight: tier === "full",
+      caught: caught !== undefined,
     });
   return {
     strike: new TimedEffect(host, "damage-strike", timing, look),

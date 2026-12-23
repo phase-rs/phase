@@ -24,4 +24,26 @@ describe("PreventionShieldLayer", () => {
     act(() => vi.advanceTimersByTime(PREVENTION_SHIELD_MS));
     expect(screen.queryByText("3")).not.toBeInTheDocument();
   });
+
+  it("stays on its card while the card swings, and where the card was last once it is gone", () => {
+    const card = document.createElement("div");
+    card.setAttribute("data-permanent-card", "7");
+    let left = 100;
+    card.getBoundingClientRect = () => new DOMRect(left, 200, 80, 60);
+    document.body.append(card);
+    try {
+      const { container } = render(<PreventionShieldLayer />);
+      act(() => usePreventionCues.getState().show({ at: { x: 140, y: 230 }, on: 7, underBar: false, amount: 3, froms: [], size: 60, speed: 1 }));
+      const rider = () => container.querySelector("[data-prevention-shield]")!.parentElement!.style.transform;
+      expect(rider()).toBe("translate(0px, 0px)");
+      left = 60;
+      act(() => vi.advanceTimersByTime(20));
+      expect(rider()).toBe("translate(-40px, 0px)");
+      card.remove();
+      act(() => vi.advanceTimersByTime(20));
+      expect(rider()).toBe("translate(-40px, 0px)");
+    } finally {
+      card.remove();
+    }
+  });
 });

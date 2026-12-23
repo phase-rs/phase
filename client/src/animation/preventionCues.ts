@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { ObjectId } from "../adapter/types.ts";
 import type { Point } from "./presenters/types.ts";
 
 /** How long a shield is on screen, at normal speed. */
@@ -11,6 +12,8 @@ export const PREVENTION_STREAK_MS = 180;
 export interface PreventionCue {
   id: number;
   at: Point;
+  /** The protected card: its shield stays on it while it swings or returns. */
+  on?: ObjectId;
   /** A player's shield hangs under the name bar, so name and life stay readable. */
   underBar: boolean;
   /** Damage prevented, all sources together (CR 615). */

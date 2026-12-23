@@ -31,5 +31,5 @@ export function showPreventionShield(
   });
   const card = "Object" in target ? classic.objectRect(target.Object) : null;
   const size = card ? Math.max(MIN_SIZE, Math.min(MAX_SIZE, Math.min(card.width, card.height * 1.6) / 2)) : PLAYER_SIZE;
-  usePreventionCues.getState().show({ at, underBar: "Player" in target, amount, froms, size, speed: pace });
+  usePreventionCues.getState().show({ at, ...("Object" in target && { on: target.Object }), underBar: "Player" in target, amount, froms, size, speed: pace });
 }

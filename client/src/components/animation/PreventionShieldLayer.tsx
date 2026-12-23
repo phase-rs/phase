@@ -1,8 +1,20 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import type { ObjectId } from "../../adapter/types.ts";
+import type { Point } from "../../animation/presenters/types.ts";
+import { travellingCard } from "./CardSlamAnimation.tsx";
+import { permanentSurface } from "./cardVfx/cardAnchors.ts";
 import { PREVENTION_SHIELD_MS, PREVENTION_STREAK_MS, usePreventionCues, type PreventionCue } from "../../animation/preventionCues.ts";
+
+/** Where the protected card is drawn this frame: its swing's copy, or itself. */
+function cardCentre(id: ObjectId): Point | null {
+  const flying = travellingCard(id);
+  if (flying) return { x: flying.x, y: flying.y };
+  const box = permanentSurface(id)?.getBoundingClientRect();
+  return box && box.width > 0 ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+}
 
 const SHIELD = "M50 4 92 18v32c0 28-19 45-42 54C27 95 8 78 8 50V18z";
 
@@ -16,6 +28,21 @@ function Shield({ cue }: { cue: PreventionCue }) {
     const timer = setTimeout(() => remove(cue.id), streakMs + shieldMs);
     return () => clearTimeout(timer);
   }, [cue.id, remove, streakMs, shieldMs]);
+
+  const rider = useRef<HTMLDivElement>(null);
+  const { at, on } = cue;
+  useLayoutEffect(() => {
+    if (on === undefined) return;
+    let frame = 0;
+    const ride = () => {
+      const now = cardCentre(on);
+      // A card that is gone leaves its shield where it last was.
+      if (now && rider.current) rider.current.style.transform = `translate(${now.x - at.x}px, ${now.y - at.y}px)`;
+      frame = requestAnimationFrame(ride);
+    };
+    ride();
+    return () => cancelAnimationFrame(frame);
+  }, [at, on]);
 
   const height = cue.size * 1.08;
   const top = cue.underBar ? cue.at.y + cue.size * 0.45 : cue.at.y - height / 2;
@@ -41,13 +68,15 @@ function Shield({ cue }: { cue: PreventionCue }) {
           ))}
         </svg>
       )}
+      <div ref={rider} className="absolute inset-0">
       <motion.div
         data-prevention-shield
         className="absolute flex items-center justify-center font-extrabold"
         style={{ left: centre.x - cue.size / 2, top, width: cue.size, height, fontSize: cue.size * 0.44 }}
-        initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.7 }}
-        animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0, 1, 1, 1, 0], scale: [1.7, 0.92, 1, 1, 1] }}
-        transition={{ delay: streakMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.17, 0.25, 0.8, 1] }}
+        // It is there on the frame of the hit; only its stamp takes a moment to settle.
+        initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 1.5 }}
+        animate={reduced ? { opacity: [0, 1, 1, 0] } : { opacity: [0.7, 1, 1, 0], scale: [1.5, 0.94, 1, 1] }}
+        transition={{ delay: streakMs / 1000, duration: shieldMs / 1000, times: reduced ? [0, 0.15, 0.8, 1] : [0, 0.12, 0.8, 1] }}
       >
         <svg viewBox="0 0 100 108" className="absolute inset-0 h-full w-full drop-shadow-lg">
           <path d={SHIELD} fill="rgba(226,232,240,0.95)" stroke="#fbbf24" strokeWidth={6} />
@@ -58,6 +87,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
           <span className="absolute left-[-35%] top-1/2 h-[0.16em] w-[170%] -translate-y-1/2 -rotate-[28deg] rounded-full bg-red-600" />
         </span>
       </motion.div>
+      </div>
     </>
   );
 }
@@ -66,7 +96,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
 export function PreventionShieldLayer() {
   const cues = usePreventionCues((s) => s.cues);
   return (
-    <div data-prevention-shield-layer aria-hidden className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.boardChoiceGrid}`}>
+    <div data-prevention-shield-layer aria-hidden className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.preventionShield}`}>
       {cues.map((cue) => <Shield key={cue.id} cue={cue} />)}
     </div>
   );
