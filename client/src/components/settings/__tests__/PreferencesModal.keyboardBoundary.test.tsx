@@ -119,7 +119,7 @@ describe("PreferencesModal keyboard boundary", () => {
     dispatchActionMock.mockClear();
 
     fireEvent.keyDown(launcher, { key: "f" });
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(true);
     expect(
       [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
         .map(([action]) => action),
@@ -158,7 +158,7 @@ describe("PreferencesModal keyboard boundary", () => {
     fireEvent(control, event);
 
     expect(dialog).toBeInTheDocument();
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
@@ -178,7 +178,7 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(dialog).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -197,7 +197,7 @@ describe("PreferencesModal keyboard boundary", () => {
         .toBeInTheDocument();
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(storeDispatchMock).not.toHaveBeenCalled();
-      expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+      expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     },
   );
 
@@ -217,7 +217,7 @@ describe("PreferencesModal keyboard boundary", () => {
     await user.type(nameInput, " fzt");
     expect(nameInput).toHaveValue("Pilot fzt");
     expect(useMultiplayerStore.getState().displayName).toBe("Pilot fzt");
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
   });
@@ -236,7 +236,7 @@ describe("PreferencesModal keyboard boundary", () => {
     storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
     fireEvent.keyDown(launcher, { key: "f" });
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(true);
     expect(
       [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
         .map(([action]) => action),
@@ -314,7 +314,7 @@ describe("PreferencesModal keyboard boundary", () => {
       fireEvent(selected, event);
       expect(event.defaultPrevented).toBe(false);
       expect(listbox).toBeInTheDocument();
-      expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+      expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(storeDispatchMock).not.toHaveBeenCalled();
     }

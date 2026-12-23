@@ -12,7 +12,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::{GameAction, ReplacementAutoChoice};
-use engine::types::events::{GameEvent, LifeTotalReading};
+use engine::types::events::{GameEvent, LifeTotalReading, ReportedLife};
 use engine::types::game_state::{
     CastPaymentMode, ProductionOverride, ShardChoice, ShardOptions, WaitingFor,
 };
@@ -49,12 +49,15 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) -> Vec<GameEvent> {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the land offers a tap-for-mana action");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tapping the land for mana is legal")
         .events
 }
@@ -726,7 +729,7 @@ fn rootless_tyrant_payment_counts_overabundance_under_one_replacement() {
             event,
             GameEvent::LifeChanged {
                 player_id,
-                new_total: LifeTotalReading(Some(14)),
+                new_total: LifeTotalReading(Some(ReportedLife { total: 14, .. })),
                 ..
             } if *player_id == P1
         )),
@@ -1246,7 +1249,7 @@ fn tap_land_with_echo(runner: &mut GameRunner, land: ObjectId, echo: ManaType) -
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.taps_for_mana.iter().any(|selected| {
                     selected.production_override == ProductionOverride::SingleColor(echo)
                 }) =>
@@ -1257,7 +1260,10 @@ fn tap_land_with_echo(runner: &mut GameRunner, land: ObjectId, echo: ManaType) -
         })
         .expect("the land offers a tap row with that echo selection");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tapping the land for mana is legal")
         .events
 }

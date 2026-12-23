@@ -1,4 +1,5 @@
 use engine::game::casting::display_spell_cost;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance};
 use engine::types::actions::GameAction;
@@ -90,7 +91,10 @@ fn assert_stack(runner: &GameRunner, player: PlayerId, spell: ObjectId, pt: Opti
     assert!(entries.next().is_none());
     if let Some((power, toughness)) = pt {
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(power), Some(toughness))
         );
     }
@@ -173,10 +177,10 @@ fn goreclaw_cost_reduction_observes_power_and_card_type() {
     mana(&mut vehicle, P0, 6, 0, 0);
     let mut runner = vehicle.build();
     let object = runner.state_mut().objects.get_mut(&spell).unwrap();
-    object.power = Some(8);
-    object.toughness = Some(6);
-    object.base_power = Some(8);
-    object.base_toughness = Some(6);
+    object.set_power(Some(8));
+    object.set_toughness(Some(6));
+    object.set_copiable_base_power(Some(8));
+    object.set_copiable_base_toughness(Some(6));
     assert_cast(&mut runner, P0, spell, cost(5, &[]), [5, 0, 0], None);
 }
 
@@ -258,6 +262,7 @@ fn maro_reads_the_non_owner_casters_hand() {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -265,6 +270,7 @@ fn maro_reads_the_non_owner_casters_hand() {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -274,6 +280,7 @@ fn maro_reads_the_non_owner_casters_hand() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     assert_cast(
         &mut runner,

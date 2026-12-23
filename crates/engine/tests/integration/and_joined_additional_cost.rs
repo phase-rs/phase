@@ -10,11 +10,13 @@ use engine::types::ability::{
     ReplacementMode, TargetFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
 
@@ -132,7 +134,17 @@ fn ruthless_disposal_without_a_creature_is_not_cast() {
         "the cast is reversed, not continued to a discard prompt: {:?}",
         result.waiting_for
     );
-    assert!(result.events.is_empty());
+    // CR 733.1: reversing the cast reports it (so a viewer can return the card)
+    // and nothing else: no ability triggers and no effect applies.
+    assert_eq!(
+        result.events,
+        vec![GameEvent::SpellCastCancelled {
+            player_id: P0,
+            object_id: board.spell,
+            returned_to: Some(Zone::Hand),
+        }],
+        "the reversed cast reports only its cancellation"
+    );
 
     let state = runner.state();
     assert_eq!(state.objects[&board.fodder].zone, Zone::Hand);
@@ -203,6 +215,25 @@ fn add_skirge_familiar(scenario: &mut GameScenario) -> ObjectId {
         .add_creature(P0, "Skirge Familiar", 3, 2)
         .from_oracle_text_with_keywords(&["Flying"], SKIRGE_FAMILIAR)
         .id()
+}
+
+/// The journaled prompt commands from `start` on whose old or new prompt is a `PayCost`.
+fn pay_cost_prompts_since(runner: &GameRunner, start: usize) -> usize {
+    runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => matches!(
+                &command.transition,
+                ResolvedPromptTransition::Prompt { expected_old, resulting }
+                    if matches!(expected_old, WaitingFor::PayCost { .. })
+                        || matches!(resulting, WaitingFor::PayCost { .. })
+            ),
+            _ => false,
+        })
+        .count()
 }
 
 /// Casts `spell` with `payment_mode`, answering every target prompt with P1.
@@ -699,6 +730,8 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
         .collect();
     let bear = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
+    let journal_start = runner.state().resolved_rules_journal.entries().len();
+    let pre_cast = runner.state().clone();
 
     cast_at_p1(&mut runner, spell, CastPaymentMode::Auto);
     arrange_sacrifices(&mut runner, None);
@@ -718,9 +751,26 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
         Zone::Graveyard,
         "reach guard: the sacrifice was committed before the prompt"
     );
+    assert!(
+        pay_cost_prompts_since(&runner, journal_start) > 0,
+        "reach guard: the payment's prompts are journaled"
+    );
     runner
         .act(GameAction::CancelCast)
         .expect("the cast can be cancelled at the prompt");
+    assert_eq!(
+        pay_cost_prompts_since(&runner, journal_start),
+        0,
+        "no prompt of the abandoned payment survives the rewind"
+    );
+    let slice = engine::analysis::repetition_delta::slice_between(&pre_cast, runner.state())
+        .expect("the cancelled cast's journal extends the pre-cast journal");
+    let mut replayed = pre_cast.clone();
+    assert_eq!(
+        engine::game::period_batch::apply_slice(&mut replayed, &slice),
+        Ok(())
+    );
+    assert_eq!(replayed.waiting_for, runner.state().waiting_for);
 
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));

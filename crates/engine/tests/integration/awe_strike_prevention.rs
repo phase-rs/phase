@@ -17,6 +17,7 @@
 //! CR 115.1.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     Effect, QuantityExpr, ResolvedAbility, ShieldKind, TargetFilter, TargetRef,
@@ -367,7 +368,7 @@ fn awe_strike_prevents_chosen_sources_damage_to_creature_recipient() {
     )
     .expect("b1's damage to the creature resolves");
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         0,
         "the chosen creature's damage to a creature recipient must be prevented"
     );
@@ -475,8 +476,14 @@ fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
         runner.act(GameAction::PassPriority).expect("pass priority");
     }
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&chosen].power, Some(3));
-    assert_eq!(runner.state().objects[&unchosen].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&chosen].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&unchosen].power(Reader::Outside),
+        Some(4)
+    );
     let p0_before = runner.life(P0);
     runner
         .act(GameAction::CastSpell {
@@ -754,10 +761,16 @@ fn awe_strike_prevents_both_trample_portions_and_gains_five_life_once() {
         vec![2],
         "reach guard: the blocker's independent combat damage must be delivered"
     );
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(runner.life(P1), 20);
     assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        0
+    );
     assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
     assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
 

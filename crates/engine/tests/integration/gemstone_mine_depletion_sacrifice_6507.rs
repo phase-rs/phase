@@ -17,6 +17,7 @@
 //!   (test 5 — both zone assertions flip).
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -41,7 +42,7 @@ const REVELATION_OF_POWER_ORACLE: &str = "Target creature gets +2/+2 until end o
 
 fn counter_count(runner: &engine::game::scenario::GameRunner, id: ObjectId, counter: &str) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&parse_counter_type(counter))
         .copied()
         .unwrap_or(0)

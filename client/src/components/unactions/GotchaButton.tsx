@@ -64,7 +64,7 @@ export function GotchaButton() {
   if (spectator || visible.length === 0) return null;
 
   return (
-    <div className="fixed inset-x-0 bottom-40 z-[54] flex flex-wrap justify-center gap-3">
+    <div className="game-board-x fixed bottom-40 z-[54] flex flex-wrap justify-center gap-3">
       <AnimatePresence>
         {visible.map((offer) => (
           <motion.button

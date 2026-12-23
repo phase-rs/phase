@@ -31,6 +31,7 @@
 //! this preserves the discriminating behavior without staging combat or a mana
 //! pool.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -115,7 +116,7 @@ fn steadfast_deals_lki_toughness_after_source_destroyed_in_response() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         3,
         "the blocker must take 3 damage (Steadfast's LKI toughness), not 0 (the \
          bug) and not 1 (its power) — proving 'its toughness' bound to Source and \
@@ -140,7 +141,7 @@ fn steadfast_deals_toughness_with_source_alive() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         3,
         "with the source alive the ability must still deal toughness (3)",
     );

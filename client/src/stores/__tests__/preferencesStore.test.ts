@@ -22,7 +22,7 @@ describe("preferencesStore", () => {
       await store.persist.rehydrate();
       expect(store.getState()).toMatchObject({ defaultSleeve: { pattern: "Orbit", color: "#1b183e" }, showOpponentsSleeves: false });
 
-      expect(saved.version).toBe(42);
+      expect(saved.version).toBe(43);
       localStorage.setItem(key, JSON.stringify({ version: 41, state: { defaultSleeve: "moss" } }));
       await store.persist.rehydrate();
       expect(store.getState().defaultSleeve).toEqual({ pattern: "Panel", color: "#213626" });
@@ -864,12 +864,24 @@ describe("preferencesStore", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
-  it.each(["FullControl", "AutoPass", "SkipLowUseWindows", "Standard"] as const)(
+  it("loads a saved Auto-pass as Standard, since Auto-pass is no longer a saved mode", () => {
+    const picks = usePreferencesStore.getState().priorityPassingModePicks;
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    localStorage.setItem(
+      "phase-preferences",
+      JSON.stringify({ state: { priorityPassingMode: "AutoPass", priorityPassingModePicks: 9 }, version: 43 }),
+    );
+    act(() => usePreferencesStore.persist.rehydrate());
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+    expect(usePreferencesStore.getState().priorityPassingModePicks).toBe(picks);
+  });
+
+  it.each(["FullControl", "SkipLowUseWindows", "Standard"] as const)(
     "keeps a saved %s priority mode at the current version",
     (mode) => {
       localStorage.setItem(
         "phase-preferences",
-        JSON.stringify({ state: { priorityPassingMode: mode }, version: 42 }),
+        JSON.stringify({ state: { priorityPassingMode: mode }, version: 43 }),
       );
       act(() => usePreferencesStore.persist.rehydrate());
       expect(usePreferencesStore.getState().priorityPassingMode).toBe(mode);
@@ -879,10 +891,26 @@ describe("preferencesStore", () => {
   it("falls back to Standard for an unknown saved priority mode at the current version", () => {
     localStorage.setItem(
       "phase-preferences",
-      JSON.stringify({ state: { priorityPassingMode: "Aggressive" }, version: 42 }),
+      JSON.stringify({ state: { priorityPassingMode: "Aggressive" }, version: 43 }),
     );
     act(() => usePreferencesStore.persist.rehydrate());
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("gives a store saved before graveyardSort the graveyard's own order, and keeps a saved sort", () => {
+    const rehydrate = (state: object, version: number) => {
+      localStorage.setItem("phase-preferences", JSON.stringify({ state, version }));
+      act(() => usePreferencesStore.persist.rehydrate());
+    };
+    act(() => usePreferencesStore.setState(usePreferencesStore.getInitialState()));
+    rehydrate({ handSort: "cmc" }, 42);
+    expect(usePreferencesStore.getState()).toMatchObject({ handSort: "cmc", graveyardSort: "none" });
+
+    rehydrate({ graveyardSort: "type" }, 43);
+    expect(usePreferencesStore.getState().graveyardSort).toBe("type");
+
+    act(() => usePreferencesStore.getState().setGraveyardSort("color"));
+    expect(JSON.parse(localStorage.getItem("phase-preferences")!).state.graveyardSort).toBe("color");
   });
 
   // --- Audio preferences ---

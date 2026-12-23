@@ -1053,7 +1053,14 @@ describe("MultiplayerPage host server", () => {
       });
       expect(harness.navigate).toHaveBeenCalledWith(
         expect.stringContaining("mode=ai"),
-        { state: { launchDeck: expect.objectContaining({ name: "Test Deck" }) } },
+        {
+          state: {
+            formatConfig: { format: "Commander", max_players: 2 },
+            launchDeck: expect.objectContaining({ name: "Test Deck" }),
+            freshAiGameId: expect.any(String),
+            aiSeats: [{ difficulty: "Hard", deckId: "saved:Chosen", deckName: "Chosen" }],
+          },
+        },
       );
       expect(art.face).not.toHaveBeenCalled();
       expect(startHosting).not.toHaveBeenCalled();

@@ -3,6 +3,7 @@
 
 use engine::game::coverage::card_face_gaps;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -161,7 +162,7 @@ fn issue_10130_detritivore_counts_only_opponents_nonbasic_land_cards() {
 
     let pt = |id: ObjectId| {
         let obj = &runner.state().objects[&id];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
     // Reach guard: all three opponent graveyard cards are visible to the count.
     assert_eq!(pt(aberration), (Some(3), Some(3)));
@@ -304,8 +305,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
         .expect("normal priority settlement must establish the CDA baseline");
     assert_eq!(
         (
-            runner.state().objects[&detritivore].power,
-            runner.state().objects[&detritivore].toughness,
+            runner.state().objects[&detritivore].power(Reader::Outside),
+            runner.state().objects[&detritivore].toughness(Reader::Outside),
         ),
         (Some(1), Some(1)),
     );
@@ -363,8 +364,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
         _ => None,
     });
     let token_final_pt = (
-        runner.state().objects[&detritivore].power,
-        runner.state().objects[&detritivore].toughness,
+        runner.state().objects[&detritivore].power(Reader::Outside),
+        runner.state().objects[&detritivore].toughness(Reader::Outside),
     );
     assert!(
         token_action_pt.is_none(),
@@ -387,8 +388,8 @@ fn issue_10130_detritivore_excludes_new_planet_token_from_graveyard_zone_move_tr
     assert_eq!(runner.state().objects[&opponent_land].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&detritivore].zone, Zone::Battlefield);
     let card_final_pt = (
-        runner.state().objects[&detritivore].power,
-        runner.state().objects[&detritivore].toughness,
+        runner.state().objects[&detritivore].power(Reader::Outside),
+        runner.state().objects[&detritivore].toughness(Reader::Outside),
     );
     assert_eq!(card_final_pt, (Some(2), Some(2)));
     assert!(
@@ -449,7 +450,7 @@ fn issue_10130_singular_qualified_zone_count_reaches_runtime() {
 
     let pt = |id: ObjectId| {
         let obj = &runner.state().objects[&id];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
     // Positive reach guard precedes the singular regression assertion.
     assert_eq!(pt(plural), (Some(3), Some(3)), "plural reach guard");

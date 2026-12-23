@@ -38,24 +38,25 @@ fn total_count(entries: &[DeckEntry]) -> u32 {
     entries.iter().map(|e| e.count).sum()
 }
 
-fn to_count_map(cards: &[DeckCardCount]) -> HashMap<String, u32> {
-    let mut map = HashMap::new();
-    for card in cards {
-        if card.count > 0 {
-            *map.entry(card.name.clone()).or_insert(0) += card.count;
-        }
-    }
-    map
+/// Sums decklist copy counts, or `None` when the total does not fit in `u32`.
+/// Submitted counts are client-supplied and the release profiles wrap on
+/// overflow, so the sum is checked (the fold `ability_utils::validate_distribution` uses).
+fn checked_count_total(counts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    counts.into_iter().try_fold(0u32, u32::checked_add)
 }
 
-fn entries_to_count_map(entries: &[DeckEntry]) -> HashMap<String, u32> {
-    let mut map = HashMap::new();
-    for entry in entries {
-        if entry.count > 0 {
-            *map.entry(entry.card.name.clone()).or_insert(0) += entry.count;
-        }
+/// Copies per card name across `rows`, or `None` when any name's copies do not
+/// fit in `u32`. A name on several rows (repeated in one list, or in both the
+/// main deck and the sideboard) counts the sum of its rows; zero-count rows are ignored.
+fn checked_name_counts<'a>(
+    rows: impl IntoIterator<Item = (&'a str, u32)>,
+) -> Option<HashMap<String, u32>> {
+    let mut map: HashMap<String, u32> = HashMap::new();
+    for (name, count) in rows.into_iter().filter(|&(_, count)| count > 0) {
+        let total = map.entry(name.to_owned()).or_insert(0);
+        *total = total.checked_add(count)?;
     }
-    map
+    Some(map)
 }
 
 /// Projects every companion copy held outside the editable partitions back into
@@ -287,7 +288,7 @@ pub fn handle_game_over_transition(state: &mut GameState) {
                 .or(Some(state.current_starting_player)),
         }
     };
-    state.waiting_for = between_games_sideboard_prompt(state, PlayerId(0));
+    state.set_waiting_for(between_games_sideboard_prompt(state, PlayerId(0)));
 }
 
 /// The game of the match whose position `state` holds: the game in progress,
@@ -349,9 +350,9 @@ pub fn apply_trusted_match_forfeit(
     });
     state.sideboard_submitted.clear();
     state.next_game_chooser = None;
-    state.waiting_for = WaitingFor::GameOver {
+    state.set_waiting_for(WaitingFor::GameOver {
         winner: Some(winner),
-    };
+    });
 
     // The admitted, recorded match forfeit is a terminal authority of its own.
     // Retire the abandoned resolution here, outside any active resolver, without
@@ -365,10 +366,83 @@ pub fn apply_trusted_match_forfeit(
     // (no `apply` wraps it), and the revision is the clients' staleness key, so the forfeit
     // advances it itself.
     crate::game::public_state::bump_state_revision(state);
+    // For the same reason it reconciles the prompts itself: a finished match
+    // asks nobody for a decision, so the interrupted prompt's slot must go.
+    crate::game::interaction::ensure_interaction_authority(state);
 
     Ok(vec![GameEvent::GameOver {
         winner: Some(winner),
     }])
+}
+
+/// Games a seat must win to take a two-seat match of `match_type`.
+fn wins_to_take_match(match_type: MatchType) -> u8 {
+    match match_type {
+        MatchType::Bo1 => 1,
+        MatchType::Bo3 => 2,
+    }
+}
+
+/// Ends a two-seat match with an outcome the organized event decided outside
+/// the game, such as a drop that settled the pairing before the match's own
+/// result was recorded. The event's outcome supersedes the games', so unlike
+/// [`apply_trusted_match_forfeit`] it also applies to a match the games already
+/// completed, and it may name no winner (an event that ended with the match
+/// unresolved). Games already won stay in the score as the match's history; a
+/// named winner is credited with the games needed to take the match.
+///
+/// Like a forfeit this is not a `GameAction`: only a transport that holds the
+/// event's settlement may apply it. Returns no events when the state already
+/// shows this outcome.
+pub fn apply_trusted_match_settlement(
+    state: &mut GameState,
+    winner: Option<PlayerId>,
+) -> Result<Vec<GameEvent>, String> {
+    if state.players.len() != 2 {
+        return Err("Match settlements require exactly two players".to_string());
+    }
+    let forfeiting_player = match winner {
+        Some(PlayerId(0)) => Some(PlayerId(1)),
+        Some(PlayerId(1)) => Some(PlayerId(0)),
+        Some(_) => return Err("Settled winner is not a match seat".to_string()),
+        None => None,
+    };
+    if state.match_phase == MatchPhase::Completed
+        && state.waiting_for == (WaitingFor::GameOver { winner })
+    {
+        return Ok(Vec::new());
+    }
+
+    let needed = wins_to_take_match(state.match_config.match_type);
+    match winner {
+        Some(PlayerId(0)) => state.match_score.p0_wins = state.match_score.p0_wins.max(needed),
+        Some(_) => state.match_score.p1_wins = state.match_score.p1_wins.max(needed),
+        None => {}
+    }
+    state.match_phase = MatchPhase::Completed;
+    state.match_forfeit_result =
+        winner
+            .zip(forfeiting_player)
+            .map(|(winner, forfeiting_player)| MatchForfeitResult {
+                winner,
+                forfeiting_player,
+                cause: MatchForfeitCause::EventSettlement,
+            });
+    state.sideboard_submitted.clear();
+    state.next_game_chooser = None;
+    state.set_waiting_for(WaitingFor::GameOver { winner });
+
+    // The settlement is a terminal authority of its own, entered outside any
+    // active resolver, as `apply_trusted_match_forfeit` is.
+    super::elimination::retire_game_resolution(state);
+    // CR 104.1 + CR 723.1: the match is over, so player control ends with it.
+    crate::game::turn_control::end_all_player_control(state);
+    // Outside the action boundary: advance the clients' staleness key and
+    // reconcile the prompts here, as the forfeit does.
+    crate::game::public_state::bump_state_revision(state);
+    crate::game::interaction::ensure_interaction_authority(state);
+
+    Ok(vec![GameEvent::GameOver { winner }])
 }
 
 /// CR 100.2a / CR 100.4a / CR 100.5: the size bounds a between-games
@@ -450,13 +524,19 @@ pub fn handle_submit_sideboard(
         return Err("Deck pool not found for player".to_string());
     };
 
-    let submitted_main_total: u32 = main.iter().map(|c| c.count).sum();
+    // CR 100.2a / CR 100.2b + CR 100.5: the main deck must reach the minimum deck size. Counts
+    // are client-supplied: an overflowing total is refused, never wrapped.
+    let submitted_main_total = checked_count_total(main.iter().map(|card| card.count))
+        .ok_or_else(|| "Main deck card count overflows".to_string())?;
     if submitted_main_total < min_main_deck_size {
         return Err(format!(
             "Main deck has {submitted_main_total} cards (minimum {min_main_deck_size})"
         ));
     }
-    let submitted_sideboard_total: u32 = sideboard.iter().map(|c| c.count).sum();
+    // CR 100.4a: the sideboard cap is per-format (fifteen cards in constructed play). Counts
+    // are client-supplied: an overflowing total is refused, never wrapped.
+    let submitted_sideboard_total = checked_count_total(sideboard.iter().map(|card| card.count))
+        .ok_or_else(|| "Sideboard card count overflows".to_string())?;
     if let Some(max) = max_sideboard_size {
         if submitted_sideboard_total > max {
             return Err(format!(
@@ -465,23 +545,23 @@ pub fn handle_submit_sideboard(
         }
     }
 
-    let submitted_pool_map = {
-        let mut map = to_count_map(&main);
-        for (name, count) in to_count_map(&sideboard) {
-            *map.entry(name).or_insert(0) += count;
-        }
-        map
-    };
-    let registered_pool_map = {
-        let mut map = entries_to_count_map(&pool.registered_main);
-        for (name, count) in entries_to_count_map(&pool.registered_sideboard) {
-            *map.entry(name).or_insert(0) += count;
-        }
-        for (name, count) in entries_to_count_map(&pool.registered_companion) {
-            *map.entry(name).or_insert(0) += count;
-        }
-        map
-    };
+    // CR 100.4: a player may modify their deck with their sideboard between
+    // games of a match. Phase validates the submission as a partition of the
+    // registered match pool, so it must equal that pool exactly.
+    let submitted_pool_map = checked_name_counts(
+        main.iter()
+            .chain(&sideboard)
+            .map(|card| (card.name.as_str(), card.count)),
+    )
+    .ok_or_else(|| "Submitted card counts overflow".to_string())?;
+    let registered_pool_map = checked_name_counts(
+        pool.registered_main
+            .iter()
+            .chain(pool.registered_sideboard.iter())
+            .chain(pool.registered_companion.iter())
+            .map(|entry| (entry.card.name.as_str(), entry.count)),
+    )
+    .ok_or_else(|| "Registered card pool count overflows".to_string())?;
     if submitted_pool_map != registered_pool_map {
         return Err("Submitted main+sideboard must match registered card pool".to_string());
     }
@@ -510,7 +590,7 @@ pub fn handle_submit_sideboard(
             next_unsubmitted_sideboard_player(state).unwrap_or_else(|| opponent(player)),
         )
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     Ok(waiting_for)
 }
 
@@ -616,7 +696,22 @@ fn restart_between_games_with_starting_player(
     }
     // Standing preferences belong to the match's actors; interruption latches
     // and pending pass cycles belong only to the replaced game. Phase stops are
-    // actor-keyed and carry over with the mode.
+    // actor-keyed and carry over with the mode. A live AutoPass does not: it
+    // ends first, so the mode held before it is the one carried.
+    let seats: Vec<PlayerId> = state.priority_passing_modes.keys().copied().collect();
+    for seat in seats {
+        state.end_standing_auto_pass(seat);
+    }
+    // The end of the game is an expiry boundary for every seat, and the count
+    // carries on, so an Auto-pass pick made in the replaced game can never match
+    // the next game's count.
+    let everyone: Vec<PlayerId> = state.players.iter().map(|player| player.id).collect();
+    for seat in everyone {
+        state.cross_auto_pass_boundary(seat);
+    }
+    for (next, current) in next_state.players.iter_mut().zip(&state.players) {
+        next.auto_pass_boundary = current.auto_pass_boundary;
+    }
     next_state.priority_passing_modes = std::mem::take(&mut state.priority_passing_modes);
     next_state.phase_stops = std::mem::take(&mut state.phase_stops);
     let start = super::engine::start_game_with_starting_player(&mut next_state, starting_player);
@@ -624,7 +719,7 @@ fn restart_between_games_with_starting_player(
 
     let waiting_for = start.waiting_for.clone();
     *state = next_state;
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     if let Some(session) = interaction_session {
         // Same `debug_assert` discipline as `ensure_interaction_authority`: the only
         // failure is decimal-serial exhaustion, which must not fail a live match.
@@ -756,6 +851,39 @@ mod tests {
         card.card_type.core_types = vec![CoreType::Plane];
         card.card_type.subtypes = Vec::new();
         DeckEntry { card, count }
+    }
+
+    /// A forfeit interrupts whoever was being asked for a decision. No prompt
+    /// may outlive the match: deriving a viewer's interaction from the finished
+    /// state checks that the bound slots match it.
+    #[test]
+    fn a_trusted_match_forfeit_retires_the_interrupted_prompt() {
+        for cause in [
+            MatchForfeitCause::MatchConcede,
+            MatchForfeitCause::HostKick,
+            MatchForfeitCause::DisconnectedForfeit,
+        ] {
+            let mut state = GameState::new_two_player(7);
+            state.match_config.match_type = MatchType::Bo3;
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            crate::game::interaction::bind_interaction_authority(
+                &mut state,
+                crate::types::interaction::InteractionSessionId("forfeit-test".to_string()),
+            )
+            .expect("bind");
+            assert_eq!(
+                state.active_interaction_slots.len(),
+                1,
+                "reach guard: a player is being asked for a decision"
+            );
+
+            apply_trusted_match_forfeit(&mut state, PlayerId(1), cause).expect("forfeit");
+
+            assert!(state.active_interaction_slots.is_empty(), "{cause:?}");
+            crate::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
+        }
     }
 
     #[test]
@@ -957,6 +1085,103 @@ mod tests {
             MatchForfeitCause::MatchConcede,
         )
         .is_err());
+        assert_eq!(state, before);
+    }
+
+    /// A completed Bo3 the games gave seat 0, as the engine leaves it.
+    fn bo3_won_by_seat_zero() -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_phase = MatchPhase::Completed;
+        state.match_score.p0_wins = 2;
+        state.match_score.p1_wins = 1;
+        state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        state
+    }
+
+    #[test]
+    fn a_settlement_replaces_the_outcome_of_a_completed_match() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.state_revision;
+
+        let events = apply_trusted_match_settlement(&mut state, Some(PlayerId(1)))
+            .expect("a two-seat match can be settled");
+
+        assert_eq!(
+            events,
+            vec![GameEvent::GameOver {
+                winner: Some(PlayerId(1))
+            }]
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        );
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        // The games won stay as history; the settled winner takes the match.
+        assert_eq!(state.match_score.p0_wins, 2);
+        assert_eq!(state.match_score.p1_wins, 2);
+        assert_eq!(
+            state.match_forfeit_result,
+            Some(MatchForfeitResult {
+                winner: PlayerId(1),
+                forfeiting_player: PlayerId(0),
+                cause: MatchForfeitCause::EventSettlement,
+            })
+        );
+        assert!(state.state_revision > before);
+    }
+
+    #[test]
+    fn a_settlement_credits_the_games_a_bo1_needs() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo1;
+
+        apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert_eq!(state.match_score.p0_wins, 1);
+        assert_eq!(state.match_score.p1_wins, 0);
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+    }
+
+    #[test]
+    fn a_settlement_without_a_winner_ends_a_game_in_progress() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_score.p0_wins = 1;
+        let score = state.match_score;
+
+        let events = apply_trusted_match_settlement(&mut state, None).expect("settled");
+
+        assert_eq!(events, vec![GameEvent::GameOver { winner: None }]);
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        assert_eq!(state.match_score, score);
+        assert_eq!(state.match_forfeit_result, None);
+    }
+
+    #[test]
+    fn a_settlement_matching_the_outcome_changes_nothing() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        let events =
+            apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert!(events.is_empty());
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_settlement_rejects_a_winner_outside_the_match_without_mutation() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        assert!(apply_trusted_match_settlement(&mut state, Some(PlayerId(2))).is_err());
         assert_eq!(state, before);
     }
 
@@ -1698,8 +1923,9 @@ mod tests {
     }
 
     /// The match's actors keep their standing preferences into the next game
-    /// (CR 723.5: a preference belongs to the actor). The interruption latch
-    /// belongs to the replaced game and is not carried.
+    /// (a product rule: a preference belongs to its player, not to the game).
+    /// A live AutoPass ends first, so its owner carries the mode held before it. The interruption
+    /// latch belongs to the replaced game and is not carried.
     #[test]
     fn between_games_rebuild_keeps_modes_and_stops_but_not_the_latch() {
         use crate::types::game_state::PriorityPassingMode;
@@ -1710,22 +1936,44 @@ mod tests {
             phase: Phase::End,
             scope: PhaseStopScope::OpponentsTurns,
         }];
-        state
-            .priority_passing_modes
-            .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+        for mode in [
+            PriorityPassingMode::FullControl,
+            PriorityPassingMode::AutoPass,
+        ] {
+            crate::game::engine::select_priority_passing_mode(&mut state, PlayerId(0), mode)
+                .unwrap();
+        }
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::AutoPass
+        );
         state
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::FullControl);
         state.phase_stops.insert(PlayerId(1), stops.clone());
         state.priority_passing_interrupted.insert(PlayerId(0));
+        // An Auto-pass pick made on the replaced game's board.
+        let stale = GameAction::pick_priority_passing_mode(
+            &state,
+            PlayerId(0),
+            PriorityPassingMode::AutoPass,
+        );
 
         submit_supplementary_match_sideboards(&mut state, 2, 40);
 
         assert_eq!(state.game_number, 2);
+        crate::game::engine::apply(&mut state, PlayerId(0), stale)
+            .expect("a stale pick is dropped, not refused");
         assert_eq!(
             state.priority_passing_mode(PlayerId(0)),
-            PriorityPassingMode::AutoPass
+            PriorityPassingMode::FullControl,
+            "an Auto-pass pick from the replaced game must not start in the next one"
         );
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::FullControl
+        );
+        assert!(state.priority_passing_returns.is_empty());
         assert_eq!(
             state.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::FullControl

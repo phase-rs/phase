@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ import {
   buildPlayers,
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { GameBoard } from "../GameBoard.tsx";
 import { useBoardInteractionState } from "../BoardInteractionContext.tsx";
 
@@ -221,6 +222,7 @@ describe("GameBoard publishes the shared activation affordances to its consumers
         player: 0,
         valid_blocker_ids: [AURA_ID],
         valid_block_targets: { [AURA_ID]: [1, 2] },
+        block_capacities: { [AURA_ID]: 1 },
       },
     };
     useGameStore.setState({
@@ -246,6 +248,7 @@ describe("GameBoard publishes the shared activation affordances to its consumers
       },
       waitingFor,
     });
+    seedBlockRooms({ [AURA_ID]: [1] });
 
     render(
       <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
@@ -253,5 +256,15 @@ describe("GameBoard publishes the shared activation affordances to its consumers
 
     const probe = screen.getByTestId("affordance-probe");
     expect(probe.getAttribute("data-blockable")).toBe("1,2");
+
+    // Once the one-block creature holds attacker 1, only that edge (a removal)
+    // is still a click target: the engine's rooms leave no slot for attacker 2.
+    act(() => {
+      useUiStore.setState({
+        pendingBlocker: AURA_ID,
+        blockerAssignments: new Map([[AURA_ID, new Set([1])]]),
+      });
+    });
+    expect(probe.getAttribute("data-blockable")).toBe("1");
   });
 });

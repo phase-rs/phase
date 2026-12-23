@@ -185,10 +185,10 @@ fn normalize_key(raw: &str) -> String {
 /// Error returned when one or more decks in a cEDH table are not declared as
 /// `CommanderBracketTier::Cedh`.
 ///
-/// cEDH is a manual-declaration-only tier: the bracket estimator never
-/// returns `Cedh` algorithmically (see `bracket_estimate.rs:18-27` and the
-/// `estimator_never_returns_cedh` test). Validation is therefore a simple tag
-/// check — every deck at a cEDH table must carry the explicit declaration.
+/// Validation checks the owner's **declared** tag only. The bracket estimator
+/// can return `Cedh` from deck contents (a breached Bracket 4 ceiling), but a
+/// seat at a cEDH table is a declaration contract, so every deck there must
+/// carry the explicit `Cedh` declaration.
 ///
 /// Kept as an enum (rather than a struct) to accommodate anticipated future
 /// variants once Phase 8 wires this validation into the game-init boundary —
@@ -252,8 +252,9 @@ pub fn any_ai_difficulty_is_cedh(ai_difficulties: &[String]) -> bool {
 /// slice). Returns `Err(CedhBracketError::DeckNotCedh)` for the first
 /// offending deck (lowest seat index).
 ///
-/// This is a **tag check only** — the estimator never assigns `Cedh`
-/// algorithmically, so the declaration must come from the player at deck
+/// This is a **tag check only** of the owner's declared tier. The estimator
+/// can return `Cedh` from deck contents, but legality for cEDH tables is a
+/// declaration contract, so the declaration must come from the player at deck
 /// submission time.
 ///
 /// No CR annotation: the cEDH bracket system is WotC's *Commander Bracket*

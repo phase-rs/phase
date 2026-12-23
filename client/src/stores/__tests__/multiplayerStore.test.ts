@@ -1252,6 +1252,54 @@ describe("multiplayerStore", () => {
     },
   );
 
+  // displayName is a user-facing string; a non-string persisted value (number,
+  // object, null, etc.) must keep the current name rather than reaching
+  // host/join/tournament flows where a truthy non-string would pass falsy-only
+  // guards and cause downstream .trim() crashes.
+  it.each([
+    ["a number", 42],
+    ["an object", { not: "a string" }],
+    ["null", null],
+    ["a missing key", undefined],
+    ["an array", ["not", "a", "string"]],
+  ])("preserves the current displayName when persisted value is %s", async (_label, stored) => {
+    act(() => useMultiplayerStore.getState().setDisplayName("ExistingPlayer"));
+    localStorage.setItem(
+      "phase-multiplayer",
+      JSON.stringify({ state: { displayName: stored }, version: 7 }),
+    );
+
+    await useMultiplayerStore.persist.rehydrate();
+
+    expect(useMultiplayerStore.getState().displayName).toBe("ExistingPlayer");
+    expect(typeof useMultiplayerStore.getState().displayName).toBe("string");
+  });
+
+  it.each([
+    ["a valid name", "TestPlayer"],
+    ["an empty string", ""],
+    ["a name with spaces", "Test Player"],
+    ["a unicode name", "Tëst Pläyer"],
+  ])("hydrates %s displayName correctly", async (_label, stored) => {
+    act(() => useMultiplayerStore.getState().setDisplayName("ExistingPlayer"));
+    localStorage.setItem(
+      "phase-multiplayer",
+      JSON.stringify({ state: { displayName: stored }, version: 7 }),
+    );
+
+    await useMultiplayerStore.persist.rehydrate();
+
+    expect(useMultiplayerStore.getState().displayName).toBe(stored);
+    expect(typeof useMultiplayerStore.getState().displayName).toBe("string");
+  });
+
+  it("persists displayName", () => {
+    act(() => useMultiplayerStore.getState().setDisplayName("PersistedName"));
+
+    const persisted = JSON.parse(localStorageItems.get("phase-multiplayer") ?? "null");
+    expect(persisted?.state?.displayName).toBe("PersistedName");
+  });
+
   it("persists the remembered pod listing choice", () => {
     act(() => useMultiplayerStore.getState().rememberPodListingPublic(false));
 

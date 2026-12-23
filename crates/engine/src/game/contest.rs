@@ -416,18 +416,23 @@ fn drive<R>(
     events: &mut Vec<GameEvent>,
     input: impl FnOnce(&mut ContestState) -> R,
 ) -> (Option<R>, ContestStep) {
-    let WaitingFor::PhysicalContest { contest, .. } = &mut state.waiting_for else {
+    let Some((output, terminal, changed, moved)) = state.edit_waiting_for(|prompt| {
+        let WaitingFor::PhysicalContest { contest, .. } = prompt else {
+            return None;
+        };
+        let before = visible_signature(contest);
+        let before_contest = (**contest).clone();
+        let output = input(contest);
+        let terminal = matches!(
+            contest.phase,
+            ContestPhase::Resolving | ContestPhase::Completed | ContestPhase::Cancelled
+        );
+        let changed = visible_signature(contest) != before;
+        let moved = **contest != before_contest;
+        Some((output, terminal, changed, moved))
+    }) else {
         return (None, ContestStep::NotInContest);
     };
-    let before = visible_signature(contest);
-    let before_contest = (**contest).clone();
-    let output = input(contest);
-    let terminal = matches!(
-        contest.phase,
-        ContestPhase::Resolving | ContestPhase::Completed | ContestPhase::Cancelled
-    );
-    let changed = visible_signature(contest) != before;
-    let moved = **contest != before_contest;
     if terminal {
         let baseline = state.clone();
         settle(state, events);
@@ -586,18 +591,21 @@ pub fn cancel_contest_after_restore(state: &mut GameState) -> Vec<GameEvent> {
 /// by the controller. A loss, a tie and a cancellation all leave it false, so
 /// none triggers the rider's consequence.
 fn settle(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    let WaitingFor::PhysicalContest { contest, source_id } = &mut state.waiting_for else {
+    let Some((source_id, result, kind, participants)) = state.edit_waiting_for(|prompt| {
+        let WaitingFor::PhysicalContest { contest, source_id } = prompt else {
+            return None;
+        };
+        // `complete()` yields the result once; a cancelled contest already holds it.
+        let result = contest.complete().or(contest.result);
+        Some((*source_id, result, contest.kind, contest.players()))
+    }) else {
         return;
     };
-    let source_id = *source_id;
-    // `complete()` yields the result once; a cancelled contest already holds it.
-    let result = contest.complete().or(contest.result);
-    let (kind, participants) = (contest.kind, contest.players());
     let controller = participants[0];
     let Some(result) = result else {
         // Unreachable by construction (a terminal phase always carries a result);
         // fail toward "nothing happens" rather than wedging the game.
-        state.waiting_for = WaitingFor::Priority { player: controller };
+        state.set_waiting_for(WaitingFor::Priority { player: controller });
         state.priority_player = controller;
         return;
     };
@@ -626,9 +634,9 @@ fn settle(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 117.3b: the active player receives priority after a spell or ability
     // resolves — not necessarily the contest's controller (Eye to Eye is an instant).
     let active_player = state.active_player;
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: active_player,
-    };
+    });
     state.priority_player = active_player;
     let event_start = events.len();
     super::engine::resume_pending_continuation_if_priority(state, events)

@@ -2,16 +2,16 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, WaitingFor } from "../../../adapter/types.ts";
+import { dispatchActionWithOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayer } from "../../../test/factories/gameStateFactory.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
-const dispatchMock = vi.fn();
-
-vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => dispatchMock,
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
+  dispatchActionWithOutcome: vi.fn(),
 }));
 
 function creature(id: number, name: string, power: number, toughness: number): GameObject {
@@ -73,7 +73,8 @@ function setWaitingFor(waitingFor: WaitingFor) {
 
 describe("sequential combat damage prompts", () => {
   beforeEach(() => {
-    dispatchMock.mockClear();
+    vi.mocked(dispatchActionWithOutcome).mockReset();
+    vi.mocked(dispatchActionWithOutcome).mockResolvedValue({ status: "applied" });
     useMultiplayerStore.setState({ activePlayerId: 0 });
   });
 
@@ -98,7 +99,7 @@ describe("sequential combat damage prompts", () => {
     fireEvent.click(incrementButtons[1]);
     fireEvent.click(incrementButtons[1]);
     fireEvent.click(screen.getByRole("button", { name: "Assign Damage" }));
-    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    expect(dispatchActionWithOutcome).toHaveBeenCalledTimes(1);
 
     // Engine advances to the next attacker's prompt.
     act(() => setWaitingFor(assignPrompt(11, 102, 103)));

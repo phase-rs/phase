@@ -7,6 +7,7 @@
 //! must land on base+1 either way (the counter's own +1/+1, not stacked with
 //! the pump).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -18,12 +19,14 @@ use engine::types::phase::Phase;
 const FUTURESCRIBE_ORACLE: &str = "Flying\nAt the beginning of combat on your turn, another target creature you control gets +1/+1 until end of turn. If you've scried or surveilled this turn, put a +1/+1 counter on that creature instead.";
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.unwrap_or(0)
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .unwrap_or(0)
 }
 
 fn plus1plus1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     *runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .unwrap_or(&0)
 }

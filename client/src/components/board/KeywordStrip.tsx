@@ -55,7 +55,7 @@ function keywordAbbrev(name: string): string {
 }
 
 const BADGE_CLASS =
-  "pointer-events-auto relative flex h-[1em] w-[1em] items-center justify-center rounded-[0.16em] bg-black/80 shadow-md ring-1";
+  "pointer-events-[var(--tap-through-events,auto)] relative flex h-[1em] w-[1em] items-center justify-center rounded-[0.16em] bg-black/80 shadow-md ring-1";
 
 export const KeywordStrip = memo(function KeywordStrip({
   keywords,

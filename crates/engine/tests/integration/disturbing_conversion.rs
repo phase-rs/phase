@@ -1,4 +1,5 @@
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::EngineError;
@@ -64,7 +65,10 @@ fn conversion_updates_cut_down_targets_on_announcement_and_rollback() {
                 WaitingFor::ManaPayment { player: P0, .. }
             ));
             assert_eq!(runner.state().stack.last().unwrap().source_id, cut_down);
-            assert_eq!(runner.state().objects[&dralnu].power, Some(2));
+            assert_eq!(
+                runner.state().objects[&dralnu].power(Reader::Outside),
+                Some(2)
+            );
             runner
                 .act(GameAction::CancelCast)
                 .expect("cancel the legal proposal");
@@ -79,7 +83,10 @@ fn conversion_updates_cut_down_targets_on_announcement_and_rollback() {
         // CR 733.1: Both failed and canceled proposals restore the original
         // graveyard and its effect on Dralnu.
         assert_eq!(runner.state().objects[&cut_down].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&dralnu].power, Some(initial_power));
+        assert_eq!(
+            runner.state().objects[&dralnu].power(Reader::Outside),
+            Some(initial_power)
+        );
         assert!(runner.state().stack.is_empty());
         assert!(matches!(
             runner.state().waiting_for,
@@ -169,8 +176,8 @@ fn attached_power_penalty_tracks_the_hosts_graveyard() {
             .len(),
         2
     );
-    assert_eq!(enter.objects[&host].power, Some(4));
-    assert_eq!(enter.objects[&host].toughness, Some(6));
+    assert_eq!(enter.objects[&host].power(Reader::Outside), Some(4));
+    assert_eq!(enter.objects[&host].toughness(Reader::Outside), Some(6));
     assert!(enter.stack.is_empty());
     assert!(matches!(enter.waiting_for, WaitingFor::Priority { .. }));
 

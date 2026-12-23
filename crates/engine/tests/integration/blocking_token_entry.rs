@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
@@ -354,9 +355,11 @@ fn flash_foliage_announces_only_creatures_attacking_its_caster_directly() {
     battle.card_types.core_types = vec![CoreType::Battle];
     battle.card_types.subtypes = vec!["Siege".to_string()];
     battle.base_card_types = battle.card_types.clone();
-    battle.defense = Some(3);
+    battle.set_defense(Some(3));
     battle.base_defense = Some(3);
-    battle.counters.insert(CounterType::Defense, 3);
+    battle
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
     battle.chosen_attributes.push(ChosenAttribute::Player(P1));
 
     declare(
@@ -632,7 +635,7 @@ fn moonlit_meditation_blocking_copy(pause_counters: bool) {
         panic!("exactly one copy must enter, got {entrants:?}");
     };
     assert_eq!(state.objects[entrant].name, "Iron Apprentice");
-    let counters = state.objects[entrant].counters[&CounterType::Plus1Plus1];
+    let counters = state.objects[entrant].counters(Reader::Outside)[&CounterType::Plus1Plus1];
     if pause_counters {
         assert!(matches!(counters, 3 | 4));
     } else {

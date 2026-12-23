@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -6,22 +7,32 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardPreview } from "../CardPreview.tsx";
+import { GameCardPreview } from "../GameCardPreview.tsx";
+
+const previewArt = vi.hoisted(() => ({ rotated: false, rotatedOracleId: null as string | null }));
+const motionPreference = vi.hoisted(() => ({ reduced: false }));
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...await importOriginal<typeof import("framer-motion")>(),
+  useReducedMotion: () => motionPreference.reduced,
+}));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
     src: `${options?.oracleId ?? cardName}.png`,
     isLoading: false,
-    isRotated: false,
+    isRotated: previewArt.rotated || (options?.oracleId != null && options.oracleId === previewArt.rotatedOracleId),
     isFlip: false,
   })),
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
 }));
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
-  useCardParseDetails: () => null,
+  useCardParseDetails: (name: string | null) => (name == null ? null : []),
   useCardRulings: () => [],
 }));
 
@@ -49,11 +60,24 @@ afterEach(() => {
   cleanup();
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
+  previewArt.rotated = false;
+  previewArt.rotatedOracleId = null;
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
-  useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
+  useGameStore.setState({
+    gameState: null, gameId: null, gameMode: null, spellCosts: {}, legalActionsByObject: {}, gameSessionGeneration: 0,
+  });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
+  motionPreference.reduced = false;
+  useUiStore.setState({
+    altHeld: false,
+    handZoomSourceId: null,
+    handZoomOwner: null,
+    handZoomGeneration: null,
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
+  });
 });
 
 describe("CardPreview chosen attributes", () => {
@@ -81,7 +105,15 @@ describe("CardPreview chosen attributes", () => {
     });
   });
 
-  it("anchors a hand preview to the viewport bottom and grows from its source card", () => {
+  it.each([
+    { name: "upright", width: 1280, height: 768, rotated: false, drawn: 318.1714286, left: 120.9142857 },
+    { name: "upright with the old width as a floor", width: 1920, height: 520, rotated: false, drawn: 300, left: 130 },
+    { name: "rotated", width: 1440, height: 900, rotated: true, drawn: 522, left: 19 },
+    { name: "rotated and width-capped", width: 1024, height: 1800, rotated: true, drawn: 921.6, left: 16 },
+  ])("sizes and positions a $name hand preview from its source", ({ width, height, rotated, drawn, left }) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+    previewArt.rotated = rotated;
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
     const source = document.createElement("div");
@@ -111,14 +143,230 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview?.style.transformOrigin).toBe("50% 100%");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    expect(Number.parseFloat(preview!.style.left)).toBeCloseTo(left);
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    expect(frame.style.aspectRatio).toBe(rotated ? "680 / 488" : "488 / 680");
+    expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(drawn);
     source.remove();
   });
 
-  it("uses the bottom-anchored hand animation for an active mobile scrub", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+  it("keeps a fitted hand preview at its share of the viewport across a resize", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.handRotation = "-4";
+    source.dataset.objectId = "101";
+    Object.defineProperty(source, "offsetWidth", { configurable: true, value: 120 });
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 748,
+      height: 168,
+      left: 220,
+      right: 340,
+      top: 580,
+      width: 120,
+      x: 220,
+      y: 580,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    const { container } = render(
+      <CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />,
+    );
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]");
+    expect(preview).not.toBeNull();
+    expect(preview?.style.bottom).toBe("0px");
+    expect(preview?.style.transformOrigin).toBe("50% 100%");
+    const frame = screen.getByAltText("Pithing Needle").parentElement;
+    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(0.58 * 768 * (5 / 7));
+    expect(frame?.style.aspectRatio).toBe("488 / 680");
+
+    act(() => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 3840 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 2160 });
+      fireEvent(window, new Event("resize"));
+    });
+    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(0.58 * 2160 * (5 / 7));
+    source.remove();
+  });
+
+  describe.each([
+    { name: "desktop hover", width: 1440, height: 900, touch: false },
+    { name: "tablet hover", width: 1024, height: 768, touch: false },
+    { name: "phone touch scrub", width: 390, height: 740, touch: true },
+  ])("publishes the hand zoom source: $name", ({ width, height, touch }) => {
+    function handSource() {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.handRotation = "3";
+      source.dataset.objectId = "101";
+      if (touch) source.dataset.handTouchActive = "true";
+      Object.defineProperty(source, "offsetWidth", { configurable: true, value: 100 });
+      source.matches = vi.fn((selector) => !touch && selector === ":hover");
+      source.getBoundingClientRect = () => ({
+        bottom: height - 10, height: 140, left: 200, right: 300, top: height - 150,
+        width: 100, x: 200, y: height - 150, toJSON: () => ({}),
+      });
+      document.body.appendChild(source);
+      return source;
+    }
+
+    it("names the source card while the zoom shows and clears it when it unmounts", () => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+      const object = battlefieldObject({ zone: "Hand" });
+      useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+      const source = handSource();
+
+      const { unmount } = render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />);
+      expect(useUiStore.getState().handZoomSourceId).toBe(101);
+
+      unmount();
+      expect(useUiStore.getState().handZoomSourceId).toBeNull();
+      source.remove();
+    });
+  });
+
+  it("does not claim a hand card when the viewport is too short to grow it, and shows the detail view instead", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    const onDismiss = vi.fn();
+    const { container } = render(
+      <CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} onDismiss={onDismiss} />,
+    );
+
+    const detail = container.querySelector("[data-card-preview]")!;
+    expect(detail).toContainElement(screen.getByAltText("Pithing Needle"));
+    // The detail is drawn separately, so the fan card must stay painted.
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    fireEvent.pointerDown(detail);
+    expect(onDismiss).not.toHaveBeenCalled();
+    source.remove();
+  });
+
+  it("fades in Alt's parsed abilities after opening the short-window detail in reduced motion", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    motionPreference.reduced = true;
+    const object = battlefieldObject({ zone: "Hand", name: "Walking Ballista" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    render(<CardPreview cardName={object.name} objectId={object.id} handSourceObjectId={object.id} />);
+    expect(screen.getByAltText(object.name)).toBeVisible();
+
+    act(() => useUiStore.getState().setAltHeld(true));
+
+    const panel = screen.getByText(/Vanilla/).closest("[data-card-preview]");
+    await waitFor(() => expect(panel).toHaveStyle({ opacity: "1" }));
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+  });
+
+  it.each([
+    ["a flip card", true],
+    ["a one-face card", false],
+  ])("turns %s over with Ctrl in the short-window detail view only when it flips", (_kind, isFlip) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    const name = isFlip ? "Budoka Gardener" : "Pithing Needle";
+    const object = battlefieldObject({ zone: "Hand", name });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const mock = vi.mocked(useCardImage);
+    const previous = mock.getMockImplementation()!;
+    mock.mockImplementation((...args) => ({ ...previous(...args), isFlip }));
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+    try {
+      render(<CardPreview cardName={name} objectId={object.id} handSourceObjectId={object.id} />);
+      const image = screen.getByAltText(name);
+      expect(image).not.toHaveClass("rotate-180");
+
+      fireEvent.keyDown(window, { key: "Control" });
+      expect(image.classList.contains("rotate-180")).toBe(isFlip);
+      // The detail view stays click-through: Ctrl turns it, no button does.
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+      fireEvent.keyUp(window, { key: "Control" });
+      expect(image).not.toHaveClass("rotate-180");
+    } finally {
+      mock.mockImplementation(previous);
+      source.remove();
+    }
+  });
+
+  it("does not claim a hand card when the preview is docked to the side", () => {
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    document.body.appendChild(source);
+
+    render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} dockSide />);
+
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    source.remove();
+  });
+
+  it("exits toward the hand face's new translation without a resize notification", async () => {
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    const face = document.createElement("div");
+    face.dataset.cardCarry = "";
+    const bounds = vi.spyOn(face, "getBoundingClientRect").mockReturnValue(new DOMRect(220, 580, 120, 168));
+    source.append(face);
+    document.body.appendChild(source);
+    const { container, rerender } = render(<CardPreview cardName="Pithing Needle" handSourceObjectId={101} />);
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(preview).toHaveStyle({ bottom: "0px" });
+    expect(bounds).toHaveBeenCalled();
+
+    bounds.mockReturnValue(new DOMRect(340, 550, 120, 168));
+    source.matches = vi.fn(() => false);
+    rerender(<CardPreview cardName={null} />);
+
+    // The old face was centered beneath the preview. Only the live destination
+    // sends it rightward as it shrinks.
+    await waitFor(() => expect(preview.style.transform).toMatch(/translateX\([1-9]/), { interval: 10 });
+  });
+
+  it.each([500, 1440])("keeps the compact-height hand preview sizing at %ipx", (width) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 440 });
     const source = document.createElement("div");
     source.dataset.handCard = "";
@@ -148,9 +396,10 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview).toHaveClass("pointer-events-none");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    // Wide short windows use the fitted frame (66% of the height); phones keep the clamp.
+    if (width < 1024) expect(frame).toHaveClass("w-[clamp(190px,18vw,300px)]");
+    else expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(0.66 * 440 * (488 / 680));
     source.remove();
   });
 
@@ -262,6 +511,257 @@ describe("CardPreview chosen attributes", () => {
       "w-[clamp(190px,18vw,300px)]",
     );
     source.remove();
+  });
+
+  it("glides the mouse's zoom to the next hand card at full size, from where it was", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({
+      id, zone: "Hand", name: `Card ${id}`, printed_ref: { oracle_id: `oracle-${id}`, face_name: `Card ${id}` },
+    }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      // jsdom has no pointer: these stand under it.
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    // Where the zoom is painted: its own place plus the transform's shift.
+    const painted = () => Number.parseFloat(zoom().style.left)
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    // Every frame as it is painted, from the one that paints the change.
+    const seen: { x: number; transform: string }[] = [];
+    const sample = () => { seen.push({ x: painted(), transform: zoom().style.transform }); };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const from = painted();
+      const layer = zoom();
+
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      // Its place changes in the render and the transform a frame later: at rest only once both have.
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(3);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+
+      expect(painted()).toBeCloseTo(from + 150, 0);
+      expect(zoom()).toBe(layer);
+      // It starts where it was, not at the next card, and never goes back to the small card.
+      expect(seen[0].x).toBeCloseTo(from, 0);
+      expect(seen.filter(({ transform }) => transform.includes("scale"))).toEqual([]);
+
+      // On to a third card and back in the very frame that starts the glide.
+      const start = seen.length;
+      const turnedAt: string[] = [];
+      const back = () => {
+        act(() => rerender(preview(1)));
+        turnedAt.push(zoom().style.left);
+      };
+      act(() => rerender(preview(0)));
+      const left = zoom().style.left;
+      frame.postRender(back);
+      // Not inside `act`: that would hold the turn back until the wait is over.
+      await waitFor(() => {
+        expect(turnedAt).toHaveLength(1);
+        expect(seen.length).toBeGreaterThan(start + 10);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+      expect(turnedAt[0], "the turn back came in that frame").not.toBe(left);
+      const steps = seen.slice(start).map(({ x }, i) => Math.abs(x - seen[start + i - 1].x));
+      expect(Math.max(...steps), "no frame shows it at another card's place").toBeLessThan(75);
+      // It turned back: it rests at the second card and shows that one.
+      expect(painted()).toBeCloseTo(from + 150, 0);
+      expect(zoom().querySelector('[alt="Card 202"]')).not.toBeNull();
+      expect(zoom().querySelector('[alt="Card 201"]')).toBeNull();
+    } finally {
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each(["from an upright card to a sideways one", "from a sideways card to an upright one"] as const)("keeps the middle of the mouse's zoom where it was in the first frame %s", async (way) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
+      id: Number(id), zone: "Hand", name: String(name), printed_ref: { oracle_id: `oracle-${id}`, face_name: String(name) },
+    }));
+    if (way === "from a sideways card to an upright one") cards.reverse();
+    previewArt.rotatedOracleId = "oracle-212";
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 213 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      // jsdom has no pointer: these stand under it.
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    const middle = () => Number.parseFloat(zoom().style.left) + width() / 2
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    const seen: number[] = [];
+    const sample = () => { seen.push(middle()); };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const from = middle();
+      const before = width();
+      expect(from).toBeCloseTo(760, 0);
+
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(3);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+      expect(middle()).toBeCloseTo(910, 0);
+      expect(Math.abs(width() - before), "one face is much wider").toBeGreaterThan(50);
+      expect(seen[0]).toBeCloseTo(from, 0);
+    } finally {
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each([
+    ["sideways", 1], ["sideways", 4], ["sideways", 10], ["upright", 1], ["upright", 4], ["upright", 10],
+  ] as const)("does not jump when a card at the edge of the screen turns out %s after frame %s of the glide there", async (way, frames) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
+      id: Number(id), zone: "Hand", name: String(name), printed_ref: { oracle_id: `oracle-${id}`, face_name: String(name) },
+    }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 213 }),
+      spellCosts: {},
+    });
+    // The second card is so far left that its zoom stops at the margin, upright or sideways.
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(index === 0 ? 700 : 20, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    // Before its art turns, the second card lies the other way.
+    const artOf = { sideways: "oracle-212", upright: null };
+    previewArt.rotatedOracleId = artOf[way === "sideways" ? "upright" : "sideways"];
+    const preview = (index: number, late = false) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} faceIndex={late ? 0 : undefined} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    const middle = () => Number.parseFloat(zoom().style.left) + width() / 2
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    const seen: { x: number; width: number; time: number }[] = [];
+    let turn = () => {};
+    const sample = () => {
+      seen.push({ x: middle(), width: width(), time: frameData.timestamp });
+      // The test's own clock, so a slow machine doesn't end the glide early. The art turns right
+      // behind a painted frame, and the next one is painted at the same time: the glide adds
+      // nothing to the difference between the two.
+      if (seen.length === frames) turn();
+      else frameData.timestamp += 1000 / 60;
+    };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      turn = () => {
+        previewArt.rotatedOracleId = artOf[way];
+        act(() => rerender(preview(1, true)));
+      };
+      MotionGlobalConfig.useManualTiming = true;
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(frames + 1);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+
+      const [before, after] = seen.slice(frames - 1);
+      expect(after.time, "both frames are painted at the same time of the glide").toBe(before.time);
+      expect(Math.abs(after.width - before.width) / 2, "the face changes its shape between them").toBeGreaterThan(50);
+      expect(after.x, "the middle stays where it was").toBeCloseTo(before.x, 0);
+      expect(before.x - middle(), "the zoom was still on its way").toBeGreaterThan(50);
+      expect(zoom().style.left).toBe("16px");
+    } finally {
+      MotionGlobalConfig.useManualTiming = false;
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each([
+    ["is about to put its own zoom back on its place", 20],
+    ["is still moving its own zoom", 700],
+  ])("puts the mouse's zoom at its own card when a finger's hold %s", async (_, heldLeft) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 900 });
+    const cards = [221, 222].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 223 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(index === 0 ? heldLeft : 1000, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    try {
+      act(() => useUiStore.setState({ touchHoldObjectId: 221 }));
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const heldAt = zoom().style.left;
+
+      // The window gets lower and the finger lifts over a resting mouse, all before the next frame.
+      act(() => {
+        Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 800 });
+        window.dispatchEvent(new Event("resize"));
+      });
+      act(() => {
+        useUiStore.setState({ touchHoldObjectId: null });
+        rerender(preview(1));
+      });
+      // Long enough for the hold's last write to land, then until the zoom rests.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+
+      expect(zoom().style.left).not.toBe(heldAt);
+      expect(Number.parseFloat(zoom().style.left) + width() / 2).toBeCloseTo(1060, 0);
+    } finally {
+      act(() => useUiStore.setState({ touchHoldObjectId: null }));
+      for (const source of sources) source.remove();
+    }
   });
 
   it("reuses one preview layer during rapid hand scrubbing", async () => {
@@ -563,21 +1063,6 @@ describe("CardPreview blocked abilities", () => {
   });
 });
 
-// CR 732.2a / CR 701.34a: the hover status box under the full card render is the
-// THIRD counter render site (after PermanentCard's pill and ArtCropCard's badge).
-// An accepted counter-growth ∞ loop annotates the pumped row in
-// `derived.counter_display` and deliberately leaves the object's real count
-// finite (engine.rs `materialize_object_growth_shortcut`: "the object's real
-// counter count is NOT mutated ... this only marks the pill to render ∞"), so a
-// site that reads `obj.counters` alone shows a stale pre-shortcut number.
-//
-// Values taken from the real 4p playtest dump where the bug was observed
-// (`.kilo-dump/game-state-turn-1-2026-07-22T20-04-12-617Z.json`): Pentad Prism is
-// object 409 with `counters = {"charge": 2}`; accepting the Kilo/Freed/Relic
-// proliferate loop marks (409, charge) unbounded — asserted end-to-end from that
-// board by the engine test
-// `kilo_accept_marks_pentad_charge_as_unbounded_display_target`.
-//
 // Matched pair: the ONLY difference between the two cases is the engine mark, so
 // it is the discriminator.
 describe("CardPreview unbounded counters", () => {
@@ -647,13 +1132,7 @@ describe("CardPreview unbounded counters", () => {
     expect(screen.queryByText(/2 charge counters/i)).not.toBeInTheDocument();
   });
 
-  // REGRESSION (F2) — this test used to assert the GAP, and now asserts its fix. The ∞ counter
-  // targets are derived by `analysis::resource::grown_beneficial_counter_deltas` over the two
-  // frames `game::engine::drive_one_period_frames` produces, and its BEFORE frame is a clone of
-  // the LIVE state. A pair that grows 0 → 1 across the driven period is therefore registered
-  // while the live object carries none of that counter. While the channel published bare counter
-  // TYPES, every display mode iterated `obj.counters` and such a mark rendered NOWHERE — a real,
-  // accepted, registered ∞ that was invisible.
+  // REGRESSION (F2).
   //
   // The engine now publishes a self-sufficient ROW carrying the live count (`0` when absent), so
   // the display renders it without synthesizing anything: the frontend still must NOT invent a
@@ -680,9 +1159,10 @@ describe("CardPreview unbounded counters", () => {
 });
 
 describe("CardPreview activate labels", () => {
-  function inspect(object: GameObject, abilityIndexes: number[]) {
-    useGameStore.setState({
-      gameState: gameStateWithObject(object),
+  function inspect(object: GameObject, abilityIndexes: number[], text?: Record<number, string>) {
+    const state = gameStateFactory.withObjects(object);
+    setGameStoreForTest({
+      gameState: text ? state.withActivationPreviewText({ [object.id]: text }).build() : state.build(),
       legalActionsByObject: {
         [String(object.id)]: abilityIndexes.map((ability_index) => ({
           type: "ActivateAbility" as const,
@@ -694,6 +1174,104 @@ describe("CardPreview activate labels", () => {
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
     return render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
   }
+
+  it("shows the offered runtime Equip on Millstone alongside its printed cost", () => {
+    const millstone = gameObjectFactory.onBattlefield().named("Millstone").build({
+      abilities: [{ kind: "Activated", description: "{2}, {T}: Target player mills two cards." }],
+    });
+    const equip = "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery.";
+    const { container } = inspect(millstone, [0, 1], { 1: equip });
+
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+    expect(screen.getByText(/Equip/)).toHaveTextContent(
+      ": Attach Millstone to target creature you control. Activate only as a sorcery.",
+    );
+    expect(screen.getAllByAltText("2")).toHaveLength(2);
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(container.textContent).not.toMatch(/~|mills two cards/);
+
+    // The text alone cannot offer Equip outside its timing window.
+    setGameStoreForTest({
+      gameState: useGameStore.getState().gameState!,
+      legalActionsByObject: {
+        [millstone.id]: [{ type: "ActivateAbility", data: { source_id: millstone.id, ability_index: 0 } }],
+      },
+    });
+    expect(screen.queryByText(/Equip/)).not.toBeInTheDocument();
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+  });
+
+  // This checks rendering with the supplied projection. The engine regression proves it supplies slot 1.
+  it("shows Bonesplitter’s compact Equip alongside the Treasure ability only while offered", () => {
+    const treasure = "{T}, Sacrifice ~: Add one mana of any color";
+    const axe = gameObjectFactory.onBattlefield().named("Bonesplitter").build({
+      abilities: [{ kind: "Activated", is_mana_ability: true, description: treasure }],
+    });
+    const { container } = inspect(axe, [0, 1], { 0: treasure, 1: "Equip {1}" });
+
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(screen.getByText(/Equip/)).toContainElement(screen.getByAltText("1"));
+    expect(screen.getByText(/Sacrifice Bonesplitter: Add one mana of any color/)).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/Attach|only as a sorcery/);
+
+    setGameStoreForTest({
+      gameState: useGameStore.getState().gameState!,
+      legalActionsByObject: {
+        [axe.id]: [{ type: "ActivateAbility", data: { source_id: axe.id, ability_index: 0 } }],
+      },
+    });
+    expect(screen.getByText(/Activate/)).toHaveTextContent("Sacrifice Bonesplitter: Add one mana of any color");
+    expect(screen.queryByText(/Equip/)).not.toBeInTheDocument();
+    expect(screen.queryByAltText("1")).not.toBeInTheDocument();
+  });
+
+  it("shows Likeness Looter's retained activation including its timing on Grizzly Bears", () => {
+    const description = "{X}: ~ becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
+    const bears = gameObjectFactory.onBattlefield().named("Grizzly Bears").build({
+      abilities: [{ kind: "Activated", description }],
+    });
+    const { container } = inspect(bears, [0], { 0: description });
+
+    expect(screen.getByAltText("X")).toBeInTheDocument();
+    expect(screen.getByText(/Activate/)).toHaveTextContent(
+      ": Grizzly Bears becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.",
+    );
+    expect(container.textContent).not.toContain("~");
+  });
+
+  it("shows the Treasure mana effect on Twitching Doll until the engine drops the text", () => {
+    const description = "{T}, Sacrifice ~: Add one mana of any color";
+    const doll = gameObjectFactory.onBattlefield().named("Twitching Doll").build({
+      abilities: [{ kind: "Activated", is_mana_ability: true, description }],
+    });
+    const { container } = inspect(doll, [0], { 0: description });
+
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+    expect(screen.getByText(/Activate/)).toHaveTextContent("Sacrifice Twitching Doll: Add one mana of any color");
+    expect(container.textContent).not.toMatch(/~|Spider/);
+
+    const gameState = useGameStore.getState().gameState!;
+    setGameStoreForTest({ gameState: { ...gameState, derived: undefined } });
+    expect(screen.getByText(/Activate/)).toHaveTextContent(/Sacrifice Twitching Doll$/);
+  });
+
+  it("keeps the printed tap cost separate from Paradise Mantle and ignores unoffered slots", () => {
+    const granted = "{T}: Add one mana of any color.";
+    const spider = "{T}, Sacrifice ~: Create a 2/2 green Spider creature token with reach for each counter on ~. Activate only as a sorcery.";
+    const doll = gameObjectFactory.onBattlefield().named("Twitching Doll").build({
+      abilities: [
+        { kind: "Activated", description: "{T}: Add one mana of any color. Put a nest counter on ~." },
+        { kind: "Activated", description: spider },
+        { kind: "Activated", description: granted },
+      ],
+    });
+    const { container } = inspect(doll, [0, 2], { 1: spider, 2: granted });
+
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(screen.getAllByAltText("T")).toHaveLength(2);
+    expect(screen.getByText(/Add one mana of any color\./)).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/~|Spider|nest counter/);
+  });
 
   // CR 201.5: the engine ships the self-reference as `~`; the hover panel must show the
   // card's own name. Live defect on the reported Kilo board: Pentad Prism read
@@ -742,6 +1320,302 @@ describe("CardPreview activate labels", () => {
     // Pre-fix the two raw labels differ => 2 rows, one showing `~`.
     expect(screen.getAllByText(/Activate/)).toHaveLength(1);
     expect(container.textContent).not.toContain("~");
+  });
+});
+
+describe("CardPreview card back sleeve", () => {
+  // A face-down permanent previews as its owner's sleeve. The lookup is by
+  // object id, so it must follow the game the preview was opened in and, once a
+  // different game has reused the id, keep the sleeve the preview opened with.
+  const sleeve = { type: "Pattern", pattern: "Orbit", color: "#336699" } as const;
+
+  function sleevedState() {
+    const object = battlefieldObject({ face_down: true, name: "Pithing Needle" });
+    const state = gameStateWithObject(object);
+    state.players[0] = { ...state.players[0], sleeve };
+    state.card_back_seats = { [object.id]: 0 };
+    return { object, state };
+  }
+
+  it("shows the owner's sleeve on a face-down permanent's preview", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {} });
+
+    render(<CardPreview cardName="Pithing Needle" objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    expect(screen.getAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"))).toBe(true);
+  });
+
+  it("follows a sleeve change in the game it is open in", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
+    const sleeveSrc = () => screen.queryAllByRole("img")
+      .map((img) => (img as HTMLImageElement).src)
+      .find((src) => src.startsWith("data:image/svg+xml"));
+
+    render(
+      <CardPreview cardName="Pithing Needle" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    const opened = sleeveSrc();
+    expect(opened).toBeDefined();
+
+    // The same game, same generation: the seat's sleeve changes, so the preview shows the new one.
+    const changed = sleevedState();
+    changed.state.players[0] = { ...changed.state.players[0], sleeve: { type: "Pattern", pattern: "Waves", color: "#cc3333" } };
+    act(() => {
+      useGameStore.setState({ gameState: changed.state });
+    });
+
+    expect(sleeveSrc()).toBeDefined();
+    expect(sleeveSrc()).not.toBe(opened);
+  });
+
+  it("keeps the sleeve it opened with, not the replacement game's, while the preview closes", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
+    const sleeveSrc = () => screen.queryAllByRole("img")
+      .map((img) => (img as HTMLImageElement).src)
+      .find((src) => src.startsWith("data:image/svg+xml"));
+
+    render(
+      <CardPreview cardName="Pithing Needle" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    const opened = sleeveSrc();
+    expect(opened).toBeDefined();
+
+    // A new game reuses the id for a card whose seat has a different sleeve.
+    const replacement = sleevedState();
+    replacement.state.players[0] = { ...replacement.state.players[0], sleeve: { type: "Pattern", pattern: "Waves", color: "#cc3333" } };
+    act(() => {
+      useGameStore.setState({ gameState: replacement.state, gameSessionGeneration: 6 });
+    });
+
+    // The same sleeve, not none and not the replacement's (a different pattern and colour).
+    expect(sleeveSrc()).toBe(opened);
+  });
+});
+
+describe("CardPreview report control through a restore", () => {
+  // A closing preview retains the old card, while reports read the current
+  // game's turn and mode. Replacing the game dismisses the inspection and clears
+  // Alt, but Alt can be pressed again while the preview is still closing: that
+  // exiting preview must not offer Report for a game it no longer belongs to.
+  const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
+  const reports = () => screen.queryAllByRole("button", { name: /report/i });
+
+  it("offers no report on the exiting preview when Alt is pressed after the game was replaced", () => {
+    useGameStore.setState({
+      gameState: gameStateWithObject(object),
+      spellCosts: {},
+      gameId: "game-a",
+      gameMode: "local",
+      gameSessionGeneration: 5,
+    });
+    useUiStore.setState({ inspectedObjectId: object.id, altHeld: true });
+    render(<GameCardPreview />);
+    // Reach guard: the parsed panel and its Report button show in the game the preview opened in.
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports().length).toBeGreaterThan(0);
+
+    act(() => {
+      useGameStore.setState({ gameState: gameStateWithObject(object), gameId: "game-b", gameSessionGeneration: 6 });
+    });
+    // The replacement dismisses the inspection and clears Alt.
+    expect(useUiStore.getState().altHeld).toBe(false);
+    act(() => useUiStore.setState({ altHeld: true }));
+
+    // The old preview is still on its way out and its parsed panel is showing again, without Report.
+    expect(document.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports()).toHaveLength(0);
+  });
+});
+
+// A preview that outlives its game (a restore replaces the game while the preview closes)
+// must keep the fields it shows from that game: none of the rows below may switch to the
+// replacement game's value for the same object id. One row per battlefield footer field
+// exercised here (power and toughness, counters, attack declaration, blocking source's name,
+// activate labels); each row changes only that field in the replacement.
+describe("CardPreview keeps its battlefield footer fields through a restore", () => {
+  const ID = 409;
+  const ATTACK = { type: "Player", data: 1 } as const;
+  const combat = {
+    attackers: [{ object_id: ID, defending_player: 1, attack_target: ATTACK }],
+    blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+    pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+    damage_step_index: null, pending_damage: [], regular_damage_done: false,
+  };
+  const ability = {
+    description: "{4}: Put a +1/+1 counter on ~.",
+    effects: [], targets: [], cost: { type: "Tap" }, timing: "AnyTime", kind: "Activated",
+  } as const;
+
+  type Position = {
+    objects: GameObject[];
+    pills: ObjectCounterDisplay["pills"];
+    attacking: boolean;
+    actions: number[];
+  };
+  const old: Position = {
+    objects: [
+      battlefieldObject({
+        id: ID, name: "Walking Ballista", power: 5, toughness: 6, abilities: [ability],
+        blocked_abilities: [{ ability_index: 0, sources: [201], type: "CantBeActivated" }],
+      }),
+      battlefieldObject({ id: 201, name: "Pithing Needle" }),
+    ],
+    pills: [{ counter: "+1/+1", count: 1 }],
+    attacking: true,
+    actions: [0],
+  };
+
+  function open(position: Position, gameSessionGeneration = 5) {
+    useGameStore.setState({
+      gameState: buildGameState({
+        objects: buildObjectMap(...position.objects),
+        battlefield: position.objects.map((o) => o.id),
+        combat: position.attacking ? combat : null,
+        derived: {
+          counter_display: { [ID]: { pills: position.pills } },
+          attack_targets: position.attacking ? { [ID]: ATTACK } : {},
+        },
+      }),
+      legalActionsByObject: {
+        [String(ID)]: position.actions.map((ability_index) => ({
+          type: "ActivateAbility" as const,
+          data: { source_id: ID, ability_index },
+        })),
+      },
+      spellCosts: {},
+      gameSessionGeneration,
+    });
+  }
+
+  const rows: { field: string; kept: RegExp; replacement: Partial<Position> }[] = [
+    { field: "power and toughness", kept: /5\/6/, replacement: { objects: [battlefieldObject({ id: ID, name: "Walking Ballista", power: 7, toughness: 8, abilities: [ability], blocked_abilities: old.objects[0].blocked_abilities }), old.objects[1]] } },
+    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { pills: [{ counter: "+1/+1", count: 2 }] } },
+    { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
+    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
+    { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
+  ];
+
+  it.each(rows)("$field", ({ kept, replacement }) => {
+    open(old);
+    const { container } = render(
+      <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    // Reach guard: the row shows before the restore, so keeping it below is not vacuous.
+    expect(container.textContent).toMatch(kept);
+    const before = container.textContent;
+
+    act(() => {
+      open({ ...old, ...replacement }, 6);
+    });
+
+    expect(container.textContent).toBe(before);
+  });
+});
+
+// The static source behind a P/T bonus lives in two reads of the old game: the attribution map and
+// the object map that resolves each reference. The replacement keeps object 301 resolvable as a
+// different card, so reading either live changes the footer. Its own legal position: Walking
+// Ballista with one +1/+1 counter and its controller's Glorious Anthem: no combat, no prohibition on
+// its abilities, and only the activation payable without mana offered.
+describe("CardPreview keeps the source behind a P/T bonus through a restore", () => {
+  const ID = 409;
+  const SOURCE = 301;
+  // "Creatures you control get +1/+1."
+  const anthem = () => gameObjectFactory.withId(SOURCE).named("Glorious Anthem").enchantment().onBattlefield().params({
+    controller: 0, owner: 0,
+    static_definitions: [{
+      mode: "Continuous", affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }],
+    }],
+  }).build();
+  // "Creature tokens you control get +1/+1 and have vigilance." A different card under the other
+  // player: it gives Walking Ballista nothing, so no attribution is published for it.
+  const virtue = () => gameObjectFactory.withId(SOURCE).named("Intangible Virtue").enchantment().onBattlefield().params({
+    controller: 1, owner: 1,
+    static_definitions: [{
+      mode: "Continuous",
+      affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [{ type: "Token" }] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }, { type: "AddKeyword", keyword: "Vigilance" }],
+    }],
+  }).build();
+  // Walking Ballista's two activated abilities (display fields only: the footer reads their
+  // description and cost): "{4}: Put a +1/+1 counter on this creature." and "Remove a +1/+1
+  // counter from this creature: It deals 1 damage to any target."
+  const abilities = [
+    {
+      description: "{4}: Put a +1/+1 counter on ~.",
+      effects: [], targets: [], cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 4 } },
+      timing: "AnyTime", kind: "Activated",
+    },
+    {
+      description: "Remove a +1/+1 counter from ~: It deals 1 damage to any target.",
+      effects: [], targets: [],
+      cost: { type: "RemoveCounter", counter_type: { type: "OfType", data: "P1P1" }, count: 1, selection: "SingleObject" },
+      timing: "AnyTime", kind: "Activated",
+    },
+  ] as const;
+  // Walking Ballista is printed 0/0 and entered on turn 1 with one +1/+1 counter
+  // through its entry replacement (CR 614.1c). The counter adds +1/+1 (CR 122.1a).
+  const ballista = (power: number) => gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
+    card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
+    counters: { P1P1: 1 }, power, toughness: power, base_power: 0, base_toughness: 0,
+    entered_battlefield_turn: 1, abilities: [...abilities],
+  }).build();
+
+  function open(under: "old" | "replacement", gameSessionGeneration: number) {
+    const first = under === "old";
+    useGameStore.setState({
+      gameState: gameStateFactory.withPlayers(0, 1).withObjects(ballista(first ? 2 : 1), first ? anthem() : virtue()).build({
+        attribution: first
+          ? {
+              [String(ID)]: {
+                by_layer: {
+                  ModifyPT: [0, 1].map((mod_index) => ({ type: "Static" as const, data: { source: SOURCE, def_index: 0, mod_index } })),
+                },
+              },
+            }
+          : {},
+        derived: { counter_display: { [ID]: { pills: [{ counter: "P1P1", count: 1 }] } } },
+      }),
+      // No mana is available, so the {4} ability is not offered; removing the counter costs none and is.
+      legalActionsByObject: {
+        [String(ID)]: [{ type: "ActivateAbility" as const, data: { source_id: ID, ability_index: 1 } }],
+      },
+      spellCosts: {},
+      gameSessionGeneration,
+    });
+  }
+  const preview = (generation: number) => (
+    <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={generation} position={{ x: 20, y: 20 }} />
+  );
+
+  it("keeps the old Glorious Anthem and its +1/+1 on the closing footer", () => {
+    open("old", 5);
+    const { container } = render(preview(5));
+    // Reach guard: the footer shows the bonus and its source before the restore.
+    expect(container.textContent).toMatch(/2\/2/);
+    expect(container.textContent).toMatch(/\+1\/\+1 from Glorious Anthem/);
+    const before = container.textContent;
+
+    act(() => {
+      open("replacement", 6);
+    });
+
+    expect(container.textContent).toBe(before);
+  });
+
+  it("shows the replacement game's P/T and attribution on a fresh inspection", () => {
+    open("old", 5);
+    open("replacement", 6);
+    const { container } = render(preview(6));
+
+    // One counter and no bonus: 1/1, and neither card is named as a source.
+    expect(container.textContent).toMatch(/1\/1/);
+    expect(container.textContent).not.toMatch(/2\/2|Glorious Anthem|Intangible Virtue/);
   });
 });
 

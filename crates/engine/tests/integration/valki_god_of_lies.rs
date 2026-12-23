@@ -23,6 +23,7 @@
 //! (Kitesail Freebooter's hand reveal, Shire Shirriff's reflexive trigger).
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -993,8 +994,8 @@ fn valki_x_becomes_copy_of_linked_exiled_card_with_mana_value_x() {
 
     let copy = &runner.state().objects[&valki];
     assert_eq!(copy.name, "Opp Ogre");
-    assert_eq!(copy.power, Some(3));
-    assert_eq!(copy.toughness, Some(3));
+    assert_eq!(copy.power(Reader::Outside), Some(3));
+    assert_eq!(copy.toughness(Reader::Outside), Some(3));
     assert!(copy.keywords.contains(&Keyword::Flying));
     assert!(
         !copy
@@ -1038,8 +1039,8 @@ fn valki_x_with_no_matching_card_does_nothing() {
     assert!(runner.state().stack.is_empty());
     let obj = &runner.state().objects[&valki];
     assert_eq!(obj.name, "Valki, God of Lies");
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(1));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(1));
     // Reach-guard: the same activation with X=3 does prompt.
     assert!(activate_x(&mut runner, valki, 3).is_some());
 }
@@ -1372,7 +1373,7 @@ fn tibalt_back_face_cast_creates_one_emblem_owned_by_caster() {
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(object.name, "Tibalt, Cosmic Impostor");
     // CR 306.5b: enters with its printed loyalty.
-    assert_eq!(object.loyalty, Some(5));
+    assert_eq!(object.loyalty(Reader::Outside), Some(5));
 
     // CR 114.2: only "you" gets the emblem.
     assert_eq!(state.command_zone.len(), 1, "exactly one emblem in play");
@@ -1786,8 +1787,10 @@ fn set_loyalty(runner: &mut GameRunner, tibalt: ObjectId, loyalty: u32) {
     use engine::types::counter::CounterType;
 
     let object = runner.state_mut().objects.get_mut(&tibalt).unwrap();
-    object.loyalty = Some(loyalty);
-    object.counters.insert(CounterType::Loyalty, loyalty);
+    object.set_loyalty(Some(loyalty));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// CR 607.2a + CR 106.4: −8 exiles every graveyard into the emblem's pool and

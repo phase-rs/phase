@@ -1,5 +1,6 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ObjectProperty, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -177,8 +178,9 @@ pub fn resolve(
                         threshold_value,
                     ))),
                 );
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
             super::change_zone::ZoneMoveResult::NeedsAuraAttachmentChoice => return Ok(()),
@@ -429,14 +431,18 @@ fn first_exile_cleanup(sub: &ResolvedAbility) -> Option<&ResolvedAbility> {
 
 /// CR 400.7j: the population contains only incarnations this loop exiled.
 /// Binding both cast branches retains the same population through a pause.
-fn bind_random_bottom_cleanup(
+/// The generic chain (`effects::bind_resolution_window_batch_cleanup`) applies
+/// the same pin to an ExileTop window's cleanup.
+/// Returns whether it bound this node or any descendant.
+pub(super) fn bind_random_bottom_cleanup(
     ability: &mut ResolvedAbility,
     set: TrackedSetId,
     batch: &[ObjectIncarnationRef],
-) {
+) -> bool {
     if matches!(ability.effect, Effect::ExileFromTopUntil { .. }) {
-        return;
+        return false;
     }
+    let mut bound = false;
     if ability.effect.is_random_bottom_from_exile() {
         if let Effect::ChangeZoneAll {
             target: TargetFilter::TrackedSet { id },
@@ -445,11 +451,13 @@ fn bind_random_bottom_cleanup(
         {
             *id = set;
             ability.target_incarnations = batch.to_vec();
+            bound = true;
         }
     }
     for (_, child) in ability.child_links_mut() {
-        bind_random_bottom_cleanup(child, set, batch);
+        bound |= bind_random_bottom_cleanup(child, set, batch);
     }
+    bound
 }
 
 /// CR 202.3 / CR 208 / CR 209: Look up the requested measurable property of an
@@ -461,11 +469,11 @@ fn extract_property(state: &GameState, obj_id: ObjectId, property: ObjectPropert
         return 0;
     };
     match property {
-        ObjectProperty::Power => obj.power.unwrap_or(0),
+        ObjectProperty::Power => obj.power(Reader::Ability).unwrap_or(0),
         // CR 202.3d + CR 202.3e + CR 709.4b: combined MV for a split card off the
         // stack (X treated as 0 off the stack, chosen half on the stack).
         ObjectProperty::ManaValue => i32::try_from(obj.effective_mana_value()).unwrap_or(i32::MAX),
-        ObjectProperty::Toughness => obj.toughness.unwrap_or(0),
+        ObjectProperty::Toughness => obj.toughness(Reader::Ability).unwrap_or(0),
         // CR 107.4a + CR 202.1: colored mana symbols of `color` in the cost.
         ObjectProperty::ManaSymbolCount(color) => i32::try_from(
             crate::game::devotion::count_cost_color_symbols(&obj.mana_cost, color),

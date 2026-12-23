@@ -784,14 +784,11 @@ fn install_copy_ability(
     copy_id: ObjectId,
     ability: ResolvedAbility,
 ) -> Result<(), EngineError> {
-    let slot = state
-        .stack
-        .iter_mut()
-        .find(|entry| entry.id == copy_id)
-        .and_then(|entry| entry.ability_mut())
-        .ok_or_else(|| invalid_walk("Copy is no longer on the stack"))?;
-    *slot = ability;
-    Ok(())
+    crate::game::stack::edit_stack_entry(state, copy_id, |entry| {
+        entry.ability_mut().map(|slot| *slot = ability)
+    })
+    .flatten()
+    .ok_or_else(|| invalid_walk("Copy is no longer on the stack"))
 }
 
 /// CR 800.4d + CR 707.10: unpublished spell copies owned by a player who
@@ -853,7 +850,7 @@ pub(crate) fn reconcile_staged_spell_copy_batch_after_departure(
     } else {
         player
     };
-    state.waiting_for = WaitingFor::Priority { player: next };
+    state.set_waiting_for(WaitingFor::Priority { player: next });
     state.priority_player = next;
     true
 }
@@ -1112,7 +1109,7 @@ pub(crate) fn open_copy_retarget_walk(
     }
     match walk_step(state, &walk, Vec::new()) {
         Ok(Some(CopyWalkStep::Prompt(prompt))) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             true
         }
         _ => false,
@@ -1216,7 +1213,7 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
                 && announcer_election.is_some() == persisted_election.is_some()
                 && live_receipt == receipt =>
             {
-                state.waiting_for = *prompt;
+                state.set_waiting_for(*prompt);
                 return Ok(());
             }
             _ => {
@@ -1255,7 +1252,7 @@ pub(crate) fn restore_copy_target_walk(state: &mut GameState) -> Result<(), Pers
     let accepted = replay_decided_picks(state, &walk, &picks);
     match walk_step(state, &walk, accepted.clone()) {
         Ok(Some(CopyWalkStep::Prompt(prompt))) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             Ok(())
         }
         // CR 601.2c: no legal announcement exists for a fresh copy.

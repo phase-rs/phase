@@ -11,6 +11,7 @@
 //!
 //! Oracle text quoted from Scryfall, not from memory.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -106,7 +107,10 @@ fn sarulf_upkeep_removal_exiles_each_other_nonland_at_or_under_removed_count() {
             .state()
             .objects
             .get(&sarulf)
-            .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|obj| obj
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         0,
         "accepting must remove all counters from Sarulf"
@@ -165,7 +169,10 @@ fn sarulf_upkeep_decline_keeps_counters_and_exiles_nothing() {
             .state()
             .objects
             .get(&sarulf)
-            .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|obj| obj
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         2,
         "declining must keep both counters on Sarulf"

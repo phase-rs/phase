@@ -7,6 +7,7 @@ use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::BackFaceData;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -59,7 +60,7 @@ fn wedding_announcement_human_branch_transforms_and_applies_festivity_anthem() {
         object.card_types.core_types.push(CoreType::Enchantment);
         object.base_card_types = object.card_types.clone();
         object
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("invitation".to_string()), 2);
         object.back_face = Some(BackFaceData {
             is_swap_snapshot: false,
@@ -119,7 +120,7 @@ fn wedding_announcement_human_branch_transforms_and_applies_festivity_anthem() {
     assert_eq!(festivity.name, "Wedding Festivity");
     assert_eq!(
         festivity
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("invitation".to_string()))
             .copied(),
         Some(3),
@@ -132,7 +133,19 @@ fn wedding_announcement_human_branch_transforms_and_applies_festivity_anthem() {
         .filter_map(|id| state.objects.get(id))
         .find(|object| object.name == "Human" && object.controller == P0)
         .expect("the otherwise branch must create a Human token");
-    assert_eq!((human.power, human.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            human.power(Reader::Outside),
+            human.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     let existing = &state.objects[&existing_creature];
-    assert_eq!((existing.power, existing.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            existing.power(Reader::Outside),
+            existing.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }

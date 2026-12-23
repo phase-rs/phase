@@ -9,6 +9,7 @@
 //! activation, target announcement, source choice, then real damage activations.
 
 use engine::game::effects::attach::attach_to;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityKind, Effect, StaticDefinition, TargetFilter, TargetRef};
@@ -194,14 +195,14 @@ fn samite_blessing_protects_only_the_announced_creature() {
     // Positive reach guard: the source's damage is real and lands on an unannounced creature.
     hellkite_ping(&mut runner, source, bystander);
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         1,
         "the shield must NOT cover creatures other than the announced recipient"
     );
     // CR 615.1: the announced recipient is shielded from that same chosen source.
     hellkite_ping(&mut runner, source, protected);
     assert_eq!(
-        runner.state().objects[&protected].damage_marked,
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
         0,
         "damage from the chosen source to the announced creature is prevented"
     );
@@ -235,7 +236,13 @@ fn charm_peddler_announces_any_creature_and_protects_only_it() {
         source,
     );
     hellkite_ping(&mut runner, source, bystander);
-    assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
+        1
+    );
     hellkite_ping(&mut runner, source, protected);
-    assert_eq!(runner.state().objects[&protected].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&protected].damage_marked(Reader::Outside),
+        0
+    );
 }

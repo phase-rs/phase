@@ -3062,6 +3062,7 @@ fn legacy_custom_save_restores_under_either_commander_predicate() {
 
 fn custom_replay_json(format_config: serde_json::Value) -> String {
     let log = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::standard(),
         match_config: MatchConfig::default(),
         player_count: 2,

@@ -262,7 +262,7 @@
     "pickDeck": "选择套牌",
     "refreshAfterGame": "请先完成当前牌局，然后刷新以更新。",
     "selectDeckFirst": "请先选择套牌再继续。",
-    "serverDraftJoinUnsupported": "无法从房间加入由服务器创建的轮抽组。",
+    "serverDraftHostUnavailable": "目前没有可以创建轮抽桌的专用服务器。",
     "titleDeckSelect": "选择一副套牌。",
     "titleHostSetup": "设置你的牌桌。",
     "titleLobby": "加入或创建牌桌。",

@@ -1,7 +1,44 @@
 use crate::game::printed_cards::apply_back_face_to_object;
-use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
+use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
+use crate::types::identifiers::ObjectId;
+use crate::types::zones::Zone;
+
+/// CR 116.2b + CR 708.7: the single eligibility authority for turning a
+/// face-down object face up — the object exists, is face down, and no active
+/// `CantBeTurnedFaceUp` static (Karlov Watchdog) prohibits it. Shared by the
+/// resolver and the described resolution-choice candidate scan so the two
+/// cannot drift.
+pub(crate) fn object_can_be_turned_face_up(state: &GameState, id: ObjectId) -> bool {
+    state.objects.get(&id).is_some_and(|obj| obj.face_down)
+        && !crate::game::morph::is_blocked_by_cant_be_turned_face_up(state, id)
+}
+
+/// CR 115.10a + CR 608.2d + CR 116.2b + CR 708.7: the battlefield objects an
+/// untargeted described turn-face-up may choose: filter-matching and eligible
+/// to be turned face up. Plain filter scan, never targeting legality (a choice
+/// is not a target; CR 115.10a).
+pub(crate) fn resolution_choice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+) -> Vec<ObjectId> {
+    super::resolution_choice_candidates(state, ability, target, |id| {
+        object_can_be_turned_face_up(state, id)
+    })
+}
+
+/// CR 608.2d: an optional described turn-face-up with no eligible face-down
+/// object is an impossible option and must not be offered.
+pub(crate) fn optional_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::TurnFaceUp { target } = &ability.effect else {
+        return false;
+    };
+    super::awaits_resolution_object_choice(ability)
+        && resolution_choice_candidates(state, ability, target).is_empty()
+}
 
 /// CR 406.3: Turn the card(s) referenced by `target` face up via a resolving
 /// effect — distinct from the morph/disguise *special action* in
@@ -31,30 +68,70 @@ pub fn resolve(
 
     let mut restored_any = false;
     let mut turned_ids = Vec::new();
+    let mut revealed_nonpermanents = Vec::new();
     for id in object_ids {
-        // CR 116.2b + CR 708.7: a `CantBeTurnedFaceUp` static (Karlov Watchdog)
-        // also prohibits a resolving turn-up of a matched permanent, not just
-        // the morph special action. Skip any object the prohibition covers.
-        if crate::game::morph::is_blocked_by_cant_be_turned_face_up(state, id) {
+        if !object_can_be_turned_face_up(state, id) {
+            continue;
+        }
+        // CR 701.40g + CR 701.58g: an unmerged battlefield face-down permanent
+        // represented by an instant or sorcery card is revealed and left face
+        // down instead of being turned face up (no TurnedFaceUp event, so
+        // turn-face-up triggers do not fire). Merged permanents are not covered
+        // by this guard (CR 730.2f/g remain outside this PR's claim). The exile
+        // path below for Imprint flip cards (Clone Shell class) is unchanged.
+        let represented_by_instant_or_sorcery = state.objects.get(&id).is_some_and(|obj| {
+            obj.zone == Zone::Battlefield
+                && obj.back_face.as_ref().is_some_and(|back| {
+                    back.card_types
+                        .core_types
+                        .iter()
+                        .any(|kind| matches!(kind, CoreType::Instant | CoreType::Sorcery))
+                })
+        });
+        if represented_by_instant_or_sorcery {
+            revealed_nonpermanents.push(id);
             continue;
         }
         if let Some(obj) = state.objects.get_mut(&id) {
-            if obj.face_down {
-                obj.face_down = false;
-                if let Some(back) = obj.back_face.take() {
-                    apply_back_face_to_object(obj, back);
-                }
-                let incarnation = Some(obj.incarnation);
-                let zone = Some(obj.zone);
-                restored_any = true;
-                turned_ids.push(id);
-                events.push(GameEvent::TurnedFaceUp {
-                    object_id: id,
-                    incarnation,
-                    zone,
-                });
+            obj.face_down = false;
+            if let Some(back) = obj.back_face.take() {
+                apply_back_face_to_object(obj, back);
             }
+            let incarnation = Some(obj.incarnation);
+            let zone = Some(obj.zone);
+            restored_any = true;
+            turned_ids.push(id);
+            events.push(GameEvent::TurnedFaceUp {
+                object_id: id,
+                incarnation,
+                zone,
+            });
         }
+    }
+
+    if !revealed_nonpermanents.is_empty() {
+        let player = state
+            .objects
+            .get(&revealed_nonpermanents[0])
+            .map_or(ability.controller, |obj| obj.controller);
+        let card_names = revealed_nonpermanents
+            .iter()
+            .filter_map(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|obj| obj.back_face.as_ref())
+                    .map(|back| back.name.clone())
+            })
+            .collect();
+        let occurrences = state.disclosed_occurrences(&revealed_nonpermanents);
+        events.push(GameEvent::CardsRevealed {
+            player,
+            card_ids: revealed_nonpermanents.clone(),
+            card_names,
+            occurrences,
+        });
+        super::record_revealed_result(state, revealed_nonpermanents);
     }
 
     if !turned_ids.is_empty() {
@@ -79,6 +156,7 @@ pub fn resolve(
 mod tests {
     use super::*;
     use crate::game::engine::apply_as_current;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{AbilityCondition, ControllerRef, TargetFilter, TargetRef};
     use crate::types::actions::GameAction;
@@ -218,8 +296,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -255,7 +333,7 @@ mod tests {
             "the face-down creature must be turned face up"
         );
         assert_eq!(obj.name, "Real Beast", "real face restored");
-        assert_eq!(obj.power, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(5));
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
@@ -283,8 +361,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -355,8 +433,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&target_obj).unwrap();
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -419,7 +497,7 @@ mod tests {
             "the revealed creature card must be turned face up after accepting"
         );
         assert_eq!(obj.name, "Hidden Wurm", "real face restored on turn-up");
-        assert_eq!(obj.power, Some(6));
+        assert_eq!(obj.power(Reader::Outside), Some(6));
     }
 
     /// Parse Etrata, Deadly Fugitive's full granted activated ability, build the
@@ -475,8 +553,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -537,8 +615,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],

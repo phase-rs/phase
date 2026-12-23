@@ -8,12 +8,12 @@ import { detectAndParseDeck, type ParsedDeck } from "../../deckParser.ts";
 import type { CuratedMembershipInput } from "../curatedMembership.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { DeckMap } from "../../../hooks/useDecks.ts";
-import type { PrintingsWarmOutcome } from "../../scryfall.ts";
+import type { ShardWarmOutcome } from "../../scryfall.ts";
 
 const state = vi.hoisted(() => ({
   cards: {} as unknown,
   printings: {} as unknown,
-  shardsWarm: "warmed" as PrintingsWarmOutcome,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   catalog: [] as DeckCatalogCandidate[],
   catalogError: null as Error | null,
   plannerError: null as Error | null,

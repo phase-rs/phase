@@ -172,7 +172,32 @@ pub fn resolve(
     let (source, persist_player) = named_choice_authority(state, ability, persist, &choice_type);
     register_exact_named_choice_source(state, source.as_ref());
 
-    state.waiting_for = WaitingFor::NamedChoice {
+    let prior_quality_choices = if ability.context.table_quality_choice_seat.is_some() {
+        state
+            .players
+            .iter()
+            .filter_map(|player| {
+                let answer = player.chosen_attributes.iter().find_map(|attribute| {
+                    match (&choice_type, attribute) {
+                        (ChoiceType::Color { .. }, ChosenAttribute::Color(color)) => {
+                            Some(color_name(*color).to_string())
+                        }
+                        (ChoiceType::CreatureType { .. }, ChosenAttribute::CreatureType(name)) => {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    }
+                })?;
+                Some((player.id, answer))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    state.set_waiting_for(WaitingFor::NamedChoice {
+        purpose: None,
+        prior_quality_choices,
+        substituted_quality: None,
         decision_subject_id: None,
         player: choosing_player,
         // CR 107.1a/b: publish the free-entry contract alongside the choice it
@@ -189,7 +214,11 @@ pub fn resolve(
         // fan-out (Khans Siege), `scoped_player` is `None`, so this stays `None`
         // and the exact-object source binding is preserved unchanged.
         persist_player,
-    };
+    });
+    // CR 800.4g: a queued seat can leave before its choice comes due.
+    if ability.context.table_quality_choice_seat.is_some() {
+        crate::game::elimination::reconcile_table_quality_choice(state);
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -290,6 +319,9 @@ pub(crate) fn resolve_random_in_chain(
     // game-selected number is readable per-player too (CR 608.2d override — the
     // game makes the choice, but it is still THIS player's chosen number).
     record_player_chosen_number(state, ability.controller, &choice_type, &chosen);
+    if let Some(seat) = persist_player {
+        record_player_quality_choice(state, seat, &choice_type, &chosen);
+    }
 
     // CR 608.2c + CR 109.4: A `Choose(Player)`/`Choose(Opponent)` answer binds a
     // resolution-scoped chosen player. Append it to the resolving ability's
@@ -401,7 +433,7 @@ pub(crate) fn bind_named_choice(
         state.named_card_name_this_resolution = Some(choice.to_string());
     }
     let updated_context = source.as_deref_mut().and_then(|source| {
-        let context = source.context.as_mut()?;
+        let context = source.context.as_deref_mut()?;
         if !choice_type.is_resolution_scoped_card_predicate_choice() {
             // CR 608.2d + CR 201.2a: the resolution context answers "the name
             // announced while applying THIS effect", so a fresh naming replaces
@@ -423,7 +455,8 @@ pub(crate) fn bind_named_choice(
         .cloned();
     let persisting_color_answer =
         exact_object_source.is_some() && matches!(choice_type, ChoiceType::Color { .. });
-    if let Some(pid) = persist_player {
+    if let Some(pid) = persist_player.filter(|_| matches!(choice_type, ChoiceType::Labeled { .. }))
+    {
         // CR 607.2d / CR 607.2m (by analogy): per-player anchor. Unlike an
         // object's `chosen_attributes` (which accumulates a history — The
         // Toymaker's Trap reads every number it has committed), a PLAYER anchor
@@ -674,6 +707,7 @@ pub(crate) fn named_choice_authority(
         .flatten();
     let needs_context =
         choice_type.needs_choice_source_context() || (persist && persist_player.is_none());
+    let persist_player = persist_player.or(ability.context.table_quality_choice_seat);
     if !needs_context {
         return (None, persist_player);
     }
@@ -748,11 +782,145 @@ pub(crate) fn record_player_chosen_number(
     }
 }
 
+/// CR 805.6: order the outstanding quality decisions within one APNAP team.
+pub(crate) fn table_quality_team_order_prompt(
+    state: &GameState,
+    team: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = team.first().filter(|_| team.len() > 1)?;
+    let mut prompt = crate::game::turns::team_order_prompt(state, first, team.iter().copied());
+    if let WaitingFor::NamedChoice {
+        player, purpose, ..
+    } = &mut prompt
+    {
+        *purpose = Some(crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder);
+        if !crate::game::players::is_alive(state, *player) {
+            // CR 800.4g + CR 800.4h: the team's obligations survive departure.
+            let entry = state.resolving_stack_entry.as_ref()?;
+            *player = crate::game::players::substitute_chooser_election(state, entry).elector;
+        }
+    }
+    Some(prompt)
+}
+
+pub(crate) fn awaits_table_quality_team_order(state: &GameState) -> bool {
+    state
+        .active_ability_continuation()
+        .is_some_and(|pending| pending.chain.context.table_quality_choice_team.len() > 1)
+}
+
+/// CR 805.6: move the elected teammate's leg to the front, keeping the
+/// remaining quality decisions and the following instruction in the queue.
+pub(crate) fn choose_table_quality_team_order(state: &mut GameState, seat: PlayerId) -> Option<()> {
+    let head = &mut state.active_ability_continuation_frame_mut()?.pending.chain;
+    let team = &head.context.table_quality_choice_team;
+    let index = team.iter().position(|&member| member == seat)?;
+    if index == 0 {
+        let next = head.sub_ability.as_mut()?;
+        let mut remaining = std::mem::take(&mut head.context.table_quality_choice_team);
+        remaining.remove(0);
+        next.context.table_quality_choice_team = remaining;
+    } else {
+        let mut link = &mut head.sub_ability;
+        for _ in 1..index {
+            link = &mut link.as_mut()?.sub_ability;
+        }
+        let mut selected = link.take()?;
+        *link = selected.sub_ability.take();
+        head.context.table_quality_choice_team.remove(index);
+        std::mem::swap(&mut selected.sub_link, &mut head.sub_link);
+        std::mem::swap(head, &mut selected);
+        head.sub_ability = Some(selected);
+    }
+    Some(())
+}
+
+pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&ChoiceType> {
+    use crate::types::ability::{ChosenColorBy, ChosenCreatureTypeBy, FilterProp};
+
+    let Effect::Choose { choice_type, .. } = &ability.effect else {
+        return None;
+    };
+    let consumer = ability.sub_ability.as_deref()?;
+    let target = crate::types::ability::mass_all_target_filter(&consumer.effect)?;
+    crate::types::ability::filter_contains_filter_prop(target, &|property| {
+        matches!(
+            (choice_type, property),
+            (
+                ChoiceType::Color { .. },
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::ObjectController
+                }
+            ) | (
+                ChoiceType::CreatureType { .. },
+                FilterProp::IsChosenCreatureType {
+                    chosen_by: ChosenCreatureTypeBy::AnyPlayer
+                }
+            )
+        )
+    })
+    .then_some(choice_type)
+}
+
+pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option<&ChoiceType>) {
+    for player in &mut state.players {
+        player
+            .chosen_attributes
+            .retain(|attribute| match attribute {
+                ChosenAttribute::Color(_) => {
+                    choice.is_some_and(|kind| !matches!(kind, ChoiceType::Color { .. }))
+                }
+                ChosenAttribute::CreatureType(_) => {
+                    choice.is_some_and(|kind| !matches!(kind, ChoiceType::CreatureType { .. }))
+                }
+                ChosenAttribute::BasicLandType(_)
+                | ChosenAttribute::CardType(_)
+                | ChosenAttribute::OddOrEven(_)
+                | ChosenAttribute::CardName(_)
+                | ChosenAttribute::Number(_)
+                | ChosenAttribute::RevealedNumber(_)
+                | ChosenAttribute::Player(_)
+                | ChosenAttribute::TwoColors(_)
+                | ChosenAttribute::TributeOutcome(_)
+                | ChosenAttribute::Keyword(_)
+                | ChosenAttribute::Label(_)
+                | ChosenAttribute::Card(_)
+                | ChosenAttribute::Counter(_)
+                | ChosenAttribute::Direction(_)
+                | ChosenAttribute::CopiableSnapshot(_)
+                | ChosenAttribute::NotedManaSpent(_) => true,
+            });
+    }
+}
+
+/// CR 101.4b: Publish the validated answer on the seat's public projection.
+pub(crate) fn record_player_quality_choice(
+    state: &mut GameState,
+    seat: PlayerId,
+    choice_type: &ChoiceType,
+    answer: &str,
+) {
+    if !matches!(
+        choice_type,
+        ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }
+    ) {
+        return;
+    }
+    if let Some(attribute) = ChosenAttribute::from_choice(choice_type.clone(), answer) {
+        if let Some(player) = state.players.iter_mut().find(|p| p.id == seat) {
+            player
+                .chosen_attributes
+                .retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&attribute));
+            player.chosen_attributes.push(attribute);
+        }
+    }
+}
+
 fn register_exact_named_choice_source(state: &mut GameState, source: Option<&NamedChoiceSource>) {
     let Some(source) = source.filter(|source| source.is_exact_object_and_resolution()) else {
         return;
     };
-    let Some(context) = source.context.clone() else {
+    let Some(context) = source.context.as_deref().cloned() else {
         return;
     };
     let Some(ability) = state
@@ -1011,7 +1179,7 @@ pub(crate) fn as_enters_choice_options(
 /// the chooser-relative arms (`Opponent`, restricted `Player`) read it; every
 /// other arm is perspective-free. Callers with a controller-only choice pass
 /// `ability.controller` unchanged.
-fn compute_options(
+pub(crate) fn compute_options(
     state: &GameState,
     choice_type: &ChoiceType,
     choosing_player: PlayerId,
@@ -1641,6 +1809,9 @@ mod tests {
 
         match &state.waiting_for {
             WaitingFor::NamedChoice {
+                substituted_quality: _,
+                purpose: _,
+                prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
                 player,
@@ -1993,6 +2164,9 @@ mod tests {
 
         match &state.waiting_for {
             WaitingFor::NamedChoice {
+                substituted_quality: _,
+                purpose: _,
+                prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
                 player,

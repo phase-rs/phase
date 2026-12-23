@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -21,12 +22,22 @@ const MENU_GAP_PX = 4;
 const MENU_VIEWPORT_PADDING_PX = 8;
 const OPEN_UP_THRESHOLD_PX = 200;
 
+/** Stops Enter/Space from reaching the global game shortcuts. */
+function keepActivationKeys(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
+    event.stopPropagation();
+  }
+}
+
 interface PopoverMenuStyle {
   top: number | "auto";
   bottom: number | "auto";
   left: number;
   width: number;
   maxHeight: number;
+  contentScale: number;
+  /** Where the menu grows from: the trigger's centre, on the edge facing it. */
+  origin: string;
 }
 
 interface PopoverMenuTriggerArgs {
@@ -34,20 +45,28 @@ interface PopoverMenuTriggerArgs {
   ref: RefObject<HTMLButtonElement | null>;
   open: boolean;
   /** Toggle the menu; stops propagation so a card/list-row click doesn't fire. */
-  toggle: (event: MouseEvent) => void;
+  toggle: (event: Pick<MouseEvent, "stopPropagation">) => void;
 }
 
 interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
-  /** Keep focused board-menu options' activation out of global game shortcuts. */
+  /** Keep activation of the default trigger and of focused board-menu options
+   *  out of global game shortcuts, and keep an open menu's Escape to closing
+   *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
+  /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
+  matchTriggerScale?: boolean;
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
+  /** Given, the open panel closes once the trigger is no longer displayed, for a
+   *  trigger that a layout change hides while leaving it mounted. If focus was
+   *  in the panel or on the trigger, it moves to the element returned here. */
+  focusWhenTriggerHidden?: (focused: Element) => HTMLElement | null;
   /** Custom trigger in place of the default kebab (⋯). The returned element
    *  MUST attach `ref` and call `toggle`. Used by the stack yield control to
    *  keep its labeled pill while reusing this portaled-popover authority. */
@@ -57,6 +76,10 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
+  /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
+   *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
+   *  of its live controls stays in the page. */
+  fadeOnClose?: boolean;
   /** Where focus goes from the menu when the trigger cannot take it back (disconnected, inert,
    *  or the whole menu unmounting with focus inside). Without it focus falls to the page. */
   returnFocus?: () => void;
@@ -76,11 +99,14 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
+  focusWhenTriggerHidden,
   menuWidthPx = 224,
+  matchTriggerScale = false,
   triggerClassName,
   renderTrigger,
   onOpenChange,
   dismissed = false,
+  fadeOnClose = false,
   returnFocus,
   children,
 }: PopoverMenuProps) {
@@ -98,7 +124,12 @@ export function PopoverMenu({
     left: 0,
     width: menuWidthPx,
     maxHeight: 320,
+    contentScale: 1,
+    origin: "100% 100%",
   });
+  // On the docked strip a menu pops out of its trigger and folds back into it (scale + opacity, 150ms).
+  const [closing, setClosing] = useState(false);
+  const wasOpen = useRef(false);
 
   // Single authority for open transitions so `onOpenChange` fires on every
   // path (toggle, outside-click, Escape) — never as a bare `setOpen`.
@@ -133,7 +164,7 @@ export function PopoverMenu({
     returnFocusRef.current?.();
   }, []);
   const toggle = useCallback(
-    (event: MouseEvent) => {
+    (event: Pick<MouseEvent, "stopPropagation">) => {
       event.stopPropagation();
       if (open) close();
       else if (!dismissed) changeOpen(true);
@@ -165,8 +196,11 @@ export function PopoverMenu({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
+    const contentScale = matchTriggerScale && trigger.offsetWidth > 0
+      ? rect.width / trigger.offsetWidth
+      : 1;
     const width = Math.min(
-      menuWidthPx,
+      menuWidthPx * contentScale,
       Math.max(0, window.innerWidth - MENU_VIEWPORT_PADDING_PX * 2),
     );
     const left = Math.max(
@@ -184,13 +218,33 @@ export function PopoverMenu({
       bottom: openUp ? window.innerHeight - rect.top + MENU_GAP_PX : "auto",
       left,
       width,
-      maxHeight: Math.max(120, openUp ? spaceAbove : spaceBelow),
+      maxHeight: Math.max(0, openUp ? spaceAbove : spaceBelow),
+      contentScale,
+      origin: `${Math.round(rect.left + rect.width / 2 - left)}px ${openUp ? "100%" : "0%"}`,
     });
-  }, [menuWidthPx]);
+  }, [matchTriggerScale, menuWidthPx]);
 
   useLayoutEffect(() => {
     if (open) position();
   }, [open, position]);
+
+  useLayoutEffect(() => {
+    if (open) {
+      wasOpen.current = fadeOnClose;
+      setClosing(false);
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    if (!fadeOnClose) return;
+    // The fade-out is the stylesheet's (`--menu-exit-ms`, 150 in the app, unset in a test DOM): with none, or with reduced
+    // motion, the menu leaves at once, in the same pass as before.
+    const exitMs = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--menu-exit-ms"));
+    if (!(exitMs > 0) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => setClosing(false), exitMs);
+    return () => window.clearTimeout(timer);
+  }, [fadeOnClose, open]);
 
   useLayoutEffect(() => {
     if (open && variant === "dialog") {
@@ -218,10 +272,20 @@ export function PopoverMenu({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       close();
     };
+    const closeOnEscape = () => {
+      close();
+      if (variant === "menu") focusTrigger();
+    };
+    // Captured for a game menu, so Escape closes it before the table can read it
+    // as cancelling an auto-pass or a cast. Tab is left to bubble.
+    const onEscapeFirst = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      closeOnEscape();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        close();
-        if (variant === "menu") focusTrigger();
+        closeOnEscape();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
@@ -255,15 +319,35 @@ export function PopoverMenu({
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
+    if (ownsActivationKeys) window.addEventListener("keydown", onEscapeFirst, true);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onEscapeFirst, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, position, variant]);
+  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
+
+  // Observed sizes are delivered after layout settles, so an arrangement that
+  // hides the trigger only in passing does not close the panel.
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (!open || !focusWhenTriggerHidden || !trigger || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (trigger.getClientRects().length > 0) return;
+      const focused = document.activeElement;
+      const next = focused && (focused === trigger || menuRef.current?.contains(focused))
+        ? focusWhenTriggerHidden(focused)
+        : null;
+      close();
+      next?.focus();
+    });
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [close, focusWhenTriggerHidden, open]);
 
   return (
     <>
@@ -273,10 +357,11 @@ export function PopoverMenu({
         <button
           ref={triggerRef}
           type="button"
-          aria-haspopup="menu"
+          aria-haspopup={variant}
           aria-expanded={open}
           aria-label={ariaLabel}
           onClick={toggle}
+          onKeyDown={ownsActivationKeys ? keepActivationKeys : undefined}
           className={
             triggerClassName ??
             "flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white"
@@ -288,10 +373,19 @@ export function PopoverMenu({
         </button>
       )}
 
-      {open &&
+      {(open || closing) &&
         createPortal(
           <div
+            key={open ? "open" : "closing"}
             ref={menuRef}
+            data-popover-menu=""
+            data-state={open ? "open" : "closing"}
+            // The fade-out shows a fresh copy of the menu: it takes no focus, no pointer and no accessibility tree entry (a
+            // selected item's focus-on-mount would otherwise pull the keyboard back into a menu that is closing, and into nothing
+            // when the copy leaves). Reopening during the fade swaps the key back, so the open copy's focus-on-mount runs again
+            // as on a first open instead of reusing the inert copy's already-mounted items.
+            inert={!open}
+            aria-hidden={open ? undefined : true}
             role={variant}
             aria-label={ariaLabel}
             tabIndex={variant === "dialog" ? -1 : undefined}
@@ -309,21 +403,22 @@ export function PopoverMenu({
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();
-            } : ownsActivationKeys ? (event) => {
-              if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
-                event.stopPropagation();
-              }
-            } : undefined}
+            } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,
               bottom: style.bottom,
               left: style.left,
               width: style.width,
               maxHeight: style.maxHeight,
+              transformOrigin: style.origin,
             }}
             className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
           >
-            {children(closeFromMenu, focusTrigger)}
+            {matchTriggerScale ? (
+              <div className="shrink-0" style={{ zoom: style.contentScale }}>
+                {children(closeFromMenu, focusTrigger)}
+              </div>
+            ) : children(closeFromMenu, focusTrigger)}
           </div>,
           document.body,
         )}

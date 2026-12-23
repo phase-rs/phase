@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
 import type { EngineDiagnosticSnapshot } from "../services/troubleshooting";
@@ -19,6 +20,7 @@ import type {
   FormatConfig,
   GameAction,
   GameEvent,
+  GameLogEntry,
   GameState,
   GameRestoreSource,
   LocalCheckpoint,
@@ -65,6 +67,7 @@ import {
   AdapterError,
   AdapterErrorCode,
   appliedSubmitResult,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   isStateLostMessage,
   nextSnapshotSeq,
@@ -121,13 +124,9 @@ function isDebugCreateCardDbMissing(error: unknown): boolean {
   return error instanceof Error && error.message === DEBUG_CREATE_CARD_DB_MISSING;
 }
 
-function unwrapActionOutcome<T>(value: unknown): T {
-  return unwrapAppliedOutcome(value).result as T;
-}
-
 function unwrapAppliedOutcome(
   value: unknown,
-): { status: "applied"; result: unknown; takeback?: TakebackNotice } {
+): { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean } {
   if (typeof value === "string") throw new Error(value);
   if (!isActionOutcome(value)) {
     throw new AdapterError(
@@ -656,12 +655,28 @@ export class WasmAdapter
   async submitInteraction(
     submission: InteractionSubmission,
     actor: PlayerId,
+    atMs?: number,
   ): Promise<SubmitResult> {
     this.assertInitialized("submitInteraction");
     try {
-      const result = this.engine ? await this.engine.submitInteraction(actor, submission) : await this.fallback!.submitInteraction(submission, actor);
+      const outcome = this.engine
+        ? await this.engine.submitInteraction(actor, submission, atMs)
+        : await this.fallback!.submitInteraction(submission, actor, atMs);
       this.invalidateAiDecisionDiagnostics();
-      return result;
+      if (outcome && typeof outcome === "object" && "status" in outcome) {
+        const interactionOutcome = outcome as { status: "Applied" | "Rejected"; result?: { events?: GameEvent[]; log_entries?: GameLogEntry[] }; is_saying?: boolean; rejection?: unknown };
+        if (interactionOutcome.status === "Applied") {
+          return {
+            events: interactionOutcome.result?.events ?? [],
+            log_entries: interactionOutcome.result?.log_entries ?? [],
+            is_saying: interactionOutcome.is_saying ?? false,
+          };
+        } else {
+          throw new AdapterError("WASM_ERROR", "Interaction rejected", true);
+        }
+      }
+      // Fallback for native bridge compatibility
+      return outcome as SubmitResult;
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
     }
@@ -1170,12 +1185,21 @@ export class WasmAdapter
 
   async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureResult> {
     this.assertInitialized("captureLocalCheckpoint");
-    const backend = this.engine ?? this.fallback!;
+    const engine = this.engine;
+    const backend = engine ?? this.fallback!;
     let captured: LocalCaptureWire;
     try {
       captured = await backend.captureLocalCheckpoint(expectedPosition);
     } catch (error) {
       throw await classifyEngineErrorAsync(error, this.takePanic);
+    }
+    if (engine && captured.kind === "captured") {
+      const { json, context } = captured;
+      let state: TrustedGameStateEnvelope | undefined;
+      return {
+        kind: "captured", context, json,
+        get state() { return state ??= decodeTrustedCheckpoint(json); },
+      };
     }
     return decodeLocalCapture(captured);
   }
@@ -1541,7 +1565,9 @@ export class WasmAdapter
    * the same authoritative `validate_deck_for_format` the engine runs at game
    * creation.
    *
-   * For gate callers only (today: the P2P host's per-guest deck-kick check).
+   * For gate callers only (today: the P2P host's per-guest deck-kick check,
+   * the draft match deck check in `stores/draftStore.ts`, and the imported-deck
+   * launch format choice in `services/deckImport.ts`).
    * UI-hint callers must keep using {@link checkDeckCompatibility}: that one
    * deliberately answers "no opinion" for a Custom format, because the engine
    * genuinely cannot evaluate Custom legality yet — the honest answer for a
@@ -1845,6 +1871,7 @@ export class WasmAdapter
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     admit?: LocalInstallAdmission,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeGame");
     try {
@@ -1853,6 +1880,7 @@ export class WasmAdapter
       if (admit && !admit()) throw new LocalInstallationSuperseded();
       throw error;
     }
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (admit && !admit()) throw new LocalInstallationSuperseded();
     if (this.engine) {
@@ -1863,7 +1891,8 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
-        draftSessionAuthorityOf(formatConfig),
+        draftMinimum,
+        ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1875,7 +1904,8 @@ export class WasmAdapter
       matchConfig ?? null,
       playerCount,
       firstPlayer,
-      draftSessionAuthorityOf(formatConfig),
+      draftMinimum,
+      ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
     );
     this.invalidateAiDecisionDiagnostics();
     return result;
@@ -1897,11 +1927,13 @@ export class WasmAdapter
     firstPlayer?: number,
     owner?: HostSessionOwner,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeMultiplayerHostGame");
     if (deckData) {
       await this.requireCardDb();
     }
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (this.engine) {
       const result = await this.engine.initializeMultiplayerHostGame(
@@ -1911,8 +1943,9 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
-        draftSessionAuthorityOf(formatConfig),
+        draftMinimum,
         retainedDeckPrintings,
+        ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1925,8 +1958,9 @@ export class WasmAdapter
       playerCount,
       firstPlayer,
       owner,
-      draftSessionAuthorityOf(formatConfig),
+      draftMinimum,
       retainedDeckPrintings,
+      ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
     );
     this.invalidateAiDecisionDiagnostics();
     return { events: result.events, log_entries: result.log_entries };
@@ -1972,7 +2006,7 @@ interface MainThreadFallback {
   cancelTakeback(actor: PlayerId): Promise<TakebackReply>;
   pendingTakeback(): Promise<TakebackVote | null>;
   submitAction(action: GameAction, actor: PlayerId): Promise<SubmitResult>;
-  submitInteraction(submission: InteractionSubmission, actor: PlayerId): Promise<SubmitResult>;
+  submitInteraction(submission: InteractionSubmission, actor: PlayerId, atMs?: number): Promise<SubmitResult>;
   previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]>;
   previewInteraction(
     request: InteractionPreviewRequest,
@@ -2043,6 +2077,7 @@ interface MainThreadFallback {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult>;
   initializeMultiplayerHostGame(
     deckData: unknown | null,
@@ -2054,6 +2089,7 @@ interface MainThreadFallback {
     owner?: HostSessionOwner,
     draftSessionMinDeckSize?: number,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult>;
   estimateBracketForDeck(request: BracketEstimateRequest): Promise<BracketEstimate | null>;
   deckSignalsForDeck(deck: BracketDeckRequest): Promise<DeckSignals | null>;
@@ -2094,11 +2130,7 @@ function normalizeLocalSnapshot(raw: LocalSnapshotPair): EngineSnapshot {
 
 function decodeLocalCapture(result: LocalCaptureWire): LocalCaptureResult {
   if (result.kind === "stale") return result;
-  const saved = JSON.parse(result.json) as TrustedGameStateEnvelope | null;
-  if (!saved?.state || !saved.state.waiting_for) {
-    throw new Error("Local engine returned an invalid trusted checkpoint");
-  }
-  return { kind: "captured", state: saved, context: result.context };
+  return { kind: "captured", state: decodeTrustedCheckpoint(result.json), context: result.context };
 }
 
 type RestoredFallbackResult = {
@@ -2190,24 +2222,24 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     submitAction: (action: GameAction, actor: PlayerId) =>
       enqueue(() => appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_action(actor, action)))),
 
-    submitInteraction: (submission: InteractionSubmission, actor: PlayerId) =>
-      enqueue(() => {
-        const r = unwrapActionOutcome<{ events?: SubmitResult["events"]; log_entries?: SubmitResult["log_entries"] }>(
-          wasm.submit_interaction_js(actor, submission),
-        );
-        return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
-      }),
+    submitInteraction: (submission: InteractionSubmission, actor: PlayerId, atMs?: number) =>
+      enqueue(() =>
+        // The engine returns the same `InteractionOutcome` wrapper as
+        // `submit_action`; `appliedSubmitResult` carries its `result` events
+        // and its `is_saying` marker to the shared `SubmitResult` shape.
+        appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_interaction_js(actor, submission, atMs))),
+      ),
 
     previewManaPayment: (action: GameAction, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<ObjectId[]>(wasm.preview_mana_payment_js(actor, action));
+        return unwrapAppliedOutcome(wasm.preview_mana_payment_js(actor, action))
+          .result as ObjectId[];
       }),
 
     previewInteraction: (request: InteractionPreviewRequest, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<InteractionPreview>(
-          wasm.preview_interaction_js(actor, request),
-        );
+        return unwrapAppliedOutcome(wasm.preview_interaction_js(actor, request))
+          .result as InteractionPreview;
       }),
 
     // null from any of these three getters means WASM `GAME_STATE` is None
@@ -2455,16 +2487,20 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       playerCount?: number,
       firstPlayer?: number,
       draftSessionMinDeckSize?: number,
+      acceptedRegistrations?: AcceptedLimitedRegistrations,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
           )
           : wasm.initialize_draft_match_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
@@ -2481,17 +2517,21 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       owner?: HostSessionOwner,
       draftSessionMinDeckSize?: number,
       retainedDeckPrintings?: true,
+      acceptedRegistrations?: AcceptedLimitedRegistrations,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_multiplayer_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
             retainedDeckPrintings,
           )
           : wasm.initialize_draft_match_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         if (owner) {

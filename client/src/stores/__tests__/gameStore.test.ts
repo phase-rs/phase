@@ -693,7 +693,9 @@ describe("resuming local match checkpoints", () => {
     expect(useGameStore.getState().turnCheckpoints).toEqual(
       pruned.map((state) => ({ state, scope: mockLocalPosition(next).scope })),
     );
-    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
+    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith(
+      "match-resume", { state: next }, expect.any(Function), pruned, getLocalGameBinding()!.retirement.signal,
+    );
   });
 });
 
@@ -818,6 +820,40 @@ describe("proved ordinary local delivery", () => {
     return { adapter, mutate, binding, before: binding.position, initial };
   }
 
+  it("saves each delivered position without materializing trusted state", async () => {
+    const { adapter, mutate, before, initial } = await startOwnedDelivery();
+    const legalResult = await adapter.getLegalActions();
+    const saves = vi.mocked(saveOwnedLocalGame).mockClear();
+    const payloads: string[] = [];
+    let reads = 0;
+    let position = before;
+    for (const revision of [1, 2, 3]) {
+      const after = { ...before, position: `ordinary-${revision}` };
+      const state = { ...initial, rng_seed: revision };
+      const json = JSON.stringify({ state });
+      payloads.push(json);
+      const capture = {
+        kind: "captured" as const, context: after, json,
+        get state() { reads++; return { state }; },
+      };
+      adapter.captureLocalCheckpoint.mockResolvedValueOnce(capture);
+      mutate.mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        const receipt: LocalMutationResult = {
+          kind: "completed", before: position, after,
+          outcome: { status: "applied", result: { events: [], log_entries: [] } },
+          pair: { kind: "read", snapshot: { state, localPosition: after, legalResult, seq: nextSnapshotSeq() } },
+        };
+        admission.settled(receipt);
+        return receipt;
+      });
+      await useGameStore.getState().dispatch({ type: "SetPhaseStops", data: { stops: [] } });
+      position = after;
+    }
+    expect(reads).toBe(0);
+    expect(saves.mock.calls.map(([, payload]) => payload)).toEqual(payloads);
+  });
+
   it("refreshes the exact advancing rejection pair without publishing fake sidecars", async () => {
     const { adapter, mutate, before, binding, initial } = await startOwnedDelivery();
     const state = { ...initial, waiting_for: waitingForFactory.priority(1).build() };
@@ -885,5 +921,153 @@ describe("proved ordinary local delivery", () => {
     expect(useGameStore.getState().localPosition).toEqual(final);
     expect(useGameStore.getState().logHistory).toEqual([{ ...firstLog, seq: 40 }, { ...secondLog, seq: 41 }]);
     expect(useGameStore.getState().stateHistory).toEqual([{ ...checkpoint, logSeq: 41 }]);
+  });
+});
+
+describe("the mode a loaded Auto-pass gives back", () => {
+  const onAutoPass = (returns?: string, overrides: Parameters<typeof buildGameState>[0] = {}) =>
+    buildGameState({
+      priority_passing_modes: { 0: "AutoPass" },
+      ...(returns ? { priority_passing_returns: { 0: returns } } : {}),
+      ...overrides,
+    } as Parameters<typeof buildGameState>[0]);
+
+  type Load = (state: ReturnType<typeof buildGameState>) => Promise<unknown>;
+  const loads: [string, Load][] = [
+    ["a new or rejoined game", (state) =>
+      useGameStore.getState().initGame("loaded", buildEngineAdapterMock(state))],
+    ["a resumed local game", (state) => {
+      const adapter = buildEngineAdapterMock(state, {
+        mutateLocal: vi.fn(),
+        resumeLocalGame: async () => ({
+          kind: "installed",
+          result: {
+            snapshot: await adapter.getSnapshot(),
+            presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+            eligible: [],
+            persistence: { kind: "captured", captured: { state } },
+          },
+        }),
+      });
+      return useGameStore.getState().resumeGame("loaded", adapter, { state });
+    }],
+    ["a resumed P2P host", (state) =>
+      useGameStore.getState().resumeP2PHost("loaded", buildEngineAdapterMock(state))],
+    ["a resumed native solo game", (state) =>
+      useGameStore.getState().resumeNativeSolo("loaded", buildEngineAdapterMock(state))],
+  ];
+
+  beforeEach(() => {
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+  });
+
+  it.each(loads)("is the saved preference after loading %s", async (_name, load) => {
+    await act(async () => { await load(onAutoPass("FullControl")); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("replaces a game id written ahead of the board, over another game's retained board", async () => {
+    useGameStore.setState({ gameId: "loaded", gameState: buildGameState() });
+    await act(async () => { await loads[1][1](onAutoPass("FullControl")); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it.each([
+    ["holds no return entry", onAutoPass(), "Standard"],
+    ["holds a value that is not a standing mode", onAutoPass("Nonsense"), "Standard"],
+    ["is not on Auto-pass", buildGameState(), "SkipLowUseWindows"],
+    ["is over", onAutoPass("FullControl", { waiting_for: { type: "GameOver", data: { winner: 0 } } }), "SkipLowUseWindows"],
+  ])("follows a loaded board that %s", async (_name, state, expected) => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    await act(async () => { await loads[3][1](state); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe(expected);
+  });
+
+  it("leaves a mode picked while the game was loading", async () => {
+    const adapter = buildEngineAdapterMock(onAutoPass("FullControl"), {
+      initialize: vi.fn(async () => {
+        usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows");
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeNativeSolo("loaded", adapter); });
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
+  });
+
+  it("leaves the profile when a resumed save runs itself to the end of the game", async () => {
+    const saved = onAutoPass("FullControl");
+    const over = buildGameState({ waiting_for: { type: "GameOver", data: { winner: 0 } } });
+    const adapter = buildEngineAdapterMock(over, {
+      mutateLocal: vi.fn(),
+      resumeLocalGame: async () => ({
+        kind: "installed",
+        result: {
+          snapshot: await adapter.getSnapshot(),
+          presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+          eligible: [],
+          persistence: { kind: "captured", captured: { state: over } },
+        },
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeGame("loaded", adapter, { state: saved }); });
+
+    expect(useGameStore.getState().gameState?.waiting_for.type).toBe("GameOver");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("leaves a mode picked again while the game was loading", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const adapter = buildEngineAdapterMock(onAutoPass("FullControl"), {
+      initialize: vi.fn(async () => {
+        // Changed and changed back: the value is the one the load began with.
+        const { setPriorityPassingMode } = usePreferencesStore.getState();
+        setPriorityPassingMode("SkipLowUseWindows");
+        setPriorityPassingMode("Standard");
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeNativeSolo("loaded", adapter); });
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("completes the load and keeps the mode when the preference cannot be stored", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === "phase-preferences") throw new DOMException("full", "QuotaExceededError");
+      write(key, value);
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await act(async () => { await loads[1][1](onAutoPass("FullControl")); });
+      expect(warned).toHaveBeenCalled();
+    } finally {
+      full.mockRestore();
+      warned.mockRestore();
+    }
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("is not read again from a later board of the same game", async () => {
+    await act(async () => { await loads[3][1](onAutoPass("FullControl")); });
+    usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows");
+
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot({
+        state: onAutoPass("FullControl"),
+        legalResult: { actions: [], autoPassRecommended: false },
+        seq: nextSnapshotSeq(),
+      });
+    });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
   });
 });

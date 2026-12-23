@@ -25,7 +25,8 @@ use super::oracle::{is_draft_matters_sentence, parse_attack_exert_header_parts, 
 use super::oracle_effect::become_copy_except::parse_except_body;
 use super::oracle_effect::gap_diagnosis::{swallowed_clause_gap, GuardWord, SwallowedAxis};
 use super::oracle_effect::{
-    parse_copy_cast_head_connector, player_lookback_relative_clause_owns_suffix,
+    parse_copy_cast_head_connector, parse_spell_graveyard_replacement_rider,
+    player_lookback_relative_clause_owns_suffix,
 };
 use super::oracle_ir::context::ParseContext;
 use super::oracle_ir::diagnostic::{CascadeSlot, OracleDiagnostic};
@@ -47,19 +48,20 @@ use super::oracle_target::{
 use super::oracle_trigger::parse_distributed_x_cost_condition;
 use super::oracle_vote::parse_one_threshold_clause;
 use super::swallow_evidence::UnitEvidence;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, ActivationRestriction, CastManaObjectScope,
     CastManaSpentMetric, CastingPermission, ChooseFromZoneConstraint, CoinFlipRun,
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
-    CopyRetargetPermission, DamageModification, DelayedTriggerCondition, Duration, Effect,
-    FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope, ParsedCondition,
-    PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
+    CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
+    Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
+    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
     ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
     StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
     TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
     VoteSubject, VoteTally, ZoneOwner,
 };
-use crate::types::ability::{CyclingHistoryWindow, TurnWindow};
+use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
 use crate::types::ability_visit::DefinitionNode;
 use crate::types::ability_visit::{
@@ -84,6 +86,7 @@ use nom::{
     sequence::{preceded, terminated},
     Parser,
 };
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 /// Strip parenthesized reminder text. Reminder text is the parser's
@@ -238,7 +241,8 @@ pub(crate) fn check_swallowed_clauses(
 
         let mut found = Vec::new();
         detect_replacement(&cleaned, fragment, &scoped, &evidence, &mut found);
-        detect_replacement_instead(&cleaned, fragment, &scoped, &mut found);
+        let without_cast_grant_rider = strip_represented_cast_grant_redirect(&cleaned, &evidence);
+        detect_replacement_instead(&without_cast_grant_rider, fragment, &scoped, &mut found);
         detect_activate_only_during(&cleaned, fragment, &scoped, &mut found);
         detect_activate_limit(&cleaned, fragment, &scoped, &mut found);
         detect_duration_until_eot(&cleaned, fragment, &scoped, &evidence, &mut found);
@@ -260,7 +264,13 @@ pub(crate) fn check_swallowed_clauses(
             &evidence,
             &mut found,
         );
-        detect_condition_if(&cleaned, fragment, &evidence, &scoped, &mut found);
+        detect_condition_if(
+            &without_cast_grant_rider,
+            fragment,
+            &evidence,
+            &scoped,
+            &mut found,
+        );
         detect_condition_unless(&cleaned, fragment, &evidence, &mut found);
         detect_condition_as_long_as(&cleaned, fragment, &evidence, &scoped, &mut found);
         detect_duration_this_turn(&cleaned, fragment, &evidence, &scoped, &mut found);
@@ -782,6 +792,44 @@ fn countered_spell_zone_redirect_is_only_instead_marker(
     parse_countered_spell_redirect_shape(sentence).is_ok() && instead_sentences.next().is_none()
 }
 
+/// CR 614.1a + CR 608.2c: Discharge the one rider sentence with a matching
+/// grant. Ambiguous units retain their sentences for the normal guard checks.
+fn strip_represented_cast_grant_redirect<'a>(
+    cleaned: &'a str,
+    evidence: &UnitEvidence,
+) -> Cow<'a, str> {
+    let sentences = split_sentence_units(cleaned);
+    let mut riders = sentences
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sentence)| {
+            parse_spell_graveyard_replacement_rider(sentence)
+                .map(|destination| (index, destination))
+        });
+    let Some((index, destination)) = riders.next() else {
+        return Cow::Borrowed(cleaned);
+    };
+    if riders.next().is_some()
+        || !evidence.any_effect(|effect| {
+            matches!(effect, Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: Some(actual), ..
+                }, ..
+            } if *actual == destination)
+        })
+    {
+        return Cow::Borrowed(cleaned);
+    }
+    Cow::Owned(
+        sentences[..index]
+            .iter()
+            .chain(&sentences[index + 1..])
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 /// CR 120.4a: discharge only whole rider sentences with distinct matching
 /// typed damage carriers. A carrier cannot account for two printed riders.
 fn strip_represented_excess_riders(cleaned: &str, parsed: &ParsedAbilities) -> String {
@@ -982,7 +1030,7 @@ fn detect_duration_until_eot(
     {
         return;
     }
-    // The two carriers below sit OUTSIDE the typed probe's reach BY CONSTRUCTION, not by
+    // The three carriers below sit OUTSIDE the typed probe's reach BY CONSTRUCTION, not by
     // omission: the probe is keyed on values of type `Duration`, and each of these expresses
     // an end-of-turn scope WITHOUT one. No widening of `any_duration` can subsume them, so
     // they remain typed legs beside it rather than being folded into it.
@@ -991,6 +1039,20 @@ fn detect_duration_until_eot(
     // doesn't empty until end of turn" overrides that. The scope is carried by
     // `Effect::Mana.expiry`, typed `ManaExpiry` — a DIFFERENT TYPE than `Duration`.
     if unit_has_end_of_turn_mana_expiry(parsed) {
+        return;
+    }
+    // CR 611.2a + CR 514.2: a resolution-installed replacement or game restriction whose
+    // window is stamped on its own `expiry` (`ReplacementDefinition.expiry` — the single
+    // authority for when a replacement ends — or `GameRestriction.expiry`) rather than on
+    // the ability's `duration` (Kaya, Geist Hunter −2). `RestrictionExpiry` is a different
+    // TYPE than `Duration`, so `any_duration` cannot reach it. Key-anchored like leg (k) of
+    // `detect_duration_this_turn`; `ManaExpiry` and `WheneverEventExpiry` share the
+    // `expiry` key but are externally tagged (bare strings / `{"Variant": …}`), so they
+    // cannot deserialize as the internally tagged `RestrictionExpiry`. `EndOfTurn` only:
+    // "until end of turn" ends at cleanup (CR 514.2); end of combat is a different window.
+    if evidence.any_at::<RestrictionExpiry>(&["expiry"], |expiry| {
+        matches!(expiry, RestrictionExpiry::EndOfTurn)
+    }) {
         return;
     }
     // CR 614.6 + CR 514.2: a one-shot DAMAGE replacement created by a resolving spell
@@ -1406,12 +1468,12 @@ fn def_tree_has_target_replacement(def: &AbilityDefinition) -> bool {
         .any(def_tree_has_target_replacement)
 }
 
-/// CR 702.20a / CR 702.21: certain `ContinuousModification` variants
+/// CR 510.1c + CR 609.4: certain `ContinuousModification` variants
 /// encode an inherently-optional player choice that the def-level
 /// `optional` flag does not capture:
 ///   - `AssignDamageAsThoughUnblocked` ("you may have ~ assign its combat
 ///     damage as though it weren't blocked") — Lone Wolf class.
-///   - `AssignDamageFromToughness` is mandatory (Brontodon class), so
+///   - `AssignDamageFrom { basis: Toughness }` is mandatory (Brontodon class), so
 ///     it is NOT included here.
 fn static_carries_optional_modification(s: &StaticDefinition) -> bool {
     s.modifications.iter().any(|m| match m {
@@ -2596,7 +2658,7 @@ fn modal_has_conditional_override(
 // false-positive warning cluster. `UnitEvidence::any_duration` derives its reach from serde
 // instead of from a human, so it structurally cannot miss a `Duration`-typed carrier.
 //
-// THE PROBE'S REACH IS A TYPE, NOT A CONCEPT. It finds values of type `Duration`. Two carriers
+// THE PROBE'S REACH IS A TYPE, NOT A CONCEPT. It finds values of type `Duration`. Three carriers
 // express an end-of-turn scope WITHOUT being a `Duration`, so they are outside it BY
 // CONSTRUCTION and keep the typed legs below — no widening of `any_duration` can subsume them:
 //
@@ -2604,6 +2666,9 @@ fn modal_has_conditional_override(
 //      turn". A different TYPE.
 //   2. `ReplacementEvent::DamageDone` (CR 614.6 + CR 514.2) — a one-shot damage shield has no
 //      duration FIELD at all; its lifetime is structural. Handled inline in the detector.
+//   3. `ReplacementDefinition.expiry` / `GameRestriction.expiry` (`RestrictionExpiry`, CR 611.2a
+//      + CR 514.2) — a resolution-installed window stamped on the installed object itself.
+//      Handled inline in the detector.
 
 fn mana_expiry_is_end_of_turn(expiry: &ManaExpiry) -> bool {
     // CR 106.4: a player's mana pool empties at the end of each step and phase; an expiry
@@ -3526,13 +3591,15 @@ fn detect_dynamic_qty(
     }
     //   CR 702.143d AddKeywordWithDerivedCost — foretell cost "equal to its mana cost
     //              reduced by {N}", computed per recipient by `CostDerivation`.
-    //   CR 702.20a  AssignDamageFromToughness / AssignDamageAsThoughUnblocked —
+    //   CR 510.1a + CR 101.1  AssignDamageFrom { basis: Toughness } —
     //              Brontodon class; a typed modification, not a quantity expression.
+    //   CR 510.1c + CR 609.4  AssignDamageAsThoughUnblocked —
+    //              Lone Wolf class; also a typed modification.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(
             m,
             ContinuousModification::AddKeywordWithDerivedCost { .. }
-                | ContinuousModification::AssignDamageFromToughness
+                | ContinuousModification::AssignDamageFrom { .. }
                 | ContinuousModification::AssignDamageAsThoughUnblocked
         )
     }) {
@@ -3961,14 +4028,16 @@ fn equal_to_vote_tally_suffix(input: &str) -> bool {
     res.is_ok()
 }
 
-/// CR 608.2e + CR 608.2c + CR 101.3: True when every "for each " occurrence in
-/// the classified text is the "for each opponent who doesn't / does not /
-/// can't / cannot" decline-iteration phrase and no other dynamic-quantity
-/// marker is present. Such text's iteration is carried by a `player_scope`
-/// node, not a `QuantityExpr`. Covers both the optional-decline shape
+/// CR 608.2e + CR 608.2c + CR 109.5 + CR 101.3: True when every "for each "
+/// occurrence in the classified text is a decline-iteration phrase and no other
+/// dynamic-quantity marker is present. Such text's iteration is carried by a
+/// `player_scope` node, not a `QuantityExpr`. Covers the optional-decline shape
 /// (Braids-class, CR 118.12 optional-cost branch) and the mandatory-impossible
 /// shape (Refurbished-Familiar-class, CR 101.3 + CR 118.12 mandatory-cost
-/// branch).
+/// branch) through the present-tense `for each opponent who doesn't / does not /
+/// can't / cannot` prefix, and the past-tense filtered decline tail (`for each
+/// <scope> who didn't / did not ...`, Garruk, Veiled Butcher −3, CR 608.2c +
+/// CR 109.5) through the parser grammar authority.
 fn cleaned_for_each_is_only_decline_iteration(cleaned: &str) -> bool {
     // allow-noncombinator: swallow detector marker scan on classified text
     if !cleaned.contains("for each ") {
@@ -3999,15 +4068,21 @@ fn cleaned_for_each_is_only_decline_iteration(cleaned: &str) -> bool {
     .any(|marker| cleaned.contains(marker))
 }
 
+/// CR 608.2e + CR 608.2c + CR 109.5 + CR 101.3: decline-iteration prefix axes.
+/// Present tense composes `for each opponent who ` with the `doesn't / does not
+/// / can't / cannot` alternation (same accepted inputs as before). Past tense
+/// delegates to the parser authority
+/// (`crate::parser::oracle_effect::is_for_each_filtered_decline_clause`) so only
+/// parser-readable `for each <scope> who didn't/did not ...` clauses suppress
+/// `DynamicQty`.
 fn decline_iteration_prefix(input: &str) -> bool {
-    alt((
-        tag::<_, _, nom::error::Error<&str>>("for each opponent who doesn't"),
-        tag("for each opponent who does not"),
-        tag("for each opponent who can't"),
-        tag("for each opponent who cannot"),
-    ))
-    .parse(input)
-    .is_ok()
+    let present_tense = (
+        tag::<_, _, nom::error::Error<&str>>("for each opponent who "),
+        alt((tag("doesn't"), tag("does not"), tag("can't"), tag("cannot"))),
+    )
+        .parse(input)
+        .is_ok();
+    present_tense || crate::parser::oracle_effect::is_for_each_filtered_decline_clause(input)
 }
 
 /// CR 608.2c: the population a "For each <population>," per-player iteration
@@ -5982,8 +6057,8 @@ fn strip_represented_vote_threshold_sentences(stripped: &str, parsed: &ParsedAbi
 // ── Detector H: Condition_Unless ────────────────────────────────────────
 
 /// CR 608.2c + CR 118.12: "unless [X]" — inverse conditional or
-/// unless-pay-cost rider. Must produce an `unless_*` slot or a
-/// `condition` with negated semantics.
+/// unless-pay-cost rider. Typed carriers include condition slots and
+/// object-relative exceptions folded into a mass effect's population filter.
 fn detect_condition_unless(
     cleaned: &str,
     original: &str,
@@ -6000,6 +6075,27 @@ fn detect_condition_unless(
         || evidence.has_slot("unless_pay")
         || evidence.has_slot("unless_condition")
         || has_condition_slot_besides_search_gate(evidence)
+    {
+        return;
+    }
+    // CR 608.2c: use the same population grammar as lowering to verify
+    // the full exception on the mass exile that owns this guard.
+    if cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
+        && scan_at_word_boundaries(
+            cleaned,
+            super::oracle_effect::imperative::controller_color_exile_exception,
+        )
+        .is_some_and(|expected| {
+            evidence.any_effect(|effect| matches!(
+                effect,
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target,
+                    ..
+                } if *target == expected
+            ))
+        })
     {
         return;
     }
@@ -6200,7 +6296,7 @@ fn any_static_has_per_object_as_long_as_gate(parsed: &ParsedAbilities) -> bool {
             .is_some_and(|description| description.to_ascii_lowercase().contains("as long as ")) // allow-noncombinator: swallow detector marker scan on parsed static description
             && static_def
                 .modifications
-                .contains(&ContinuousModification::AssignDamageFromToughness)
+                .contains(&ContinuousModification::AssignDamageFrom { basis: DamageAssignmentBasis::Toughness })
             && static_def
                 .affected
                 .as_ref()
@@ -6427,7 +6523,7 @@ fn detect_duration_this_turn(
     //     The deleted substring marker `"ThisTurn"` caught all 60 of these BY ACCIDENT —
     //     it matched any variant name containing the token, in any enum. Hand-picking a
     //     subset (as a first cut of this cutover did) silently reintroduces a
-    //     false-positive wave: `QuantityRef::LifeGainedThisTurn` was missed, and Follow
+    //     false-positive wave: `QuantityRef::LifeGained` was missed, and Follow
     //     the Lumarets ("If you gained life this turn, ... instead") immediately reported
     //     a swallowed duration it does in fact represent. Generating the set closes that.
     //
@@ -6452,7 +6548,7 @@ fn detect_duration_this_turn(
                 window: TurnWindow::ThisTurn,
                 ..
             } | QuantityRef::CardsCycled {
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 ..
             } | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
                 | QuantityRef::EnteredThisTurn { .. }
@@ -6461,13 +6557,18 @@ fn detect_duration_this_turn(
                 | QuantityRef::RingTemptCount
                 | QuantityRef::EnergyPaidOrLostThisTurn
                 | QuantityRef::BendTypesThisTurn
-                | QuantityRef::LifeGainedThisTurn { .. }
+                | QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(_)
+                }
                 | QuantityRef::CardsDrawnThisTurn { .. }
                 | QuantityRef::BattlefieldEntriesThisTurn { .. }
                 | QuantityRef::LandsPlayedThisTurn { .. }
                 | QuantityRef::ZoneChangeCountThisTurn { .. }
                 | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-                | QuantityRef::DamageDealtThisTurn { .. }
+                | QuantityRef::DamageDealtThisTurn {
+                    window: TurnWindow::ThisTurn,
+                    ..
+                }
                 | QuantityRef::AttackedThisTurn { .. }
                 | QuantityRef::DescendedThisTurn
                 | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -6795,9 +6896,9 @@ fn detect_optional_may_have(
     {
         return;
     }
-    // CR 702.20a: "you may have this creature assign its combat damage as though it
-    // weren't blocked" — a continuous modification whose optionality is the per-combat
-    // player decision.
+    // CR 510.1c + CR 609.4: "you may have this creature assign its combat damage as
+    // though it weren't blocked" — a continuous modification whose optionality is the
+    // per-combat player decision.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(m, ContinuousModification::AssignDamageAsThoughUnblocked)
     }) {
@@ -7549,8 +7650,9 @@ mod tests {
     }
 
     use super::{
-        any_ability_has_unimplemented, def_tree_has_cast_graveyard_redirect_rider,
-        def_tree_has_optional, def_tree_has_target_replacement, def_tree_has_unimplemented,
+        any_ability_has_unimplemented, decline_iteration_prefix,
+        def_tree_has_cast_graveyard_redirect_rider, def_tree_has_optional,
+        def_tree_has_target_replacement, def_tree_has_unimplemented,
         detect_combat_history_relation, detect_replacement,
         dynamic_markers_are_all_recorded_unrecognized, effect_has_internal_optionality,
         trigger_tree_has_optional, twice_is_activation_limit,
@@ -7568,9 +7670,9 @@ mod tests {
         CombatHistoryScope, CombatRelation, CombatRelationSubject, Comparator,
         ContinuousModification, CopyManaValueLimit, CopyRetargetPermission, DamageModification,
         Effect, EffectOutcomeSignal, FilterProp, ManaProduction, OutsideGameSourcePool,
-        ParsedCondition, PlayerFilter, QuantityExpr, QuantityRef, SpellStackToGraveyardReplacement,
-        StaticCondition, StaticDefinition, TargetFilter, TriggerCondition, TypedFilter,
-        UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
+        ParsedCondition, PlayerFilter, QuantityExpr, QuantityRef, RestrictionExpiry,
+        SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
+        TriggerCondition, TypedFilter, UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
     };
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
@@ -8958,24 +9060,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// line-scoped.
     #[test]
     fn replacement_instead_swallow_carries_the_event_antecedent() {
-        // Lava Burst (ME2). Dropping `condition_names_an_event` would put a `Some` on the
-        // majority of `Replacement_Instead` warnings that carry no "would" at all.
-        let parsed = parse_named(
-            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
-             creature, that damage can't be prevented or dealt instead to another permanent \
-             or player.",
-            "Lava Burst",
-            &["Sorcery"],
-        );
-        assert_eq!(
-            only_swallow(&parsed, "Replacement_Instead").gap(),
-            Some(&ClauseGap::Replacement {
-                antecedent: "lava burst would deal damage to a creature".to_string()
-            }),
-            "full warning: {:?}",
-            only_swallow(&parsed, "Replacement_Instead")
-        );
-
         // Flitwing, Lyev Detective (MBC) — the line-scoping case. Its audit unit spans a
         // bare keyword line and the clause line. Dropping the per-LINE scoping makes the
         // antecedent carry "flying\n"; dropping `parse_leading_conditional_prefix` makes
@@ -8995,6 +9079,27 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             }),
             "full warning: {warning:?}"
         );
+    }
+
+    #[test]
+    fn qualified_prevention_and_redirection_clause_is_an_explicit_gap() {
+        let parsed = parse_named(
+            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
+             creature, that damage can't be prevented or dealt instead to another permanent \
+             or player.",
+            "Lava Burst",
+            &["Sorcery"],
+        );
+        let root = &parsed.abilities[0];
+        assert!(matches!(root.effect.as_ref(), Effect::DealDamage { .. }));
+        let rider = root
+            .sub_ability
+            .as_deref()
+            .expect("qualified damage clause");
+        assert!(matches!(
+            rider.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "unparsed_replacement"
+        ));
     }
 
     /// CR 614.1a: a quoted grant whose ability is a replacement ("It gains \"If this
@@ -9103,10 +9208,15 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         // below stays at nine — a detector that stops firing here needs a different corpus
         // card, never a shrunken set (the `DamageSubjectConjunction` removal above is
         // the branch's guard stance, not a stop-firing: see its note).
+        //
+        // The `Duration_NextTurn` fixture is Teferi's Reproach, not the former Perch
+        // Protection fixture: Perch Protection's ", and until your next turn, …" conjunct
+        // now carries its window in the AST (CR 611.2a), so it no longer fires this
+        // detector.
         let fixtures: &[(&str, &str, &[&str])] = &[
             ("Protection Racket", "At the beginning of your upkeep, repeat the following process for each opponent in turn order. Reveal the top card of your library. That player may pay life equal to that card's mana value. If they do, exile that card. Otherwise, put it into your hand.", &["Enchantment"]),
             ("Dementia Sliver", "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"", &["Creature"]),
-            ("Perch Protection", "Gift an extra turn (You may promise an opponent a gift as you cast this spell. If you do, they take an extra turn after this one.)\nCreate four 2/2 blue Bird creature tokens with flying. If the gift was promised, all permanents you control phase out, and until your next turn, your life total can't change and you gain protection from everything.\nExile Perch Protection.", &["Instant"]),
+            ("Teferi's Reproach", "Choose target opponent. Until that player's next turn, they gain protection from everything and their life total can't change. All nonland permanents they control phase out. (While they're phased out, they're treated as though they don't exist. They phase in before that player untaps during their next untap step.)\nExile Teferi's Reproach.", &["Instant"]),
             ("Jandor's Ring", "{2}, {T}, Discard the last card you drew this turn: Draw a card.", &["Artifact"]),
             ("Savage Punch", "Target creature you control fights target creature you don't control.\nFerocious — The creature you control gets +2/+2 until end of turn before it fights if you control a creature with power 4 or greater.", &["Sorcery"]),
             ("The Legend of Yangchen", "(As this Saga enters and after your draw step, add a lore counter.)\nI — Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents your opponents control. Exile those permanents.\nII — You may have target opponent draw three cards. If you do, draw three cards.\nIII — Exile this Saga, then return it to the battlefield transformed under your control.", &["Enchantment"]),
@@ -10092,6 +10202,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 StaticMode::SpendManaAsAnyColor {
                     spell_filter: None,
                     activation_source_filter: None,
+                    input_type: None,
                     concession: crate::types::ability::ManaSpendPermission::AnyColor,
                 }
             )),
@@ -11399,6 +11510,110 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         assert!(!has_swallowed_detector(&parsed, "Duration_UntilEndOfTurn"));
     }
 
+    /// CR 611.2a + CR 514.2: Kaya, Geist Hunter's −2 installs a token replacement whose
+    /// "until end of turn" window is stamped on `ReplacementDefinition.expiry`
+    /// (`RestrictionExpiry::EndOfTurn`), not on the ability's `duration`. Detector D must
+    /// read that carrier. Savage Punch is the negative control: a real dropped "until end
+    /// of turn" with no `RestrictionExpiry` must still fire.
+    #[test]
+    fn duration_until_eot_accepts_replacement_expiry_window() {
+        let kaya = parse_named(
+            "[+1]: Creatures you control gain deathtouch until end of turn. Put a +1/+1 counter on up to one target creature token you control.\n\
+             [\u{2212}2]: Until end of turn, if one or more tokens would be created under your control, twice that many of those tokens are created instead.\n\
+             [\u{2212}6]: Exile all cards from all graveyards, then create a 1/1 white Spirit creature token with flying for each card exiled this way.",
+            "Kaya, Geist Hunter",
+            &["Planeswalker"],
+        );
+        // Reach guards: the −2 carries its window on the replacement's `expiry` and has
+        // no `duration`, so only the new leg can discharge it; and no unit is
+        // unimplemented, so `check_swallowed_clauses` did not skip it.
+        let minus_two = kaya
+            .abilities
+            .iter()
+            .find(|def| def.cost == Some(AbilityCost::Loyalty { amount: -2 }))
+            .expect("Kaya's −2 must parse as a loyalty ability");
+        assert!(
+            matches!(
+                &*minus_two.effect,
+                Effect::AddTargetReplacement { replacement, .. }
+                    if replacement.expiry == Some(RestrictionExpiry::EndOfTurn)
+            ),
+            "{minus_two:#?}"
+        );
+        assert_eq!(minus_two.duration, None, "{minus_two:#?}");
+        assert!(!any_ability_has_unimplemented(&kaya), "{kaya:#?}");
+        assert!(
+            !has_swallowed_detector(&kaya, "Duration_UntilEndOfTurn"),
+            "{:#?}",
+            kaya.parse_warnings
+        );
+
+        let savage_punch = parse_named(
+            "Target creature you control fights target creature you don't control.\n\
+             Ferocious \u{2014} The creature you control gets +2/+2 until end of turn before it fights if you control a creature with power 4 or greater.",
+            "Savage Punch",
+            &["Sorcery"],
+        );
+        assert!(
+            has_swallowed_detector(&savage_punch, "Duration_UntilEndOfTurn"),
+            "{:#?}",
+            savage_punch.parse_warnings
+        );
+    }
+
+    /// CR 611.2a + CR 514.2: the `RestrictionExpiry` leg of Detector D is anchored by both
+    /// key (`expiry`) and type (internally tagged `RestrictionExpiry`), and accepts only
+    /// `EndOfTurn`. Synthetic evidence trees isolate the anchoring: the bare-string
+    /// `"expiry":"EndOfTurn"` (externally tagged `ManaExpiry` wire shape) has a printed
+    /// instance in Mark of Sakiko, but Detector D's firing there is a pre-existing false
+    /// positive, so a production-path "must still fire" would lock in that defect.
+    #[test]
+    fn duration_until_eot_restriction_expiry_leg_is_key_and_type_anchored() {
+        let cleaned = "until end of turn, if one or more tokens would be created under your control, twice that many of those tokens are created instead.";
+        let original = "Until end of turn, if one or more tokens would be created under your control, twice that many of those tokens are created instead.";
+        let run = |json: &str| {
+            let mut diags = Vec::new();
+            super::detect_duration_until_eot(
+                cleaned,
+                original,
+                &no_activation_limit_abilities(),
+                &UnitEvidence::from_json_for_test(json),
+                &mut diags,
+            );
+            diags
+        };
+
+        let accepted = run(
+            r#"{"abilities":[{"effect":{"type":"AddTargetReplacement","replacement":{"expiry":{"type":"EndOfTurn"}}}}]}"#,
+        );
+        assert!(accepted.is_empty(), "{accepted:?}");
+
+        for hostile in [
+            // (i) Same key, externally tagged bare string (`ManaExpiry` wire shape).
+            r#"{"abilities":[{"effect":{"type":"AddTargetReplacement","replacement":{"expiry":"EndOfTurn"}}}]}"#,
+            // (ii) Same key and type, end of combat is a different window.
+            r#"{"abilities":[{"effect":{"type":"AddTargetReplacement","replacement":{"expiry":{"type":"EndOfCombat"}}}}]}"#,
+            // (iii) Same key and type, a non-end-of-turn window.
+            r#"{"abilities":[{"effect":{"type":"AddTargetReplacement","replacement":{"expiry":{"type":"UntilPlayerNextTurn","player":0}}}}]}"#,
+            // (iv) Right value under a non-`expiry` key.
+            r#"{"abilities":[{"effect":{"type":"AddTargetReplacement","replacement":{"window":{"type":"EndOfTurn"}}}}]}"#,
+        ] {
+            let diags = run(hostile);
+            assert_eq!(
+                diags
+                    .iter()
+                    .filter(|d| matches!(
+                        d,
+                        OracleDiagnostic::SwallowedClause { detector, .. }
+                            if detector == "Duration_UntilEndOfTurn"
+                    ))
+                    .count(),
+                1,
+                "{hostile}: {diags:?}"
+            );
+        }
+    }
+
     /// CR 603.4: "Activate only if ... this turn" scopes a turn-history
     /// activation condition (`ActivationRestriction::RequiresCondition`), not
     /// an effect duration — `detect_duration_this_turn` must not fire.
@@ -11499,6 +11714,123 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(has_swallowed_detector(&parsed, "Duration_ThisTurn"));
+    }
+
+    /// CR 500.1 + CR 514.2: `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`
+    /// must NOT discharge a `Duration_ThisTurn` swallow warning; only
+    /// `window: TurnWindow::ThisTurn` is evidence of a this-turn duration.
+    ///
+    /// Synthetic-card justification (Check 7a): no printed card carries both a
+    /// `"last turn"` damage-history condition and a separate dropped `"this turn"`
+    /// clause — the nearest printed card is **Command the Stage** (`fra #77`,
+    /// verbatim Oracle text: `"Create a 2/2 colorless Wizard Soldier creature token
+    /// named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n
+    /// At the beginning of each upkeep, if an opponent was dealt noncombat damage
+    /// last turn, return this card from your graveyard to your hand."`), the sole
+    /// printed card in Class B's `"last turn"` damage subset, which has no `"this
+    /// turn"` clause. The `window: TurnWindow::ThisTurn` guard mirrors
+    /// `QuantityRef::LifeLost` and `QuantityRef::SpellsCast` as a fail-closed
+    /// detector soundness invariant.
+    #[test]
+    fn duration_this_turn_not_discharged_by_damage_dealt_last_turn() {
+        use crate::types::ability::TurnWindow;
+
+        // Parse verbatim Command the Stage (`window: TurnWindow::LastTurn`).
+        let last_turn_card = parse_named(
+            "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n\
+             At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, \
+             return this card from your graveyard to your hand.",
+            "Command the Stage",
+            &["Sorcery"],
+        );
+        // Reach-guard: the trigger parsed cleanly with `window: TurnWindow::LastTurn`
+        // (so it did not short-circuit on `Effect::Unimplemented`).
+        assert!(
+            last_turn_card.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::LastTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: trigger must carry DamageDealtThisTurn(LastTurn)"
+        );
+        let probe_text = "creatures you control can't block this turn.";
+        let mut last_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&last_turn_card),
+            &last_turn_card,
+            &mut last_turn_warnings,
+        );
+        assert!(
+            last_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(LastTurn) must not suppress Duration_ThisTurn, got {last_turn_warnings:?}"
+        );
+
+        // Paired positive reach-guard: verbatim Wall of Resistance (`mir #46`,
+        // CR 120.1 + CR 514.2) parses an end-step trigger with
+        // `window: TurnWindow::ThisTurn`, which discharges `Duration_ThisTurn`.
+        let wall_of_resistance = parse_oracle_text(
+            "Defender (This creature can't attack.)\n\
+             Flying\n\
+             At the beginning of each end step, if this creature was dealt damage this turn, \
+             put a +0/+1 counter on it.",
+            "Wall of Resistance",
+            &["Defender".into(), "Flying".into()],
+            &["Creature".into()],
+            &["Wall".into()],
+        );
+        assert!(
+            wall_of_resistance.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::ThisTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: Wall of Resistance end-step trigger must carry DamageDealtThisTurn(ThisTurn), got {:?}",
+            wall_of_resistance.triggers
+        );
+        let mut this_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&wall_of_resistance),
+            &wall_of_resistance,
+            &mut this_turn_warnings,
+        );
+        assert!(
+            !this_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(ThisTurn) must discharge Duration_ThisTurn, got {this_turn_warnings:?}"
+        );
     }
 
     #[test]
@@ -12085,6 +12417,84 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 "{name} should not swallow unless clause"
             );
         }
+    }
+
+    #[test]
+    fn condition_unless_requires_the_object_exception_on_the_mass_move() {
+        let oracle = "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.";
+        let parsed = parse_named(oracle, "Selective Obliteration", &["Sorcery"]);
+        assert!(!any_ability_has_unimplemented(&parsed));
+        assert!(!has_swallowed_detector(&parsed, "Condition_Unless"));
+
+        for removed in 0..2 {
+            for unrelated in [false, true] {
+                let mut mutated = parsed.clone();
+                let consumer = mutated.abilities[0].sub_ability.as_deref_mut().unwrap();
+                let Effect::ChangeZoneAll {
+                    target: TargetFilter::And { filters },
+                    ..
+                } = consumer.effect.as_mut()
+                else {
+                    panic!("expected mass move with a conjoined population filter");
+                };
+                let Some(TargetFilter::Not { filter }) = filters.last_mut() else {
+                    panic!("expected a negated population exception");
+                };
+                let TargetFilter::Or {
+                    filters: alternatives,
+                } = filter.as_mut()
+                else {
+                    panic!("expected the two printed alternatives");
+                };
+                assert_eq!(alternatives.len(), 2);
+                alternatives.remove(removed);
+                **filter = alternatives.pop().unwrap();
+                if unrelated {
+                    filters.push(TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                    });
+                }
+
+                let mut warnings = Vec::new();
+                super::detect_condition_unless(
+                    &oracle.to_ascii_lowercase(),
+                    oracle,
+                    &UnitEvidence::of(&mutated),
+                    &mut warnings,
+                );
+                assert!(
+                    warnings.iter().any(|warning| matches!(
+                        warning,
+                        OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+                    )),
+                    "missing alternative {removed}, unrelated exclusion {unrelated}"
+                );
+            }
+        }
+    }
+
+    /// A negated population conjunct only accounts for an object-relative
+    /// exception. A dropped payment rider still flags even when the mass move
+    /// keeps an unrelated exclusion.
+    #[test]
+    fn condition_unless_payment_rider_is_not_covered_by_a_population_exclusion() {
+        let parsed = parse_named(
+            "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.",
+            "Selective Obliteration",
+            &["Sorcery"],
+        );
+        let oracle = "Exile each permanent other than lands unless you pay {1}.";
+        let mut warnings = Vec::new();
+        super::detect_condition_unless(
+            &oracle.to_ascii_lowercase(),
+            oracle,
+            &UnitEvidence::of(&parsed),
+            &mut warnings,
+        );
+        assert!(warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+        )));
     }
 
     /// CR 508.1f + CR 701.26a (Ood Sphere Red-Eye): "... can't become tapped
@@ -16747,6 +17157,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         let mut reveal = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Controller,
                 card_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                 count: None,
@@ -18933,6 +19344,101 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "a ConditionalSelection override must not represent a 'you may': {you_may:?}"
         );
     }
+
+    /// CR 608.2c + CR 608.2e + CR 109.5: the past-tense filtered decline
+    /// prefix ("for each opponent who didn't ...", Garruk, Veiled Butcher −3)
+    /// is a per-player decline iteration, not a dynamic quantity, so the
+    /// swallow detector suppresses DynamicQty only when the parser grammar reads
+    /// the clause. Printed present-tense decline prefixes (Braids-class,
+    /// Refurbished Familiar) stay accepted and a parser-unreadable or non-decline
+    /// "for each opponent who ..." is not suppressed.
+    #[test]
+    fn decline_iteration_prefix_accepts_thresholded_filtered_form() {
+        for prefix in [
+            // Verbatim Garruk, Veiled Butcher −3 clause, lowercased.
+            "for each opponent who didn't discard two nonland cards this way, you draw a card.",
+            // Verbatim Braids, Arisen Nightmare optional-decline clause, lowercased.
+            "for each opponent who doesn't, that player loses 2 life and you draw a card.",
+            // Verbatim Refurbished Familiar mandatory-impossible clause, lowercased.
+            "for each opponent who can't, you draw a card.",
+        ] {
+            assert!(
+                decline_iteration_prefix(prefix),
+                "printed decline iteration prefix must be recognized: {prefix}"
+            );
+        }
+        for rejected in [
+            // Parser-unreadable past-tense clause: the parser body guard rejects
+            // the trailing `this turn` window, so the prefix must not suppress.
+            "for each opponent who didn't discard two nonland cards this turn, you draw a card.",
+            "for each opponent who controls a creature",
+        ] {
+            assert!(
+                !decline_iteration_prefix(rejected),
+                "unreadable or non-decline prefix must not be suppressed: {rejected}"
+            );
+        }
+    }
+
+    /// CR 608.2c + CR 608.2e + CR 109.5 + CR 101.3: the swallow detector's
+    /// past-tense decline suppression is parser-gated. The synthetic evidence
+    /// fixture supplies the `Not` gate proof the decline branch requires, so a
+    /// parser-readable printed clause suppresses `DynamicQty`, while a "didn't"
+    /// clause the parser cannot read still raises the warning (the old
+    /// six-phrase prefix list accepted it and silenced the warning).
+    #[test]
+    fn dynamic_qty_parser_unreadable_past_tense_decline_still_warns() {
+        let mut def = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
+        def.condition = Some(AbilityCondition::Not {
+            condition: Box::new(AbilityCondition::ScopedPlayerMatches {
+                filter: PlayerFilter::Opponent,
+            }),
+        });
+        let parsed = parsed_with_ability(def);
+        let evidence = UnitEvidence::of(&parsed);
+
+        let run = |cleaned: &str| {
+            // Reach guard: the fixture raises the "for each " dynamic marker and
+            // the evidence carries the `Not` decline-gate proof.
+            assert_eq!(
+                super::active_dynamic_markers(cleaned, &evidence),
+                vec!["for each "],
+                "fixture must raise exactly the for-each dynamic marker: {cleaned}"
+            );
+            assert!(
+                evidence.any::<AbilityCondition>(|c| matches!(c, AbilityCondition::Not { .. })),
+                "fixture must expose the Not decline-gate evidence"
+            );
+            let mut diagnostics = Vec::new();
+            super::detect_dynamic_qty(
+                cleaned,
+                super::NameNormalized(cleaned),
+                cleaned,
+                &parsed,
+                &evidence,
+                &mut diagnostics,
+            );
+            dynamic_qty_descriptions(&diagnostics).len()
+        };
+
+        assert_eq!(
+            run(
+                "for each opponent who didn't discard two nonland cards this way, you draw a card."
+            ),
+            0,
+            "parser-readable printed Garruk clause must suppress DynamicQty"
+        );
+        assert_eq!(
+            run("for each opponent who didn't discard two nonland cards this turn, you draw a card."),
+            1,
+            "parser-unreadable past-tense decline clause must still warn"
+        );
+        assert_eq!(
+            run("for each opponent who can't, you draw a card."),
+            0,
+            "printed present-tense Refurbished Familiar clause must suppress DynamicQty"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -19671,12 +20177,14 @@ mod detect_condition_if_replacement_exemption_tests {
         use crate::types::zones::EtbTapState;
 
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: PlayerId(0),
             mode: CardPlayMode::Play,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -19689,6 +20197,7 @@ mod detect_condition_if_replacement_exemption_tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         };
         let ability = AbilityDefinition::new(
             AbilityKind::Spell,
@@ -19750,12 +20259,14 @@ mod detect_condition_if_replacement_exemption_tests {
         use crate::types::zones::EtbTapState;
 
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: PlayerId(0),
             mode: CardPlayMode::Play,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -19768,6 +20279,7 @@ mod detect_condition_if_replacement_exemption_tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         };
         let parsed = crate::parser::oracle::ParsedAbilities {
             abilities: vec![AbilityDefinition::new(

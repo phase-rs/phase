@@ -132,7 +132,7 @@ describe("ReplacementModal ordering rows (#11007)", () => {
     const startCounts = () => starts.map((start) => start.mock.calls.length);
     const row = screen.getAllByRole("listitem")[1];
 
-    fireEvent.pointerDown(within(row).getByRole("img", { name: "Drag Add one to reorder" }));
+    fireEvent.pointerDown(within(row).getByRole("img", { name: "Drag Add one at position 2 to reorder" }));
     expect(startCounts()).toEqual([0, 1, 0]);
 
     fireEvent.pointerDown(within(row).getByText("Add one"));
@@ -148,7 +148,7 @@ describe("ReplacementModal ordering rows (#11007)", () => {
     const touch = { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerType: "touch" };
 
     fireEvent.pointerDown(
-      within(row).getByRole("img", { name: "Drag Add one to reorder" }),
+      within(row).getByRole("img", { name: "Drag Add one at position 2 to reorder" }),
       { ...touch, pointerId: 1 },
     );
     act(() => vi.advanceTimersByTime(500));
@@ -166,9 +166,9 @@ describe("ReplacementModal ordering rows (#11007)", () => {
     reorderTo([2, 0, 1]);
 
     expect(gripNamesInOrder()).toEqual([
-      "Drag Add three to reorder",
-      "Drag Double to reorder",
-      "Drag Add one to reorder",
+      "Drag Add three at position 1 to reorder",
+      "Drag Double at position 2 to reorder",
+      "Drag Add one at position 3 to reorder",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 2 } });
@@ -176,13 +176,13 @@ describe("ReplacementModal ordering rows (#11007)", () => {
 
   it("moves rows with the arrow buttons", () => {
     renderOrderingPrompt();
-    fireEvent.click(screen.getByRole("button", { name: "Move Double later" }));
-    fireEvent.click(screen.getByRole("button", { name: "Move Add three earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Double at position 1 later" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Add three at position 3 earlier" }));
 
     expect(gripNamesInOrder()).toEqual([
-      "Drag Add one to reorder",
-      "Drag Add three to reorder",
-      "Drag Double to reorder",
+      "Drag Add one at position 1 to reorder",
+      "Drag Add three at position 2 to reorder",
+      "Drag Double at position 3 to reorder",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 1 } });
@@ -192,16 +192,16 @@ describe("ReplacementModal ordering rows (#11007)", () => {
     renderOrderingPrompt();
     reorderTo([2, 0, 1]);
 
-    expect(screen.getByRole("button", { name: "Move Add three earlier" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Move Add three later" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Move Double earlier" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Move Add one later" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Add three at position 1 earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Add three at position 1 later" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Move Double at position 2 earlier" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Move Add one at position 3 later" })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Move Double later" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Double at position 2 later" }));
     expect(gripNamesInOrder()).toEqual([
-      "Drag Add three to reorder",
-      "Drag Add one to reorder",
-      "Drag Double to reorder",
+      "Drag Add three at position 1 to reorder",
+      "Drag Add one at position 2 to reorder",
+      "Drag Double at position 3 to reorder",
     ]);
     const [firstRow, , lastRow] = screen.getAllByRole("listitem");
     expect(within(firstRow).getByText("Position 1 of 3")).toBeInTheDocument();
@@ -223,8 +223,8 @@ describe("ReplacementModal ordering rows (#11007)", () => {
       { source_id: 11, source_name: "Second source", description: "Double" },
     ]);
 
-    expect(screen.getByRole("img", { name: "Drag Add G to reorder" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Move Add G earlier" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Move Add G later" })).toBeEnabled();
+    expect(screen.getByRole("img", { name: "Drag Add G at position 1 to reorder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move Add G at position 1 earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Add G at position 1 later" })).toBeEnabled();
   });
 });

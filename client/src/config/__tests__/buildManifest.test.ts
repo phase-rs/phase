@@ -173,3 +173,111 @@ it.each([
     await rm(outDir, { recursive: true, force: true });
   }
 }, 30_000);
+
+// The retired whole-map template's env variable, as an older deploy script or a self-hoster may still export it: no define may read it.
+const WHOLE_MAP_TEMPLATE_OVERRIDE = "https://r2.example.test/scryfall-images.v2.{lng}.json";
+
+it.each([
+  "https://data.example.test/releases/fall-2026",
+  "https://DATA.Example.test:443/releases/fall-2026",
+])("derives the locale art shard defines and their own offline runtime route at %s", async (dataBase) => {
+  const manifest = JSON.parse(await readFile(path.join(CLIENT, "../data-files.json"), "utf8")) as string[];
+  const shards = manifest.flatMap((file) => {
+    const match = /^scryfall-images\.v2\.([a-z]{2})\.shard-([0-9a-f]+)\.json$/.exec(file);
+    return match ? [{ file, locale: match[1], prefix: match[2] }] : [];
+  });
+  expect(shards.length).toBeGreaterThan(0);
+  const width = shards[0].prefix.length;
+  const locales = new Set(shards.map((shard) => shard.locale));
+  const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
+  vi.stubEnv("DATA_BASE_URL", dataBase);
+  vi.stubEnv("SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE", WHOLE_MAP_TEMPLATE_OVERRIDE);
+  try {
+    const config = await resolveConfig({
+      root: CLIENT, logLevel: "silent", publicDir: false, build: { outDir },
+    }, "build", "production");
+    const template = JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__ as string) as string;
+    expect(template).toBe(`${dataBase}/scryfall-images.v2.{lng}.shard-{prefix}.json`);
+    expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__ as string)).toBe(width);
+    expect(JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__ as string)).toEqual([...locales].sort());
+    // The test build's own declaration (vitest.config.ts) lists the same locales.
+    expect(__SCRYFALL_IMAGES_LOCALE_SHARD_LOCALES__).toEqual([...locales].sort());
+    // The override is set; the shard template above ignored it, and the
+    // retired whole-map define no longer exists.
+    expect("__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__" in (config.define ?? {})).toBe(false);
+
+    const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
+    const api = pwa?.api as VitePluginPWAAPI;
+    await api.generateSW();
+    const worker = await readFile(path.join(outDir, "sw.js"), "utf8");
+    const routeOf = (cacheName: string) => worker.match(new RegExp(
+      String.raw`registerRoute\(\s*\/((?:\\.|[^/\\])+?)\/\s*,\s*new \w+\.StaleWhileRevalidate\(\{\s*["']?cacheName["']?\s*:\s*["']${cacheName}["']`,
+    ));
+    const shardMatch = routeOf("card-art-locale-shards");
+    expect(shardMatch).not.toBeNull();
+    const shardRoute = new RegExp(shardMatch![1]);
+    // The rule's own text: from its registerRoute( to the next one.
+    const ruleStart = shardMatch!.index!;
+    const ruleEnd = worker.indexOf("registerRoute(", ruleStart + 1);
+    const ruleText = worker.slice(ruleStart, ruleEnd === -1 ? undefined : ruleEnd);
+    expect(ruleText).toMatch(new RegExp(String.raw`maxEntries["']?\s*:\s*${16 ** width * locales.size}\b`));
+
+    // Workbox only accepts cross-origin RegExp matches that start at index zero.
+    for (const shard of shards) {
+      expect(shardRoute.exec(new URL(`${dataBase}/${shard.file}`).href)?.index).toBe(0);
+    }
+    const requestUrl = new URL(`${dataBase}/${shards[0].file}`).href;
+    expect(shardRoute.exec(requestUrl.replace("data.example.test", "dataXexample.test"))?.index).toBeGreaterThan(0);
+    expect(shardRoute.exec(requestUrl.replace("fall-2026", "fall-2026-sibling"))?.index).toBeGreaterThan(0);
+    expect(shardRoute.test(new URL(`${dataBase}/scryfall-images.v2.de.json`).href)).toBe(false);
+    expect(shardRoute.test(new URL(`${dataBase}/scryfall-printings-shard-0.json`).href)).toBe(false);
+    expect(shardRoute.test(new URL(`${dataBase}/scryfall-images.v2.${shards[0].locale}.shard-${shards[0].prefix}0.json`).href))
+      .toBe(false);
+
+    // No other rule claims a locale shard, and the retired whole-map rule is gone.
+    expect(worker).not.toContain("card-art-locale-maps");
+    const printingsMatch = routeOf("printings-shards");
+    const dataJsonMatch = routeOf("data-json");
+    expect(printingsMatch).not.toBeNull();
+    expect(dataJsonMatch).not.toBeNull();
+    const printingsRoute = new RegExp(printingsMatch![1]);
+    for (const route of [printingsRoute, new RegExp(dataJsonMatch![1])]) {
+      expect(route.test(requestUrl)).toBe(false);
+    }
+    expect(printingsRoute.exec(new URL(`${dataBase}/scryfall-printings-shard-0.json`).href)?.index).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outDir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("reads the locale art shards from the site root when no data base is set", async () => {
+  const outDir = await mkdtemp(path.join(tmpdir(), "phase-worker-test-"));
+  vi.stubEnv("DATA_BASE_URL", "");
+  vi.stubEnv("SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE", WHOLE_MAP_TEMPLATE_OVERRIDE);
+  try {
+    const config = await resolveConfig({
+      root: CLIENT, logLevel: "silent", publicDir: false, build: { outDir },
+    }, "build", "production");
+    const template = JSON.parse(config.define?.__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__ as string) as string;
+    expect(template).toBe("/scryfall-images.v2.{lng}.shard-{prefix}.json");
+    // The override is set; the shard template above ignored it, and the
+    // retired whole-map define no longer exists.
+    expect("__SCRYFALL_IMAGES_LOCALE_URL_TEMPLATE__" in (config.define ?? {})).toBe(false);
+
+    const pwa = config.plugins.find((plugin) => plugin.name === "vite-plugin-pwa");
+    const api = pwa?.api as VitePluginPWAAPI;
+    await api.generateSW();
+    const worker = await readFile(path.join(outDir, "sw.js"), "utf8");
+    const shardMatch = worker.match(new RegExp(
+      String.raw`registerRoute\(\s*\/((?:\\.|[^/\\])+?)\/\s*,\s*new \w+\.StaleWhileRevalidate\(\{\s*["']?cacheName["']?\s*:\s*["']card-art-locale-shards["']`,
+    ));
+    expect(shardMatch).not.toBeNull();
+    expect(worker).not.toContain("card-art-locale-maps");
+    expect(shardMatch![1]).not.toContain("^https");
+    expect(new RegExp(shardMatch![1]).test("https://phase.rs/scryfall-images.v2.de.shard-0.json")).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outDir, { recursive: true, force: true });
+  }
+}, 30_000);

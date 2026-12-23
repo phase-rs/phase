@@ -15,6 +15,7 @@
 //!   - CR 608.2k: an effect referring to an untargeted object previously named
 //!     by the ability (the entering/cost-paid object) still affects that object.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
 use engine::game::zones::{create_object, move_to_zone};
@@ -34,7 +35,7 @@ fn hand_size(runner: &GameRunner, player: engine::types::player::PlayerId) -> us
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -50,10 +51,10 @@ fn enter_creature(runner: &mut GameRunner, owner: engine::types::player::PlayerI
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(power.max(1));
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(power.max(1));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power.max(1)));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(power.max(1)));
         id
     };
     let mut events = Vec::new();
@@ -141,7 +142,7 @@ fn ents_fury_target_at_threshold_gets_counter_before_pump_and_fight() {
     let mut runner = scenario.build();
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&ally].power,
+        runner.state().objects[&ally].power(Reader::Outside),
         Some(4),
         "precondition: the ally target has power 4"
     );
@@ -152,7 +153,7 @@ fn ents_fury_target_at_threshold_gets_counter_before_pump_and_fight() {
 
     assert_eq!(
         outcome.state().objects[&ally]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -160,7 +161,7 @@ fn ents_fury_target_at_threshold_gets_counter_before_pump_and_fight() {
         "the qualifying target receives its +1/+1 counter"
     );
     assert_eq!(
-        outcome.state().objects[&ally].power,
+        outcome.state().objects[&ally].power(Reader::Outside),
         Some(6),
         "the counter and following +1/+1 pump make the target 6/6"
     );
@@ -198,7 +199,7 @@ fn ents_fury_target_below_threshold_does_not_get_counter() {
 
     assert_eq!(
         outcome.state().objects[&ally]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -206,7 +207,7 @@ fn ents_fury_target_below_threshold_does_not_get_counter() {
         "the target's 3 power is below the printed threshold"
     );
     assert_eq!(
-        outcome.state().objects[&ally].power,
+        outcome.state().objects[&ally].power(Reader::Outside),
         Some(4),
         "the unconditional pump still applies after the gated counter is skipped"
     );

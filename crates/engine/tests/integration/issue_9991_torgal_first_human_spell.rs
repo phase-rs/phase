@@ -6,6 +6,7 @@
 //! CR 611.2d + CR 608.2h: the population is determined at trigger resolution.
 //! CR 614.12: counters modify entry, before enters triggers observe the creature.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetFilter};
 use engine::types::actions::GameAction;
@@ -66,7 +67,7 @@ fn counters(state: &GameState, spell: ObjectId, expected: u32) {
     // CR 614.12: counters are on the entering permanent, not the installer.
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

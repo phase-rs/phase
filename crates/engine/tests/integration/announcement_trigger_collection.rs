@@ -16,12 +16,14 @@
 //! is a cost shape, not a printed card.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, Effect,
-    QuantityExpr, ReplacementDefinition, ResolvedAbility, SacrificeCost, TargetFilter, TargetRef,
-    TriggerDefinition, TypeFilter, TypedFilter, WheneverEventExpiry,
+    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+    DelayedTriggerLifetime, Effect, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    SacrificeCost, TargetFilter, TargetRef, TriggerDefinition, TypeFilter, TypedFilter,
+    WheneverEventExpiry,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -697,6 +699,7 @@ fn v21b_case(targeted: bool) {
     r.state_mut().delayed_triggers.push(DelayedTrigger::new(
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: first },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         Box::new(ResolvedAbility::new(
             Effect::GainLife {
@@ -1157,6 +1160,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                             scenario,
                             DelayedTriggerCondition::WhenDiesOrExiled {
                                 filter: TargetFilter::SpecificObject { id },
+                                lifetime: DelayedTriggerLifetime::Persistent,
                             },
                             0,
                         )
@@ -1166,6 +1170,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                     scenario,
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: controlled_creatures(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                     0,
                 ));
@@ -1630,11 +1635,17 @@ fn tap_land(r: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the land's mana ability is offered while paying");
-    act(r, GameAction::TapLandForMana { selection });
+    act(
+        r,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
 }
 
 fn is_tapped(r: &GameRunner, id: ObjectId) -> bool {
@@ -1660,7 +1671,7 @@ fn add_card(scenario: &mut GameScenario, owner: PlayerId, name: &str, zone: Zone
 
 fn valiant_counters(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

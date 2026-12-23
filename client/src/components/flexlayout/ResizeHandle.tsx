@@ -22,7 +22,7 @@ export function ResizeHandle({
   corner?: "br" | "bl";
 }) {
   const setFlexScale = usePreferencesStore((s) => s.setFlexScale);
-  const start = useRef<{ x: number; y: number; scale: number } | null>(null);
+  const start = useRef<{ x: number; y: number; scale: number; pointerId: number } | null>(null);
   // Live scale shown in a readout badge while dragging (null = not dragging).
   const [liveScale, setLiveScale] = useState<number | null>(null);
 
@@ -37,9 +37,11 @@ export function ResizeHandle({
     if (!grip) return;
     const press = (e: PointerEvent) => {
       e.stopPropagation();
+      // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
+      if (e.button > 0) return;
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
       const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
-      start.current = { x: e.clientX, y: e.clientY, scale };
+      start.current = { x: e.clientX, y: e.clientY, scale, pointerId: e.pointerId };
       setLiveScale(scale);
     };
     grip.addEventListener("pointerdown", press);
@@ -48,7 +50,12 @@ export function ResizeHandle({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const s = start.current;
-    if (!s) return;
+    if (s?.pointerId !== e.pointerId) return;
+    // Releasing the primary button while another is held arrives as a move, not a release: it ends the drag too.
+    if (e.buttons !== 0 && !(e.buttons & 1)) {
+      handlePointerUp(e);
+      return;
+    }
     const dx = e.clientX - s.x;
     const dy = e.clientY - s.y;
     // Growing = dragging away from the widget: down-right for "br", down-left for "bl".
@@ -60,7 +67,10 @@ export function ResizeHandle({
     setLiveScale(usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1);
   };
 
+  // Only the pointer that owns the drag (the latest press) moves or ends it: another finger or pen on the same grip
+  // that lifts, or is cancelled, leaves the drag running.
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (start.current?.pointerId !== e.pointerId) return;
     start.current = null;
     setLiveScale(null);
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
@@ -83,6 +93,12 @@ export function ResizeHandle({
       aria-label="Resize"
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      // A cancelled pointer (touch taken over by a scroll or system gesture)
+      // ends the drag exactly as a release does; otherwise the next move over
+      // the grip would keep resizing from the stale start.
+      onPointerCancel={handlePointerUp}
+      // Capture can be lost with neither of those; a no-op after them.
+      onLostPointerCapture={handlePointerUp}
       className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (

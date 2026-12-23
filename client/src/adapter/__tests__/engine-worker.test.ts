@@ -1,7 +1,9 @@
+import { URL as NodeURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type * as EngineWasm from "@wasm/engine";
 
+import { EngineWorkerClient, type AcceptedLimitedRegistrations } from "../engine-worker-client";
 import type { LocalGamePosition } from "../types";
 
 /** True when some overload of `F` accepts the card data as a string. */
@@ -21,6 +23,8 @@ const wasm = vi.hoisted(() => ({
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   load_card_database: vi.fn(),
+  initialize_draft_match_game: vi.fn(),
+  initialize_draft_match_host_game: vi.fn(),
   classify_deck_js: vi.fn(),
   commanderCandidates: vi.fn(),
   inferCommander: vi.fn(),
@@ -34,6 +38,7 @@ const wasm = vi.hoisted(() => ({
   state_codec_decode: vi.fn(),
   buildLlmDecisionRequest: vi.fn(),
   getAiActionProposalFromLlmResponse: vi.fn(),
+  submit_interaction_js: vi.fn(),
 }));
 vi.mock("@wasm/engine", () => ({ default: vi.fn(), ...wasm }));
 
@@ -146,6 +151,71 @@ describe("engine worker — requests", () => {
       expect(responseTo(952)).toMatchObject({ type: "error", id: 952, message: "The engine rejected that action." });
     });
 
+    it("answers an applied saying action with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", phrase: "Toy Boat" }];
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: true,
+      });
+
+      await send({ type: "submitAction", id: 953, actor: 1, action: { type: "SayPhrase", data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" } } });
+
+      expect(responseTo(953)).toEqual({
+        type: "result",
+        id: 953,
+        data: { events, log_entries: [], is_saying: true },
+      });
+    });
+
+    it("answers a saying interaction with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } }];
+      const log_entries = [{ seq: 4, text: "Player 2 says \"Toy Boat\"" }];
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries },
+        is_saying: true,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 954,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "say" } },
+      });
+
+      expect(responseTo(954)).toEqual({
+        type: "result",
+        id: 954,
+        data: { events, log_entries, is_saying: true },
+      });
+    });
+
+    it("answers an ordinary event-bearing choice with its events and the engine's false marker", async () => {
+      const events = [
+        { type: "ZoneChanged", data: { object_id: 9, from: "Battlefield", to: "Graveyard" } },
+        { type: "PermanentSacrificed", data: { object_id: 9, player_id: 1 } },
+      ];
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: false,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 955,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "decline" } },
+      });
+
+      expect(responseTo(955)).toEqual({
+        type: "result",
+        id: 955,
+        data: { events, log_entries: [], is_saying: false },
+      });
+    });
+
     it("routes each takeback request to its export", async () => {
       wasm.request_takeback_js.mockReturnValue({ status: "requested", requester: 1, voters: [0, 2] });
       wasm.respond_takeback_js.mockReturnValue({ status: "recorded" });
@@ -170,6 +240,60 @@ describe("engine worker — requests", () => {
       });
       expect(responseTo(964)).toEqual({ type: "result", id: 964, data: null });
       expect(responseTo(965)).toEqual({ type: "result", id: 965, data: { requester: 1, voters: [0, 2] } });
+    });
+  });
+
+  describe("land mana taps keep their payment mode", () => {
+    const send = async (data: Record<string, unknown>) =>
+      (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+
+    /** An engine-offered Overflowing Basin tap ("{1}, {T}: Add {G}{U}."). */
+    const autoLandTap = {
+      type: "TapLandForMana",
+      data: {
+        selection: {
+          source: { object_id: 9, incarnation: 0 },
+          ability_index: 0,
+          mana_type: "Green",
+          output: { type: "Concrete", data: "Green" },
+          atomic_combination: ["Green", "Blue"],
+          restrictions: [],
+          penalty: "None",
+          taps_for_mana: [],
+        },
+      },
+    };
+    const manualLandTap = {
+      ...autoLandTap,
+      data: { ...autoLandTap.data, payment_mode: { type: "Manual" } },
+    };
+
+    afterEach(() => {
+      Object.values(wasm).forEach((fn) => fn.mockReset());
+    });
+
+    it("hands the engine a Manual land tap with its payment mode", async () => {
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events: [], log_entries: [] },
+      });
+
+      await send({ type: "submitAction", id: 981, actor: 0, action: manualLandTap });
+
+      expect(wasm.submit_action).toHaveBeenCalledExactlyOnceWith(0, manualLandTap);
+      expect(wasm.submit_action.mock.calls[0][1].data.payment_mode).toEqual({ type: "Manual" });
+    });
+
+    it("hands the engine an Auto land tap without a payment mode", async () => {
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events: [], log_entries: [] },
+      });
+
+      await send({ type: "submitAction", id: 982, actor: 0, action: autoLandTap });
+
+      expect(wasm.submit_action).toHaveBeenCalledExactlyOnceWith(0, autoLandTap);
+      expect(wasm.submit_action.mock.calls[0][1].data).not.toHaveProperty("payment_mode");
     });
   });
 
@@ -308,6 +432,85 @@ describe("engine worker — requests", () => {
       expect(wasm.classify_deck_js).toHaveBeenCalledWith(["Forest"]);
       expect(responseTo(1006)).toEqual({ type: "result", id: 1006, data: { archetype: "Ramp" } });
     });
+
+    it("forwards atMs to submit_interaction_js", async () => {
+      wasm.submit_interaction_js.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+
+      await send({
+        type: "submitInteraction",
+        id: 1007,
+        actor: 1,
+        submission: { interaction_id: "int-1", response: { type: "Choose", choice_id: "c-1" } },
+        atMs: 12345,
+      });
+
+      expect(wasm.submit_interaction_js).toHaveBeenCalledWith(
+        1,
+        { interaction_id: "int-1", response: { type: "Choose", choice_id: "c-1" } },
+        12345,
+      );
+      expect(responseTo(1007)).toEqual({
+        type: "result",
+        id: 1007,
+        data: { events: [], log_entries: [] },
+      });
+    });
+  });
+  it.each([
+    ["initializeGame", wasm.initialize_draft_match_game],
+    ["initializeMultiplayerHostGame", wasm.initialize_draft_match_host_game],
+  ] as const)("draft_worker_dispatch_preserves_registration_for_both_initializers (%s)", async (method, initialize) => {
+    const previousPost = fakeSelf.postMessage;
+    class LoopbackWorker {
+      onmessage?: (event: { data: unknown }) => void;
+      constructor() {
+        fakeSelf.postMessage = vi.fn((data: unknown) => this.onmessage?.({ data }));
+      }
+      postMessage(data: unknown) {
+        void (fakeSelf.onmessage as (message: { data: unknown }) => Promise<void>)({ data });
+      }
+      terminate() {}
+    }
+    // Vite's test transform does not use a browser URL for import.meta.url.
+    vi.stubGlobal("URL", class extends NodeURL {
+      constructor(input: string) { super(input, "file:///"); }
+    });
+    vi.stubGlobal("Worker", LoopbackWorker);
+    const client = new EngineWorkerClient();
+    const stamp = { set_code: "isd", collector_number: "120", finish: { foil: "standard" } };
+    const registration: AcceptedLimitedRegistrations = [{
+      main_slots: [{ kind: "physical", name: "Typhoid Rats", printing: stamp }],
+      sideboard: [{ name: "Typhoid Rats", printing: { ...stamp, finish: "nonfoil" } }],
+    }, null];
+    initialize.mockReturnValue({ events: [], log_entries: [] });
+    try {
+      await client.initialize();
+      await (fakeSelf.onmessage as (message: { data: unknown }) => Promise<void>)({
+        data: { type: "loadCardDb", id: 700, cardData: new TextEncoder().encode("{}") },
+      });
+      const deck = { player: { main_deck: ["Typhoid Rats"] } };
+      const result = method === "initializeGame"
+        ? await client.initializeGame(deck, 42, null, null, 2, 0, 40, registration)
+        : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, 40, undefined, registration);
+      expect(result).toEqual({ events: [], log_entries: [] });
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: 40, accepted_registrations: registration,
+      });
+      initialize.mockClear();
+      const defaultMinimumResult = method === "initializeGame"
+        ? await client.initializeGame(deck, 42, null, null, 2, 0, undefined, registration)
+        : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, undefined, undefined, registration);
+      expect(defaultMinimumResult).toEqual(result);
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: undefined, accepted_registrations: registration,
+      });
+    } finally {
+      client.dispose();
+      fakeSelf.postMessage = previousPost;
+      vi.unstubAllGlobals();
+      vi.stubGlobal("self", fakeSelf);
+      initialize.mockReset();
+    }
   });
 });
 

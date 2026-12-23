@@ -28,13 +28,29 @@ afterEach(() => {
   useGameStore.setState({ gameState: initialGameState });
 });
 
-/** Press Pass turn with `mode` saved, the engine offering OFFER; returns what was sent. */
-async function press(mode: PriorityPassingMode) {
+/**
+ * Put the player on `mode` with the engine offering OFFER: a saved base mode, or
+ * a live engine Auto-pass over a saved base mode that must not decide anything.
+ */
+function holdMode(mode: PriorityPassingMode) {
+  usePreferencesStore.setState({
+    priorityPassingMode: mode === "AutoPass" ? "SkipLowUseWindows" : mode,
+  });
   const state = gameStateFactory.withPlayers(0, 1).priority(0).build();
-  useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, pass_turn_submission: OFFER } } });
+  useGameStore.setState({
+    gameState: {
+      ...state,
+      priority_passing_modes: mode === "AutoPass" ? { 0: mode } : {},
+      derived: { ...state.derived, pass_turn_submission: OFFER },
+    },
+  });
+}
+
+/** Press Pass turn on `mode`; returns what was sent. */
+async function press(mode: PriorityPassingMode) {
+  holdMode(mode);
   vi.mocked(dispatchAction).mockClear();
   vi.mocked(dispatchPassTurnInteraction).mockClear();
-  usePreferencesStore.setState({ priorityPassingMode: mode });
   await dispatchPassTurn();
   return {
     actions: vi.mocked(dispatchAction).mock.calls.map((call) => call[0]),
@@ -84,14 +100,12 @@ describe("the Pass turn request each mode sends", () => {
     expect(actions).toEqual([]);
   });
 
-  it("reads the saved mode through the one preference, for each mode", async () => {
-    const state = gameStateFactory.withPlayers(0, 1).priority(0).build();
-    useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, pass_turn_submission: OFFER } } });
+  it("reads the effective mode afresh on each press, for each mode", async () => {
     const modes: PriorityPassingMode[] = ["Standard", "FullControl", "SkipLowUseWindows", "AutoPass"];
     for (const mode of modes) {
       vi.mocked(dispatchAction).mockClear();
       vi.mocked(dispatchPassTurnInteraction).mockClear();
-      usePreferencesStore.setState({ priorityPassingMode: mode });
+      holdMode(mode);
       await dispatchPassTurn();
       if (mode === "SkipLowUseWindows") {
         // Fewer stops echoes the engine's own submission; no raw request.

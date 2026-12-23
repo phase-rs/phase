@@ -45,6 +45,7 @@
 //!   - CR 702.19a: trample.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -106,7 +107,10 @@ fn board_at(phase: Phase, monarch: Option<PlayerId>) -> Board {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = runner.state().objects.get(&id).expect("object must exist");
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn has_trample(runner: &GameRunner, id: ObjectId) -> bool {

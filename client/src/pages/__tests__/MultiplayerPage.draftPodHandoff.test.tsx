@@ -2,8 +2,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { useEffect } from "react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
+import { lazy, Suspense, useEffect, type ComponentType } from "react";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LobbyGame } from "../../adapter/types";
@@ -184,7 +184,7 @@ function LocationProbe() {
 }
 
 /** Captures the router's `navigate`, so a test can leave `/multiplayer` on its own. */
-let navigateTo: ((to: string) => void) | null = null;
+let navigateTo: NavigateFunction | null = null;
 function NavigationProbe() {
   const navigate = useNavigate();
   useEffect(() => {
@@ -196,13 +196,13 @@ function NavigationProbe() {
   return null;
 }
 
-function renderApp(initialPath = "/multiplayer") {
+function renderApp(initialPath = "/multiplayer", PodPage: ComponentType = DraftPodPage) {
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
       <NavigationProbe />
       <Routes>
         <Route path="/multiplayer" element={<MultiplayerPage />} />
-        <Route path="/draft-pod" element={<DraftPodPage />} />
+        <Route path="/draft-pod" element={<Suspense fallback="Loading pod"><PodPage /></Suspense>} />
         <Route path="/elsewhere" element={<div data-testid="elsewhere" />} />
       </Routes>
       <LocationProbe />
@@ -315,6 +315,37 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(useMultiplayerDraftStore.getState().role).toBe("guest");
   });
 
+  it.each(["mounted", "suspended", "abandoned"] as const)("scopes a host departure to the %s Multiplayer pod visit", async (entry) => {
+    let releasePod!: () => void;
+    const podReady = new Promise<void>((resolve) => { releasePod = resolve; });
+    const LazyPodPage = lazy(async () => {
+      await podReady;
+      return { default: DraftPodPage };
+    });
+    joinFromLobbyRow(entry === "mounted" ? DraftPodPage : LazyPodPage);
+    await screen.findByText(entry === "mounted" ? "Waiting for host to start the draft..." : "Loading pod");
+    expect(screen.getByTestId("loc")).toHaveTextContent("/draft-pod?entry=guest");
+
+    harness.lobbyAction = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    act(() => guest.instances[0]!.emit({ type: "hostLeft", reason: "The coordinator ended the draft" }));
+    expect(guest.instances[0]!.dispose).toHaveBeenCalledOnce();
+    if (entry === "suspended") {
+      expect(screen.getByText("Loading pod")).toBeInTheDocument();
+      await act(async () => { releasePod(); });
+    }
+    if (entry === "abandoned") expect(screen.getByText("Loading pod")).toBeInTheDocument();
+    else expect(await screen.findByText("Host left the draft")).toBeInTheDocument();
+
+    act(() => navigateTo?.(-1));
+    expect(screen.getByTestId("loc")).toHaveTextContent("/multiplayer");
+    act(() => navigateTo?.("/draft-pod"));
+    await act(async () => { releasePod(); });
+    expect(await screen.findByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
+    expect(screen.queryByText("Host left the draft")).not.toBeInTheDocument();
+    expect(net.joinRoom).toHaveBeenCalledOnce();
+  });
+
   it("toasts a failed join's own reason, stays on the lobby, and keeps the saved hosted pod", async () => {
     net.plan.push(async () => {
       throw new Error("test stub: no live PeerJS connection");
@@ -358,11 +389,11 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(toastMessages()).not.toContain("offline.startUnavailable");
   });
 
-  function joinFromLobbyRow() {
+  function joinFromLobbyRow(PodPage: ComponentType = DraftPodPage) {
     harness.lobbyAction = (props) => {
       (props.onJoinGame as (...a: unknown[]) => void)("ABC123", ORIGIN, undefined, undefined, p2pDraftRow);
     };
-    renderApp();
+    renderApp("/multiplayer", PodPage);
   }
 
   it.each([
@@ -386,6 +417,8 @@ describe("MultiplayerPage draft pod handoff", () => {
         if (shape === "was kicked") guest.instances[0]!.emit({ type: "kicked", reason: "Kicked by host" });
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase, error });
 
+        const disposals = guest.instances.map(({ dispose }) => dispose.mock.calls.length);
+
         stale.release();
         await act(async () => {
           await pageJoins[0];
@@ -393,7 +426,7 @@ describe("MultiplayerPage draft pod handoff", () => {
         await settle();
 
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase, error });
-        for (const g of guest.instances) expect(g.dispose).not.toHaveBeenCalled();
+        expect(guest.instances.map(({ dispose }) => dispose.mock.calls.length)).toEqual(disposals);
         expect(toastMessages()).toEqual([]);
         expect(screen.getByTestId("loc").textContent).toBe("/multiplayer");
       } finally {

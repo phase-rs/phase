@@ -103,7 +103,7 @@ pub fn resolve(
             // of the CURRENT iteration and must not re-enter the loop.
             resume.repeat_for = None;
             super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 cards: source_ids,
@@ -112,7 +112,7 @@ pub fn resolve(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
             return Ok(());
         }
     }
@@ -291,7 +291,7 @@ fn cast_one_copy(
     // fresh-cast no-payment baseline; a future variant that actually pays
     // mana for the copy must stamp AFTER this reset.
     copy.clear_cast_payment_stamps();
-    state.objects.insert(copy_id, copy);
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy);
 
     // CR 611.2f + CR 707.12: This cast path bypasses `finalize_cast`, so snapshot
     // the copy's effective keywords here (mirroring the finalize_cast snapshot at

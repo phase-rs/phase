@@ -14,7 +14,7 @@
 import type * as EngineWasm from "@wasm/engine";
 
 import type { DeckEntry, ExpandedDeck } from "../services/deckParser";
-import type { ChallengeDeck, FormatConfig, GameFormat } from "./types";
+import type { AmountAssignmentControls, ChallengeDeck, FormatConfig, GameFormat } from "./types";
 
 /**
  * CR 903.5a: does a request's main deck already CONTAIN the designated
@@ -52,6 +52,15 @@ interface EngineQuery {
 }
 
 export const ENGINE_QUERIES = {
+  amountAssignmentControls: {
+    needsCardDb: false,
+    run: (
+      engine: EngineModule,
+      rows: [max: number, amount: number][],
+      maxTotal?: number,
+      minTotal?: number,
+    ): AmountAssignmentControls => engine.amountAssignmentControls(rows, maxTotal, minTotal),
+  },
   searchCards: {
     needsCardDb: true,
     run: (engine: EngineModule, query: unknown) => engine.search_cards_js(query),

@@ -1,3 +1,4 @@
+import type { BufferedGuestFrame } from "./connection";
 import { trackEvent } from "../services/telemetry";
 import { boundedDiagnosticProbe, diagnosticIdFor, projectCandidateStats, recordDiagnostic, registerPeerDiagnostics } from "../services/troubleshooting";
 import type { CandidateDiagnosticSnapshot, ConnectionDiagnosticError, DisconnectCause, TransportDiagnosticSnapshot } from "../services/troubleshooting";
@@ -10,6 +11,17 @@ function tracePeerSession(event: string, data?: Record<string, unknown>): void {
   console.debug("[PeerSession Trace]", performance.now().toFixed(1), event, data ?? {});
 }
 
+/**
+ * Inbound frame handler. `receivedAtMonotonic` is the `performance.now()`
+ * receipt instant (handoff cutoffs); `receivedAtMs` is the same receipt read on
+ * the host's epoch clock, the domain a spoken payment's deadline lives in.
+ */
+type MessageHandler = (
+  msg: P2PMessage,
+  receivedAtMonotonic: number,
+  receivedAtMs: number,
+) => void | Promise<void>;
+
 export interface PeerSession {
   /**
    * Queue a message for the wire. Resolves `true` after the encoded bytes have
@@ -21,9 +33,11 @@ export interface PeerSession {
    * don't care about timing can ignore the promise.
    */
   send(msg: P2PMessage): Promise<boolean>;
-  onMessage(handler: (msg: P2PMessage) => void | Promise<void>): () => void;
+  onMessage(handler: MessageHandler): () => void;
   onDisconnect(handler: (reason: string) => void): () => void;
   close(reason?: string): void;
+  /** Drain all currently decoding and queued inbound frames through message handlers. */
+  drain(): Promise<void>;
 }
 
 /** Why an inbound frame could not be delivered to `onMessage` handlers. */
@@ -57,16 +71,19 @@ export interface PeerSessionOptions {
    * and host and guest need opposite responses to the same drop.
    */
   onUndeliverableFrame?: (cause: UndeliverableFrame) => void;
+  /** Synchronous receipt notification. The returned callback runs after delivery settles. */
+  onFrameReceived?: (receivedAtMonotonic: number) => (() => void) | undefined;
 }
 
 export function createPeerSession(
   conn: TransportConnection,
   options: PeerSessionOptions = {},
+  firstFrame?: BufferedGuestFrame,
 ): PeerSession {
   tracePeerSession("create-session", { connOpen: conn.open });
   const { onSessionEnd } = options;
   const diagnosticId = diagnosticIdFor(conn);
-  const messageHandlers = new Set<(msg: P2PMessage) => void | Promise<void>>();
+  const messageHandlers = new Set<MessageHandler>();
   const disconnectHandlers = new Set<(reason: string) => void>();
   let closed = false;
   let transportEnding = false;
@@ -74,7 +91,11 @@ export function createPeerSession(
   let inboundDeliveries = 0;
   let disconnectReason: string | null = null;
 
-  const pendingMessages: P2PMessage[] = [];
+  const pendingMessages: {
+    message: P2PMessage;
+    receivedAtMonotonic: number;
+    receivedAtMs: number;
+  }[] = [];
 
   // Probes measure latency only. A delayed pong is not evidence that a live
   // WebRTC channel should be destroyed (state traffic can still be arriving).
@@ -342,9 +363,14 @@ export function createPeerSession(
   // Returns this message's delivery promise. Production callers (PeerJS event
   // emitter) ignore it; the test fake uses it to deterministically await the
   // full inbound chain.
-  const onData = (data: unknown): Promise<void> => {
+  const onData = ({ data, receivedAtMonotonic }: BufferedGuestFrame): Promise<void> => {
     if (closed || transportEnding) return Promise.resolve();
+    const frameSettled = options.onFrameReceived?.(receivedAtMonotonic);
     inboundDeliveries += 1;
+    // Capture the ingress instant before this frame waits behind earlier
+    // decodes or game work. A host judges a spoken observation at receipt, so
+    // a later serial handler must not make a timely frame look late.
+    const receivedAtMs = Date.now();
     let delivery: Promise<void> | undefined;
     pendingDecodes += 1;
     recvQueue = recvQueue.then(async () => {
@@ -407,18 +433,21 @@ export function createPeerSession(
         }
 
         if (messageHandlers.size === 0) {
-          pendingMessages.push(msg);
+          pendingMessages.push({ message: msg, receivedAtMonotonic, receivedAtMs });
           return;
         }
 
         // Await each game handler to preserve action/state ordering. Catch
         // failures per handler so a rejection cannot poison later deliveries.
-        for (const message of [...pendingMessages.splice(0), msg]) {
+        for (const frame of [
+          ...pendingMessages.splice(0),
+          { message: msg, receivedAtMonotonic, receivedAtMs },
+        ]) {
           for (const handler of messageHandlers) {
             try {
-              await handler(message);
+              await handler(frame.message, frame.receivedAtMonotonic, frame.receivedAtMs);
             } catch (e) {
-              console.warn("[PeerSession] message handler threw:", e, message.type);
+              console.warn("[PeerSession] message handler threw:", e, frame.message.type);
             }
           }
         }
@@ -427,10 +456,14 @@ export function createPeerSession(
     }).finally(() => { pendingDecodes -= 1; });
     // Tests can await this message's full delivery without making the decode
     // queue itself wait for game work.
-    return recvQueue.then(() => delivery).finally(() => { inboundDeliveries -= 1; });
+    return recvQueue.then(() => delivery).finally(() => {
+      inboundDeliveries -= 1;
+      frameSettled?.();
+    });
   };
 
-  conn.on("data", onData);
+  conn.on("data", (data) => onData({ data, receivedAtMonotonic: performance.now() }));
+  if (firstFrame) void onData(firstFrame);
   conn.on("close", () => disconnectAfterReceived("Connection closed", "connection-close"));
   conn.on("error", (err) => {
     connectionError = safeConnectionError(err);
@@ -461,12 +494,16 @@ export function createPeerSession(
           .then(async () => {
             // Drain at execution time: an earlier queued delivery may already
             // have flushed these messages after this listener subscribed.
-            for (const msg of pendingMessages.splice(0)) {
+            for (const { message: msg, receivedAtMonotonic, receivedAtMs } of pendingMessages.splice(0)) {
               if (closed) return;
               try {
-                await handler(msg);
+                await handler(msg, receivedAtMonotonic, receivedAtMs);
               } catch (e) {
-                console.warn("[PeerSession] pending message handler threw:", e, msg.type);
+                console.warn(
+                  "[PeerSession] pending message handler threw:",
+                  e,
+                  msg.type,
+                );
               }
             }
           });
@@ -496,6 +533,10 @@ export function createPeerSession(
       if (conn.open) trySend({ type: "disconnect", reason });
       markDisconnected(reason, "local-close");
       sendQueue = sendQueue.then(() => { disposeChannel(); });
+    },
+    async drain() {
+      await recvQueue;
+      await dispatchQueue;
     },
   };
 }

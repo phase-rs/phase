@@ -69,6 +69,13 @@ describe("MobileHandDrawer global activation boundary", () => {
     expect(dialog).not.toContainElement(screen.getByRole("button", { name: "Outside shortcuts" }));
   });
 
+  it("sizes Close for coarse pointers without a tablet viewport requirement", async () => {
+    await mountDrawer();
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.classList.contains("pointer-coarse:min-h-11")).toBe(true);
+    expect(close.classList.contains("pointer-coarse:min-w-11")).toBe(true);
+  });
+
   it("moves focus to Close when the drawer opens", async () => {
     await mountDrawer();
     expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();

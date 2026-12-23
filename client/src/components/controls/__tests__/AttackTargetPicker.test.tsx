@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
-import { act } from "react";
+import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
@@ -72,6 +72,20 @@ function renderPicker() {
   return { onConfirm, onCancel };
 }
 
+/** Closes on Cancel, the way ActionButton does, so the unmount cleanup runs. */
+function PickerWithCancel({ openerRef }: { openerRef?: RefObject<HTMLButtonElement | null> }) {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <AttackTargetPicker
+      validTargets={TARGETS}
+      selectedAttackers={ATTACKERS}
+      openerRef={openerRef}
+      onConfirm={vi.fn()}
+      onCancel={() => setOpen(false)}
+    />
+  ) : null;
+}
+
 function enterDistribute() {
   fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
 }
@@ -96,6 +110,98 @@ describe("AttackTargetPicker", () => {
   afterEach(() => {
     cleanup();
     usePreferencesStore.setState(usePreferencesStore.getInitialState());
+  });
+
+  // Its caller sits in the action rail, which a player can drag or resize: a
+  // transformed ancestor would place the `fixed` overlay against the rail.
+  it("mounts on the game board column, outside the rail that renders it", () => {
+    const column = document.body.appendChild(document.createElement("div"));
+    column.setAttribute("data-game-board-column", "");
+    try {
+      const rail = column.appendChild(document.createElement("div"));
+      render(
+        <AttackTargetPicker validTargets={TARGETS} selectedAttackers={ATTACKERS} onConfirm={vi.fn()} onCancel={vi.fn()} />,
+        { container: rail },
+      );
+      const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+      expect(rail.contains(dialog)).toBe(false);
+      expect(column.contains(dialog)).toBe(true);
+    } finally {
+      cleanup();
+      column.remove();
+    }
+  });
+
+  it("takes focus on mount, and Cancel returns it to the opener ref it was never focused on", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+
+      render(<PickerWithCancel openerRef={openerRef} />);
+      expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+      expect(opener).not.toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("leaves focus where the player moved it when Cancel closes the dialog", () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      elsewhere.textContent = "Elsewhere";
+      // A real opener, so there is something that could take focus back.
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = document.body.appendChild(document.createElement("button"));
+      render(<PickerWithCancel openerRef={openerRef} />);
+      elsewhere.focus();
+      expect(elsewhere).toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(elsewhere).toHaveFocus();
+      openerRef.current.remove();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it("Cancel without an opener ref restores nothing", () => {
+    render(<PickerWithCancel />);
+    expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("keeps focus off the opener when the dialog closes on submit", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+      // Focused first, so restoring on every unmount would bring focus back here.
+      opener.focus();
+
+      const onConfirm = vi.fn();
+      const { unmount } = render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={ATTACKERS}
+          openerRef={openerRef}
+          onConfirm={onConfirm}
+          onCancel={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ }));
+      expect(onConfirm).toHaveBeenCalled();
+
+      unmount();
+      expect(opener).not.toHaveFocus();
+    } finally {
+      opener.remove();
+    }
   });
 
   it("keeps Attack All mode working (one click sends every attacker to a target)", () => {
@@ -345,7 +451,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -368,7 +474,7 @@ describe("AttackTargetPicker", () => {
         ...state,
         derived: {
           life_magnitude: { 1: "Unbounded" },
-          unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }),
+          unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }),
         },
       },
     });
@@ -390,7 +496,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Player-2": 3 } }) },
       },
     });
     renderPicker();
@@ -416,7 +522,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 0 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 0, "Player-2": 0 } }) },
       },
     });
     renderPicker();
@@ -428,6 +534,27 @@ describe("AttackTargetPicker", () => {
     expect(attackTotals().getByText("1 attacker · 1 damage")).toBeInTheDocument();
     expect(attackTotals().getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
     expect(screen.queryAllByText(/→/)).toHaveLength(0);
+  });
+
+  it("uses the engine life-loss projection for each assigned target", () => {
+    const preview = {
+      damage: 3,
+      life_loss_by_target: { "Player-1": 0, "Player-2": 3 },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...makeState(),
+        derived: { unblocked_attack_previews: previewsFor(preview) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 3/ }));
+
+    expect(attackTotals().getByText("Opp 2 (Player — 20 life)")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 3 (Player — 20 → 17)")).toBeInTheDocument();
   });
 
   it("totals planeswalker targets without a life projection", () => {
@@ -443,7 +570,7 @@ describe("AttackTargetPicker", () => {
       gameState: {
         ...state,
         objects: { ...state.objects, 201: planeswalker },
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Planeswalker-201": 0 } }) },
       },
     });
     render(
@@ -473,7 +600,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -728,7 +855,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();
@@ -762,7 +889,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();

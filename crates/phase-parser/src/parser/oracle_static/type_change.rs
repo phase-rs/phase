@@ -1817,14 +1817,10 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
 /// `None` when neither claims the tail, so the caller declines the line instead
 /// of emitting the animation with its ability clause silently dropped.
 fn parse_animation_conjunct_modifications(tail: &str) -> Option<Vec<ContinuousModification>> {
-    if let Some(keywords) = super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
+    if let Some(modifications) =
+        super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)
     {
-        return Some(
-            keywords
-                .into_iter()
-                .map(|keyword| ContinuousModification::AddKeyword { keyword })
-                .collect(),
-        );
+        return Some(modifications);
     }
     let granted = super::keyword_grant::parse_quoted_ability_modifications(tail);
     (!granted.is_empty()).then_some(granted)

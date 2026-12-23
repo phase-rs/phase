@@ -68,6 +68,8 @@ afterEach(() => {
     previewPlacement: "cursor",
     previewSource: null,
     isDragging: false,
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
     mobileHandGesture: null,
     shiftHeld: false,
     altHeld: false,
@@ -315,6 +317,20 @@ describe("GameCardPreview", () => {
 
     expect(container.firstChild).toBeNull();
     expect(screen.queryByAltText("Pithing Needle")).toBeNull();
+  });
+
+  it("does not open another card's preview while a carry is still returning", () => {
+    inspect(battlefieldObject({ name: "Preview Test Object" }));
+    const owner = Symbol("returning card");
+    useUiStore.getState().setCardCarrySettling(owner, true);
+    try {
+      render(<GameCardPreview />);
+      expect(screen.queryByAltText("Preview Test Object")).toBeNull();
+      act(() => useUiStore.getState().setCardCarrySettling(owner, false));
+      expect(screen.getAllByAltText("Preview Test Object").length).toBeGreaterThan(0);
+    } finally {
+      useUiStore.getState().setCardCarrySettling(owner, false);
+    }
   });
 
   it("suppresses the preview in shift mode when Shift is not held", () => {

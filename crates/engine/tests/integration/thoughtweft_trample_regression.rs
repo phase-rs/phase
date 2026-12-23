@@ -20,6 +20,7 @@
 //! the bug report exercised without depending on card-data being loaded.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::identifiers::ObjectId;
@@ -84,8 +85,16 @@ fn thoughtweft_buffed_trample_excess_reaches_player() {
     // Pre-buff sanity: base 2/2, no trample.
     {
         let obj = runner.state().objects.get(&attacker).unwrap();
-        assert_eq!(obj.power, Some(2), "precondition: base power is 2");
-        assert_eq!(obj.toughness, Some(2), "precondition: base toughness is 2");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(2),
+            "precondition: base power is 2"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(2),
+            "precondition: base toughness is 2"
+        );
         assert!(
             !obj.has_keyword(&Keyword::Trample),
             "precondition: attacker has no inherent trample"
@@ -99,12 +108,12 @@ fn thoughtweft_buffed_trample_excess_reaches_player() {
     {
         let obj = runner.state().objects.get(&attacker).unwrap();
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(3),
             "evaluate_layers must surface buffed power 3 (2 base + 1)"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(3),
             "evaluate_layers must surface buffed toughness 3 (2 base + 1)"
         );
@@ -129,7 +138,10 @@ fn thoughtweft_buffed_trample_excess_reaches_player() {
         Zone::Graveyard,
         "CR 704.5g: lethal combat damage moves the blocker to its graveyard"
     );
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        2
+    );
     assert_damage_dealt(&events, attacker, TargetRef::Player(P1), 1, true);
 
     // CR 702.19b: the buffed excess (3 power − 2 lethal = 1) tramples over to the

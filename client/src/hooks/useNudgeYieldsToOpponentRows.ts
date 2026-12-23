@@ -383,7 +383,9 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       // The rows viewport counts whole (its cards are clipped to it); a card row
       // counts as what it paints.
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
-      const cardHolders = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR));
+      // A seat being measured again (useFitSeatZoom) is not what is on screen: its still copy is, and carries the same marks.
+      const cardHolders = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR))
+        .filter((holder) => !holder.closest("[data-seat-held]"));
       for (const holder of rows) observePath(holder);
       for (const holder of cardHolders) {
         observePath(holder);

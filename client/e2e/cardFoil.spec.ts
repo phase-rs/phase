@@ -652,7 +652,12 @@ test("foil layers align with a centered preview image at a nonzero offset", asyn
   for (const recipe of ["fracture", "surge"] as const) {
     const index = cards.findIndex((card) => card.recipe === recipe);
     const card = cards[index];
-    await boardImage(page, index).hover();
+    // Hover only once the exact art has painted. Until then the board shows
+    // text fallbacks, and the art loading in reflows the cards out from under
+    // a pointer that is already resting there, so the preview never opens.
+    const boardCard = boardImage(page, index);
+    await expectExactImage(boardCard, card);
+    await boardCard.hover();
     const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
     await expectExactImage(image, card);
     const overlay = foilOverlay(image);
@@ -707,8 +712,9 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     [data-card-foil="etched"] > :not(.foil-etched-bloom) { visibility: hidden; }
   ` });
   for (const { recipe, points, limits } of [
-    // At phase .5 the 115deg band crosses the bottom strip left of center.
-    { recipe: "fracture", points: [[.5, .65], [.2, .96]], limits: [[.8, 1.2], [0, .05]] },
+    // At phase .5 the 115deg band crosses the bottom strip left of center. The strip sample stays a few pixels inside the card:
+    // its frame has a fixed width, so on a small card a point at .96 is on the frame, where the bloom is not drawn.
+    { recipe: "fracture", points: [[.5, .65], [.2, .95]], limits: [[.8, 1.2], [0, .05]] },
     // The etched texture allows full light on the frame and attenuates the art
     // and text box to 10% and 30% respectively.
     { recipe: "etched", points: [[.05, .75], [.5, .4], [.5, .75]], limits: [[.8, 1.2], [0, .25], [.12, .5]] },
@@ -716,6 +722,13 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     const index = cards.findIndex((card) => card.recipe === recipe);
     const image = boardImage(page, index);
     await expectExactImage(image, cards[index]);
+    // The sample points sit near edges of the etched texture: put the card on whole pixels, so they read the same texels wherever the
+    // row's layout places it.
+    await image.evaluate((node) => {
+      const frame = node.parentElement!;
+      const { x, y } = frame.getBoundingClientRect();
+      frame.style.translate = `${Math.round(x) - x}px ${Math.round(y) - y}px`;
+    });
     const bloom = foilOverlay(image).locator(`.foil-${recipe}-bloom`);
     await expect(bloom).toBeVisible();
     const masked = await samplePixels(image, points);

@@ -115,6 +115,7 @@ pub fn resolve(
                 affected_recipient: Some(recipient),
                 duration_subject: None,
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
     }

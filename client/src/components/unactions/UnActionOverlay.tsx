@@ -214,7 +214,7 @@ export function UnActionOverlay() {
 
   return (
     <div
-      className="pointer-events-none fixed inset-0 z-[53]"
+      className="game-board-x pointer-events-none fixed inset-y-0 z-[53]"
       aria-live="polite"
       data-testid="un-action-overlay"
     >

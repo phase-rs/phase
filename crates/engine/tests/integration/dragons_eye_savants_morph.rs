@@ -8,6 +8,7 @@
 //! paid only with a matching card from hand, and the turned-face-up trigger
 //! fires after the non-mana payment.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
@@ -109,8 +110,8 @@ fn cast_face_down(runner: &mut GameRunner, savants: ObjectId) {
     let obj = &runner.state().objects[&savants];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.face_down, "must enter the battlefield face down");
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(2));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(2));
     assert!(
         runner.state().players[0].mana_pool.is_empty(),
         "face-down cast must spend exactly {{3}}"
@@ -133,7 +134,7 @@ fn dragons_eye_savants_reveal_blue_card_turns_face_up_and_looks_at_opponent_hand
     runner
         .act(GameAction::TurnFaceUp {
             object_id: savants,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up must be offered with a blue card in hand");
 
@@ -174,8 +175,8 @@ fn dragons_eye_savants_reveal_blue_card_turns_face_up_and_looks_at_opponent_hand
     let obj = &runner.state().objects[&savants];
     assert!(!obj.face_down);
     assert_eq!(obj.name, "Dragon's Eye Savants");
-    assert_eq!(obj.power, Some(0));
-    assert_eq!(obj.toughness, Some(6));
+    assert_eq!(obj.power(Reader::Outside), Some(0));
+    assert_eq!(obj.toughness(Reader::Outside), Some(6));
 
     // CR 702.37e: Turning face up is a special action; the "When this creature is turned face up" trigger fires afterward.
     // CR 603.3d: With two opponents, the target opponent must be chosen; select P1.
@@ -252,7 +253,7 @@ fn dragons_eye_savants_without_blue_card_cannot_turn_face_up() {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: savants,
-                x: 0,
+                x: Some(0),
             })
             .is_err(),
         "turn face up must be rejected with no blue card in hand"

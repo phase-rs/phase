@@ -687,11 +687,7 @@ fn parse_with_counter_property(input: &str) -> OracleResult<'_, FilterProp> {
 /// count-phrase recognizer `parse_pre_controller_chosen_filter_suffix`
 /// (`oracle_nom/quantity.rs`), unchanged, until that gap is fixed.
 pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
-    value(
-        FilterProp::IsChosenColor,
-        tag("of the color of your choice"),
-    )
-    .parse(input)
+    value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
 }
 
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
@@ -1749,14 +1745,14 @@ mod tests {
         // cannot pass vacuously on a combinator that matches nothing at all.
         let (rest, prop) =
             parse_printed_color_choice_qualifier("of the color of your choice").unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, "", "the bare form must be fully consumed, not peeked");
 
         let (rest, prop) = parse_printed_color_choice_qualifier(
             "of the color of your choice to their owners' hands",
         )
         .unwrap();
-        assert_eq!(prop, FilterProp::IsChosenColor);
+        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
         assert_eq!(rest, " to their owners' hands");
 
         for adjacent in [

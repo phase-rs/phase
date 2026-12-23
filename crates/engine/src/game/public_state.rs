@@ -25,6 +25,7 @@ pub fn finalize_rules_state(state: &mut GameState) {
     sync_priority_player_from_waiting_for(state);
     flush_layers(state);
     super::engine::refresh_equip_target_offer(state);
+    super::engine::withdraw_prohibited_tap_payment_offer(state);
 }
 
 /// Finalize display-only cached state before exposing state to consumers.
@@ -83,15 +84,15 @@ fn step_bound_phase(waiting_for: &WaitingFor) -> Option<Phase> {
 }
 
 pub fn sync_waiting_for(state: &mut GameState, waiting_for: &WaitingFor) {
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     // CR 800.4j: the active player who left would receive priority, so the next player in turn
     // order does; the installs naming it open a window with no pass recorded (CR 117.3a /
     // CR 117.3b).
     if let WaitingFor::Priority { player } = state.waiting_for {
         if player == state.active_player && !super::players::is_alive(state, player) {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: super::engine::living_priority_seat(state),
-            };
+            });
         }
     }
     // CR 703.1: a turn-based action happens automatically when its own step
@@ -156,20 +157,22 @@ fn normalize_legacy_attach_waiting_for(state: &mut GameState) {
         .unwrap_or(1)
         .min(cards.len().max(1));
 
-    if let WaitingFor::EffectZoneChoice {
-        count,
-        min_count,
-        up_to,
-        ..
-    } = &mut state.waiting_for
-    {
-        *count = normalized_count;
-        *min_count = 0;
-        *up_to = true;
-    }
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::EffectZoneChoice {
+            count,
+            min_count,
+            up_to,
+            ..
+        } = prompt
+        {
+            *count = normalized_count;
+            *min_count = 0;
+            *up_to = true;
+        }
+    });
 }
 
-fn sync_priority_player_from_waiting_for(state: &mut GameState) {
+pub(crate) fn sync_priority_player_from_waiting_for(state: &mut GameState) {
     // Resolve All temporarily presents consent slots without transferring the
     // underlying priority window. Its run snapshot owns that priority until a
     // decline restores it or the Ready consumer materializes its passes.
@@ -265,7 +268,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // the entered objects' display is recomputed. The entry's own
     // `ZoneChanged` event is also handled by GATE 2 below.
     match &state.layers_dirty {
-        crate::types::game_state::LayersDirty::Full => {
+        crate::types::game_state::LayersDirty::Full
+        | crate::types::game_state::LayersDirty::Underived => {
             mark_public_state_all_dirty(state);
             return;
         }
@@ -452,6 +456,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             GameEvent::PermanentSacrificed {
                 object_id,
                 player_id,
+                ..
             } => {
                 // The paired battlefield→graveyard `ZoneChanged` marks the object
                 // + battlefield display; mark the controlling player too.
@@ -504,19 +509,32 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
                 mark_public_state_all_dirty(state);
                 return;
             }
+            // CR 506.1 + CR 602.5: Phase-scoped `CantActivateDuring` statics
+            // (Yuriko, Blade of the Mighty; Hand to Hand — `DuringCombat`) flip
+            // `blocked_abilities` (and mana availability when non-exempt) on
+            // combat entry/exit with no layer change. O(1) presence gate keeps
+            // normal games free of extra display sweeps.
+            GameEvent::PhaseChanged { .. } | GameEvent::PhaseChangedFor { .. } => {
+                if super::functioning_abilities::static_kind_present(
+                    state,
+                    crate::types::statics::StaticModeKind::CantActivateDuring,
+                ) {
+                    mark_battlefield_display_dirty(state);
+                    mark_mana_display_dirty(state);
+                }
+            }
             // No display-field impact, OR already covered by `layers_dirty`
             // (Gate 1) / a paired object event above. These events change no
             // field `derive_display_state` computes. Grouped explicitly (never
             // `_ => {}`) so a new event variant must be classified to compile.
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::ExtraTurnCreated { .. }
             // CR 701.17a: the milled object's display is already marked dirty by
             // the paired `ZoneChanged` in the same batch, and no player-level
             // display field depends on the mill itself.
             | GameEvent::Milled { .. }
-            | GameEvent::PhaseChanged { .. }
-            | GameEvent::PhaseChangedFor { .. }
             | GameEvent::PriorityPassed { .. }
             | GameEvent::SpellCast { .. }
             | GameEvent::SpellCopied { .. }
@@ -536,6 +554,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ResolutionHalted { .. }
             | GameEvent::ShortcutRepetition { .. }
             | GameEvent::SpellCountered { .. }
+            // Cast rollback updates the stack and invalidates affected layers.
+            // This notification needs no additional display invalidation.
+            | GameEvent::SpellCastCancelled { .. }
             | GameEvent::EffectResolved { .. }
             | GameEvent::Attached { .. }
             | GameEvent::Unattached { .. }
@@ -558,6 +579,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::ReplacementApplied { .. }
             | GameEvent::DayNightChanged { .. }
             | GameEvent::CardsRevealed { .. }
+            // The explore's counter and card move carry their own events.
+            | GameEvent::Explored { .. }
             | GameEvent::ChosenNumbersRevealed { .. }
             | GameEvent::CombatDamageDealtToPlayer { .. }
             | GameEvent::PlayerEliminated { .. }
@@ -697,6 +720,7 @@ mod tests {
                 blocker_constraints: Default::default(),
                 must_be_blocked_targets: Default::default(),
                 block_capacities: Default::default(),
+                block_draft_rooms: Default::default(),
             }),
             Some(Phase::DeclareBlockers),
         );
@@ -811,6 +835,16 @@ mod tests {
             }),
             None,
         );
+        // CR 509.4: adding a blocking attacker resolves during any combat step
+        // (or later in the turn via an effect), not a turn-based action.
+        assert_eq!(
+            step_bound_phase(&WaitingFor::EntryBlockingAttackerChoice {
+                player: PlayerId(0),
+                object_id: ObjectId(1),
+                valid_attackers: Vec::new(),
+            }),
+            None,
+        );
     }
 
     #[test]
@@ -887,6 +921,7 @@ mod tests {
         ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
         state.park_ability_continuation(PendingContinuation::new(Box::new(ability), &state));
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             enters_modified_if: None,
             player: PlayerId(0),
@@ -965,10 +1000,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
-            source.power = Some(1);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(1));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::Green];
             source.color = vec![ManaColor::Green];
             source.base_card_types = CardType {
@@ -1278,6 +1313,7 @@ mod tests {
                 counter_type: CounterType::Generic("depletion".to_string()),
                 count: 1,
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.
@@ -1335,10 +1371,10 @@ mod tests {
             subtypes: vec!["Elf".to_string(), "Druid".to_string()],
         };
         dork.card_types = dork.base_card_types.clone();
-        dork.base_power = Some(1);
-        dork.base_toughness = Some(1);
-        dork.power = Some(1);
-        dork.toughness = Some(1);
+        dork.set_copiable_base_power(Some(1));
+        dork.set_copiable_base_toughness(Some(1));
+        dork.set_power(Some(1));
+        dork.set_toughness(Some(1));
         // Enters under control before this turn so it is not summoning-sick and
         // can tap for mana.
         dork.entered_battlefield_turn = Some(0);

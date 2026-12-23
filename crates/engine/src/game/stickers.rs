@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -219,16 +220,17 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
 /// setter writes over — its prototype values for a prototyped spell, else its
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
-    let (power, toughness) = obj
-        .prototype_form
-        .as_ref()
-        .map_or((obj.base_power, obj.base_toughness), |form| {
-            (Some(form.power), Some(form.toughness))
-        });
-    obj.power = power;
-    obj.toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    let (power, toughness) = obj.prototype_form.as_ref().map_or(
+        (
+            obj.copiable_base_power(Reader::Bookkeeping),
+            obj.copiable_base_toughness(Reader::Bookkeeping),
+        ),
+        |form| (Some(form.power), Some(form.toughness)),
+    );
+    obj.set_power(power);
+    obj.set_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
 }
 
 /// The inverse of [`insert_name_sticker_words`] (CR 123.6b + CR 123.6c): the
@@ -418,6 +420,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
             bucket.push(ActiveContinuousEffect {
                 source_id: id,
@@ -437,6 +440,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
         }
     }

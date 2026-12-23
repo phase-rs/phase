@@ -114,6 +114,9 @@ describe("shared adapter contract fixtures", () => {
       data: { state: GameState; events: unknown[] };
     }>("state_update.json");
 
+    const digChoice = readFixture<WaitingFor>("waiting_for_dig_choice.json");
+    stateUpdateFixture.data.state.waiting_for = digChoice;
+
     // Explicit opt-out: these fixtures pin snapshot delivery, so no decoder
     // preparation may introduce an await before the socket is created.
     const adapter = new WebSocketAdapter(

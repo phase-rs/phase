@@ -19,6 +19,8 @@ describe("clearPromptOverlayState", () => {
       enchantmentsDialogPlayer: null,
       manualManaOverride: false,
       mobileHandGesture: null,
+      cardCarrySettleOwners: new Set(),
+      cardReturnPreviewOwners: new Set(),
       scryOutcome: null,
     });
   });
@@ -75,7 +77,32 @@ describe("clearPromptOverlayState", () => {
     expect(useUiStore.getState().handFilter).toBe("none");
   });
 
-  it("clears an in-flight mobile hand gesture at a game boundary", () => {
+  it("dismisses the preview and leaves the hand zoom's source to its live owner", () => {
+    const zoom = document.createElement("div");
+    zoom.setAttribute("data-card-preview", "");
+    document.body.appendChild(zoom);
+    useUiStore.setState({ inspectedObjectId: 7, previewSticky: true, handZoomSourceId: 7, handZoomOwner: 3 });
+
+    clearPromptOverlayState();
+
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().previewSticky).toBe(false);
+    // A zoom is mounted: it releases the id itself when its exit ends.
+    expect(useUiStore.getState().handZoomSourceId).toBe(7);
+    zoom.remove();
+    useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
+  });
+
+  it("releases a leftover hand zoom source when no zoom is mounted to release it", () => {
+    useUiStore.setState({ handZoomSourceId: 7, handZoomOwner: 3 });
+
+    clearPromptOverlayState();
+
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    expect(useUiStore.getState().handZoomOwner).toBeNull();
+  });
+
+  it("clears the mobile hand pose and both kinds of return suppression at a game boundary", () => {
     useUiStore.setState({
       mobileHandGesture: {
         objectId: 1,
@@ -93,11 +120,15 @@ describe("clearPromptOverlayState", () => {
         playable: true,
         castReady: true,
       },
+      cardCarrySettleOwners: new Set([Symbol("carry")]),
+      cardReturnPreviewOwners: new Set(["refusal"]),
     });
 
     clearPromptOverlayState();
 
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0);
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
   });
 
   it("clears active and queued roll overlays at a game boundary", () => {

@@ -108,7 +108,7 @@ describe("PopoverMenu", () => {
         expect(event.defaultPrevented).toBe(false);
         expect(documentKeyDown).not.toHaveBeenCalled();
         expect(windowKeyDown).not.toHaveBeenCalled();
-        expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
+        expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(false);
       } finally {
         document.removeEventListener("keydown", documentKeyDown);
         window.removeEventListener("keydown", windowKeyDown);
@@ -512,5 +512,66 @@ describe("PopoverMenu", () => {
 
     if (originalWidth === undefined) delete (window as { innerWidth?: number }).innerWidth;
     else Object.defineProperty(window, "innerWidth", originalWidth);
+  });
+
+  it.each([300, 700])("matches a scaled HUD trigger and clamps the panel in a %spx viewport", (width) => {
+    const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const originalHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 200 });
+    const offset = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(28);
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 100, 56, 56));
+    try {
+      render(
+        <PopoverMenu ariaLabel="HUD modes" menuWidthPx={224} matchTriggerScale>
+          {() => <button type="button" role="menuitem">Mode</button>}
+        </PopoverMenu>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "HUD modes" }));
+      expect(screen.getByRole("menu", { name: "HUD modes" })).toHaveStyle({
+        left: "8px", width: `${Math.min(448, width - 16)}px`, bottom: "104px", maxHeight: "88px",
+      });
+      expect(screen.getByRole("menuitem").parentElement?.style.zoom).toBe("2");
+    } finally {
+      bounds.mockRestore();
+      offset.mockRestore();
+      if (originalWidth) Object.defineProperty(window, "innerWidth", originalWidth);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (originalHeight) Object.defineProperty(window, "innerHeight", originalHeight);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+
+  it("leaves no copy of its items after close unless its host opts into the fade", () => {
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+      if (element === document.documentElement) {
+        return { getPropertyValue: (name: string) => (name === "--menu-exit-ms" ? "150" : "") } as CSSStyleDeclaration;
+      }
+      return originalGetComputedStyle(element, pseudo);
+    });
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      ({ matches: false, media: query }) as MediaQueryList,
+    );
+    try {
+      render(
+        <PopoverMenu ariaLabel="Deck actions">
+          {(close) => (
+            <button type="button" role="menuitem" onClick={close}>Archive deck</button>
+          )}
+        </PopoverMenu>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Deck actions" }));
+      expect(screen.getByRole("menuitem", { name: "Archive deck" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive deck" }));
+
+      // The app's 150ms exit token is present, yet the shared default closes at once: no fading copy keeps live items.
+      expect(document.querySelector("[data-popover-menu]")).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Archive deck", hidden: true })).not.toBeInTheDocument();
+    } finally {
+      computed.mockRestore();
+      media.mockRestore();
+    }
   });
 });

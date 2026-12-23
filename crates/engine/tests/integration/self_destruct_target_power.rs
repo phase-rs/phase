@@ -2,6 +2,7 @@
 //! amounts come from the first target creature's current power.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ContinuousModification, DamageSource, Effect, StaticDefinition, TargetFilter, TargetRef,
@@ -168,7 +169,8 @@ fn self_destruct_uses_two_power_and_only_the_source_dies() {
     assert_eq!(state.objects[&source].zone, Zone::Graveyard);
     assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
     assert_eq!(
-        state.objects[&recipient].damage_marked, 2,
+        state.objects[&recipient].damage_marked(Reader::Outside),
+        2,
         "CR 120.1 + CR 208.1: the recipient takes the selected source's power"
     );
 }
@@ -186,7 +188,7 @@ fn self_destruct_three_power_trades_both_creatures() {
 fn self_destruct_uses_modified_effective_power() {
     let (mut runner, spell, source, recipient) = setup((2, 2), (3, 3), true);
     assert_eq!(
-        runner.state().objects[&source].power,
+        runner.state().objects[&source].power(Reader::Outside),
         Some(3),
         "the continuous anthem must make the selected source's effective power 3"
     );

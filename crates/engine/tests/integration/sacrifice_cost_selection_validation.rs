@@ -7,9 +7,9 @@ use engine::game::effects::attach::attach_to;
 use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, ControllerRef, Effect,
-    QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost, SacrificeRequirement,
-    TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin,
+    ControllerRef, Effect, QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost,
+    SacrificeRequirement, TargetFilter, TypeFilter, TypedFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
@@ -227,7 +227,7 @@ fn public_concession_refuses_stale_sacrifice_before_any_payment() {
                 .unwrap();
                 // CR 701.21a: The payer sacrifices its controlled permanent into the owner's graveyard.
                 assert!(runner.state().players[2].graveyard.contains(&fodder));
-                assert!(result.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == fodder && *player_id == P0)));
+                assert!(result.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == fodder && *player_id == P0)));
                 assert!(result.events.iter().any(|event| matches!(event, GameEvent::ZoneChanged { object_id, record, .. } if *object_id == fodder && record.controller == P0)));
                 finish_payoff(&mut runner, source, &[fodder]);
             }
@@ -696,7 +696,7 @@ fn normal_and_replacement_sacrifice_settle_once_and_survive_checked_restore() {
                 }
                 assert_eq!(runner.state().players[0].mana_pool.total(), 3);
                 for id in [a, b] {
-                    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == id && *player_id == P0)).count(), 1);
+                    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == id && *player_id == P0)).count(), 1);
                     assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to, record } if *object_id == id && *to == if replacement && accept { Zone::Exile } else { Zone::Graveyard } && record.controller == P0)).count(), 1);
                 }
                 assert!(
@@ -1032,7 +1032,8 @@ fn selected_keyword_sacrifice_revalidates_its_current_quality() {
                 match kind {
                     "offering" => SpellCostSource::Offering,
                     "emerge" | "emerge_artifact" => SpellCostSource::Emerge,
-                    _ => SpellCostSource::Other,
+                    "other" => SpellCostSource::Additional(AdditionalCostOrigin::Printed),
+                    _ => unreachable!("unexpected sacrifice cost kind {kind}"),
                 }
             );
             let AbilityCost::Sacrifice(selected) = cost.as_ref() else {

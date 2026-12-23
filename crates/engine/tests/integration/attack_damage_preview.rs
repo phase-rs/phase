@@ -69,7 +69,10 @@ fn wire_target(target: AttackTarget) -> serde_json::Value {
 }
 
 fn preview(damage: u32, life_loss: u32) -> UnblockedAttackPreview {
-    UnblockedAttackPreview { damage, life_loss }
+    UnblockedAttackPreview {
+        damage,
+        life_loss_by_target: [(String::from("Player-1"), life_loss)].into(),
+    }
 }
 
 /// Plain power, double strike (CR 702.4b), infect (CR 120.3b), and the `valid_attacker_ids`
@@ -93,7 +96,7 @@ fn unblocked_attack_preview_reads_combat_damage_authority_per_attacker() {
     let wire = serde_json::to_value(&views).expect("derived views serialize");
     assert_eq!(
         wire["unblocked_attack_previews"][bears.0.to_string()],
-        serde_json::json!({ "damage": 2, "life_loss": 2 }),
+        serde_json::json!({ "damage": 2, "life_loss_by_target": { "Player-1": 2 } }),
     );
     let previews = views.unblocked_attack_previews;
     // Reach guard: the map is keyed by exactly the prompt's attack-eligible creatures.
@@ -212,5 +215,85 @@ fn attack_targets_drop_a_planeswalker_removed_from_combat() {
     assert_eq!(
         after[at_player.0.to_string()],
         wire_target(AttackTarget::Player(P1))
+    );
+}
+
+#[test]
+fn recipient_scoped_infect_changes_only_the_matching_players_damage_result() {
+    use engine::types::ability::{StaticDefinition, TargetFilter};
+    use engine::types::statics::{DamageResultKeyword, StaticMode};
+
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        ],
+    );
+    let sizzle = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Sizzle",
+            false,
+            "Sizzle deals 3 damage to each opponent.",
+        )
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    // Synthetic fixture: no supported printed card yet produces a
+    // recipient-scoped infect static. The nearest printed analogues are
+    // Everlasting Torment (the same mode, global wither) and Phyrexian Unlife
+    // ("all damage is dealt to you as though its source had infect", deferred
+    // because its loss protection needs its own fix). Scoping the rule to P1
+    // is the only way to give the same source different results for two
+    // recipients, which is what this test pins.
+    scenario
+        .add_enchantment_from_oracle(P1, "Scoped damage rule", "")
+        .with_static_definition(
+            StaticDefinition::new(StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Infect,
+            })
+            .affected(TargetFilter::Controller),
+        );
+
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    let outcome = runner.cast(sizzle).resolve();
+    // CR 609.4 + CR 120.3a + CR 120.3b: one Sizzle gives poison only to P1.
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    outcome.assert_life_delta(P1, 0);
+    outcome.assert_life_delta(p2, -3);
+    assert_eq!(outcome.state().players[1].poison_counters, 3);
+    assert_eq!(outcome.state().players[2].poison_counters, 0);
+
+    drive_to_declare_attackers(&mut runner);
+    let wire = serde_json::to_value(derive_views(runner.state(), Some(P0))).unwrap();
+    let preview = &wire["unblocked_attack_previews"][bears.0.to_string()];
+    let projected_loss =
+        |player: PlayerId| preview["life_loss_by_target"][format!("Player-{}", player.0)].as_u64();
+    assert_eq!(projected_loss(p2), Some(2));
+    assert_eq!(projected_loss(P1), Some(0));
+}
+
+#[test]
+fn unblocked_attack_preview_projects_life_loss_for_each_target() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let jace = scenario.add_real_card(P1, "Jace Beleren", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    drive_to_declare_attackers(&mut runner);
+    let wire = serde_json::to_value(derive_views(runner.state(), Some(P0))).unwrap();
+    assert_eq!(
+        wire["unblocked_attack_previews"][bears.0.to_string()]["life_loss_by_target"],
+        serde_json::json!({ "Player-1": 2, (format!("Planeswalker-{}", jace.0)): 0 }),
     );
 }

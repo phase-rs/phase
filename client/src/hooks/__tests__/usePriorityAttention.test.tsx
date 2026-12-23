@@ -142,6 +142,28 @@ describe("usePriorityAttentionController", () => {
     expect(result.current.chimeCount).toBe(0);
   });
 
+  it("treats a live Auto-pass over a saved Full Control as Auto-pass", () => {
+    const { result } = mount();
+
+    act(() => {
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+      vi.advanceTimersByTime(MIN_WAIT_BEFORE_ALERT_MS * 2);
+    });
+    const waitingFor = buildPriorityWaitingFor({ type: "Priority", data: { player: LOCAL } });
+    act(() => {
+      useGameStore.setState({
+        gameState: {
+          ...stateWithPriorityOn(LOCAL),
+          priority_passing_modes: { [LOCAL]: "AutoPass" },
+        },
+        waitingFor,
+        autoPassRecommended: true,
+      });
+    });
+
+    expect(result.current).toEqual({ cue: "none", chimeCount: 0 });
+  });
+
   it("stays silent when the opponent holds priority", () => {
     const { result } = mount();
 

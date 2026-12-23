@@ -1,5 +1,5 @@
 import { act, createRef } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, TargetRef, WaitingFor } from "../../../adapter/types.ts";
@@ -8,6 +8,7 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import {
   buildCopyTargetSlot,
   buildGameState,
+  buildPlayers,
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   chooseTokenHostWaitingForFactory,
@@ -17,6 +18,24 @@ import {
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHud } from "../PlayerHud.tsx";
+
+/** Tablets and the desktop mount the bottom row; only a phone keeps the stacked
+ *  plate. These tests are about the plate's own drawing at a width that has room
+ *  for a life bar, so they stand a phone in at that width. */
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("../../../hooks/useIsPhoneScreen.ts", () => ({ useIsPhoneScreen: () => phone.on }));
+
+function useStackedPlate() {
+  const width = window.innerWidth;
+  beforeEach(() => {
+    phone.on = true;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+  });
+  afterEach(() => {
+    phone.on = false;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  });
+}
 
 describe("PlayerHud", () => {
   beforeEach(() => {
@@ -52,7 +71,7 @@ describe("PlayerHud", () => {
     expect(screen.queryByText("Speed")).toBeNull();
   });
 
-  it("hands its root to a ref and marks the Manual / Undo column for the action rail", () => {
+  it("hands its root to a ref and marks the Undo column for the action rail", () => {
     // ActionRailStatusRow measures this root and this column to keep its
     // status chips clear of the plate on short landscape screens (#11010).
     const ref = createRef<HTMLDivElement>();
@@ -60,6 +79,254 @@ describe("PlayerHud", () => {
 
     expect(ref.current).toHaveAttribute("data-player-hud", "0");
     expect(ref.current?.querySelector("[data-player-hud-side-controls]")).not.toBeNull();
+  });
+
+  it("keeps the mode and Manual chips on the slim bar, not in its side controls", () => {
+    render(<PlayerHud />);
+    const bar = document.querySelector<HTMLElement>("[data-player-bar-layout]")!;
+    expect(within(bar).getByRole("button", { name: /^Priority control:/ })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Manual" })).toBeInTheDocument();
+    const side = document.querySelector<HTMLElement>("[data-player-hud-side-controls]")!;
+    expect(within(side).queryByRole("button", { name: "Manual" })).toBeNull();
+  });
+
+  describe("turn mark (CR 805.4a, CR 800.4j)", () => {
+    const marked = () => document.querySelector("[data-hud-target]")!.getAttribute("data-turn-active");
+    const turnState = (active: number, derivedTurn: NonNullable<GameState["derived"]>["turn"]) =>
+      buildGameState({
+        turn_number: 5,
+        active_player: active,
+        players: buildPlayers([0, 1, 2, 3]),
+        derived: { turn: derivedTurn },
+      });
+
+    it("marks the plate on a teammate's shared team turn", () => {
+      useGameStore.setState({ gameState: turnState(1, { owner: { type: "Team", data: [0, 1] } }) });
+      render(<PlayerHud />);
+      expect(marked()).toBe("true");
+    });
+
+    it("marks nobody while a beginning-of-game ability is offered (CR 103.6)", () => {
+      // Captured shape: the engine begins turn 1 at the starter but publishes no
+      // `turn` view (derived_views.rs `turn_view`, mulligan.rs begin-game test)
+      // and still writes `pass_destination`: the omitted view says "not yet".
+      const gameState = buildGameState({
+        turn_number: 1,
+        active_player: 0,
+        players: buildPlayers([0, 1]),
+        derived: { pass_destination: null },
+      });
+      useGameStore.setState({
+        gameState,
+        waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
+      });
+      render(<PlayerHud />);
+      expect(marked()).toBeNull();
+    });
+
+    it("marks nobody when a payload carries no derived views, whatever active_player says", () => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 1, active_player: 0, players: buildPlayers([0, 1]), derived: {},
+        }),
+        waitingFor: { type: "OptionalEffectChoice", data: { player: 0, source_id: 1 } },
+      });
+      render(<PlayerHud />);
+      expect(marked()).toBeNull();
+    });
+
+    it("leaves the plate unmarked on the opposing team's turn and on a turn with no owner", () => {
+      useGameStore.setState({ gameState: turnState(2, { owner: { type: "Team", data: [2, 3] } }) });
+      const { unmount } = render(<PlayerHud />);
+      expect(marked()).toBeNull();
+      unmount();
+
+      // The departed seat 0 is still `active_player`; the engine says nobody owns the turn.
+      useGameStore.setState({ gameState: turnState(0, { owner: null }) });
+      render(<PlayerHud />);
+      expect(marked()).toBeNull();
+    });
+  });
+
+  const SEVENTEEN_OF_20 = {
+    tier: "High" as const,
+    bar: { starting: 20, filled: 17, layer: 0, layer_filled: 0, surplus: 0 },
+  };
+
+  describe("life bar hide threshold (Howard 2026-12-06)", () => {
+    // The stacked plate draws the bar; a phone-width window keeps that plate,
+    // and below desktop width the bar needs a tablet's height.
+    const TABLET_HEIGHT = 700;
+    const originalHeight = window.innerHeight;
+    const originalWidth = window.innerWidth;
+    beforeEach(() => {
+      phone.on = true;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+    });
+    afterEach(() => {
+      phone.on = false;
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    });
+    const renderAt = (height: number) => {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 5,
+          players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
+          derived: { life_projections: { "0": SEVENTEEN_OF_20 } },
+        }),
+      });
+      return render(<PlayerHud />);
+    };
+
+    it("draws the plate's bar at the first clean height", () => {
+      const { container } = renderAt(TABLET_HEIGHT);
+      expect(container.querySelector("[data-hud-plate] [data-life-bar]")).not.toBeNull();
+    });
+
+    it("hides the plate's bar one pixel below it and keeps the name row and number", () => {
+      const { container } = renderAt(TABLET_HEIGHT - 1);
+      expect(container.querySelector("[data-life-bar]")).toBeNull();
+      expect(container.querySelector("[data-hud-plate]")?.textContent).toContain("17");
+    });
+  });
+
+  describe("a seat with no bar reserves no bar space (mounted, with the rail and phase chip)", () => {
+    useStackedPlate();
+    const states = {
+      "an infinite total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: { life_magnitude: { "0": "Unbounded" as const }, life_projections: { "0": { tier: "High" as const } } } },
+      "no published starting total": { players: [{ id: 0, life: 17 }, { id: 1, life: 20 }], derived: {} },
+    };
+    for (const [name, { players, derived }] of Object.entries(states)) {
+      it(`${name}: no bar, no bar row, no bar minimum width`, () => {
+        useGameStore.setState({
+          gameState: buildGameState({ turn_number: 5, players: buildPlayers(players), derived }),
+        });
+        const { container } = render(<PlayerHud />);
+        const plate = container.querySelector("[data-hud-plate]")!;
+        expect(plate.querySelector("[data-life-bar]")).toBeNull();
+        expect(plate.querySelector("[data-hud-name-row]")).toHaveClass("justify-center");
+        expect(plate.querySelector(":scope > div > div.w-full.min-w-0:empty")).toBeNull();
+        expect(container.querySelector("[data-player-hud-side-controls]")).not.toBeNull();
+      });
+    }
+
+    it("a seat with a bar spreads its name row over it (control case)", () => {
+      useGameStore.setState({
+        gameState: buildGameState({
+          turn_number: 5,
+          players: buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]),
+          derived: { life_projections: { "0": SEVENTEEN_OF_20 } },
+        }),
+      });
+      const { container } = render(<PlayerHud />);
+      expect(container.querySelector("[data-hud-plate] [data-life-bar]")).not.toBeNull();
+      expect(container.querySelector("[data-hud-name-row]")).toHaveClass("justify-between");
+    });
+  });
+
+  describe("the stacked plate", () => {
+    useStackedPlate();
+
+    it("prints no step-and-turn line: the action rail's phase chip names the step", () => {
+      useGameStore.setState({
+        gameState: buildGameState({ turn_number: 5, phase: "PreCombatMain" }),
+      });
+      const { container } = render(<PlayerHud />);
+      // The plate itself is up, so the absence below is not an empty render.
+      expect(container.querySelector("[data-hud-plate]")).not.toBeNull();
+      expect(container).not.toHaveTextContent("Main 1");
+      expect(container).not.toHaveTextContent("Your turn");
+    });
+  });
+
+  describe("2HG with the other side eliminated (engine projection: living side only)", () => {
+    useStackedPlate();
+    // life_views / shared_life_members publish living seats only, so the departed
+    // side has no shared_life entry; its life projection is a tier with no bar.
+    const sideGone = () => buildGameState({
+      turn_number: 6,
+      // The engine sums the members' own life fields into the pool (players.rs life_fields_total,
+      // derived_views.rs life_views), so unequal shares that add up to the published 22.
+      players: buildPlayers([{ id: 0, life: 9 }, { id: 1, life: 13 }, { id: 2, life: 0 }, { id: 3, life: 0 }]),
+      eliminated_players: [2, 3],
+      derived: {
+        pass_destination: null,
+        shared_life: [{ current: 22, starting: 30, members: [0, 1] }],
+        starting_life: null,
+        life_projections: {
+          "0": { tier: "High", bar: { starting: 30, filled: 22, layer: 0, layer_filled: 0, surplus: 0 } },
+          "1": { tier: "High", bar: { starting: 30, filled: 22, layer: 0, layer_filled: 0, surplus: 0 } },
+          "2": { tier: "Low" },
+          "3": { tier: "Low" },
+        },
+      } as never,
+    });
+
+    it("a surviving seat draws the side's 22 of 30 as a 73.33% bar", () => {
+      useGameStore.setState({ gameState: sideGone() });
+      const { container } = render(<PlayerHud />);
+      const now = container.querySelector<HTMLElement>("[data-hud-plate] .life-bar-now");
+      expect(now?.style.width).toMatch(/^73\.33/);
+      expect(within(container.querySelector("[data-hud-plate]") as HTMLElement).getByText("22")).toBeInTheDocument();
+    });
+
+    it("a departed seat's own plate draws no bar and keeps its red number", () => {
+      useMultiplayerStore.setState({ activePlayerId: 2, isSpectator: false });
+      // An online table takes its seat off the wire, so the plate is the departed seat 2's.
+      useGameStore.setState({ gameMode: "online", gameState: sideGone() });
+      const { container } = render(<PlayerHud />);
+      const plate = container.querySelector("[data-hud-plate]")!;
+      expect(plate.querySelector("[data-life-bar]")).toBeNull();
+      expect(plate.querySelector("[data-hud-name-row]")).toHaveClass("justify-center");
+      // getByText throws when the number is missing, so removing it cannot pass.
+      const number = within(plate as HTMLElement).getByText("0");
+      expect(number.closest("[class*='text-red-400']")).not.toBeNull();
+    });
+  });
+
+  it("draws the life number alone on the row, with no health line", () => {
+    const players = buildPlayers([{ id: 0, life: 17 }, { id: 1, life: 20 }]);
+    useGameStore.setState({
+      gameState: buildGameState({ players, derived: { life_projections: { "0": SEVENTEEN_OF_20 } } }),
+    });
+    render(<PlayerHud />);
+    const row = document.querySelector<HTMLElement>("[data-player-bar-layout]")!;
+    expect(within(row).getByText("17")).toBeInTheDocument();
+    expect(row.querySelector("[data-life-bar]")).toBeNull();
+  });
+
+  it("reaches all eleven steps from the two-mains row", () => {
+    const width = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
+    useGameStore.setState({ gameState: buildGameState({ derived: { turn: { owner: { type: "Individual", data: 0 } } } }) });
+    render(<PlayerHud />);
+
+    // All eleven are there at once, each its own button: no mark or dialog to open first.
+    const tiles = screen.getByTestId("bar-phase-tiles");
+    expect(within(tiles).getAllByRole("button", { name: /^Phase stop:/ })).toHaveLength(11);
+    expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  });
+
+  it("floats life changes from the docked bar's own number", () => {
+    render(<PlayerHud />);
+    expect(document.querySelector('[data-hud-plate] [data-life-pop-host="0"]')).not.toBeNull();
+  });
+
+  it("does not fold the row for where its items are drawn mid-movement", () => {
+    Object.assign(HTMLElement.prototype, { getAnimations: () => [{ cancel: () => {} }] });
+    const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(1000);
+    const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    try {
+      render(<PlayerHud />);
+      expect(document.querySelector("[data-player-bar-layout]")).toHaveAttribute("data-player-bar-layout", "full");
+    } finally {
+      scrollWidth.mockRestore();
+      clientWidth.mockRestore();
+      Reflect.deleteProperty(HTMLElement.prototype, "getAnimations");
+    }
   });
 
   it("hides local zero poison counters", () => {
@@ -91,11 +358,11 @@ describe("PlayerHud", () => {
   //
   // `isValidTarget` is now
   // `useCanActForWaitingState() && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId)`.
-  // `HudPlate` renders a `<button>` when it has an `onClick` and a `<div>`
-  // otherwise (HudPlate.tsx), so `[data-hud-plate]`'s tagName reads
-  // `isValidTarget` directly.
+  // The target control (`[data-hud-target]`: the slim bar's avatar-and-life
+  // cluster, or the stacked plate) is a `<button>` when it has an `onClick` and
+  // a `<div>` otherwise, so its tagName reads `isValidTarget` directly.
   describe("player-target affordance", () => {
-    const plateTag = () => document.querySelector("[data-hud-plate]")?.tagName;
+    const plateTag = () => document.querySelector("[data-hud-target]")?.tagName;
 
     function mount(waitingFor: WaitingFor, gameState: GameState = buildGameState()) {
       const dispatch = vi.fn().mockResolvedValue([]);
@@ -139,7 +406,7 @@ describe("PlayerHud", () => {
       );
 
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -157,7 +424,7 @@ describe("PlayerHud", () => {
       );
 
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -175,7 +442,7 @@ describe("PlayerHud", () => {
       );
 
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -194,7 +461,7 @@ describe("PlayerHud", () => {
       );
 
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -211,7 +478,7 @@ describe("PlayerHud", () => {
       });
 
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -225,7 +492,7 @@ describe("PlayerHud", () => {
       });
 
       expect(plateTag()).toBe("DIV");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).not.toHaveBeenCalled();
     });
 
@@ -235,7 +502,7 @@ describe("PlayerHud", () => {
       const { dispatch } = mount(targetSelection([1]));
 
       expect(plateTag()).toBe("DIV");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).not.toHaveBeenCalled();
     });
 
@@ -244,7 +511,7 @@ describe("PlayerHud", () => {
     it("gives a spectating client no affordance, and the seated client the same fixture as a reach guard", () => {
       const seated = mount(targetSelection([0]));
       expect(plateTag()).toBe("BUTTON");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(seated.dispatch).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
@@ -264,7 +531,7 @@ describe("PlayerHud", () => {
       render(<PlayerHud />);
 
       expect(plateTag()).toBe("DIV");
-      fireEvent.click(document.querySelector("[data-hud-plate]")!);
+      fireEvent.click(document.querySelector("[data-hud-target]")!);
       expect(dispatch).not.toHaveBeenCalled();
     });
 
@@ -301,7 +568,7 @@ describe("PlayerHud", () => {
         expect(document.querySelector("[data-player-hud]")?.getAttribute("data-player-hud"))
           .toBe("1");
         expect(plateTag()).toBe("BUTTON");
-        fireEvent.click(document.querySelector("[data-hud-plate]")!);
+        fireEvent.click(document.querySelector("[data-hud-target]")!);
         expect(dispatch).toHaveBeenCalledWith({
           type: "ChooseTarget",
           data: { target: { Player: 1 } },
@@ -314,7 +581,7 @@ describe("PlayerHud", () => {
         expect(document.querySelector("[data-player-hud]")?.getAttribute("data-player-hud"))
           .toBe("1");
         expect(plateTag()).toBe("DIV");
-        fireEvent.click(document.querySelector("[data-hud-plate]")!);
+        fireEvent.click(document.querySelector("[data-hud-target]")!);
         expect(dispatch).not.toHaveBeenCalled();
       });
     });

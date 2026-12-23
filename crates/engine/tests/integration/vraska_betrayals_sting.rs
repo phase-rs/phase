@@ -19,6 +19,7 @@
 //! `GameRunner` fluent activation — then read the post-resolution / post-layer
 //! state. Not AST-shape tests.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::layers::evaluate_layers;
@@ -70,12 +71,13 @@ fn wire_vraska(
     let obj = state.objects.get_mut(&vraska).expect("vraska");
     obj.card_types.core_types = vec![CoreType::Planeswalker];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(parsed.abilities.clone());
     obj.base_abilities = Arc::new(parsed.abilities.clone());
 }
@@ -143,7 +145,7 @@ fn vraska_minus9_no_op_when_target_already_poisoned() {
         .objects
         .get(&vraska)
         .unwrap()
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0);

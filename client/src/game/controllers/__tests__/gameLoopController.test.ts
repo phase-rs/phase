@@ -52,7 +52,7 @@ vi.mock("../../../stores/preferencesStore", () => ({
       priorityPassingMode: fullControl ? "FullControl" : "Standard",
     }),
   },
-  holdsFullControl: (state: { priorityPassingMode: string }) => state.priorityPassingMode === "FullControl",
+  holdsFullControl: (mode: string) => mode === "FullControl",
 }));
 
 vi.mock("../aiController", () => ({
@@ -64,6 +64,7 @@ vi.mock("../aiController", () => ({
 }));
 
 import { createGameLoopController } from "../gameLoopController";
+import { newCardGestureHoldOwner, useUiStore } from "../../../stores/uiStore";
 
 function priority(player: number): WaitingFor {
   return buildPriorityWaitingFor({ data: { player } });
@@ -96,6 +97,27 @@ describe("gameLoopController auto-pass authorization", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([
+    ["holds the window on a saved Full Control", undefined, 0],
+    ["passes it while the engine holds Auto-pass over that saved Full Control", "AutoPass", 1],
+  ] as const)("%s", async (_label, engineMode, passes) => {
+    fullControl = true;
+    const waitingFor = priority(0);
+    const gameState = stateFor(waitingFor, 0);
+    storeState = {
+      waitingFor,
+      gameState: engineMode ? { ...gameState, priority_passing_modes: { 0: engineMode } } : gameState,
+      autoPassRecommended: true,
+    };
+
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(dispatchAction).toHaveBeenCalledTimes(passes);
+    controller.dispose();
   });
 
   it("auto-passes when the local player controls another player's turn", async () => {
@@ -347,6 +369,45 @@ describe("gameLoopController auto-pass authorization", () => {
 
     expect(dispatchResolveAll).not.toHaveBeenCalled();
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
+    controller.dispose();
+  });
+
+  it("holds auto-pass while a card gesture is held and resumes on release", async () => {
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+
+    // Lifting a card clears the armed beat before it fires.
+    const owner = newCardGestureHoldOwner();
+    useUiStore.getState().acquireCardGestureHold(owner);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    // Releasing it re-runs the check; the pass goes out once.
+    useUiStore.getState().releaseCardGestureHold(owner);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("stays held until every owner has released", async () => {
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    const first = newCardGestureHoldOwner();
+    const second = newCardGestureHoldOwner();
+    useUiStore.getState().acquireCardGestureHold(first);
+    useUiStore.getState().acquireCardGestureHold(second);
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+
+    useUiStore.getState().releaseCardGestureHold(first);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    useUiStore.getState().releaseCardGestureHold(second);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
     controller.dispose();
   });
 });

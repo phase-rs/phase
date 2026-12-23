@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
+import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -29,6 +31,12 @@ import {
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "/test-card.png", isLoading: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
 }));
 
 const { dispatchActionMock } = vi.hoisted(() => ({ dispatchActionMock: vi.fn() }));
@@ -153,6 +161,169 @@ describe("StackEntry", () => {
     vi.useRealTimers();
   });
 
+  it("keeps a long press made during a refusal's preview suppression for when it ends", () => {
+    vi.useFakeTimers();
+    try {
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(document.querySelector('[data-stack-entry="77"]')!, {
+        button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch",
+      });
+      act(() => vi.advanceTimersByTime(500));
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a long-pressed preview and the pointer leaving the card", () => {
+    function longPressedEntry() {
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      const view = render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      const card = document.querySelector('[data-stack-entry="77"]')!;
+      fireEvent.mouseOver(card);
+      fireEvent.pointerDown(card, {
+        button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "mouse",
+      });
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, previewOwner: "stack:77" });
+      return { card, view };
+    }
+
+    afterEach(() => {
+      act(() => useUiStore.getState().dismissPreview());
+      useUiStore.getState().setAltHeld(false);
+      vi.useRealTimers();
+    });
+
+    it("keeps the Alt-pinned preview when the pointer leaves the card to read its rulings", () => {
+      vi.useFakeTimers();
+      const { card } = longPressedEntry();
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.mouseLeave(card);
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewOwner: "stack:77" });
+    });
+
+    it("closes the preview when the pointer leaves the card and Alt is not held", () => {
+      vi.useFakeTimers();
+      const { card } = longPressedEntry();
+      fireEvent.mouseLeave(card);
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it("still closes by owner a request a refusal holds back, even with Alt held", () => {
+      vi.useFakeTimers();
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      const card = document.querySelector('[data-stack-entry="77"]')!;
+      fireEvent.mouseOver(card);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+      fireEvent.click(card);
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.mouseLeave(card);
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it("closes an Alt-pinned preview when the entry itself leaves the stack", () => {
+      vi.useFakeTimers();
+      const { view } = longPressedEntry();
+      act(() => useUiStore.getState().setAltHeld(true));
+      view.unmount();
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+  });
+
+  it("keeps a click made during a refusal's preview suppression for when it ends", () => {
+    const entry = buildStackEntry({ id: 77, source_id: 42 });
+    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+    fireEvent.click(document.querySelector('[data-stack-entry="77"]')!);
+    act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
+  // A wide touch device: the tap-to-flip preview follows a touch request, as a long press's does,
+  // and a mouse or keyboard activation keeps the desktop preview.
+  it.each(["touch", "mouse", "keyboard"] as const)(
+    "keeps the input of a %s activation made during a refusal for the preview it reveals",
+    (input) => {
+      const innerWidth = window.innerWidth;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      const delver = buildGameObject({
+        id: 42,
+        name: "Delver of Secrets",
+        zone: "Stack",
+        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+        back_face: {
+          name: "Insectile Aberration",
+          power: 3,
+          toughness: 2,
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Insect"] },
+          mana_cost: { type: "NoCost" },
+          keywords: [],
+          abilities: [],
+          color: ["Blue"],
+        },
+      });
+      useGameStore.setState({ gameState: createGameState({ objects: buildObjectMap(delver) }) });
+      const entry = buildStackEntry({ id: 77, source_id: delver.id });
+      try {
+        render(
+          <>
+            <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />
+            <GameCardPreview />
+          </>,
+        );
+        const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+        act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+        fireEvent.mouseOver(card);
+        if (input === "keyboard") {
+          fireEvent.keyDown(card, { key: "Enter" });
+        } else {
+          const press = { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: input };
+          fireEvent.pointerDown(card, press);
+          fireEvent.pointerUp(card, press);
+          fireEvent(card, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+        }
+        act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+        expect(useUiStore.getState()).toMatchObject({
+          inspectedObjectId: delver.id, previewSticky: true, previewInput: input === "touch" ? "touch" : "other",
+        });
+        const flip = screen.queryByRole("button", { name: /Flip/ });
+        if (input === "touch") {
+          expect(flip).toBeInTheDocument();
+          fireEvent.mouseLeave(card, { relatedTarget: flip });
+          expect(useUiStore.getState().inspectedObjectId).toBe(delver.id);
+          fireEvent.mouseOver(card, { relatedTarget: flip });
+          expect(useUiStore.getState()).toMatchObject({ previewInput: "touch", previewSticky: true });
+        } else {
+          expect(flip).not.toBeInTheDocument();
+        }
+        fireEvent.mouseLeave(card, { relatedTarget: document.body });
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      } finally {
+        act(() => {
+          useUiStore.getState().releaseCardReturnPreview("refusal");
+          useUiStore.getState().dismissPreview();
+        });
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
+      }
+    },
+  );
+
   it("identifies the represented stack object and compact group for contextual errors", () => {
     const entry = buildStackEntry({ id: 77, source_id: 42 });
 
@@ -234,12 +405,14 @@ describe("StackEntry", () => {
       const { rerender } = mount(false, { onTap });
       fireEvent.pointerDown(card(), { pointerType: "touch" });
       act(() => card().focus());
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(onTap).toHaveBeenCalledTimes(1);
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
 
       rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onTap={onTap} />);
       fireEvent.pointerDown(card(), { pointerType: "touch" });
+      fireEvent.pointerUp(card(), { pointerType: "touch" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
@@ -247,6 +420,7 @@ describe("StackEntry", () => {
     it("still inspects on a mouse click", () => {
       mount(false);
       fireEvent.pointerDown(card(), { pointerType: "mouse" });
+      fireEvent.pointerUp(card(), { pointerType: "mouse" });
       fireEvent.click(card());
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
@@ -824,6 +998,50 @@ describe("StackEntry", () => {
     expect(badge).toHaveAttribute("title", "Unimplemented: cascade");
   });
 
+  it("shows the paid colors spent with the right plural for one and two", () => {
+    const entry: StackEntryType = buildStackEntry({
+      id: 79,
+      source_id: 52,
+      controller: 0,
+      kind: { type: "Spell", data: { card_id: 9, actual_mana_spent: 0 } },
+    });
+    const gameState = createGameState({
+      objects: buildObjectMap(
+        buildGameObject({ id: 52, card_id: 9, name: "Prismatic Ending", zone: "Stack" }),
+      ),
+      stack: [entry],
+    });
+
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+
+    const details = { source_name: "Prismatic Ending", kind_label: "Spell" };
+    const { rerender } = render(
+      <StackEntry
+        entry={entry}
+        index={0}
+        isTop
+        cardSize={{ width: 120, height: 168 }}
+        details={{ ...details, paid: [{ type: "ColorsSpent", data: { distinct: 1 } }] }}
+      />,
+    );
+
+    expect(screen.getByTestId("stack-paid-chip")).toHaveTextContent("1 color");
+    expect(screen.getByTestId("stack-paid-chip")).not.toHaveTextContent("1 colors");
+
+    rerender(
+      <StackEntry
+        entry={entry}
+        index={0}
+        isTop
+        cardSize={{ width: 120, height: 168 }}
+        details={{ ...details, paid: [{ type: "ColorsSpent", data: { distinct: 2 } }] }}
+      />,
+    );
+    expect(screen.getByTestId("stack-paid-chip")).toHaveTextContent("2 colors");
+  });
+
   it("shows no warning for a fully-supported spell on the stack", () => {
     // Discriminating guard: without it the test above would still pass if the
     // badge were rendered unconditionally for every stack entry.
@@ -1257,6 +1475,24 @@ describe("StackEntry", () => {
       act(() => useAnimationStore.getState().unveilFlight(ENTRY_ID));
 
       // Still mounted: the exit animation is running.
+      expect(entryNode()).not.toBeNull();
+      expect(entryNode()!.style.visibility).toBe("hidden");
+    });
+
+    it("stays hidden through a departing panel's exit after the flight unveils", () => {
+      function Host({ leaving }: { leaving: boolean }) {
+        return (
+          <StackPanelLeavingContext.Provider value={leaving}>
+            <StackEntry key={ENTRY_ID} entry={entry} index={0} isTop cardSize={cardSize} />
+          </StackPanelLeavingContext.Provider>
+        );
+      }
+      useAnimationStore.getState().veilFlight(ENTRY_ID);
+      const { rerender } = render(<Host leaving={false} />);
+
+      rerender(<Host leaving />);
+      act(() => useAnimationStore.getState().unveilFlight(ENTRY_ID));
+
       expect(entryNode()).not.toBeNull();
       expect(entryNode()!.style.visibility).toBe("hidden");
     });

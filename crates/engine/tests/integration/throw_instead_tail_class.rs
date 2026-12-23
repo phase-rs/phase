@@ -36,6 +36,7 @@
 //! Throw / Evil's Thrall. (FIX A is still required for the latter two: without it
 //! the line-level swallow loses the Draw clause before synthesis can fold it.)
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{AbilityDefinition, DamageSource, Effect, ObjectScope, QuantityRef};
 use engine::types::card_type::CoreType;
@@ -189,8 +190,8 @@ fn throw_non_mount_deals_live_power_to_foe_only() {
 
         let outcome = runner.cast(spell).target_objects(&[own, foe]).resolve();
 
-        let foe_damage = outcome.state().objects[&foe].damage_marked;
-        let own_damage = outcome.state().objects[&own].damage_marked;
+        let foe_damage = outcome.state().objects[&foe].damage_marked(Reader::Outside);
+        let own_damage = outcome.state().objects[&own].damage_marked(Reader::Outside);
         assert_eq!(
             foe_damage, expected as u32,
             "non-Mount base {base}: the base creature must deal its LIVE power \
@@ -205,7 +206,7 @@ fn throw_non_mount_deals_live_power_to_foe_only() {
         );
         assert_eq!(
             outcome.state().objects[&own]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -213,7 +214,7 @@ fn throw_non_mount_deals_live_power_to_foe_only() {
             "non-Mount: the +1/+1 COUNTER (the Mount-only override) must NOT be applied"
         );
         assert_eq!(
-            outcome.state().objects[&own].power,
+            outcome.state().objects[&own].power(Reader::Outside),
             Some(expected),
             "non-Mount: the temporary +1/+1 pump must be applied ({base} -> {expected})"
         );
@@ -245,7 +246,7 @@ fn throw_mount_swap_path_applies_counter_and_deals_power() {
 
     assert_eq!(
         outcome.state().objects[&own]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -253,12 +254,12 @@ fn throw_mount_swap_path_applies_counter_and_deals_power() {
         "Mount: the override puts exactly one +1/+1 counter on the base creature"
     );
     assert_eq!(
-        outcome.state().objects[&foe].damage_marked,
+        outcome.state().objects[&foe].damage_marked(Reader::Outside),
         5,
         "Mount: the base creature deals its power (4 base + 1 counter = 5) to the foe"
     );
     assert_eq!(
-        outcome.state().objects[&own].damage_marked,
+        outcome.state().objects[&own].damage_marked(Reader::Outside),
         0,
         "Mount: the base creature is the source and takes 0"
     );
@@ -374,7 +375,7 @@ fn take_the_fall_no_outlaw_draws_and_applies_minus_one() {
     let outcome = runner.cast(spell).target_object(target).resolve();
 
     assert_eq!(
-        outcome.state().objects[&target].power,
+        outcome.state().objects[&target].power(Reader::Outside),
         Some(4),
         "no-outlaw: the base -1/-0 applies (5 -> 4), not the outlaw-only -4/-0"
     );
@@ -403,7 +404,7 @@ fn thats_rough_buddy_otherwise_one_counter_and_draws() {
 
     assert_eq!(
         outcome.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

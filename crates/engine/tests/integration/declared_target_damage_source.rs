@@ -9,6 +9,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -64,7 +65,7 @@ fn mana(runner: &mut GameRunner, colors: &[ManaType]) {
 }
 
 fn damage_marked(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn pick(slot: &TargetSelectionSlot, objects: &[ObjectId]) -> Option<TargetRef> {

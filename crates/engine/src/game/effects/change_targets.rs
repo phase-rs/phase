@@ -62,7 +62,7 @@ pub fn resolve(
 
     if forced_to.is_none() {
         if let Some(prompt) = retarget_prompt(state, stack_entry_index, scope, ability.controller) {
-            state.waiting_for = prompt;
+            state.set_waiting_for(prompt);
         } else {
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
@@ -222,7 +222,9 @@ pub fn resolve(
         if let Some(post) = accepted {
             // CR 115.7b: exactly one position changed; every other position
             // keeps its target and pin.
-            post.write_to(&mut state.stack[stack_entry_index])
+            let entry_id = state.stack[stack_entry_index].id;
+            crate::game::stack::edit_stack_entry(state, entry_id, |entry| post.write_to(entry))
+                .expect("the retargeted entry is on the stack")
                 .expect("retarget completion belongs to the same stack entry");
         }
         // CR 115.7a: if no candidate change is legal, keep every target.

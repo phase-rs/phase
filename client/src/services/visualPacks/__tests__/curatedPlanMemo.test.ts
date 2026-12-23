@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrintingEntry, PrintingsWarmOutcome } from "../../scryfall.ts";
+import type { PrintingEntry, ShardWarmOutcome } from "../../scryfall.ts";
 import { STORAGE_KEY_PREFIX } from "../../../constants/storage.ts";
 import type { DeckEntry } from "../../deckParser.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -20,7 +20,7 @@ const data = vi.hoisted(() => ({
   oracleIds: new Map<string, string>(),
   cards: null as unknown,
   printings: null as unknown,
-  shardsWarm: "warmed" as PrintingsWarmOutcome,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   /** Held open by the window test below, so the plan can be parked exactly
    *  where production parks it: inside `loadScryfallData`. */
   gate: Promise.resolve(),

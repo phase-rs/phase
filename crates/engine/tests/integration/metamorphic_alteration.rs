@@ -14,6 +14,7 @@
 //! and ends when the Aura leaves the battlefield (CR 400.7 / CR 611.2a).
 
 use engine::game::game_object::{AttachTarget, DisplaySource};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -94,9 +95,13 @@ fn enchanted_creature_becomes_copy_of_chosen_and_aura_is_unchanged() {
         host_obj.name, "Serra Angel",
         "CR 707.2c: enchanted host takes on the chosen creature's copiable name"
     );
-    assert_eq!(host_obj.power, Some(4), "host copies the donor's power");
     assert_eq!(
-        host_obj.toughness,
+        host_obj.power(Reader::Outside),
+        Some(4),
+        "host copies the donor's power"
+    );
+    assert_eq!(
+        host_obj.toughness(Reader::Outside),
         Some(4),
         "host copies the donor's toughness"
     );
@@ -217,23 +222,26 @@ fn copied_values_are_a_frozen_snapshot_of_the_chosen_creature() {
         .target_object(host)
         .copy_target(donor)
         .resolve();
-    assert_eq!(runner.state().objects[&host].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&host].power(Reader::Outside),
+        Some(4)
+    );
 
     {
         let donor_obj = runner.state_mut().objects.get_mut(&donor).unwrap();
-        donor_obj.base_power = Some(9);
-        donor_obj.base_toughness = Some(9);
+        donor_obj.set_copiable_base_power(Some(9));
+        donor_obj.set_copiable_base_toughness(Some(9));
     }
     engine::game::layers::evaluate_layers(runner.state_mut());
 
     let host_obj = &runner.state().objects[&host];
     assert_eq!(
-        host_obj.power,
+        host_obj.power(Reader::Outside),
         Some(4),
         "CR 707.2b: the snapshot is frozen — the host keeps the donor's power at choice time"
     );
     assert_eq!(
-        host_obj.toughness,
+        host_obj.toughness(Reader::Outside),
         Some(4),
         "CR 707.2b: later changes to the chosen creature must not propagate to the host"
     );
@@ -272,9 +280,13 @@ fn host_reverts_when_the_aura_leaves_play() {
         host_obj.name, "Grizzly Bears",
         "CR 400.7: the copy ends when the source Aura leaves — the host reverts to its own name"
     );
-    assert_eq!(host_obj.power, Some(2), "host reverts to its printed power");
     assert_eq!(
-        host_obj.toughness,
+        host_obj.power(Reader::Outside),
+        Some(2),
+        "host reverts to its printed power"
+    );
+    assert_eq!(
+        host_obj.toughness(Reader::Outside),
         Some(2),
         "host reverts to its printed toughness"
     );
@@ -317,7 +329,7 @@ fn hexproof_opponent_creature_is_a_legal_copy_donor() {
         "CR 115.10a: an opponent's hexproof creature is still a legal copy CHOICE — the host copies it"
     );
     assert_eq!(
-        host_obj.power,
+        host_obj.power(Reader::Outside),
         Some(4),
         "host copies the hexproof donor's power"
     );
@@ -400,7 +412,7 @@ fn host_is_the_only_creature_and_remains_a_legal_copy_choice() {
         "choosing the host itself copies its own values — the host stays Grizzly Bears"
     );
     assert_eq!(
-        host_obj.power,
+        host_obj.power(Reader::Outside),
         Some(2),
         "self-copy keeps the host's printed power"
     );
@@ -469,7 +481,7 @@ fn two_auras_install_independent_copies_on_their_own_hosts() {
         ha.name, "Serra Angel",
         "host A copies Aura A's donor (Serra Angel)"
     );
-    assert_eq!(ha.power, Some(4));
+    assert_eq!(ha.power(Reader::Outside), Some(4));
     assert!(ha.keywords.contains(&Keyword::Flying));
 
     let hb = &runner.state().objects[&host_b];
@@ -477,7 +489,7 @@ fn two_auras_install_independent_copies_on_their_own_hosts() {
         hb.name, "Hill Giant",
         "host B copies Aura B's donor (Hill Giant)"
     );
-    assert_eq!(hb.power, Some(3));
+    assert_eq!(hb.power(Reader::Outside), Some(3));
     assert!(
         !hb.keywords.contains(&Keyword::Flying),
         "host B must NOT pick up host A's donor's Flying — the two copies are independent"
@@ -526,7 +538,7 @@ fn host_copying_a_token_donor_routes_token_display() {
     let host_obj = &runner.state().objects[&host];
     assert_eq!(host_obj.name, "Angel", "host copies the token donor's name");
     assert_eq!(
-        host_obj.power,
+        host_obj.power(Reader::Outside),
         Some(4),
         "host copies the token donor's power"
     );
@@ -674,6 +686,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
     );
 
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P0,
         library_owner: P0,
         cards: vec![aura],
@@ -692,6 +705,8 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
+        explore_completion: None,
     };
 
     runner
@@ -725,7 +740,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         host_obj.name, "Serra Angel",
         "CR 707.2c: non-spell Aura entry still installs the host copy"
     );
-    assert_eq!(host_obj.power, Some(4));
+    assert_eq!(host_obj.power(Reader::Outside), Some(4));
     assert!(host_obj.keywords.contains(&Keyword::Flying));
 
     let aura_obj = &runner.state().objects[&aura];

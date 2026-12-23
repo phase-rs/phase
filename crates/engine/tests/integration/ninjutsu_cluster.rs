@@ -56,8 +56,8 @@ fn test_3648_commander_ninjutsu_offered_from_command_zone() {
             .objects
             .get_mut(&commander_ninja_id)
             .unwrap();
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         let cost = ManaCost::Cost {
             shards: vec![ManaCostShard::Blue],
             generic: 1,

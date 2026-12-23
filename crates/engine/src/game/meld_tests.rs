@@ -7,6 +7,7 @@
 //! block: exile-both → single melded permanent presenting the result face →
 //! leave-split back to front faces → transform prohibition → ETB firing.
 
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use crate::database::CardDatabase;
@@ -158,8 +159,8 @@ fn meld_exiles_both_produces_single_permanent() {
     // CR 712.4b: the melded permanent presents the RESULT card's characteristics
     // (Brisela 9/10) through the installed layer-1 copy effect.
     assert_eq!(survivor.name, RESULT_NAME);
-    assert_eq!(survivor.power, Some(9));
-    assert_eq!(survivor.toughness, Some(10));
+    assert_eq!(survivor.power(Reader::Outside), Some(9));
+    assert_eq!(survivor.toughness(Reader::Outside), Some(10));
 
     // CR 712.4b / CR 712.21: the survivor's BASE identity is NOT corrupted — it
     // is still its own front face (Gisela), so it returns correctly on leave.
@@ -477,6 +478,7 @@ fn meld_renamed_non_meld_partner_is_noop() {
             duration: Duration::Permanent,
             affected: TargetFilter::SelfRef,
             affected_recipient: None,
+            fixed_affected_set: None,
             modifications: vec![ContinuousModification::SetName {
                 name: "Bruna, the Fading Light".to_string(),
             }],
@@ -1279,8 +1281,11 @@ fn meld_result_seeds_intrinsic_loyalty_counters() {
     let result = &sc.state.objects[&source];
     assert_eq!(result.zone, Zone::Battlefield);
     assert_eq!(result.name, RESULT);
-    assert_eq!(result.counters.get(&CounterType::Loyalty), Some(&7));
-    assert_eq!(result.loyalty, Some(7));
+    assert_eq!(
+        result.counters(Reader::Outside).get(&CounterType::Loyalty),
+        Some(&7)
+    );
+    assert_eq!(result.loyalty(Reader::Outside), Some(7));
     assert_eq!(result.merged_components, vec![source, partner]);
 }
 
@@ -1750,13 +1755,15 @@ fn mishra_production_meld_entry_attack_destination_matrix() {
             object.card_types.core_types.push(CoreType::Battle);
             object.base_card_types.core_types.clear();
             object.base_card_types.core_types.push(CoreType::Battle);
-            object.power = None;
-            object.toughness = None;
-            object.base_power = None;
-            object.base_toughness = None;
-            object.defense = Some(5);
+            object.set_power(None);
+            object.set_toughness(None);
+            object.set_copiable_base_power(None);
+            object.set_copiable_base_toughness(None);
+            object.set_defense(Some(5));
             object.base_defense = Some(5);
-            object.counters.insert(CounterType::Defense, 5);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 5);
         }
         sc.state
             .objects
@@ -1870,13 +1877,13 @@ fn mishra_production_meld_entry_attack_destination_matrix() {
             match destination {
                 AttackTarget::Planeswalker(_) => {
                     assert_eq!(object.base_loyalty, Some(5));
-                    assert_eq!(object.loyalty, Some(5));
-                    assert_eq!(object.counters[&CounterType::Loyalty], 5);
+                    assert_eq!(object.loyalty(Reader::Outside), Some(5));
+                    assert_eq!(object.counters(Reader::Outside)[&CounterType::Loyalty], 5);
                 }
                 AttackTarget::Battle(_) => {
                     assert_eq!(object.base_defense, Some(5));
-                    assert_eq!(object.defense, Some(5));
-                    assert_eq!(object.counters[&CounterType::Defense], 5);
+                    assert_eq!(object.defense(Reader::Outside), Some(5));
+                    assert_eq!(object.counters(Reader::Outside)[&CounterType::Defense], 5);
                 }
                 AttackTarget::Player(_) => unreachable!("players have no permanent pin"),
             }

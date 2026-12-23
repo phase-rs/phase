@@ -256,6 +256,28 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  it("reads the still copy of a seat being measured again, not the hidden seat", () => {
+    rows.removeAttribute("data-opponent-rows");
+    const held = element({ "data-seat-held": "" }, rows);
+    const live = element({ "data-opponent-cards": "" }, held);
+    const card = element({ "data-permanent-card": "7" }, live);
+    const copy = element({ "data-opponent-cards": "" }, rows);
+    const still = element({ "data-board-surface": "" }, copy);
+    const underHint = { left: 1400, right: 1460, top: 126, bottom: 210 };
+    const clear = { left: 100, right: 160, top: 60, bottom: 144 };
+    // Only the hidden seat's card is under the hint: nothing painted is.
+    rects.set(card, underHint);
+    rects.set(still, clear);
+    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(first.result.current).toBe(false);
+    first.unmount();
+    // The copy's card under the hint: that is on screen.
+    rects.set(card, clear);
+    rects.set(still, underHint);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(true);
+  });
+
   it("remeasures when a scroller on the rows' path scrolls", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
     expect(result.current).toBe(false);

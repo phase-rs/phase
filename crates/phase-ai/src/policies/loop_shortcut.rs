@@ -40,8 +40,7 @@
 //!
 //! ## Why the `IterationCount` gate is load-bearing for the CLASS
 //!
-//! `materialize_fixed_shortcut` drives `n` whole cycles and COMMITS each atomically (an
-//! object-growth `None` offer is routed to `materialize_object_growth_shortcut`). It reads
+//! `materialize_fixed_shortcut` drives `n` whole cycles and COMMITS each atomically. It reads
 //! `predicted_winner` at ONE point only — its cross-lethal arm refuses to crown a verdict that
 //! name contradicts — so a count crossing nothing crowns nobody, and a `Fixed(n)` declare is real,
 //! committed board progress needing no crown whoever is latched. A reject that ignored the count
@@ -291,7 +290,11 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     // so ask its certificate whether the drain runs against the proposer. A count
                     // that drains the declarer toward a loss is never progress for them, whoever
                     // the drain crowns at its crossing.
-                    None if certificate.per_cycle.is_none()
+                    None if certificate
+                        .per_cycle
+                        .as_ref()
+                        .and_then(PeriodSignature::bounding)
+                        .is_none()
                         && certificate.drives_toward_a_loss(*proposer) =>
                     {
                         PolicyVerdict::reject(
@@ -325,7 +328,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
 /// (CR 601.2g, CR 605.3a, CR 605.3b), and mana left unspent empties as the step ends (CR 106.4,
 /// CR 500.5), so a count buys none of it; a period that uses the stack (CR 603.3), or whose plays
 /// were not read, keeps its mana. An added combat phase (CR 500.8) buys only what its combat
-/// moves on another axis. An offer with no signature is never read this way.
+/// moves on another axis. An offer with no bounding signature is never read this way.
 fn buys_only_mana_and_combats(
     certificate: &LoopCertificate,
     period: &ConfirmedPeriod,
@@ -335,15 +338,18 @@ fn buys_only_mana_and_combats(
         Some(PeriodPerformance::ManaAbilitiesOnly) => true,
         Some(PeriodPerformance::UsesTheStack) | None => false,
     };
-    certificate.per_cycle.as_ref().is_some_and(|signature| {
-        // Which axes one repetition moves, whichever repetitions the signature states.
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            signature;
-        period
-            .delta
-            .unbounded_axes_for(proposer)
-            .iter()
-            .all(|axis| match axis {
+    certificate
+        .per_cycle
+        .as_ref()
+        .and_then(PeriodSignature::bounding)
+        .is_some_and(|signature| {
+            // Which axes one repetition moves, whichever repetitions the signature states.
+            signature
+                .period
+                .delta
+                .unbounded_axes_for(proposer)
+                .iter()
+                .all(|axis| match axis {
                 ResourceAxis::Mana(_) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
@@ -364,7 +370,7 @@ fn buys_only_mana_and_combats(
                 // CR 107.14: energy stays after the step ends, unlike mana, so a count buys it.
                 | ResourceAxis::Energy(_) => false,
             })
-    })
+        })
 }
 
 /// The fewest whole cycles of this offer's certified period, at most `declared`, that drive
@@ -444,13 +450,14 @@ fn cycles_to_proposer_elimination(
     proposer: PlayerId,
     declared: u32,
 ) -> Option<i64> {
-    let period = match certificate.per_cycle.as_ref()? {
-        PeriodSignature::EveryRepetition(period) => period,
-        // A counted offer's suggestion stops short of its proposer's own departing repetition,
-        // and the suggestion is the only count this seat declares, so this estimate of one
-        // repetition times the count can only make it decline, never declare a fatal count.
-        PeriodSignature::OneRepetition(period) => period,
-    };
+    // A counted offer's suggestion stops short of its proposer's own departing repetition, and
+    // the suggestion is the only count this seat declares, so this estimate of one repetition
+    // times the count can only make it decline, never declare a fatal count.
+    let period = &certificate
+        .per_cycle
+        .as_ref()
+        .and_then(PeriodSignature::bounding)?
+        .period;
 
     // CR 704.3 + CR 704.5a: the first repetition inside which the proposer can reach 0 or less
     // life, off the engine's own authority. A scheduled pin may name the proposer at some
@@ -505,7 +512,9 @@ mod tests {
         PinnedDecision, Ranking, ReplayMode, ShortcutDecisionSchema, TargetPin, TargetSchedule,
     };
     use engine::analysis::loop_check::{LoopCertificate, WinKind};
-    use engine::analysis::resource::{BoardDelta, PeriodSignature, PeriodicDelta, ResourceVector};
+    use engine::analysis::resource::{
+        BoardDelta, PeriodSignature, PeriodicDelta, ResourceVector, SignatureScope,
+    };
     use engine::game::zones::create_object;
     use engine::types::ability::TargetRef;
     use engine::types::game_state::YieldTarget;
@@ -532,6 +541,7 @@ mod tests {
             mandatory: false,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         }
     }
 
@@ -800,6 +810,22 @@ mod tests {
             "{drained:?}"
         );
         assert_eq!(kind_of(&drained), "loop_shortcut_declare_drains_proposer");
+
+        // CR 732.2a: a signature no producer bounded the count with reads as none.
+        let verdict_scoped = |scope| {
+            kind_of(&verdict_for(
+                &rescoped(&fallback(P1), scope),
+                &declare(IterationCount::Fixed(OFFERED)),
+            ))
+        };
+        assert_eq!(
+            verdict_scoped(SignatureScope::Unbounded),
+            "loop_shortcut_declare_drains_proposer"
+        );
+        assert_ne!(
+            verdict_scoped(SignatureScope::EveryRepetition),
+            "loop_shortcut_declare_drains_proposer"
+        );
     }
 
     /// A BOUNDED offer. `points` stays empty because the engine's `Fixed` candidate generator is
@@ -852,7 +878,10 @@ mod tests {
             proposer: P0,
             predicted_winner: None,
             certificate: LoopCertificate {
-                per_cycle: Some(PeriodSignature::EveryRepetition(period)),
+                per_cycle: Some(PeriodSignature {
+                    period,
+                    scope: SignatureScope::EveryRepetition,
+                }),
                 ..cert()
             },
             schema: ShortcutDecisionSchema {
@@ -886,6 +915,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -909,6 +939,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -1207,6 +1238,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let point = either_seat_point(&slot);
         let published = seat_declaration(&[(&slot, P1)]);
@@ -1666,6 +1698,52 @@ mod tests {
         );
     }
 
+    /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
+    /// AI declares that count: the generator emits it beside the decline and the policy prefers it.
+    #[test]
+    fn a_draw_offer_naming_a_count_is_declared() {
+        const OFFERED: u32 = 1_000;
+        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        let state = offer_state_from(
+            P0,
+            None,
+            LoopCertificate {
+                win_kind: None,
+                ..cert()
+            },
+            ShortcutDecisionSchema {
+                iteration_count: IterationCount::Fixed(OFFERED),
+                deliverable_capacity: OFFERED,
+                headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !schema_of(&state).is_bounded(),
+            "REACH-GUARD: no threshold measured"
+        );
+        assert_both_candidates_reach_the_scorer(&state, &config);
+
+        let session = AiSession::arc_from_game(&state);
+        let scored = score_candidates_with_session(&state, P0, &config, &session);
+        let score_of = |wanted: &GameAction| {
+            scored
+                .iter()
+                .find(|(a, _)| a == wanted)
+                .map(|(_, s)| *s)
+                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
+        };
+        let declare_score = score_of(&GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(OFFERED),
+            template: None,
+        });
+        let decline_score = score_of(&GameAction::DeclineShortcut);
+        assert!(
+            declare_score - decline_score > NUDGE_MAX,
+            "declare = {declare_score}, decline = {decline_score}"
+        );
+    }
+
     /// An offer whose period's plays were not read keeps its mana: a count adding red mana for 3
     /// of the proposer's life scores while the proposer survives it, as does the same period
     /// draining P1, and the count that kills the proposer is refused as an elimination.
@@ -1822,12 +1900,7 @@ mod tests {
                 certificate
                     .per_cycle
                     .as_ref()
-                    .map(|signature| match signature {
-                        PeriodSignature::EveryRepetition(period)
-                        | PeriodSignature::OneRepetition(period) => {
-                            period.delta.unbounded_axes_for(P0)
-                        }
-                    }),
+                    .map(|signature| signature.period.delta.unbounded_axes_for(P0)),
                 Some(axes),
                 "{mode:?} {p1:?}: the published signature"
             );
@@ -1888,14 +1961,36 @@ mod tests {
         panic!("no shortcut was offered");
     }
 
+    /// `state`'s offer with its certificate's signature edited by `edit`.
+    fn with_per_cycle(
+        state: &GameState,
+        edit: impl FnOnce(&mut Option<PeriodSignature>),
+    ) -> GameState {
+        let mut edited = state.clone();
+        let WaitingFor::LoopShortcut { certificate, .. } = &mut edited.waiting_for else {
+            unreachable!("the state stands at the offer")
+        };
+        edit(&mut certificate.per_cycle);
+        edited
+    }
+
+    /// `state`'s offer with its signature, or a default one, scoped `scope`.
+    fn rescoped(state: &GameState, scope: SignatureScope) -> GameState {
+        with_per_cycle(state, |per_cycle| {
+            per_cycle
+                .get_or_insert_with(|| PeriodSignature {
+                    period: PeriodicDelta::default(),
+                    scope,
+                })
+                .scope = scope;
+        })
+    }
+
     fn proposer_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
         certificate_of(state)
             .per_cycle
             .as_ref()
-            .map(|signature| match signature {
-                PeriodSignature::EveryRepetition(period)
-                | PeriodSignature::OneRepetition(period) => period.delta.unbounded_axes_for(P0),
-            })
+            .map(|signature| signature.period.delta.unbounded_axes_for(P0))
     }
 
     /// The offer's confirmed period and the declaration it publishes.
@@ -1994,6 +2089,18 @@ mod tests {
             "loop_shortcut_declare_eliminates_proposer",
             "{mode:?}"
         );
+        let unbounded = rescoped(&state, SignatureScope::Unbounded);
+        assert_ne!(
+            kind_of(&verdict_for(
+                &unbounded,
+                &offered_declare(
+                    &unbounded,
+                    IterationCount::Fixed(schema.deliverable_capacity)
+                )
+            )),
+            "loop_shortcut_declare_eliminates_proposer",
+            "{mode:?}: an unbounded signature bounds no count"
+        );
         for action in non_searching_choices(&state) {
             assert!(
                 matches!(
@@ -2042,9 +2149,21 @@ mod tests {
         );
         let count = schema_of(&state).iteration_count.clone();
         assert_eq!(
-            kind_of(&verdict_for(&state, &offered_declare(&state, count))),
+            kind_of(&verdict_for(
+                &state,
+                &offered_declare(&state, count.clone())
+            )),
             "loop_shortcut_declare_buys_only_mana_and_combats",
             "{mode:?}"
+        );
+        let unbounded = rescoped(&state, SignatureScope::Unbounded);
+        assert_ne!(
+            kind_of(&verdict_for(
+                &unbounded,
+                &offered_declare(&unbounded, count)
+            )),
+            "loop_shortcut_declare_buys_only_mana_and_combats",
+            "{mode:?}: an unbounded signature bounds no count"
         );
         for action in non_searching_choices(&state) {
             assert_eq!(action, Some(GameAction::DeclineShortcut), "{mode:?}");
@@ -2079,16 +2198,15 @@ mod tests {
             "loop_shortcut_declare_buys_only_mana_and_combats"
         );
 
-        let mut gained = state.clone();
-        let WaitingFor::LoopShortcut { certificate, .. } = &mut gained.waiting_for else {
-            unreachable!("activate_to_offer stands at the offer")
-        };
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            certificate
-                .per_cycle
+        let gained = with_per_cycle(&state, |per_cycle| {
+            per_cycle
                 .as_mut()
-                .expect("the offer carries its period");
-        period.delta.energy.insert(P0, 1);
+                .expect("the offer carries its period")
+                .period
+                .delta
+                .energy
+                .insert(P0, 1);
+        });
         assert_ne!(
             kind_of(&verdict_for(&gained, &offered_declare(&gained, count))),
             "loop_shortcut_declare_buys_only_mana_and_combats"
@@ -2189,5 +2307,219 @@ mod tests {
             kind_of(&verdict_for(&state, &declare(IterationCount::Fixed(2)))),
             "loop_shortcut_bounded_declare_progress"
         );
+    }
+
+    /// CR 111.2 + CR 120.3a: Forbidden Orchard ("{T}: Add one mana of any color. / Whenever you
+    /// tap this land for mana, target opponent creates a 1/1 colorless Spirit creature token."),
+    /// untapped by Voyaging Satyr ("{T}: Untap target land.") under Freed from the Real ("{U}:
+    /// Untap enchanted creature."), beside Manabarbs ("Whenever a player taps a land for mana,
+    /// this enchantment deals 1 damage to that player."), all P0's: each repetition costs P0 1
+    /// life and makes P1 a Spirit, so the counted offer buys P0 nothing and its declare is refused.
+    #[test]
+    fn a_count_whose_tokens_are_an_opponents_buys_the_proposer_nothing() {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::AbilityKind;
+        use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, ManaChoice};
+        use engine::types::mana::ManaType;
+        use engine::types::phase::Phase;
+
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let orchard = scenario.add_real_card(P0, "Forbidden Orchard", Zone::Battlefield, &db);
+        let satyr = scenario.add_real_card(P0, "Voyaging Satyr", Zone::Battlefield, &db);
+        let freed = scenario.add_real_card(P0, "Freed from the Real", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Manabarbs", Zone::Battlefield, &db);
+        scenario.with_library_top(P0, &["Swamp"; 10]);
+        scenario.with_library_top(P1, &["Swamp"; 10]);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        engine::game::effects::attach::attach_to(runner.state_mut(), freed, satyr);
+        let untaps = runner.state().objects[&freed]
+            .abilities
+            .iter()
+            .rposition(|ability| ability.kind == AbilityKind::Activated)
+            .expect("Freed from the Real's untap ability");
+        let plays = [
+            (orchard, activated_ability(runner.state(), orchard, true)),
+            (satyr, activated_ability(runner.state(), satyr, false)),
+            (freed, untaps),
+        ];
+        let score = |action: &GameAction| match action {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } if *id == orchard => 2,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            } => 2,
+            GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                ..
+            } => 1,
+            _ => 0,
+        };
+        'drive: for &(source_id, ability_index) in plays.iter().cycle().take(12) {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("the activation");
+            loop {
+                let state = runner.state();
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ if engine::ai_support::legal_actions(state)
+                        .iter()
+                        .any(|action| matches!(action, GameAction::DeclareShortcut { .. })) =>
+                    {
+                        break 'drive
+                    }
+                    _ => engine::ai_support::legal_actions(state)
+                        .into_iter()
+                        .filter(|action| {
+                            !matches!(
+                                action,
+                                GameAction::PassPriority
+                                    | GameAction::CancelCast
+                                    | GameAction::UntapLandForMana { .. }
+                                    | GameAction::UnspendPoolMana { .. }
+                                    | GameAction::BackToManaPayment
+                                    | GameAction::Concede { .. }
+                            )
+                        })
+                        .enumerate()
+                        .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                        .map_or(GameAction::PassPriority, |(_, action)| action),
+                };
+                runner.act(action).expect("the drive's answer");
+            }
+        }
+        let state = runner.state().clone();
+        let tokens = |seat: PlayerId| {
+            state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[id].is_token && state.objects[id].controller == seat)
+                .count()
+        };
+        assert!(tokens(P1) > 0, "reach: the period made P1 a Spirit");
+        assert_eq!(tokens(P0), 0);
+        assert!(
+            certificate_of(&state).per_cycle.is_some(),
+            "reach: a counted offer"
+        );
+        let suggested = schema_of(&state).iteration_count.clone();
+        assert_eq!(
+            kind_of(&verdict_for(&state, &offered_declare(&state, suggested))),
+            "loop_shortcut_declare_buys_only_mana_and_combats"
+        );
+    }
+
+    /// CR 508.1b + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
+    /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
+    /// additional combat phase.") wearing Bear Umbra beside Moraug, Fury of Akoum on four seats is
+    /// offered with a defender point, and the seats that do not search declare the offer's own
+    /// defender schedule: P1, then P2 from repetition 13, then P3 from repetition 21.
+    #[test]
+    fn a_charger_offer_is_declared_with_the_defenders_it_publishes() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::LoopDetectionMode;
+        use engine::types::phase::Phase;
+
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in (0..4).map(PlayerId) {
+            if seat != P0 {
+                scenario.with_life(seat, 200);
+            }
+            scenario.with_library_top(seat, &["Island"; 25]);
+        }
+        let charger = scenario.add_real_card(P0, "Hellkite Charger", Zone::Battlefield, &db);
+        for _ in 0..7 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        }
+        scenario.add_real_card(P0, "Moraug, Fury of Akoum", Zone::Battlefield, &db);
+        let umbra = scenario.add_real_card(P0, "Bear Umbra", Zone::Exile, &db);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::zones::remove_from_zone(state, umbra, Zone::Exile, P0);
+        engine::game::zones::add_to_zone(state, umbra, Zone::Battlefield, P0);
+        state.objects.get_mut(&umbra).expect("umbra").zone = Zone::Battlefield;
+        engine::game::effects::attach::attach_to(state, umbra, charger);
+        engine::game::layers::mark_layers_full(state);
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for _ in 0..4000 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::OrderTriggers { triggers, .. } => {
+                    let mut order: Vec<usize> = (0..triggers.len()).collect();
+                    order.sort_by_key(|&at| !triggers[at].description.contains("pay"));
+                    GameAction::OrderTriggers { order }
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::DeclareAttackers { player, .. } if *player == P0 => {
+                    GameAction::DeclareAttackers {
+                        attacks: vec![(charger, AttackTarget::Player(P1))],
+                        bands: vec![],
+                    }
+                }
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                _ => break,
+            };
+            runner.act(action).expect("the Charger drive's action");
+        }
+        let state = runner.state().clone();
+        assert_eq!(
+            schema_of(&state).iteration_count,
+            IterationCount::Fixed(28),
+            "reach: the four-seat offer"
+        );
+        let attacked = |seat: PlayerId| AnnouncementSubject::Seat(seat);
+        for action in non_searching_choices(&state) {
+            let Some(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(28),
+                template: Some(template),
+            }) = action
+            else {
+                panic!("a declaration of 28, got {action:?}");
+            };
+            let defender = template
+                .decisions
+                .iter()
+                .find_map(|decision| match decision {
+                    PinnedDecision::Targets { slot, targets }
+                        if slot.point == ChoicePoint::AttackTarget =>
+                    {
+                        Some(targets.clone())
+                    }
+                    _ => None,
+                });
+            assert_eq!(
+                defender,
+                Some(vec![TargetPin::Scheduled(TargetSchedule::Piecewise(vec![
+                    (0, Ranking::one(attacked(P1))),
+                    (12, Ranking::one(attacked(PlayerId(2)))),
+                    (20, Ranking::one(attacked(PlayerId(3)))),
+                ]))])
+            );
+        }
     }
 }

@@ -165,7 +165,7 @@ describe("PackDisplay pod controller", () => {
     fireEvent.click(screen.getByRole("button", { name: "Island" }));
     expect(screen.getByRole("button", { name: "Confirm Pick" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["card-1", "card-2"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["card-1", "card-2"], "sideboard");
   });
 });
 
@@ -193,7 +193,7 @@ describe("DraftPodPage pack presentation preferences", () => {
     expect(screen.getByRole("slider", { name: "Pack scale" })).toHaveValue("0.83");
 
     fireEvent.change(screen.getByRole("slider", { name: "Pack scale" }), { target: { value: "1.2" } });
-    expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY) ?? "null")).toMatchObject({ schemaVersion: 3, packScale: 1.2 });
+    expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY) ?? "null")).toMatchObject({ schemaVersion: 4, packScale: 1.2 });
     first.unmount();
 
     renderDraftingPage();

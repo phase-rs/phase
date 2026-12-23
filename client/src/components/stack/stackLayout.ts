@@ -1,3 +1,5 @@
+import { screenScale } from "../../utils/screenScale.ts";
+
 // The tag hugs the title line above it: the title starts 9px down the card and
 // is 1.25 lines of text, and the tag sits just under it, so the gap stays the
 // same at every stack scale.
@@ -10,10 +12,13 @@ export const STACK_NAME_TAG_MIN_HEIGHT_PX = 18;
 export const STACK_NAME_TAG_MIN_FONT_PX = 11;
 const NAME_TAG_FONT_RATIO = 0.036;
 // Past this the pill stops growing, so it never outweighs the card at large stack scales.
+// The ceiling is a 1080p one: above it, it grows with the screen like the card does.
 export const STACK_NAME_TAG_MAX_FONT_PX = 17;
 const NAME_TAG_HEIGHT_RATIO = 1.6;
 const NAME_TAG_PAD_X_RATIO = 7 / 18;
 const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
+/** The pill's row is never wider than this share of its card. */
+export const STACK_NAME_TAG_CARD_WIDTH_SHARE = 0.65;
 export const STACK_NAME_TAG_HIT_PX = 44;
 const NAME_TAG_CLEARANCE_PX = 4;
 // Where the printed title bar ends, as a share of the card's height (measured on real art at
@@ -50,7 +55,7 @@ export function stackNameTagPillHeightPx(cardHeight: number): number {
 /** Bold label size: proportional to the card like the printed title, 11px to 17px. */
 export function stackNameTagFontPx(cardHeight: number): number {
   return Math.min(
-    STACK_NAME_TAG_MAX_FONT_PX,
+    Math.round(STACK_NAME_TAG_MAX_FONT_PX * screenScale()),
     Math.max(STACK_NAME_TAG_MIN_FONT_PX, Math.round(cardHeight * NAME_TAG_FONT_RATIO)),
   );
 }
@@ -64,6 +69,15 @@ export function stackNameTagMaxWidthPx(cardHeight: number): number {
   return Math.round(
     (NAME_TAG_MAX_WIDTH_BASE_PX * stackNameTagPillHeightPx(cardHeight)) / STACK_NAME_TAG_MIN_HEIGHT_PX,
   );
+}
+
+/** The `max-width` inline value of the name tag's row: the pill's own cap and
+ *  the card-width share, plus the row's clear-right calc when a bolt's touch
+ *  target sits on that side. */
+export function stackNameTagMaxWidthStyle(cardHeight: number, rowMaxWidth?: string): string {
+  const cap = `${stackNameTagMaxWidthPx(cardHeight)}px`;
+  const share = `${Math.round(STACK_NAME_TAG_CARD_WIDTH_SHARE * 100)}%`;
+  return rowMaxWidth === undefined ? `min(${cap}, ${share})` : `min(${cap}, ${share}, ${rowMaxWidth})`;
 }
 
 /** Text of the smaller chips and corner badges on a card (targets, paid, Next, xN): one size
@@ -96,6 +110,36 @@ export function stackCornerBadgeTopPx(cardWidth: number, cardHeight: number): nu
     -8,
     Math.floor(printedCostTopPx(cardWidth, cardHeight) - 1) - (stackCornerBadgeLineHeightPx(cardWidth, cardHeight) + 4),
   );
+}
+/** `-right-1` on the corner badge: 0.25rem (4px) past the card's right edge. */
+export const STACK_CORNER_BADGE_RIGHT_REACH_PX = 4;
+
+/** Geometry of the top-right corner badge (Casting, Next) relative to its card: the badge's
+ *  top offset (negative: above the card), its type scale, and its box height (line height
+ *  plus `py-0.5`'s 2px top and bottom padding). The rendered style and the held copy's
+ *  fit both read this, so the tag can never drift outside the room reserved for it. */
+export interface CornerBadgeGeometry {
+  top: number;
+  fontSize: number;
+  lineHeight: number;
+  height: number;
+}
+
+export function stackCornerBadgeGeometry(cardWidth: number, cardHeight: number): CornerBadgeGeometry {
+  const lineHeight = stackCornerBadgeLineHeightPx(cardWidth, cardHeight);
+  return {
+    top: stackCornerBadgeTopPx(cardWidth, cardHeight),
+    fontSize: stackChipFontPx(cardHeight),
+    lineHeight,
+    height: lineHeight + 4,
+  };
+}
+
+/** Inline style of the top-right corner badge (line height as a px string, as the DOM
+ *  has always carried it). */
+export function stackCornerBadgeStyle(cardWidth: number, cardHeight: number): { top: number; fontSize: number; lineHeight: string } {
+  const { top, fontSize, lineHeight } = stackCornerBadgeGeometry(cardWidth, cardHeight);
+  return { top, fontSize, lineHeight: `${lineHeight}px` };
 }
 
 /** The spell's targets chip: a little shorter than the name pill above it, never below 18px. */

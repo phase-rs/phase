@@ -193,14 +193,19 @@ fn mana_ability_paying_the_last_life_mid_cast_does_not_end_the_game_yet() {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } if selection.mana_type == ManaType::Black => {
+            GameAction::TapLandForMana { selection, .. }
+                if selection.mana_type == ManaType::Black =>
+            {
                 Some(selection.clone())
             }
             _ => None,
         })
         .expect("Mana Confluence's {B} is offered mid-cast");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap Mana Confluence for {B}");
 
     // CR 601.2h: still casting; the life payment ended no one's game.

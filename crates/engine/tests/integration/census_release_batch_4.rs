@@ -12,6 +12,7 @@
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
 //! permanents and nothing of the caster's or of the other opponent), then the resolved effect for
 //! each opponent (CR 608.2c), then the printed duration or the rider that follows the fan-out.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -279,7 +280,10 @@ fn zone_of(r: &GameRunner, id: ObjectId) -> Zone {
 
 fn power_toughness(r: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &r.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// The exact keyword (variant and payload), not merely its kind: `Annihilator(1)` is not
@@ -410,7 +414,14 @@ fn elminsters_simulacrum_copies_one_creature_of_each_opponent() {
         .objects
         .values()
         .filter(|o| o.is_token && o.zone == Zone::Battlefield)
-        .map(|o| (o.name.clone(), o.controller, o.power, o.toughness))
+        .map(|o| {
+            (
+                o.name.clone(),
+                o.controller,
+                o.power(Reader::Outside),
+                o.toughness(Reader::Outside),
+            )
+        })
         .collect();
     let mut tokens = tokens;
     tokens.sort();
@@ -507,7 +518,7 @@ fn omega_taps_and_stuns_one_nonland_permanent_of_each_opponent_and_gains_x_once(
         let o = &r.state().objects[&chosen];
         assert!(o.tapped, "{}: tapped", o.name);
         assert_eq!(
-            o.counters.get(&CounterType::Stun).copied(),
+            o.counters(Reader::Outside).get(&CounterType::Stun).copied(),
             Some(2),
             "{}: X = 2 stun counters (two nonbasic lands)",
             o.name
@@ -515,7 +526,11 @@ fn omega_taps_and_stuns_one_nonland_permanent_of_each_opponent_and_gains_x_once(
     }
     for untouched in [t.p1_charm, t.p1_land, t.p2_bear, t.my_bear] {
         let o = &r.state().objects[&untouched];
-        assert!(!o.counters.contains_key(&CounterType::Stun), "{}", o.name);
+        assert!(
+            !o.counters(Reader::Outside).contains_key(&CounterType::Stun),
+            "{}",
+            o.name
+        );
     }
     assert!(!r.state().objects[&t.p2_bear].tapped);
     assert!(!r.state().objects[&t.my_bear].tapped);
@@ -536,7 +551,7 @@ fn omega_stuns_only_the_chosen_permanents_and_still_gains_life() {
     cast_and_resolve(&mut r, t.omega, &[t.p1_charm]);
     assert_eq!(
         r.state().objects[&t.p1_charm]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied(),
         Some(2)
@@ -544,7 +559,7 @@ fn omega_stuns_only_the_chosen_permanents_and_still_gains_life() {
     for untouched in [t.p1_bear, t.p2_bear, t.p2_trinket] {
         let o = &r.state().objects[&untouched];
         assert!(
-            !o.tapped && !o.counters.contains_key(&CounterType::Stun),
+            !o.tapped && !o.counters(Reader::Outside).contains_key(&CounterType::Stun),
             "{}",
             o.name
         );
@@ -564,14 +579,25 @@ fn omega_stun_counters_hold_the_permanents_through_the_next_untap_step() {
         bear.tapped,
         "P1's Bear stays tapped through P1's untap step"
     );
-    assert_eq!(bear.counters.get(&CounterType::Stun).copied(), Some(1));
+    assert_eq!(
+        bear.counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied(),
+        Some(1)
+    );
     to_next_main_of(&mut r, P2);
     let trinket = &r.state().objects[&t.p2_trinket];
     assert!(
         trinket.tapped,
         "P2's Trinket stays tapped through P2's untap step"
     );
-    assert_eq!(trinket.counters.get(&CounterType::Stun).copied(), Some(1));
+    assert_eq!(
+        trinket
+            .counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied(),
+        Some(1)
+    );
 }
 
 // ---- Shape 4: an enters trigger with a duration that ends with the source, "When Haytham Kenway

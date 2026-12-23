@@ -16,8 +16,16 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { printingsShardKey } from "../printingsShard.ts";
+import {
+  localeArtShardFamilies,
+  oracleShardKey,
+  printingsShardFamilyWidth,
+  printingsShardKey,
+  shardFamilyPrefixes,
+  shardFamilyWidth,
+} from "../printingsShard.ts";
 import type { PrintingEntry } from "../scryfall.ts";
+import { localeArtFixtureResponse, type LocaleArtFixture } from "./localeArtFixture.ts";
 import {
   printingsFixtureBody,
   printingsFixtureFetch,
@@ -29,6 +37,7 @@ import {
   SEEDSHIP_ORACLE,
   WAR_ROOM_ORACLE,
   WAR_ROOM_ROWS,
+  WITNESS_DATA,
   WITNESS_ORACLE,
   WITNESS_ROWS,
 } from "./realPrintingsFixtures.ts";
@@ -303,7 +312,7 @@ describe("local Scryfall data authorities", () => {
     await expect(mod.loadPrintingsData()).resolves.toBeNull();
     await expect(mod.loadPrintingsData()).resolves.not.toBeNull();
     const accepted = await mod.getCardPrintings("lightning-bolt");
-    expect(mod.resolvePrintingImageUrl(accepted[0], 0, "normal")).toBe("https://img.example/pin.jpg");
+    expect(mod.resolvePrintingImageUrl(accepted[0], 0, "normal", "lightning-bolt")).toBe("https://img.example/pin.jpg");
   });
 
   it("rejects malformed printings payloads and keeps a valid retry cached", async () => {
@@ -330,7 +339,7 @@ describe("local Scryfall data authorities", () => {
     const second = loadPrintingsData();
     expect(second).toBe(first);
     await expect(first).resolves.toEqual({ "lightning-bolt": [validPrintingEntry()] });
-    expect(resolvePrintingImageUrl(validPrintingEntry(), 0, "normal")).toBeNull();
+    expect(resolvePrintingImageUrl(validPrintingEntry(), 0, "normal", "lightning-bolt")).toBeNull();
     await expect(loadPrintingsData()).resolves.toEqual({ "lightning-bolt": [validPrintingEntry()] });
     expect(fetchMock).toHaveBeenCalledTimes(9);
   });
@@ -1266,7 +1275,7 @@ describe("card image rotation — landscape faces (issue #9502)", () => {
     expect(image.isRotated).toBe(false);
     const printings = await mod.getCardPrintings(delverOracle);
     expect(printings).toHaveLength(1);
-    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal")).toBe("https://img.example/delver-pin.jpg");
+    expect(mod.resolvePrintingImageUrl(printings[0], 0, "normal", delverOracle)).toBe("https://img.example/delver-pin.jpg");
   });
 });
 
@@ -2016,6 +2025,77 @@ describe("Scryfall generation scripts — per-oracle printings shards", () => {
   }, 30_000);
 });
 
+describe("shard family building blocks", () => {
+  // Real oracle id (MTGJSON scryfallOracleId) of Lightning Bolt; `delverOracle`
+  // above is Delver of Secrets // Insectile Aberration.
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, "data-files.json"), "utf8")) as string[];
+  const localeShardFile = /^scryfall-images\.v2\.[a-z]{2}\.shard-/;
+
+  it("keys an oracle id at any width, with the printings key delegating at the printings width", () => {
+    expect(oracleShardKey(BOLT, 1)).toBe("4");
+    expect(oracleShardKey(BOLT, 2)).toBe("44");
+    expect(oracleShardKey(BOLT.toUpperCase(), 2)).toBe("44");
+    for (const id of [BOLT, delverOracle.toUpperCase(), "", "-", "zdd531b9-f615-4399-8c8c-1c5e18c4acbf"]) {
+      expect(printingsShardKey(id)).toBe(oracleShardKey(id, __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__));
+    }
+    expect(oracleShardKey(delverOracle.toUpperCase(), 1)).toBe("e");
+    expect(oracleShardKey("", 1)).toBeNull();
+    expect(oracleShardKey("-", 1)).toBeNull();
+    expect(oracleShardKey("zdd531b9-f615-4399-8c8c-1c5e18c4acbf", 1)).toBeNull();
+    expect(oracleShardKey("4", 2)).toBeNull();
+  });
+
+  it("enumerates a family's prefixes and accepts only a complete family of one width", () => {
+    const width1 = shardFamilyPrefixes(1);
+    const width2 = shardFamilyPrefixes(2);
+    expect(width1).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]);
+    expect(width2).toHaveLength(256);
+    expect(width2[0]).toBe("00");
+    expect(width2[255]).toBe("ff");
+    expect([...width2].sort()).toEqual(width2);
+
+    expect(shardFamilyWidth([...width1].reverse())).toBe(1);
+    expect(shardFamilyWidth(width2)).toBe(2);
+
+    expect(shardFamilyWidth(width1.filter((prefix) => prefix !== "a"))).toBeNull();
+    expect(shardFamilyWidth([...width1, "a"])).toBeNull();
+    expect(shardFamilyWidth([...width1, "00"])).toBeNull();
+    expect(shardFamilyWidth([])).toBeNull();
+    expect(shardFamilyWidth(width1.map((prefix) => (prefix === "a" ? "A" : prefix)))).toBeNull();
+  });
+
+  it("derives each family's width from data-files.json and refuses an incomplete family", () => {
+    const contentLocales = manifest.flatMap((f) => /^card-data\.([a-z]{2})\.json$/.exec(f)?.[1] ?? []).sort();
+    expect(contentLocales.length).toBeGreaterThan(0);
+    expect(printingsShardFamilyWidth(manifest)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+    expect(localeArtShardFamilies(manifest)).toEqual({
+      locales: contentLocales,
+      width: __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__,
+    });
+
+    expect(localeArtShardFamilies(manifest.filter((f) => f !== "scryfall-images.v2.de.shard-a.json"))).toBeNull();
+    expect(printingsShardFamilyWidth(manifest.filter((f) => f !== "scryfall-printings-shard-a.json"))).toBeNull();
+    const zhAtWidth2 = manifest
+      .filter((f) => !f.startsWith("scryfall-images.v2.zh.shard-"))
+      .concat(shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.zh.shard-${p}.json`));
+    expect(localeArtShardFamilies(zhAtWidth2)).toBeNull();
+    // Without the locale shards (a whole-map name present): no locale family, while the printings family stays complete.
+    const withoutLocaleShards = manifest.filter((f) => !localeShardFile.test(f)).concat(["scryfall-images.v2.de.json"]);
+    expect(localeArtShardFamilies(withoutLocaleShards)).toBeNull();
+    expect(printingsShardFamilyWidth(withoutLocaleShards)).toBe(__SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__);
+
+    const everyLocaleAtWidth2 = ["de", "fr"].flatMap((l) =>
+      shardFamilyPrefixes(2).map((p) => `scryfall-images.v2.${l}.shard-${p}.json`));
+    expect(localeArtShardFamilies(everyLocaleAtWidth2)).toEqual({ locales: ["de", "fr"], width: 2 });
+  });
+
+  it("matches the test defines to data-files.json", () => {
+    expect(__SCRYFALL_IMAGES_LOCALE_SHARD_URL_TEMPLATE__).toBe("/scryfall-images.v2.{lng}.shard-{prefix}.json");
+    expect(localeArtShardFamilies(manifest)?.width).toBe(__SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__);
+  });
+});
+
 describe("per-oracle printings shard loader", () => {
   // Real oracle ids (MTGJSON scryfallOracleId). Witness and Hare share shard
   // `3`; Bolt is in `4`; Wastes is in `0`, where single-printing Seedship
@@ -2147,6 +2227,18 @@ describe("per-oracle printings shard loader", () => {
     expect(new Set(calledUrls(fetchMock))).toEqual(new Set([printingsShardUrl("4")]));
   });
 
+  it("yields [] without retaining anything for a shard the server does not serve, and asks again", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({}, 404))
+      .mockResolvedValueOnce(jsonResponse({ [BOLT]: b }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual([]);
+    await expect(loadOraclePrintings(BOLT)).resolves.toEqual(b);
+    expect(calledUrls(fetchMock)).toEqual([printingsShardUrl("4"), printingsShardUrl("4")]);
+  });
+
   it("treats an empty shard as valid, not as a failure", async () => {
     const fetchMock = stubCatalogFetch();
     const { loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
@@ -2224,7 +2316,9 @@ describe("per-oracle printings shard loader", () => {
     const defineReads = keyModule.split("\n").filter((line) => line.includes("__SCRYFALL_")).map((line) => line.trim());
     expect(defineReads).toEqual([
       "declare const __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__: number;",
+      "declare const __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__: number;",
       "return __SCRYFALL_PRINTINGS_SHARD_PREFIX_WIDTH__;",
+      "return __SCRYFALL_IMAGES_LOCALE_SHARD_PREFIX_WIDTH__;",
     ]);
   });
 });
@@ -2353,7 +2447,7 @@ describe("per-oracle printings accessor", () => {
   });
 });
 
-describe("printings shard warm-up", () => {
+describe("shard family warm-up", () => {
   const FAMILY = Array.from({ length: 16 }, (_, i) => i.toString(16));
   const witnessCatalog = { [WITNESS_ORACLE]: WITNESS_ROWS };
 
@@ -2538,6 +2632,61 @@ describe("printings shard warm-up", () => {
     expect(fetchMock).toHaveBeenCalledTimes(32);
     await expect(warmPrintingsShards()).resolves.toBe("not-served");
     expect(fetchMock).toHaveBeenCalledTimes(32);
+  });
+
+  it("drains every shard of a language's art family, parses nothing, and keeps each family's warm-up apart", async () => {
+    const recorder = drainRecorder();
+    const fetchMock = vi.fn(async (url: string) =>
+      recorder.wrap(url, printingsFixtureResponse(witnessCatalog, url) ?? new Response("{}")));
+    vi.stubGlobal("fetch", fetchMock);
+    const { localeArtShardUrl, printingsShardUrl, warmLocaleArtShards, warmPrintingsShards } = await loadScryfallModule();
+    const german = FAMILY.map((key) => localeArtShardUrl("de", key));
+    expect(localeArtShardUrl("de", "a")).toBe("/scryfall-images.v2.de.shard-a.json");
+
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).sort()).toEqual([...german].sort());
+    expect([...recorder.drained].sort()).toEqual([...german].sort());
+    expect(recorder.parsed).toEqual([]);
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    await expect(warmPrintingsShards()).resolves.toBe("warmed");
+    await expect(warmLocaleArtShards("fr")).resolves.toBe("warmed");
+    expect(calledUrls(fetchMock).slice(16).sort()).toEqual(
+      [...FAMILY.map(printingsShardUrl), ...FAMILY.map((key) => localeArtShardUrl("fr", key))].sort());
+    await Promise.all([warmLocaleArtShards("de"), warmPrintingsShards(), warmLocaleArtShards("fr")]);
+    expect(fetchMock).toHaveBeenCalledTimes(48);
+  });
+
+  it("keeps each language's warm-up outcome apart, retrying only the language that failed", async () => {
+    const statusOf: Record<string, number> = { de: 503, es: 404, fr: 200 };
+    const fetchMock = vi.fn(async (url: string) => {
+      const lang = /scryfall-images\.v2\.(de|es|fr)\.shard-/.exec(url)?.[1];
+      const status = lang === undefined ? 404 : statusOf[lang];
+      return status === 200 ? new Response("{}") : new Response(null, { status });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { localeArtShardUrl, warmLocaleArtShards } = await loadScryfallModule();
+    const warmAll = () => Promise.all(["de", "es", "fr"].map(warmLocaleArtShards));
+
+    await expect(warmAll()).resolves.toEqual(["failed", "not-served", "warmed"]);
+    expect(fetchMock).toHaveBeenCalledTimes(48);
+    statusOf.de = 200;
+    await expect(warmAll()).resolves.toEqual(["warmed", "not-served", "warmed"]);
+    expect(calledUrls(fetchMock).slice(48).sort()).toEqual(FAMILY.map((key) => localeArtShardUrl("de", key)).sort());
+    await expect(warmAll()).resolves.toEqual(["warmed", "not-served", "warmed"]);
+    expect(fetchMock).toHaveBeenCalledTimes(64);
+  });
+
+  it.each(["en", "pl"])("answers %s, a language without an art family, with not-served and no fetch, unlike a language with a family", async (lang) => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { warmLocaleArtShards } = await loadScryfallModule();
+
+    await expect(warmLocaleArtShards(lang)).resolves.toBe("not-served");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(warmLocaleArtShards("de")).resolves.toBe("warmed");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
   });
 });
 
@@ -3464,10 +3613,10 @@ describe("local face size resolution", () => {
       faces: [{ normal: NORMAL, art_crop: ART_CROP }],
     };
 
-    const small = resolvePrintingImageUrl(printing, 0, "small");
+    const small = resolvePrintingImageUrl(printing, 0, "small", WAR_ROOM_ORACLE);
     expect(small).toBe(SMALL);
     expect(small).not.toBe(NORMAL);
-    expect(resolvePrintingImageUrl(printing, 0, "large")).toBe(NORMAL);
+    expect(resolvePrintingImageUrl(printing, 0, "large", WAR_ROOM_ORACLE)).toBe(NORMAL);
 
     const placeholder = {
       ...printing,
@@ -3476,7 +3625,7 @@ describe("local face size resolution", () => {
         art_crop: "https://errors.scryfall.com/soon.jpg",
       }],
     };
-    expect(resolvePrintingImageUrl(placeholder, 0, "small")).toBeNull();
+    expect(resolvePrintingImageUrl(placeholder, 0, "small", WAR_ROOM_ORACLE)).toBeNull();
   });
 });
 
@@ -3825,6 +3974,22 @@ describe("localized card art", () => {
   const EN_ID = "0dbac7ce-a6fa-466e-b6ba-173cf2dec98e";
   const DE_ID = "345a1cf0-e4de-42a9-9c72-ed16826b9067";
   const UNMAPPED_ID = "11111111-2222-3333-4444-555555555555";
+  // Synthetic localized printings; only the oracle keys must be real, because they pick the shard.
+  const FR_ID = "f0f0f0f0-1111-4222-8333-444444444444";
+  const PL_ID = "a1a1a1a1-2222-4333-8444-555555555555";
+  // Real oracles (shard key = first hex digit at width 1).
+  const CATHAR = "1ed2d8e0-462b-468e-8fd3-1f3c6d99fb8a"; // Brutal Cathar, shard 1
+  const YUKORA = "10026343-a8cd-4a99-b4d9-ff7611f52052"; // Yukora, the Prisoner, shard 1
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070"; // Lightning Bolt, shard 4
+  // Eternal Witness's canonical English printing and its real German printing.
+  const WITNESS_EN = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const WITNESS_DE = "fa99063e-984c-464e-9890-27b600bfe9ec";
+  // A Spirit token printing, its oracle (shard d), and its real Japanese printing.
+  const SPIRIT_PRINTING = "0000a54c-a511-4925-92dc-01b937f9afad";
+  const SPIRIT_ORACLE = "dc4e2134-f0c2-49aa-9ea3-ebf83af1445c";
+  const SPIRIT_JA = "9195ca39-64af-4c7f-8d05-5106f7645a33";
+  // War Room cmm 1054 (`WAR_ROOM_ROWS[1]`) and its real German printing.
+  const WAR_ROOM_DE = "ee1e3211-aaf3-4f53-a0b1-2e46e8f320ce";
 
   const cardUrl = (id: string, size = "normal", face = "front", query = "") =>
     `https://cards.scryfall.io/${size}/${face}/${id[0]}/${id[1]}/${id}.jpg${query}`;
@@ -3870,93 +4035,150 @@ describe("localized card art", () => {
     };
   }
 
-  function stubLocaleArt(map: Record<string, ReturnType<typeof localizedArt>>) {
-    global.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(map), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+  /** Brutal Cathar's English printing localized to `DE_ID`. */
+  const CATHAR_DE: LocaleArtFixture = { [CATHAR]: { [EN_ID]: localizedArt(DE_ID) } };
+
+  /** Serves `art` as every locale shard; anything else (a whole map included) is a 404. */
+  function stubLocaleArt(art: LocaleArtFixture | ((lang: string) => LocaleArtFixture)) {
+    const fetchMock = vi.fn(async (url: string) =>
+      localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
   }
+
+  /**
+   * Holds the FIRST request of each `held` URL until `release(url)`; later requests to it answer
+   * at once. A loaded install warms the language's family, which re-requests the read's URL, and
+   * holding every request would let that warm request take the read's resolver.
+   */
+  function holdingFetch(answer: (url: string) => Response, held: readonly string[]) {
+    const responders = new Map<string, () => void>();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (held.includes(url) && !responders.has(url)) {
+        await new Promise<void>((resolve) => responders.set(url, resolve));
+      }
+      return answer(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, release: (url: string) => responders.get(url)!() };
+  }
+
+  const calledUrls = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    fetchMock.mock.calls.map(([url]) => String(url));
+  const countOf = (fetchMock: { mock: { calls: unknown[][] } }, url: string) =>
+    calledUrls(fetchMock).filter((called) => called === url).length;
+  // `readShard` fetches only after it acquires a parsed-shard slot, so a read is not visible synchronously.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const indexPage = () =>
+    new Response("<!doctype html><html></html>", { status: 200, headers: { "Content-Type": "text/html" } });
 
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("swaps the image to the localized printing, keeping the chosen printing", async () => {
-    const mod = await loadScryfallModule();
-    stubLocaleArt({ [EN_ID]: localizedArt(DE_ID) });
-    await mod.loadLocaleArt("de");
+  afterEach(() => vi.unstubAllGlobals());
 
-    const resolved = mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal");
+  it("localizes a printing of the requested oracle from its shard, never a whole map", async () => {
+    const mod = await loadScryfallModule();
+    const fetchMock = stubLocaleArt(CATHAR_DE);
+    await mod.loadLocaleArt("de", CATHAR);
+
+    const resolved = mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR);
 
     expect(resolved).toBe(cardUrl(DE_ID));
     // Non-vacuity: a no-op `localizeImageUrl` would return the English URL.
     expect(resolved).not.toBe(cardUrl(EN_ID));
+    expect(calledUrls(fetchMock)[0]).toBe(mod.localeArtShardUrl("de", "1"));
+    expect(calledUrls(fetchMock).some((url) => url.endsWith("scryfall-images.v2.de.json"))).toBe(false);
   });
 
-  it("falls back to English art when a v2 locale entry is invalid", async () => {
+  it("retains nothing from an invalid or failed shard, so the next request reads again", async () => {
     const mod = await loadScryfallModule();
-    global.fetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ [EN_ID]: DE_ID }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    await mod.loadLocaleArt("de");
+    const url = mod.localeArtShardUrl("de", "1");
+    const rounds: Array<() => Promise<Response>> = [
+      // (a) an entry that is not an entry
+      async () => jsonResponse({ [CATHAR]: { [EN_ID]: DE_ID } }),
+      // (b) a face without `art_crop`
+      async () => jsonResponse({ [CATHAR]: { [EN_ID]: { id: DE_ID, faces: [{ small: "a", normal: "b" }] } } }),
+      // (c) an oracle of another shard
+      async () => jsonResponse({ ...CATHAR_DE, [BOLT]: {} }),
+      // (d) not an object
+      async () => jsonResponse([]),
+      // (e) a status a retry may change
+      async () => new Response(null, { status: 503 }),
+      // (f) a rejected fetch
+      async () => { throw new Error("offline"); },
+    ];
+    let round = 0;
+    const fetchMock = vi.fn(async () => rounds[round - 1]?.() ?? jsonResponse(CATHAR_DE));
+    vi.stubGlobal("fetch", fetchMock);
 
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(EN_ID));
+    for (round = 1; round <= rounds.length; round += 1) {
+      await mod.loadLocaleArt("de", CATHAR);
+      expect(mod.isLocaleArtReady("de", CATHAR)).toBe(false);
+      expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(EN_ID));
+      expect(fetchMock).toHaveBeenCalledTimes(round);
+    }
+    // No warm without evidence: only the read's own shard was ever requested.
+    expect(calledUrls(fetchMock).every((called) => called === url)).toBe(true);
+
+    // (g) Reach guard: a valid body localizes.
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
   });
 
   it("keeps English art when the printing has no localized sibling", async () => {
     const mod = await loadScryfallModule();
-    stubLocaleArt({ [EN_ID]: localizedArt(DE_ID) });
-    await mod.loadLocaleArt("de");
+    stubLocaleArt(CATHAR_DE);
+    await mod.loadLocaleArt("de", CATHAR);
 
-    // Reach guard FIRST: prove the map actually loaded and the lookup runs.
-    // Without this, a failed fetch (empty map) would make the real assertion
-    // below pass for entirely the wrong reason.
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(DE_ID));
+    // Reach guard FIRST: prove the shard actually loaded and the lookup runs.
+    // Without this, a failed read would make the real assertion below pass for
+    // entirely the wrong reason.
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
 
-    expect(mod.resolvePrintingImageUrl(printing(UNMAPPED_ID), 0, "normal")).toBe(
+    expect(mod.resolvePrintingImageUrl(printing(UNMAPPED_ID), 0, "normal", CATHAR)).toBe(
       cardUrl(UNMAPPED_ID),
     );
   });
 
-  it("localizes the back face and the art crop", async () => {
+  it("localizes the back face, the art crop and the small image", async () => {
     const mod = await loadScryfallModule();
-    stubLocaleArt({ [EN_ID]: localizedArt(DE_ID) });
-    await mod.loadLocaleArt("de");
+    stubLocaleArt(CATHAR_DE);
+    await mod.loadLocaleArt("de", CATHAR);
 
     // A localized Scryfall id addresses the whole printing; front/back is a path
     // segment, so one mapping covers both faces of a DFC.
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 1, "normal")).toBe(
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 1, "normal", CATHAR)).toBe(
       cardUrl(DE_ID, "normal", "back"),
     );
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "art_crop")).toBe(
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "art_crop", CATHAR)).toBe(
       cardUrl(DE_ID, "art_crop"),
     );
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "small")).toBe(
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "small", CATHAR)).toBe(
       cardUrl(DE_ID, "small", "front", "?exact-small"),
     );
   });
 
-  it("is a no-op for English", async () => {
+  it("treats English as the absence of a resident locale, and reads nothing for it", async () => {
     const mod = await loadScryfallModule();
-    stubLocaleArt({ [EN_ID]: localizedArt(DE_ID) });
-    await mod.loadLocaleArt("de");
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(DE_ID));
+    const fetchMock = stubLocaleArt(CATHAR_DE);
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
 
     // Assert the *gate*, not just the reset. `useCardImage` skips the load
     // entirely when this reports ready, so an unconditionally-ready English
-    // would strand the German map installed and keep serving German art —
-    // `loadLocaleArt("en")` below would never run in production.
-    expect(mod.isLocaleArtReady("en")).toBe(false);
+    // would strand the German art resident and keep serving it —
+    // `loadLocaleArt("en", …)` below would never run in production.
+    expect(mod.isLocaleArtReady("en", CATHAR)).toBe(false);
 
-    // Switching back to English must drop the map, not keep serving German art.
-    await mod.loadLocaleArt("en");
-    expect(mod.isLocaleArtReady("en")).toBe(true);
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(EN_ID));
+    // Switching back to English must drop the German art, not keep serving it.
+    const before = fetchMock.mock.calls.length;
+    await mod.loadLocaleArt("en", CATHAR);
+    expect(mod.isLocaleArtReady("en", CATHAR)).toBe(true);
+    expect(mod.isLocaleArtReady("de", CATHAR)).toBe(false);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(EN_ID));
+    expect(fetchMock).toHaveBeenCalledTimes(before);
   });
 
   it("never rewrites the card back or the placeholder", async () => {
@@ -3964,12 +4186,14 @@ describe("localized card art", () => {
     // Map the placeholder's and card back's own ids too, so the guard is doing
     // the work rather than a lookup simply missing.
     stubLocaleArt({
-      [EN_ID]: localizedArt(DE_ID),
-      soon: localizedArt(DE_ID),
-      "0aeebaf5-8c7d-4636-9e82-8c27447861f7": localizedArt(DE_ID),
+      [CATHAR]: {
+        [EN_ID]: localizedArt(DE_ID),
+        soon: localizedArt(DE_ID),
+        "0aeebaf5-8c7d-4636-9e82-8c27447861f7": localizedArt(DE_ID),
+      },
     });
-    await mod.loadLocaleArt("de");
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(DE_ID));
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
 
     // `deriveImageUrl` is the exported probe for the same `splitSizedImageUrl`
     // guard `localizeImageUrl` relies on; a URL it rejects is one localization
@@ -3981,52 +4205,534 @@ describe("localized card art", () => {
     }
   });
 
-  it("reports readiness and tolerates a missing locale file", async () => {
+  it("remembers a shard the server does not serve for the tab, and retries a failed one", async () => {
     const mod = await loadScryfallModule();
-    expect(mod.isLocaleArtReady("en")).toBe(true);
-    expect(mod.isLocaleArtReady("de")).toBe(false);
+    const de1 = mod.localeArtShardUrl("de", "1");
+    const fetchMock = vi.fn(async (url: string) => url === de1
+      ? new Response(null, { status: 404 })
+      : localeArtFixtureResponse({ ...CATHAR_DE, [BOLT]: {} }, url) ?? new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
 
-    global.fetch = vi.fn().mockResolvedValue(new Response("", { status: 404 }));
-    await mod.loadLocaleArt("de");
+    // A 404 still settles the oracle (otherwise `useCardImage` would refetch on
+    // every render); it keeps English art and starts no warm.
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mod.isLocaleArtReady("de", CATHAR)).toBe(true);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(EN_ID));
+    // Another oracle of the same shard is settled without asking again.
+    await mod.loadLocaleArt("de", YUKORA);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mod.isLocaleArtReady("de", YUKORA)).toBe(true);
 
-    // A 404 still counts as resolved — otherwise `useCardImage` would refetch on
-    // every render. Every card simply keeps its English art.
-    expect(mod.isLocaleArtReady("de")).toBe(true);
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(EN_ID));
+    // The memory is per shard URL: another shard, and another language's shard, are read.
+    await mod.loadLocaleArt("de", BOLT);
+    expect(calledUrls(fetchMock)).toContain(mod.localeArtShardUrl("de", "4"));
+    await mod.loadLocaleArt("fr", CATHAR);
+    expect(calledUrls(fetchMock)).toContain(mod.localeArtShardUrl("fr", "1"));
   });
 
-  it("dedupes concurrent loads of one locale into a single fetch", async () => {
+  it("does not remember a shard that failed with a status a retry may change", async () => {
     const mod = await loadScryfallModule();
-    let settle: ((r: Response) => void) | undefined;
-    const fetchMock = vi.fn(
-      () => new Promise<Response>((resolve) => {
-        settle = resolve;
-      }),
-    );
-    global.fetch = fetchMock as unknown as typeof global.fetch;
+    const de1 = mod.localeArtShardUrl("de", "1");
+    let status = 503;
+    const fetchMock = vi.fn(async (url: string) => url === de1 && status !== 200
+      ? new Response(null, { status })
+      : localeArtFixtureResponse(CATHAR_DE, url) ?? new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
 
-    // Both callers start while the request is still in flight. Several tiles
-    // mounting at once is the normal case, so the second must join the pending
-    // promise rather than opening its own request.
-    const first = mod.loadLocaleArt("de");
-    const second = mod.loadLocaleArt("de");
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(mod.isLocaleArtReady("de", CATHAR)).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    settle!(
-      new Response(JSON.stringify({ [EN_ID]: localizedArt(DE_ID) }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    const [mapA, mapB] = await Promise.all([first, second]);
+    status = 200;
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(calledUrls(fetchMock)[1]).toBe(de1);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
+  });
 
-    // Same Map instance, so the body was parsed once and both callers observe
-    // one shared map rather than two equal copies.
-    expect(mapA).toBe(mapB);
-    expect(mapA.get(EN_ID)).toEqual(localizedArt(DE_ID));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    // Reach guard: the deduped map is the one that actually got installed, so
-    // the identity assertions above are not describing a map nobody uses.
-    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal")).toBe(cardUrl(DE_ID));
+  it("shares one read between concurrent oracles of one shard", async () => {
+    const mod = await loadScryfallModule();
+    const de1 = mod.localeArtShardUrl("de", "1")!;
+    const { fetchMock, release } = holdingFetch(
+      (url) => localeArtFixtureResponse(CATHAR_DE, url) ?? new Response(null, { status: 404 }), [de1]);
+
+    // Several tiles mounting at once is the normal case, so the second must join
+    // the pending read rather than opening its own request.
+    const both = Promise.all([mod.loadLocaleArt("de", CATHAR), mod.loadLocaleArt("de", YUKORA)]);
+    await tick();
+    expect(countOf(fetchMock, de1)).toBe(1);
+
+    release(de1);
+    await both;
+    expect(mod.isLocaleArtReady("de", CATHAR)).toBe(true);
+    expect(mod.isLocaleArtReady("de", YUKORA)).toBe(true);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
+    // Yukora is absent from the shard, so it settles with no art.
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", YUKORA)).toBe(cardUrl(EN_ID));
+  });
+
+  it("scopes art to its oracle", async () => {
+    const mod = await loadScryfallModule();
+    stubLocaleArt({ ...CATHAR_DE, [YUKORA]: {} });
+    // The synchronous funnel localizes only what is resident.
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(EN_ID));
+
+    await mod.loadLocaleArt("de", CATHAR);
+    await mod.loadLocaleArt("de", YUKORA);
+
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
+    // The English printing is mapped under Cathar, not under Yukora.
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", YUKORA)).toBe(cardUrl(EN_ID));
+  });
+
+  it("lets the latest language request win, discarding a superseded read", async () => {
+    const mod = await loadScryfallModule();
+    const de1 = mod.localeArtShardUrl("de", "1")!;
+    const fr1 = mod.localeArtShardUrl("fr", "1")!;
+    const art = (lang: string): LocaleArtFixture => ({ [CATHAR]: { [EN_ID]: localizedArt(lang === "fr" ? FR_ID : DE_ID) } });
+    const answer = (url: string) => localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 });
+    const { fetchMock, release } = holdingFetch(answer, [de1, fr1]);
+
+    const de = mod.loadLocaleArt("de", CATHAR);
+    const fr = mod.loadLocaleArt("fr", CATHAR);
+    await tick();
+    release(de1);
+    await de;
+    await tick();
+    // A read superseded by a later language must not warm its family: only the de1 read went out.
+    expect(calledUrls(fetchMock).filter((u) => u.includes(".de.")).length).toBe(1);
+    expect(mod.isLocaleArtReady("de", CATHAR)).toBe(false);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).not.toBe(cardUrl(DE_ID));
+    release(fr1);
+    await fr;
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(FR_ID));
+  });
+
+  it("moves the latch back on de → fr → de: the second de request joins the read and installs it", async () => {
+    const mod = await loadScryfallModule();
+    const de1 = mod.localeArtShardUrl("de", "1")!;
+    const fr1 = mod.localeArtShardUrl("fr", "1")!;
+    const art = (lang: string): LocaleArtFixture => ({ [CATHAR]: { [EN_ID]: localizedArt(lang === "fr" ? FR_ID : DE_ID) } });
+    const answer = (url: string) => localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 });
+    const { fetchMock, release } = holdingFetch(answer, [de1, fr1]);
+
+    const loads = [
+      mod.loadLocaleArt("de", CATHAR),
+      mod.loadLocaleArt("fr", CATHAR),
+      mod.loadLocaleArt("de", CATHAR),
+    ];
+    await tick();
+    expect(countOf(fetchMock, de1)).toBe(1);
+    release(de1);
+    release(fr1);
+    await Promise.all(loads);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", CATHAR)).toBe(cardUrl(DE_ID));
+  });
+
+  it("retains only the oracles requested, not the whole shard", async () => {
+    const mod = await loadScryfallModule();
+    const de1 = mod.localeArtShardUrl("de", "1")!;
+    const fetchMock = stubLocaleArt({ ...CATHAR_DE, [YUKORA]: { [UNMAPPED_ID]: localizedArt(DE_ID) } });
+    await mod.loadLocaleArt("de", CATHAR);
+    expect(mod.isLocaleArtReady("de", YUKORA)).toBe(false);
+
+    // The read plus the warm's request for the same shard.
+    const before = countOf(fetchMock, de1);
+    expect(before).toBe(2);
+    await mod.loadLocaleArt("de", YUKORA);
+    expect(countOf(fetchMock, de1)).toBe(before + 1);
+    expect(mod.isLocaleArtReady("de", YUKORA)).toBe(true);
+  });
+
+  it("resolves the async funnels, tokens included, already localized; a token without an oracle stays English", async () => {
+    const mod = await loadScryfallModule();
+    const tokenEntry = {
+      ...WITNESS_DATA,
+      oracle_id: SPIRIT_ORACLE,
+      name: "Spirit",
+      face_names: ["spirit"],
+      scryfall_id: SPIRIT_PRINTING,
+      layout: "token",
+      faces: [{ normal: cardUrl(SPIRIT_PRINTING), art_crop: cardUrl(SPIRIT_PRINTING, "art_crop") }],
+    };
+    const NULL_ORACLE_PRINTING = "5d02dee4-0000-4000-8000-000000000000";
+    const nullOracleToken = { ...tokenEntry, oracle_id: null, scryfall_id: NULL_ORACLE_PRINTING };
+    const art = (lang: string): LocaleArtFixture => lang === "de"
+      ? { [WITNESS_ORACLE]: { [WITNESS_EN]: localizedArt(WITNESS_DE) } }
+      : { [SPIRIT_ORACLE]: { [SPIRIT_PRINTING]: localizedArt(SPIRIT_JA) } };
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === __SCRYFALL_DATA_URL__) {
+        return jsonResponse({ [WITNESS_ORACLE]: WITNESS_DATA, "eternal witness": WITNESS_DATA, "token:spirit": tokenEntry });
+      }
+      if (url === __SCRYFALL_TOKEN_IMAGES_URL__) {
+        return jsonResponse({
+          [`scryfall:${SPIRIT_PRINTING}`]: tokenEntry,
+          [`scryfall:${NULL_ORACLE_PRINTING}`]: nullOracleToken,
+        });
+      }
+      return localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const shardCalls = () => calledUrls(fetchMock).filter((url) => url.includes(".shard-")).length;
+
+    // The latch moves without a read: no oracle is named.
+    await mod.loadLocaleArt("de", "");
+    expect(fetchMock).not.toHaveBeenCalled();
+    // The funnel itself reads the oracle's shard before its first resolution.
+    const asset = await mod.fetchCardImageAssetByOracleId(WITNESS_ORACLE, "Eternal Witness", "normal");
+    expect(asset.src).toBe(cardUrl(WITNESS_DE));
+    expect(calledUrls(fetchMock)).toContain(mod.localeArtShardUrl("de", "3"));
+    expect((await mod.fetchCardImageAsset("Eternal Witness", 0)).src).toBe(cardUrl(WITNESS_DE));
+
+    await mod.loadLocaleArt("ja", "");
+    const ref = { scryfall_id: SPIRIT_PRINTING, preset_id: "spirit" };
+    expect((await mod.fetchTokenImageAssetByRef(ref, "normal"))?.src).toBe(cardUrl(SPIRIT_JA));
+    expect(calledUrls(fetchMock)).toContain(mod.localeArtShardUrl("ja", "d"));
+    expect(await mod.fetchTokenImageUrl("Spirit", "normal")).toBe(cardUrl(SPIRIT_JA));
+
+    // A token Scryfall gives no oracle has no shard to read: English, and no shard request.
+    const before = shardCalls();
+    const nullOracle = await mod.fetchTokenImageAssetByRef({ scryfall_id: NULL_ORACLE_PRINTING, preset_id: "spirit" }, "normal");
+    expect(nullOracle?.src).toBe(cardUrl(SPIRIT_PRINTING));
+    expect(shardCalls()).toBe(before);
+
+    // Reach guards: under English the same funnels return the stored English URLs.
+    await mod.loadLocaleArt("en", "");
+    expect((await mod.fetchCardImageAssetByOracleId(WITNESS_ORACLE, "Eternal Witness", "normal")).src)
+      .toBe(WITNESS_DATA.faces[0].normal);
+    expect((await mod.fetchCardImageAsset("Eternal Witness", 0)).src).toBe(WITNESS_DATA.faces[0].normal);
+    expect((await mod.fetchTokenImageAssetByRef(ref, "normal"))?.src).toBe(cardUrl(SPIRIT_PRINTING));
+  });
+
+  it("keeps the canonical finish lookup English while German art is resident", async () => {
+    const mod = await loadScryfallModule();
+    const cmm = WAR_ROOM_ROWS[1];
+    const warRoom = {
+      ...placeholderWarRoom().entry,
+      faces: [{ normal: cmm.faces[0].normal, art_crop: cmm.faces[0].art_crop }],
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === __SCRYFALL_DATA_URL__) return jsonResponse({ [WAR_ROOM_ORACLE]: warRoom, "war room": warRoom });
+      return localeArtFixtureResponse({ [WAR_ROOM_ORACLE]: { [cmm.id]: localizedArt(WAR_ROOM_DE) } }, url)
+        ?? new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await mod.loadLocaleArt("de", WAR_ROOM_ORACLE);
+
+    // The id it matches must be a row of the English printings list.
+    expect((await mod.getCanonicalFinishPrinting(WAR_ROOM_ORACLE, [...WAR_ROOM_ROWS]))?.id).toBe(cmm.id);
+    // Reach guard: the German art is resident, and a display funnel applies it.
+    expect((await mod.fetchCardImageAssetByOracleId(WAR_ROOM_ORACLE, "War Room")).src).toBe(cardUrl(WAR_ROOM_DE));
+  });
+
+  it("warms the language's family after a loaded read, and re-warms a failed warm only on the next loaded read", async () => {
+    const mod = await loadScryfallModule();
+    const fetchMock = stubLocaleArt({ ...CATHAR_DE, [BOLT]: {} });
+    await mod.loadLocaleArt("de", CATHAR);
+    const family = shardFamilyPrefixes(1).map((prefix) => mod.localeArtShardUrl("de", prefix));
+    expect(calledUrls(fetchMock).filter((url) => url.includes("scryfall-images.v2.de.shard-")).sort())
+      .toEqual([...family, mod.localeArtShardUrl("de", "1")].sort());
+    // Warmed once per tab: another loaded read adds only its own read.
+    const warmed = fetchMock.mock.calls.length;
+    await mod.loadLocaleArt("de", BOLT);
+    expect(calledUrls(fetchMock).slice(warmed)).toEqual([mod.localeArtShardUrl("de", "4")]);
+  });
+
+  it("retries a failed warm on the next loaded read, and only then", async () => {
+    const mod = await loadScryfallModule();
+    const de7 = mod.localeArtShardUrl("de", "7");
+    let failShard7 = true;
+    const fetchMock = vi.fn(async (url: string) => url === de7 && failShard7
+      ? new Response(null, { status: 503 })
+      : localeArtFixtureResponse({ ...CATHAR_DE, [BOLT]: {} }, url) ?? new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await mod.loadLocaleArt("de", CATHAR);
+    // Joins the memoized warm; fetches nothing of its own.
+    expect(await mod.warmLocaleArtShards("de")).toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(17);
+    failShard7 = false;
+    await mod.loadLocaleArt("de", BOLT);
+    // Its read and the re-warm.
+    expect(fetchMock).toHaveBeenCalledTimes(34);
+  });
+
+  it("reads nothing for an oracle id no shard can hold, and still moves the latch", async () => {
+    const mod = await loadScryfallModule();
+    const fetchMock = stubLocaleArt(CATHAR_DE);
+    await mod.loadLocaleArt("de", "oracle-1");
+    await mod.loadLocaleArt("de", "");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mod.isLocaleArtReady("de", "oracle-1")).toBe(true);
+    // The latch is de.
+    expect(mod.isLocaleArtReady("en", CATHAR)).toBe(false);
+    expect(mod.resolvePrintingImageUrl(printing(EN_ID), 0, "normal", "oracle-1")).toBe(cardUrl(EN_ID));
+  });
+
+  it.each(["served", "index page"] as const)(
+    "treats a UI language with no declared art family (pl) as English: it reads nothing (%s pl shards)",
+    async (plShards) => {
+      const mod = await loadScryfallModule();
+      const art = (lang: string): LocaleArtFixture =>
+        ({ [WITNESS_ORACLE]: { [WITNESS_EN]: localizedArt(lang === "pl" ? PL_ID : WITNESS_DE) } });
+      // A host that answers every unknown path with its index page.
+      const fetchMock = vi.fn(async (url: string) => {
+        if (url === __SCRYFALL_DATA_URL__) return jsonResponse({ [WITNESS_ORACLE]: WITNESS_DATA });
+        if (plShards === "index page" && url.includes(".pl.")) return indexPage();
+        return localeArtFixtureResponse(art, url) ?? indexPage();
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const shardCalls = () => calledUrls(fetchMock).filter((url) => url.includes(".shard-"));
+      const english = WITNESS_DATA.faces[0].normal;
+
+      // Reach guard: this host serves shards to a declared language, and the funnel localizes from them.
+      await mod.loadLocaleArt("de", WITNESS_ORACLE);
+      expect((await mod.fetchCardImageAssetByOracleId(WITNESS_ORACLE, "Eternal Witness", "normal")).src)
+        .toBe(cardUrl(WITNESS_DE));
+      const before = shardCalls().length;
+
+      await mod.loadLocaleArt("pl", WITNESS_ORACLE);
+      expect(mod.isLocaleArtReady("pl", WITNESS_ORACLE)).toBe(true);
+      expect(mod.isLocaleArtReady("de", WITNESS_ORACLE)).toBe(false);
+      for (let i = 0; i < 5; i += 1) {
+        expect((await mod.fetchCardImageAssetByOracleId(WITNESS_ORACLE, "Eternal Witness", "normal")).src)
+          .toBe(english);
+      }
+      for (let i = 0; i < 3; i += 1) await mod.loadLocaleArt("pl", WITNESS_ORACLE);
+      await expect(mod.warmLocaleArtShards("pl")).resolves.toBe("not-served");
+
+      expect(shardCalls()).toHaveLength(before);
+      expect(calledUrls(fetchMock).filter((url) => url.includes(".pl."))).toEqual([]);
+      expect(mod.localeArtShardUrl("pl", "3")).toBeNull();
+    },
+  );
+});
+
+describe("owner reader locale art", () => {
+  const EN_ID = "0dbac7ce-a6fa-466e-b6ba-173cf2dec98e";
+  const DE_ID = "345a1cf0-e4de-42a9-9c72-ed16826b9067";
+  const FR_ID = "f0f0f0f0-1111-4222-8333-444444444444";
+  const PL_ID = "a1a1a1a1-2222-4333-8444-555555555555";
+  const CATHAR = "1ed2d8e0-462b-468e-8fd3-1f3c6d99fb8a"; // Brutal Cathar, shard 1
+  const YUKORA = "10026343-a8cd-4a99-b4d9-ff7611f52052"; // Yukora, the Prisoner, shard 1
+  const TUNNELER = "1005bc16-8a6a-476a-a647-4ed40d2e96de"; // Goblin Tunneler, shard 1
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070"; // Lightning Bolt, shard 4
+
+  const cardUrl = (id: string) => `https://cards.scryfall.io/normal/front/${id[0]}/${id[1]}/${id}.jpg`;
+  const entry = (id: string) => ({ id, faces: [{ small: cardUrl(id), normal: cardUrl(id), art_crop: cardUrl(id) }] });
+  const printing = (id: string): PrintingEntry => ({
+    id, set: "mid", set_name: "Innistrad: Midnight Hunt", collector_number: "7", released_at: "2021-09-24",
+    border_color: "black", frame_effects: [], full_art: false,
+    faces: [{ small: cardUrl(id), normal: cardUrl(id), art_crop: cardUrl(id) }],
+  });
+  /** Cathar, Tunneler and Bolt have art in every language; Yukora has none (absent from the shard). */
+  const art = (lang: string): LocaleArtFixture => {
+    const localized = entry(lang === "fr" ? FR_ID : lang === "de" ? DE_ID : PL_ID);
+    return { [CATHAR]: { [EN_ID]: localized }, [TUNNELER]: { [EN_ID]: localized }, [BOLT]: { [EN_ID]: localized } };
+  };
+  const lookup = (oracleId: string, language: string) => ({ cardName: "", oracleId, faceIndex: 0, offline: false, language });
+
+  function stubLocaleArt(answer: (url: string) => Response | undefined = () => undefined) {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+      answer(url) ?? localeArtFixtureResponse(art, url) ?? new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const calls = () => fetchMock.mock.calls.map(([url]) => String(url));
+    return { fetchMock, calls, privateCalls: () => calls().filter((url) => url.includes("phase-owner-art=1")) };
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["canonical locale first", "owner locale first"] as const)(
+    "keeps at most two parsed shards in flight across the canonical and owner readers (%s)",
+    async (order) => {
+      const mod = await loadScryfallModule();
+      // Phase 2 keeps a "warmed" family for the tab, so the canonical install below starts no warm.
+      vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+        localeArtFixtureResponse({}, url) ?? new Response(null, { status: 404 })));
+      expect(await mod.warmLocaleArtShards("de")).toBe("warmed");
+
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      const shardRequests: string[] = [];
+      let inFlight = 0;
+      let peak = 0;
+      vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+        const url = new URL(input, "http://localhost/");
+        const response = printingsFixtureResponse({ [WITNESS_ORACLE]: WITNESS_ROWS }, url.href)
+          ?? localeArtFixtureResponse(art, url.href);
+        if (!response) return new Response(null, { status: 404 });
+        if (url.pathname.includes("-shard-") || url.pathname.includes(".shard-")) {
+          shardRequests.push(url.pathname + url.search);
+        }
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await gate;
+        const json = response.json.bind(response);
+        response.json = async () => {
+          try {
+            return await json();
+          } finally {
+            inFlight -= 1;
+          }
+        };
+        return response;
+      }));
+      const reader = mod.createOwnerArtCatalogReader();
+      try {
+        const canonical = () => mod.loadLocaleArt("de", CATHAR);
+        const owner = () => reader.prepareLocale("de", BOLT, false);
+        const work: Array<Promise<unknown>> = order === "canonical locale first"
+          ? [canonical(), owner()]
+          : [owner(), canonical()];
+        work.push(mod.getCardPrintings(WITNESS_ORACLE));
+
+        await vi.waitFor(() => expect(shardRequests).toHaveLength(2));
+        for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(shardRequests).toHaveLength(2);
+        expect(inFlight).toBe(2);
+
+        open();
+        await Promise.all(work);
+        // No warm request: the three reads only, one of them the owner's private read.
+        expect(shardRequests).toHaveLength(3);
+        expect(shardRequests.filter((request) => request.includes("phase-owner-art=1"))).toHaveLength(1);
+        expect(peak).toBe(2);
+        // Reach guards: all three completed.
+        expect(mod.isLocaleArtReady("de", CATHAR)).toBe(true);
+        expect(reader.imageUrl(printing(EN_ID), 0, "normal", "de", BOLT)).toBe(cardUrl(DE_ID));
+        expect((await mod.getCardPrintings(WITNESS_ORACLE)).length).toBeGreaterThan(0);
+      } finally {
+        reader.release();
+      }
+    },
+  );
+
+  it("coalesces private reads per shard, keeps only the oracles asked for, and leaves canonical state alone", async () => {
+    const mod = await loadScryfallModule();
+    const { fetchMock, privateCalls } = stubLocaleArt();
+    const first = mod.createOwnerArtCatalogReader();
+    const second = mod.createOwnerArtCatalogReader();
+    try {
+      await Promise.all([first.prepareLocale("fr", CATHAR, false), second.prepareLocale("fr", YUKORA, false)]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(privateCalls()).toHaveLength(1);
+      expect(new URL(privateCalls()[0]).pathname + new URL(privateCalls()[0]).search)
+        .toBe(`${mod.localeArtShardUrl("fr", "1")}?phase-owner-art=1`);
+      expect(fetchMock.mock.calls[0][1]).toEqual({ cache: "no-store" });
+      expect(first.imageUrl(printing(EN_ID), 0, "normal", "fr", CATHAR)).toBe(cardUrl(FR_ID));
+      // The canonical loader is untouched.
+      expect(mod.isLocaleArtReady("fr", CATHAR)).toBe(false);
+
+      // A shard-mate nobody asked for was not kept, so it reads again; an oracle asked for was kept.
+      await first.prepareLocale("fr", TUNNELER, false);
+      expect(privateCalls()).toHaveLength(2);
+      await first.prepareLocale("fr", CATHAR, false);
+      expect(privateCalls()).toHaveLength(2);
+    } finally {
+      vi.useFakeTimers();
+      first.release();
+      second.release();
+    }
+    // Last-consumer release keeps the snapshot for 2000 ms, then drops it.
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    const third = mod.createOwnerArtCatalogReader();
+    try {
+      await third.prepareLocale("fr", CATHAR, false);
+      expect(privateCalls()).toHaveLength(3);
+    } finally {
+      third.release();
+    }
+  });
+
+  it("prefers resident canonical art per oracle, without a private read", async () => {
+    const mod = await loadScryfallModule();
+    const { privateCalls } = stubLocaleArt();
+    const reader = mod.createOwnerArtCatalogReader();
+    try {
+      const keyBefore = reader.read(lookup(CATHAR, "fr")).key;
+      await mod.loadLocaleArt("fr", CATHAR);
+      await reader.prepareLocale("fr", CATHAR, false);
+      expect(privateCalls()).toHaveLength(0);
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "fr", CATHAR)).toBe(cardUrl(FR_ID));
+      expect(reader.read(lookup(CATHAR, "fr")).key).not.toBe(keyBefore);
+
+      // Positive: canonical art has no Bolt, so the owner reads Bolt's shard privately.
+      await reader.prepareLocale("fr", BOLT, false);
+      expect(privateCalls()).toHaveLength(1);
+    } finally {
+      reader.release();
+    }
+  });
+
+  it("reads the shard from CacheStorage only while offline", async () => {
+    const mod = await loadScryfallModule();
+    const fr1 = mod.localeArtShardUrl("fr", "1");
+    const match = vi.fn(async (url: string) =>
+      url === fr1 ? localeArtFixtureResponse(art, url) : undefined);
+    vi.stubGlobal("caches", { match });
+    const { fetchMock, privateCalls } = stubLocaleArt();
+    const reader = mod.createOwnerArtCatalogReader();
+    try {
+      await reader.prepareLocale("fr", CATHAR, true);
+      expect(match).toHaveBeenCalledWith(fr1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "fr", CATHAR)).toBe(cardUrl(FR_ID));
+
+      // A cache miss offline: no fetch, English.
+      await reader.prepareLocale("fr", BOLT, true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "fr", BOLT)).toBe(cardUrl(EN_ID));
+      // Online after the miss: one private read.
+      await reader.prepareLocale("fr", BOLT, false);
+      expect(privateCalls()).toHaveLength(1);
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "fr", BOLT)).toBe(cardUrl(FR_ID));
+    } finally {
+      reader.release();
+    }
+  });
+
+  it.each(["en", "pl"])("reads nothing for %s, a language without an art family", async (lang) => {
+    const mod = await loadScryfallModule();
+    const { fetchMock } = stubLocaleArt();
+    const reader = mod.createOwnerArtCatalogReader();
+    try {
+      await mod.loadLocaleArt("de", CATHAR);
+      // The read plus the warm.
+      const before = fetchMock.mock.calls.length;
+      await reader.prepareLocale(lang, CATHAR, false);
+      expect(fetchMock).toHaveBeenCalledTimes(before);
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", lang, CATHAR)).toBe(cardUrl(EN_ID));
+      // Reach guard: the German art is resident and the owner path applies it.
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "de", CATHAR)).toBe(cardUrl(DE_ID));
+    } finally {
+      reader.release();
+    }
+  });
+
+  it("does not read privately a shard the canonical loader found not served", async () => {
+    const mod = await loadScryfallModule();
+    const fr1 = mod.localeArtShardUrl("fr", "1");
+    const { privateCalls } = stubLocaleArt((url) => url === fr1 ? new Response(null, { status: 404 }) : undefined);
+    const reader = mod.createOwnerArtCatalogReader();
+    try {
+      await mod.loadLocaleArt("fr", CATHAR);
+      await reader.prepareLocale("fr", YUKORA, false);
+      expect(privateCalls()).toHaveLength(0);
+      expect(reader.imageUrl(printing(EN_ID), 0, "normal", "fr", YUKORA)).toBe(cardUrl(EN_ID));
+
+      // Positive: another shard is read privately.
+      await reader.prepareLocale("fr", BOLT, false);
+      expect(privateCalls()).toHaveLength(1);
+    } finally {
+      reader.release();
+    }
   });
 });

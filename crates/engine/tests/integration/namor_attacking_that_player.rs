@@ -66,6 +66,7 @@
 
 use engine::game::combat::AttackerInfo;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetFilter, TargetRef};
 use engine::types::card_type::CoreType;
@@ -122,7 +123,10 @@ fn board(p1_life: i32, p2_life: i32) -> Board {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = runner.state().objects.get(&id).expect("object must exist");
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +186,93 @@ fn namor_pumps_only_co_attackers_of_the_same_defender_cr_508_5a() {
         power_toughness(&runner, namor),
         (Some(2), Some(2)),
         "\"OTHER creatures you control\" excludes Namor itself"
+    );
+}
+
+/// CR 506.3 + CR 508.1b + CR 802.4a: a creature attacking a planeswalker that
+/// player controls is not "attacking that player", so Namor's pump skips it
+/// while a co-attacker on the player is pumped.
+///
+/// Revert-failing: with the defending-side reading, the planeswalker attacker's
+/// defending player is P1 as well, and it is pumped to 4/2.
+#[test]
+fn namor_does_not_pump_a_creature_attacking_that_players_planeswalker() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+    scenario.with_life(P0, 20);
+    scenario.with_life(P1, 30);
+    let namor = {
+        let mut builder = scenario.add_creature(P0, "Namor, Atlantean King", 2, 2);
+        builder.from_oracle_text(NAMOR_ORACLE);
+        builder.id()
+    };
+    let ally = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let walker_attacker = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let walker = scenario
+        .add_planeswalker_from_oracle(P1, "Test Walker", "Jace", 20, "")
+        .id();
+
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (namor, AttackTarget::Player(P1)),
+            (ally, AttackTarget::Player(P1)),
+            (walker_attacker, AttackTarget::Planeswalker(walker)),
+        ])
+        .expect("DeclareAttackers should succeed");
+    runner.advance_until_stack_empty();
+    evaluate_layers(runner.state_mut());
+
+    assert_eq!(
+        power_toughness(&runner, ally),
+        (Some(4), Some(2)),
+        "reach guard: the co-attacker on P1 is pumped"
+    );
+    assert_eq!(
+        power_toughness(&runner, walker_attacker),
+        (Some(2), Some(2)),
+        "a creature attacking P1's planeswalker is not attacking P1"
+    );
+}
+
+/// CR 506.3 + CR 508.1b + CR 508.3e: Ordruun Mentor's firing for P1 offers only
+/// the creature attacking P1 itself, not one attacking P1's planeswalker.
+///
+/// Revert-failing: with the defending-side reading both attackers are legal, so
+/// the slot offers two targets instead of one.
+#[test]
+fn ordruun_mentor_does_not_offer_a_creature_attacking_that_players_planeswalker() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+    {
+        let mut builder = scenario.add_creature(P0, "Ordruun Mentor", 3, 2);
+        builder.from_oracle_text(
+            "Mentor (Whenever this creature attacks, put a +1/+1 counter on target attacking creature with lesser power.)\n\
+             Whenever you attack a player, target creature that's attacking that player gains first strike until end of turn.",
+        );
+    }
+    let direct = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let walker_attacker = scenario.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let walker = scenario
+        .add_planeswalker_from_oracle(P1, "Test Walker", "Jace", 4, "")
+        .id();
+
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (direct, AttackTarget::Player(P1)),
+            (walker_attacker, AttackTarget::Planeswalker(walker)),
+        ])
+        .expect("DeclareAttackers should succeed");
+
+    assert_eq!(
+        first_trigger_target_slot(&runner),
+        vec![TargetRef::Object(direct)],
+        "only the creature attacking P1 directly may be offered"
     );
 }
 
@@ -246,10 +337,10 @@ fn namor_pump_is_a_resolution_snapshot_cr_611_2c() {
         // fails the pump filter's `type_filters: [Creature]` and the row proves
         // nothing.
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = Some(2);
-        object.base_toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(Some(2));
+        object.set_copiable_base_toughness(Some(2));
     }
     // CR 508.1a: register it as an attacker against the SAME defender Namor is
     // attacking, so `FilterProp::Attacking { defender: DefendingPlayer { reading: AsDeclared } }` is

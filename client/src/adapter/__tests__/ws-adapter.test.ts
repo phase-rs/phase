@@ -45,7 +45,12 @@ import {
   serverProtocolRejection,
   type ServerInfo,
 } from "../ws-adapter";
+import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
+import { kickerActions } from "./kickerFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
+import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
+import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -65,6 +70,7 @@ import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -379,6 +385,112 @@ describe("WebSocketAdapter", () => {
     await initPromise;
   });
 
+  it("hands a native bridge the sidecar's saying marker from a detached publication", async () => {
+    // Toy Boat: the sidecar lapses a spoken payment with no command of this
+    // seat's in flight, and its AI follow-up is withheld. The only evidence
+    // that these revisions were a saying is the publisher's `saying` field on
+    // the raw frames, so the bridge must learn it from this adapter's events.
+    const onRevision = vi.fn(async (_revision: number, _reports: unknown, _saying?: boolean) => {});
+    const bridge = new NativeP2PBridge(
+      { main_deck: [], sideboard: [] } as never,
+      "Host",
+      1,
+      undefined,
+      undefined,
+      { expectedServerVersion: "test" } as never,
+      onRevision,
+      async () => {},
+      async () => {},
+      async () => {},
+      () => undefined,
+      () => {},
+    );
+    (adapter as unknown as { initializePregame: () => Promise<unknown> }).initializePregame = async () => ({
+      gameCode: "GAME01",
+      playerId: 0,
+      playerToken: "host-token",
+      fullKey: { game_code: "GAME01", generation: 1 },
+    });
+    await (bridge as unknown as { attachClient: (client: unknown) => Promise<unknown> }).attachClient(adapter);
+
+    const publish = (type: "StateUpdate" | "StateWithheld", revision: number, saying: boolean) =>
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type,
+        data: type === "StateUpdate"
+          ? {
+            state_revision: revision,
+            state: { ...createMockState(), turn_number: revision },
+            events: [],
+            log_entries: [],
+            ...(saying ? { saying: true } : {}),
+          }
+          : {
+            state_revision: revision,
+            withheld: { type: "StateUpdate" },
+            reason: "over bound",
+            ...(saying ? { saying: true } : {}),
+          },
+      }));
+
+    publish("StateUpdate", 2, true);
+    publish("StateWithheld", 3, true);
+    publish("StateUpdate", 4, false);
+    await vi.waitFor(() => expect(onRevision).toHaveBeenCalledTimes(3));
+    expect(onRevision.mock.calls.map(([revision, , saying]) => [revision, saying])).toEqual([
+      [2, true],
+      [3, true],
+      [4, false],
+    ]);
+    bridge.dispose();
+  });
+
+  it("sounds a native pregame reply once, through the remote-update listener", async () => {
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+      import("../../stores/gameStore"), import("../../stores/preferencesStore"),
+      import("../../game/dispatch"), import("../../audio/AudioManager"),
+    ]);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    // The sidecar speaks command ids, so this session is opened on a hello that announces them.
+    adapter.dispose();
+    MockWebSocket.last = null;
+    adapter = new WebSocketAdapter(
+      "wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] }, "GAME01",
+      undefined, undefined, undefined, { stateCodecSessionProvider: null },
+    );
+    const initPromise = adapter.initialize();
+    ws = await completeHandshake(adapter, CORRELATED_HELLO);
+    ws.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: { state_revision: 1, state: createMockState(), your_player: 0 } }));
+    await initPromise;
+    (adapter as unknown as { options: { nativePregame: boolean } }).options.nativePregame = true;
+    adapter.onEvent((event) => {
+      if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets);
+    });
+    useGameStore.setState({ gameMode: "online", gameState: createMockState(), adapter });
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    try {
+      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
+      const commandId = lastSubmissionCommandId(ws);
+      expect(commandId).toBeDefined();
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 2, state: createMockState(), log_entries: [],
+          events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+        },
+      }));
+      await answered;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+    } finally {
+      playSfx.mockRestore();
+      abandonPendingDispatches();
+      useGameStore.getState().reset();
+    }
+  });
+
   it("sends the payload-free authenticated whole-match concession intent", () => {
     expect(supportsMatchConcede(adapter)).toBe(true);
 
@@ -412,6 +524,39 @@ describe("WebSocketAdapter", () => {
       await failure;
       expect(rejected.send).not.toHaveBeenCalled();
       expect(rejected.close).toHaveBeenCalledOnce();
+    } finally {
+      joining.dispose();
+    }
+  });
+
+  it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])("repeatable_version join %s", async (version) => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+      "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
+    const listener = vi.fn();
+    joining.onEvent(listener);
+    try {
+      const init = joining.initialize();
+      const result = version === PROTOCOL_VERSION ? init : expect(init).rejects.toMatchObject({ recoverable: false });
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = MockWebSocket.last!;
+      const hello = JSON.parse(SERVER_HELLO);
+      hello.data.protocol_version = version;
+      await completeHandshake(joining, JSON.stringify(hello));
+      if (version !== PROTOCOL_VERSION) {
+        await result;
+        expect(socket.send).not.toHaveBeenCalled();
+        expect(socket.close).toHaveBeenCalledOnce();
+        expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+      } else {
+        const { wait, view } = capturedDeclaration("SquadAgain");
+        socket.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: {
+          state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
+          your_player: 0, player_token: "token", full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 1,
+        } }));
+        await result;
+        expect((await joining.getState()).derived?.choice_presentation).toEqual(view);
+      }
     } finally {
       joining.dispose();
     }
@@ -601,6 +746,37 @@ describe("WebSocketAdapter", () => {
       expect(result.events).toEqual(events);
     },
   );
+
+  it.each(repeatableFrames)("submits each captured declaration once for %s", async (name) => {
+    const { wait, view } = capturedDeclaration(name);
+    const { chooser } = declarationProjection(name);
+    const update = (state: unknown, derived = {}) => ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate", data: { state, derived, events: [], log_entries: [], legal_actions: [] },
+    }));
+    for (const action of kickerActions) {
+      update({ ...createMockState(), waiting_for: wait }, { choice_presentation: view });
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+      expect(adapter.playerId).toBe(chooser);
+      expect(wait.data.player).toBe(chooser);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      const before = ws.send.mock.calls.length;
+      const pending = adapter.submitAction(structuredClone(action), chooser);
+      update(createMockState());
+      await pending;
+      expect(ws.send.mock.calls.slice(before).map(([frame]) => JSON.parse(frame as string)))
+        .toEqual([{ type: "Action", data: { action } }]);
+    }
+  });
+
+  it.each(kickerActions)("sends the kicker action unchanged ($type $data)", async (action) => {
+    const pending = adapter.submitAction(action, 0);
+    expect(JSON.parse(ws.send.mock.lastCall![0] as string)).toMatchObject({ type: "Action", data: { action } });
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate", data: { state: createMockState(), events: [], log_entries: [], legal_actions: [] },
+    }));
+    await pending;
+  });
 
   it("rejects a correlated action failure and a mana-preview failure as recoverable request failures", async () => {
     const action = adapter.submitAction({ type: "PassPriority" }, 0);
@@ -1198,7 +1374,10 @@ describe("WebSocketAdapter", () => {
 
       const listener = vi.fn();
       nativeAdapter.onEvent(listener);
+      const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+      expect(announcedSince(waiting)).toHaveLength(1);
       nativeSocket.dispatchSynthetic("close");
+      expect(announcedSince(waiting), "a dropped socket overtakes failures waiting for their board").toEqual([]);
 
       // Presently unsatisfiable on the old code: `attemptReconnect` returned
       // before the `reconnecting` emit, so this event was NEVER produced for
@@ -1433,6 +1612,26 @@ describe("WebSocketAdapter", () => {
       nativeAdapter.dispose();
     });
 
+    it("exports a finished native game over its still-open bridge", async () => {
+      // Issue #9079: the finished board is where most games are reported from.
+      const { nativeAdapter, nativeSocket, events } = await liveNativeGame();
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "TerminalResult",
+        data: { delivery: nativeDelivery },
+      }));
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ type: "terminalDelivery", delivery: nativeDelivery });
+      });
+
+      const exported = nativeAdapter.exportPersistenceState();
+      expect(nativeSocket.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ExportAuthoritativeState" }));
+      nativeSocket.dispatchSynthetic("message", JSON.stringify({
+        type: "AuthoritativeStateExport", data: { state: "{\"state\":{}}" },
+      }));
+      await expect(exported).resolves.toBe("{\"state\":{}}");
+      nativeAdapter.dispose();
+    });
+
     it("claims a native terminal delivery before persistence and acknowledges it through the bridge", async () => {
       let releaseCommit!: (retained: boolean) => void;
       terminalStore.commit.mockImplementationOnce(
@@ -1444,7 +1643,10 @@ describe("WebSocketAdapter", () => {
         type: "TerminalResult",
         data: { delivery: nativeDelivery },
       }));
-      expect(terminalStore.commit).toHaveBeenCalledWith(nativeDelivery);
+      expect(terminalStore.commit).toHaveBeenCalledWith(
+        { endpoint: "native-engine", playerToken: "native-token" },
+        nativeDelivery,
+      );
 
       // The bridge fails while the delivery is still being persisted.
       nativeSocket.dispatchSynthetic("error");
@@ -1545,7 +1747,10 @@ describe("WebSocketAdapter", () => {
       }));
 
       await vi.waitFor(() => {
-        expect(terminalStore.commit).toHaveBeenCalledWith(delivery);
+        expect(terminalStore.commit).toHaveBeenCalledWith(
+          { endpoint: "native-engine", playerToken: "native-token" },
+          delivery,
+        );
         expect(events).toContainEqual({ type: "terminalDelivery", delivery });
       });
       expect(events.map((event) => event.type)).not.toContain("terminalUnavailable");
@@ -1594,7 +1799,10 @@ describe("WebSocketAdapter", () => {
       }));
 
       await vi.waitFor(() => {
-        expect(terminalStore.commit).toHaveBeenCalledWith(delivery);
+        expect(terminalStore.commit).toHaveBeenCalledWith(
+          { endpoint: "native-engine", playerToken: "native-token" },
+          delivery,
+        );
         expect(events).toContainEqual({ type: "terminalDelivery", delivery });
       });
       expect(events.map((event) => event.type)).not.toContain("terminalUnavailable");
@@ -2497,6 +2705,49 @@ describe("WebSocketAdapter", () => {
     });
   });
 
+  it("retains activation preview text across GameStarted and StateUpdate on the shared web and native adapter", async () => {
+    const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };
+    const update = {
+      ...setup,
+      42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+    };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: { state: createMockState(), derived: { activation_preview_text: setup }, your_player: 0 },
+    }));
+    expect((await adapter.getState()).derived?.activation_preview_text).toEqual(setup);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: { state: createMockState(), derived: { activation_preview_text: update }, events: [], log_entries: [] },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.activation_preview_text).toEqual(update);
+  });
+
+  it("retains own_touch unchanged across StateUpdate and GameStarted", async () => {
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "StateUpdate",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 11, own_touch: ownTouch },
+        events: [],
+        log_entries: [],
+      },
+    }));
+    expect((await adapter.getState()).derived?.own_touch).toEqual(ownTouch);
+
+    ws.dispatchSynthetic("message", JSON.stringify({
+      type: "GameStarted",
+      data: {
+        state: createMockState(),
+        derived: { state_revision: 12, own_touch: ownTouch },
+        your_player: 0,
+      },
+    }));
+    expect((await adapter.getSnapshot()).state.derived?.own_touch).toEqual(ownTouch);
+  });
+
   describe("teammates projection retention", () => {
     // Engine-authored 2HG membership map, verbatim from the
     // `teammates_survive_the_client_envelope` wire reading.
@@ -2654,6 +2905,40 @@ describe("WebSocketAdapter", () => {
       await initialized;
       return { subject, socket };
     }
+
+    it.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1, PROTOCOL_VERSION])(
+      "repeatable_version reconnect %s", async (version) => {
+        vi.useFakeTimers();
+        const { subject, socket } = await liveReconnectFixture();
+        try {
+          socket.dispatchSynthetic("close");
+          await vi.advanceTimersByTimeAsync(1000);
+          const hello = JSON.parse(HEARTBEAT_HELLO);
+          hello.data.protocol_version = version;
+          const { wait, view } = capturedDeclaration("SquadAgain");
+          const candidate = MockWebSocket.last!;
+          const adopted = await completeHandshake(subject, JSON.stringify(hello), JSON.stringify({
+            type: "GameStarted", data: {
+              state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
+              your_player: 0, player_token: "accepted-full-session-token",
+              full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 2,
+            },
+          }));
+          expect(candidate).not.toBe(socket);
+          if (version !== PROTOCOL_VERSION) {
+            expect(adopted).toBeNull();
+            expect(candidate.close).toHaveBeenCalled();
+            expect(candidate.send).not.toHaveBeenCalled();
+            expect((await subject.getState()).derived?.choice_presentation).toBeUndefined();
+          } else {
+            expect((await subject.getState()).derived?.choice_presentation).toEqual(view);
+          }
+        } finally {
+          subject.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
 
     it("retains one privacy-safe close record and updates it when reconnect resumes", async () => {
       vi.useFakeTimers();
@@ -3497,11 +3782,14 @@ describe("WebSocketAdapter", () => {
 
     const WITHHELD_REASON = "The game state after this action is too large to send.";
 
-    function deliverWithheld(revision: number, commandId?: unknown, fullKey = REPLY_OWNERSHIP_FULL_KEY): void {
+    function deliverWithheld(revision: number, commandId?: unknown, fullKey = REPLY_OWNERSHIP_FULL_KEY, saying = false): void {
       socket.dispatchSynthetic("message", JSON.stringify({
         type: "StateWithheld",
         command_id: commandId,
-        data: { full_key: fullKey, state_revision: revision, withheld: { type: "StateUpdate" }, reason: WITHHELD_REASON },
+        data: {
+          full_key: fullKey, state_revision: revision, withheld: { type: "StateUpdate" }, reason: WITHHELD_REASON,
+          ...(saying ? { saying: true } : {}),
+        },
       }));
     }
 
@@ -3775,12 +4063,283 @@ describe("WebSocketAdapter", () => {
       deliverOwnershipStateUpdate(socket, "own-stale-completion", 4, commandId);
       await expect(outcome()).resolves.toEqual({
         // The cached board (5) is newer than this frame's (4): not this command's own pair.
-        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced" },
+        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced", stale: true },
       });
       expect(subject.lastSettledRevision).toBe(4);
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       // The stale snapshot itself is never applied.
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("settles a saying action from its own correlated stale StateUpdate without applying the stale snapshot", async () => {
+      const events = vi.fn();
+      subject.onEvent(events);
+      deliverOwnershipStateUpdate(socket, "newer-peer-update", 5);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      events.mockClear();
+      deliverOwnershipStateUpdate(socket, "own-stale-saying-completion", 4, commandId);
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "own-stale-saying-completion" }], log_entries: [], delivery: "advanced", stale: true, is_saying: true },
+      });
+      // The stale snapshot itself is never applied.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("settles a saying action from a correlated StateWithheld notice", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      deliverWithheld(6, commandId);
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "withheld", is_saying: true },
+      });
+      expect(latestDelivery(events)).toEqual({ revision: 6, reason: WITHHELD_REASON });
+      // The notice answered this client's own saying: a relaying native host
+      // reads the marker from here, since no other seat can learn it.
+      expect(events).toHaveBeenLastCalledWith({
+        type: "stateDelivery",
+        withheld: { revision: 6, reason: WITHHELD_REASON },
+        saying: true,
+      });
+    });
+
+    it("settles an eventless saying action from its own correlated delivered StateUpdate with the is_saying marker", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      events.mockClear();
+      // A saying whose publication carries no events (the sidecar already
+      // presented the board) still settles its own command as a saying.
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 6,
+          state: { ...createMockState(), turn_number: 6 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("settles an eventless saying from a correlated stale StateUpdate with the is_saying marker", async () => {
+      deliverOwnershipStateUpdate(socket, "newer-peer-update", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const commandId = lastSubmissionCommandId(socket);
+      events.mockClear();
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 4,
+          state: { ...createMockState(), turn_number: 4 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "advanced", stale: true, is_saying: true },
+      });
+      // The stale snapshot itself is never applied.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("keeps an ordinary correlated ActionNoOp's settle free of the is_saying marker", async () => {
+      const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: lastSubmissionCommandId(socket),
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "no-op" },
+      });
+    });
+
+    it("settles a saying action from its own correlated ActionNoOp without disturbing a parked ordinary command", async () => {
+      const ordinary = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      const ordinaryCommandId = lastSubmissionCommandId(socket);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const sayingOutcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const sayingCommandId = lastSubmissionCommandId(socket);
+
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: sayingCommandId,
+      }));
+      await expect(sayingOutcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "no-op", is_saying: true },
+      });
+      expect(await ordinary()).toBe("never settled");
+
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: ordinaryCommandId,
+      }));
+      await expect(ordinary()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "no-op" },
+      });
+    });
+
+    it("does not mark a withheld notice that answered an ordinary command as a saying", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      deliverWithheld(6, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "withheld" },
+      });
+      expect(events).toHaveBeenLastCalledWith({
+        type: "stateDelivery",
+        withheld: { revision: 6, reason: WITHHELD_REASON },
+      });
+    });
+
+    it("marks an interaction-submitted saying from the delivered StateUpdate's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("spoken-reply"), 0));
+      // The server marks the frame itself: an interaction-submitted spoken
+      // payment never registers in the direct-say pending map, so the frame's
+      // `saying` field is the only classification source.
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: lastSubmissionCommandId(socket),
+        data: {
+          state_revision: 6,
+          state: { ...createMockState(), turn_number: 6 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+          saying: true,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], is_saying: true },
+      });
+    });
+
+    it("marks an interaction-submitted saying from a stale StateUpdate's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "newer-peer-update", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("stale-spoken-reply"), 0));
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: lastSubmissionCommandId(socket),
+        data: {
+          state_revision: 4,
+          state: { ...createMockState(), turn_number: 4 },
+          events: [],
+          log_entries: [],
+          full_key: REPLY_OWNERSHIP_FULL_KEY,
+          saying: true,
+        },
+      }));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "advanced", stale: true, is_saying: true },
+      });
+      // The stale snapshot itself is never applied.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+    });
+
+    it("marks an interaction-submitted saying from a withheld notice's saying field", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("withheld-spoken-reply"), 0));
+      deliverWithheld(6, lastSubmissionCommandId(socket), REPLY_OWNERSHIP_FULL_KEY, true);
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "withheld", is_saying: true },
+      });
+      expect(events).toHaveBeenLastCalledWith({
+        type: "stateDelivery",
+        withheld: { revision: 6, reason: WITHHELD_REASON },
+        saying: true,
+      });
+    });
+
+    it("keeps an interaction settlement free of the is_saying marker when the frame is unmarked", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitInteraction(interactionSubmission("ordinary-reply"), 0));
+      deliverOwnershipStateUpdate(socket, "ordinary-reply", 6, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "ordinary-reply" }], log_entries: [] },
+      });
+    });
+
+    it("presents a correlated saying's update once, through its own promise", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      deliverOwnershipStateUpdate(socket, "toy-boat-said", 6, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [], is_saying: true },
+      });
+      // The caller commits the promise's events; a second `stateChanged`
+      // carrying the same events would append them to history twice.
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+      // The snapshot itself is cached for the caller's own read.
+      expect((await subject.getSnapshot()).state.turn_number).toBe(6);
+    });
+
+    it("still hands a native bridge the correlated saying's view, marked as a saying", async () => {
+      const internals = subject as unknown as { options: Record<string, unknown> };
+      internals.options = { ...internals.options, nativePregame: {} };
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const events = vi.fn();
+      subject.onEvent(events);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const outcome = trackRejection(subject.submitAction(sayingAction, 0));
+      deliverOwnershipStateUpdate(socket, "toy-boat-said", 6, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({
+        resolvedWith: { events: [{ marker: "toy-boat-said" }], log_entries: [], is_saying: true },
+      });
+      const changed = events.mock.calls
+        .map(([event]) => event as { type: string })
+        .filter((event) => event.type === "stateChanged");
+      expect(changed).toEqual([
+        expect.objectContaining({ serverRevision: 6, saying: true, events: [{ marker: "toy-boat-said" }] }),
+      ]);
     });
 
     it.each(["ActionRejected", "ActionFailed"] as const)(
@@ -4879,7 +5438,20 @@ function deltaFrame(envelope: string): string {
 }
 
 describe("WebSocketAdapter — negotiated StateCodecV1", () => {
-  it.each([undefined, 0, 2])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=%s)", async (normalTotal) => {
+  it.each([
+    { normalTotal: undefined, viewer: 1 },
+    { normalTotal: 0, viewer: 0 },
+    { normalTotal: 2, viewer: 1 },
+    ...declarationCases.flatMap((payment) => [
+      { normalTotal: 0, viewer: 0, payment },
+      { normalTotal: 2, viewer: 1, payment },
+    ]),
+    { normalTotal: 0, viewer: 0, payment: true },
+    { normalTotal: 2, viewer: 1, payment: true },
+  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer, payment=$payment)", async ({ normalTotal, viewer, payment }) => {
+    const { deriveChoice, expectChoice, chooser } = typeof payment === "string"
+      ? declarationProjection(payment)
+      : { chooser: 0, deriveChoice: payment ? paymentDerived : ponderDerived, expectChoice: payment ? expectPaymentView : expectPonderView };
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -4889,10 +5461,13 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       derived: { marker: "old-derived" },
     };
     const removed = { ...initial, turn_number: 5 };
-    const derived = normalTotal === undefined ? undefined : { combat_damage_normal_total: normalTotal };
+    const derived = normalTotal === undefined ? undefined : {
+      combat_damage_normal_total: normalTotal,
+      ...deriveChoice(viewer, chooser),
+    };
     const started = {
       type: "GameStarted",
-      data: { state: initial, derived, your_player: 0, player_token: "codec-token",
+      data: { state: initial, derived, your_player: viewer, player_token: "codec-token",
         full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 7 },
     };
     const enriched = {
@@ -4949,10 +5524,13 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       try {
         deliver(started, true);
         await init;
-        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived });
+        const snapshot = await adapter.getSnapshot();
+        expect(snapshot.state).toEqual({ ...initial, derived });
+        expectChoice(snapshot.state, viewer === chooser);
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));
+        expectChoice((await adapter.getSnapshot()).state, viewer === chooser);
         expect(states[0]).toEqual({
           type: "stateChanged", snapshot: {
             seq: expect.any(Number),
@@ -4979,7 +5557,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
             state: { ...removed, derived: undefined }, legalResult: expectedLegal },
           events: [], logEntries: undefined, serverRevision: 8, rewindTargets: [],
         });
-        const pending = adapter.submitAction({ type: "PassPriority" }, 0);
+        const pending = adapter.submitAction({ type: "PassPriority" }, viewer);
         const id = lastSubmissionCommandId(raw);
         deliver({ ...lean, command_id: id, data: { ...lean.data, state_revision: 9,
           events: [{ marker: "own" }], log_entries: [{ marker: "own-log" }] } });
@@ -5022,7 +5600,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect((await adapter.getSnapshot()).state.turn_number).toBe(1);
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
     if (own) {
-      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced" });
+      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced", stale: true });
       expect(settled).toHaveBeenCalledOnce();
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
     } else {

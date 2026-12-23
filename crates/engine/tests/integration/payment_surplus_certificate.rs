@@ -12,22 +12,32 @@
 //! Oracle text verbatim from Scryfall `cards/named`.
 
 use engine::ai_support::{
-    finalizes_in_one_step, surplus_mana_activation, surplus_mana_activation_with_counters,
-    units_spend_equivalent, witness_payment_continuations, AppliedActivation,
-    PaymentSurplusDecision, PaymentSurplusSeeds, SurplusCertificateCounters, SurplusManaActivation,
-    SurplusNotCertified, WitnessedStepTrace,
+    finalizes_in_one_step, legal_actions, surplus_mana_activation,
+    surplus_mana_activation_with_counters, units_spend_equivalent, witness_payment_continuations,
+    AppliedActivation, PaymentSurplusDecision, PaymentSurplusSeeds, SurplusCertificateCounters,
+    SurplusManaActivation, SurplusNotCertified, WitnessedStepTrace,
 };
+use engine::database::synthesis::synthesize_planechase;
 use engine::game::casting::activated_ability_definitions;
+use engine::game::deck_loading::create_planar_deck_card;
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::mana_sources::activatable_mana_actions_for_player;
+use engine::game::object_reads::Reader;
+use engine::game::planechase::{active_plane, reveal_starting_plane};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityDefinition;
+use engine::types::ability::Effect;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
+use engine::types::card_type::{CardType, CoreType};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const TREASONOUS_OGRE: &str = "Dethrone (Whenever this creature attacks the player with the most life or tied for most life, put a +1/+1 counter on it.)\nPay 3 life: Add {R}.";
@@ -60,7 +70,7 @@ fn mana_action(state: &GameState, source: ObjectId, color: Option<ManaType>) -> 
     activatable_mana_actions_for_player(state, P0)
         .into_iter()
         .find(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => {
                 selection.source.object_id == source
                     && color.is_none_or(|color| selection.mana_type == color)
@@ -830,7 +840,7 @@ fn islet_board() -> (GameRunner, GameAction) {
     );
     let second = mana_action(runner.state(), islets[1], Some(ManaType::Red));
     assert!(
-        matches!(&second, GameAction::TapLandForMana { selection } if selection.ability_index.is_some()),
+        matches!(&second, GameAction::TapLandForMana { selection, .. } if selection.ability_index.is_some()),
         "reach: the Islet's costed ability is an indexed TapLandForMana: {second:?}"
     );
     (runner, second)
@@ -911,22 +921,40 @@ fn hall_of_the_bandit_lord_rider_unit_is_refused() {
 // Spend permission (CR 609.4b) and the default finisher
 // ---------------------------------------------------------------------------
 
-fn orrery_painful_truths(
-    produce_island: bool,
-    ogre_activations: usize,
-) -> (GameRunner, ObjectId, ObjectId) {
-    let mut sc = GameScenario::new();
-    sc.at_phase(Phase::PreCombatMain);
-    sc.with_library_top(P0, &LIBRARY);
+fn add_orrery(sc: &mut GameScenario) {
     sc.add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
         .as_legendary();
+}
+
+/// Painful Truths ({2}{B}) in hand beside an Island and a Treasonous Ogre, plus
+/// `extra`. Returns the runner, the Island, the Ogre and the spell.
+fn painful_truths_board(
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    painful_truths_board_in(GameScenario::new(), extra)
+}
+
+fn painful_truths_board_in(
+    mut sc: GameScenario,
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &LIBRARY);
+    extra(&mut sc);
     let island = sc.add_basic_land(P0, ManaColor::Blue);
     let ogre = add_ogre(&mut sc, P0);
     let truths = sc
         .add_spell_to_hand_from_oracle(P0, "Painful Truths", false, PAINFUL_TRUTHS)
         .with_mana_cost(cost(vec![ManaCostShard::Black], 2))
         .id();
-    let mut runner = sc.build();
+    (sc.build(), island, ogre, truths)
+}
+
+fn orrery_painful_truths(
+    produce_island: bool,
+    ogre_activations: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let (mut runner, island, ogre, truths) = painful_truths_board(add_orrery);
     cast_to_payment(&mut runner, truths, Answers::default());
     if produce_island {
         produce(&mut runner, &[(island, None)]);
@@ -978,6 +1006,666 @@ fn chromatic_orrery_permission_refuses_the_certificate() {
         1,
         "CR 609.4b: the permission lets three red pay {{2}}{{B}}; converge reads one colour"
     );
+
+    // The spell resolves for the one color spent: one card, one life.
+    let life = directed.state().players[0].life;
+    let hand = directed.state().players[0].hand.len();
+    directed.advance_until_stack_empty();
+    assert_eq!(directed.state().players[0].life, life - 1);
+    assert_eq!(directed.state().players[0].hand.len(), hand + 1);
+    assert_settled(&directed);
+}
+
+fn assert_settled(runner: &GameRunner) {
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "expected P0's priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
+
+const MYCOSYNTHWAVE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.\nWhenever chaos ensues, the next spell you cast this turn has affinity for artifacts.";
+
+const PROPAGANDA: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
+const FERVOR: &str = "Creatures you control have haste.";
+
+const P2: PlayerId = PlayerId(2);
+
+fn add_orrery_for(sc: &mut GameScenario, player: PlayerId) {
+    sc.add_artifact_from_oracle(player, "Chromatic Orrery", CHROMATIC_ORRERY)
+        .as_legendary();
+}
+
+/// An Orrery `owner` owns and `controller` controls.
+fn add_borrowed_orrery(sc: &mut GameScenario, owner: PlayerId, controller: PlayerId) {
+    sc.add_artifact_from_oracle(owner, "Chromatic Orrery", CHROMATIC_ORRERY)
+        .as_legendary()
+        .controlled_by(controller);
+}
+
+/// Three players; P0 floats exactly three red and casts Painful Truths
+/// ({2}{B}) manually. Returns whether the payment was accepted.
+fn three_red_pay_painful_truths(extra: impl FnOnce(&mut GameScenario)) -> bool {
+    let (mut runner, _, ogre, truths) =
+        painful_truths_board_in(GameScenario::new_n_player(3, 42), extra);
+    for _ in 0..3 {
+        act(&mut runner, ogre_activation(ogre));
+    }
+    assert_eq!(red_in_pool(runner.state()), 3, "reach: three red mana");
+    let card_id = runner.state().objects[&truths].card_id;
+    let mut result = runner.act(GameAction::CastSpell {
+        object_id: truths,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    });
+    if result.is_ok() && matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        assert_payment_step(runner.state());
+        assert_eq!(
+            runner.state().pending_cast.as_ref().map(|p| p.object_id),
+            Some(truths),
+            "reach: Painful Truths is the pending spell"
+        );
+        result = runner.act(GameAction::PassPriority);
+    }
+    if result.is_err() {
+        assert_eq!(red_in_pool(runner.state()), 3, "a refusal debits nothing");
+        if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            act(&mut runner, GameAction::CancelCast);
+        }
+        assert_eq!(runner.state().objects[&truths].zone, Zone::Hand);
+        assert!(runner.state().stack.is_empty());
+        return false;
+    }
+    assert_eq!(red_in_pool(runner.state()), 0);
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Stack);
+    assert_eq!(colours_spent(&runner, truths), 1);
+    let life = runner.state().players[0].life;
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, life - 1);
+    assert_eq!(runner.state().players[0].hand.len(), hand + 1);
+    assert_settled(&runner);
+    true
+}
+
+/// CR 609.4b + CR 109.5 + CR 601.2h: three red mana pay Painful Truths' {2}{B}
+/// with Chromatic Orrery under the caster's control, whoever owns it.
+#[test]
+fn red_mana_pays_black_only_with_chromatic_orrery() {
+    assert!(three_red_pay_painful_truths(|sc| add_orrery_for(sc, P0)));
+    assert!(three_red_pay_painful_truths(|sc| add_borrowed_orrery(
+        sc, P1, P0
+    )));
+    assert!(three_red_pay_painful_truths(|sc| {
+        add_orrery_for(sc, P0);
+        add_orrery_for(sc, P1);
+    }));
+    assert!(!three_red_pay_painful_truths(|_| {}));
+}
+
+/// Reach control for the refusals: the same timed cast funded with exactly
+/// black plus two red is accepted without any Orrery.
+#[test]
+fn black_plus_generic_pays_painful_truths_without_chromatic_orrery() {
+    let mut swamp = None;
+    let (mut runner, _, ogre, truths) =
+        painful_truths_board_in(GameScenario::new_n_player(3, 42), |sc| {
+            swamp = Some(sc.add_basic_land(P0, ManaColor::Black));
+        });
+    let action = mana_action(runner.state(), swamp.expect("swamp"), None);
+    act(&mut runner, action);
+    for _ in 0..2 {
+        act(&mut runner, ogre_activation(ogre));
+    }
+    cast(&mut runner, truths, CastPaymentMode::Manual);
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Stack);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+/// CR 109.5: "you" on an opponent's Orrery is that opponent.
+#[test]
+fn an_opponents_chromatic_orrery_does_not_let_red_pay_black() {
+    assert!(!three_red_pay_painful_truths(|sc| add_orrery_for(sc, P1)));
+}
+
+/// CR 109.5: the controller, not the owner, is "you".
+#[test]
+fn an_owned_chromatic_orrery_an_opponent_controls_does_not_let_red_pay_black() {
+    assert!(!three_red_pay_painful_truths(|sc| add_borrowed_orrery(
+        sc, P0, P1
+    )));
+}
+
+#[test]
+fn two_opposing_chromatic_orreries_do_not_let_red_pay_black() {
+    assert!(!three_red_pay_painful_truths(|sc| {
+        add_orrery_for(sc, P1);
+        add_orrery_for(sc, P2);
+    }));
+}
+
+/// Painful Truths in hand, an empty pool and three untapped basic lands of
+/// `colors` for P0, three players. A tapped Orrery, if any, is `orrery`'s.
+fn offer_board(
+    colors: [ManaColor; 3],
+    orrery: Option<PlayerId>,
+) -> (GameRunner, Vec<ObjectId>, ObjectId) {
+    let mut sc = GameScenario::new_n_player(3, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &LIBRARY);
+    let orrery = orrery.map(|player| {
+        sc.add_artifact_from_oracle(player, "Chromatic Orrery", CHROMATIC_ORRERY)
+            .as_legendary()
+            .id()
+    });
+    let lands: Vec<_> = colors
+        .into_iter()
+        .map(|color| sc.add_basic_land(P0, color))
+        .collect();
+    let truths = sc
+        .add_spell_to_hand_from_oracle(P0, "Painful Truths", false, PAINFUL_TRUTHS)
+        .with_mana_cost(cost(vec![ManaCostShard::Black], 2))
+        .id();
+    let mut runner = sc.build();
+    if let Some(orrery) = orrery {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&orrery)
+            .expect("Orrery")
+            .tapped = true;
+    }
+    (runner, lands, truths)
+}
+
+fn offers_cast(state: &GameState, spell: ObjectId) -> bool {
+    legal_actions(state).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+/// Auto-casts Painful Truths and resolves it for `colors` colors spent
+/// (converge: that many cards and that much life).
+fn assert_auto_cast_resolves(
+    runner: &mut GameRunner,
+    lands: &[ObjectId],
+    truths: ObjectId,
+    colors: usize,
+) {
+    let life = runner.state().players[0].life;
+    cast(runner, truths, CastPaymentMode::Auto);
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Stack);
+    assert!(lands.iter().all(|land| runner.state().objects[land].tapped));
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].life, life - colors as i32);
+    assert_eq!(runner.state().players[0].hand.len(), hand + colors);
+    assert_settled(runner);
+}
+
+/// Announces an Auto cast of `spell`, choosing `target` as the accepted cast
+/// does, and requires the payment to be refused for mana with the spell in hand
+/// and `sources` untapped. A refusal at the target step leaves the announcement
+/// open, so it is canceled; `caster` then holds priority with nothing pending.
+fn assert_cast_refused_for_mana(
+    runner: &mut GameRunner,
+    caster: PlayerId,
+    spell: ObjectId,
+    target: Option<PlayerId>,
+    sources: &[ObjectId],
+) {
+    let card_id = runner.state().objects[&spell].card_id;
+    let mut result = runner.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    if let Some(player) = target {
+        if result.is_ok() {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::TargetSelection { .. }
+                ),
+                "reach: the cast asks for its target, got {:?}",
+                runner.state().waiting_for
+            );
+            result = runner.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            });
+        }
+    }
+    let error = format!("{:?}", result.expect_err("the payment is refused"));
+    assert!(error.contains("Cannot pay mana cost"), "{error}");
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    assert!(sources
+        .iter()
+        .all(|source| !runner.state().objects[source].tapped));
+    if target.is_some() {
+        act(runner, GameAction::CancelCast);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
+    }
+    assert!(runner.state().pending_cast.is_none());
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster),
+        "{caster:?} keeps priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 609.4b + CR 601.2g: the source planner taps three Islands for {2}{B}
+/// under the caster's own Orrery.
+#[test]
+fn own_chromatic_orrery_offers_and_auto_pays_black_with_islands() {
+    let (mut runner, lands, truths) = offer_board([ManaColor::Blue; 3], Some(P0));
+    assert!(offers_cast(runner.state(), truths));
+    assert_auto_cast_resolves(&mut runner, &lands, truths, 1);
+}
+
+/// CR 109.5: an opponent's Orrery neither offers the cast nor auto-pays it.
+#[test]
+fn an_opponents_chromatic_orrery_offers_no_off_color_cast() {
+    let (mut control, lands, truths) =
+        offer_board([ManaColor::Black, ManaColor::Blue, ManaColor::Blue], None);
+    assert!(
+        offers_cast(control.state(), truths),
+        "reach: a black source"
+    );
+    assert_auto_cast_resolves(&mut control, &lands, truths, 2);
+
+    let (mut runner, lands, truths) = offer_board([ManaColor::Blue; 3], Some(P1));
+    assert!(!offers_cast(runner.state(), truths));
+    assert_cast_refused_for_mana(&mut runner, P0, truths, None, &lands);
+}
+
+/// Three players in P0's precombat main, passed to `payer`'s priority with
+/// Lightning Bolt in hand beside one untapped land, plus `extra`.
+fn bolt_board(
+    payer: PlayerId,
+    add_land: fn(&mut GameScenario, PlayerId) -> ObjectId,
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut sc = GameScenario::new_n_player(3, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    extra(&mut sc);
+    let land = add_land(&mut sc, payer);
+    let bolt = sc
+        .add_spell_to_hand_from_oracle(payer, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 0))
+        .id();
+    let mut runner = sc.build();
+    for _ in 0..3 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == payer)
+        {
+            break;
+        }
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == payer),
+        "reach: {payer:?} has priority, got {:?}",
+        runner.state().waiting_for
+    );
+    (runner, land, bolt)
+}
+
+/// The seat Lightning Bolt is aimed at, never its caster.
+fn bolt_target(payer: PlayerId) -> PlayerId {
+    if payer == P2 {
+        P1
+    } else {
+        P2
+    }
+}
+
+fn assert_bolt_paid_and_resolves(
+    payer: PlayerId,
+    add_land: fn(&mut GameScenario, PlayerId) -> ObjectId,
+    extra: impl FnOnce(&mut GameScenario),
+) {
+    let (mut runner, land, bolt) = bolt_board(payer, add_land, extra);
+    assert!(
+        offers_cast(runner.state(), bolt),
+        "{payer:?} is offered Bolt"
+    );
+    let other = bolt_target(payer);
+    let life = runner.state().players[usize::from(other.0)].life;
+    let cast = runner.cast(bolt).target_player(other).commit();
+    assert_eq!(cast.state().objects[&bolt].zone, Zone::Stack);
+    assert!(cast.state().objects[&land].tapped);
+    cast.resolve();
+    assert_eq!(runner.state().players[usize::from(other.0)].life, life - 3);
+    assert_eq!(
+        runner.state().players[usize::from(payer.0)]
+            .mana_pool
+            .total(),
+        0
+    );
+    assert_settled(&runner);
+}
+
+fn add_wastes_for(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+    sc.add_land_from_oracle(player, "Wastes", WASTES).id()
+}
+
+/// CR 609.4b: "Players may spend mana as though it were mana of any color"
+/// reaches every seat, whoever controls the Lattice.
+#[test]
+fn mycosynth_lattice_lets_every_player_pay_red_with_colorless() {
+    for payer in [P0, P1, P2] {
+        assert_bolt_paid_and_resolves(payer, add_wastes_for, |sc| {
+            sc.add_artifact_from_oracle(P1, "Mycosynth Lattice", MYCOSYNTH_LATTICE);
+        });
+    }
+}
+
+/// CR 901.5 + CR 311.2 + CR 611.3b: Mycosynthwave face up in the command zone,
+/// controlled by P0, frees a non-controlling seat's mana.
+#[test]
+fn face_up_mycosynthwave_lets_another_player_pay_red_with_colorless() {
+    let parsed = phase_parser::parser::oracle::parse_oracle_text(
+        MYCOSYNTHWAVE,
+        "Mycosynthwave",
+        &[],
+        &["Plane".into()],
+        &["Secret Lair".into()],
+    );
+    let mut face = CardFace {
+        name: "Mycosynthwave".into(),
+        card_type: CardType {
+            core_types: vec![CoreType::Plane],
+            subtypes: vec!["Secret Lair".into()],
+            ..Default::default()
+        },
+        static_abilities: parsed.statics,
+        triggers: parsed.triggers,
+        ..Default::default()
+    };
+    synthesize_planechase(&mut face);
+
+    let mut sc = GameScenario::new_with_format(FormatConfig::planechase(), 3, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    let land = sc.add_land_from_oracle(P1, "Wastes", WASTES).id();
+    let bolt = sc
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 0))
+        .id();
+    let mut runner = sc.build();
+    let state = runner.state_mut();
+    let plane = create_planar_deck_card(state, &face, P0);
+    reveal_starting_plane(state);
+    engine::game::layers::mark_layers_full(state);
+    engine::game::layers::evaluate_layers(state);
+    assert_eq!(active_plane(state), Some(plane));
+    assert_eq!(state.planar_controller, Some(P0));
+    act(&mut runner, GameAction::PassPriority);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach: P1 has priority, got {:?}",
+        runner.state().waiting_for
+    );
+
+    assert!(offers_cast(runner.state(), bolt));
+    let cast = runner.cast(bolt).target_player(P2).commit();
+    assert_eq!(cast.state().objects[&bolt].zone, Zone::Stack);
+    assert!(cast.state().objects[&land].tapped);
+    cast.resolve();
+    assert_eq!(runner.state().players[2].life, 17);
+    assert_settled(&runner);
+}
+
+/// An Orrery that is not the payer's does not suppress the Lattice.
+#[test]
+fn mycosynth_lattice_applies_beside_an_opponents_orrery() {
+    assert_bolt_paid_and_resolves(P0, add_wastes_for, |sc| {
+        sc.add_artifact_from_oracle(P1, "Mycosynth Lattice", MYCOSYNTH_LATTICE);
+        add_orrery_for(sc, P2);
+    });
+}
+
+fn assert_colorless_cannot_pay_bolt(payer: PlayerId, orrery: Option<PlayerId>) {
+    assert_bolt_paid_and_resolves(
+        payer,
+        |sc, player| sc.add_basic_land(player, ManaColor::Red),
+        |_| {},
+    );
+    let (mut runner, land, bolt) = bolt_board(payer, add_wastes_for, |sc| {
+        if let Some(player) = orrery {
+            add_orrery_for(sc, player);
+        }
+    });
+    assert!(!offers_cast(runner.state(), bolt), "{payer:?}");
+    let other = bolt_target(payer);
+    assert_cast_refused_for_mana(&mut runner, payer, bolt, Some(other), &[land]);
+    assert!(runner
+        .state()
+        .players
+        .iter()
+        .all(|player| player.life == 20));
+}
+
+#[test]
+fn colorless_cannot_pay_red_without_a_grant() {
+    for payer in [P0, P1, P2] {
+        assert_colorless_cannot_pay_bolt(payer, None);
+    }
+}
+
+#[test]
+fn colorless_cannot_pay_red_under_another_players_orrery() {
+    for (payer, controller) in [(P0, P1), (P1, P2), (P2, P0)] {
+        assert_colorless_cannot_pay_bolt(payer, Some(controller));
+    }
+}
+
+fn assert_colors_in_zone(state: &GameState, ids: &[ObjectId], colors: &[ManaColor], zone: Zone) {
+    for id in ids {
+        let object = &state.objects[id];
+        assert_eq!(object.color, colors, "{}", object.name);
+        assert_eq!(object.zone, zone, "{}", object.name);
+    }
+}
+
+fn hand_and_library(state: &GameState) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let player = &state.players[0];
+    (
+        player.hand.iter().copied().collect(),
+        player.library.iter().copied().collect(),
+    )
+}
+
+/// CR 105.1 + CR 105.2 + CR 109.5 + CR 608.2h: "{5}, {T}: Draw a card for each
+/// color among permanents you control." The count is read on resolution, over
+/// every permanent: four colors at activation (green, white, and a blue and a
+/// red enchantment), three after the only white permanent leaves in response.
+/// Two green creatures count once; the colorless Orrery and the opponent's black
+/// creature add nothing.
+#[test]
+fn chromatic_orrery_draws_a_card_for_each_color_among_your_permanents() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &LIBRARY);
+    // Parsed from the full printed text, not read from the card fixture.
+    let orrery = sc
+        .add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
+        .as_legendary()
+        .id();
+    let bears = [(); 2].map(|()| sc.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    let isamaru = sc.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Battlefield, db);
+    let propaganda = sc
+        .add_enchantment_from_oracle(P0, "Propaganda", PROPAGANDA)
+        .with_mana_cost(cost(vec![ManaCostShard::Blue], 2))
+        .id();
+    let fervor = sc
+        .add_enchantment_from_oracle(P0, "Fervor", FERVOR)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 2))
+        .id();
+    let blackguard = sc.add_real_card(P1, "Bane Alley Blackguard", Zone::Battlefield, db);
+    let wastes: Vec<_> = (0..5).map(|_| add_wastes(&mut sc)).collect();
+    add_wastes(&mut sc);
+    sc.add_basic_land(P0, ManaColor::Blue);
+    let unsubstantiate = sc
+        .add_spell_to_hand_from_oracle(P0, "Unsubstantiate", true, UNSUBSTANTIATE)
+        .with_mana_cost(cost(vec![ManaCostShard::Blue], 1))
+        .id();
+    let mut runner = sc.build();
+    for land in wastes {
+        let action = mana_action(runner.state(), land, None);
+        act(&mut runner, action);
+    }
+    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
+    assert!(!runner.state().objects[&orrery].tapped);
+    let (hand, library) = hand_and_library(runner.state());
+    assert_eq!(hand, [unsubstantiate]);
+    assert_eq!(library.len(), LIBRARY.len());
+
+    let (ability_index, _) = activated_ability_definitions(runner.state(), orrery)
+        .into_iter()
+        .find(|(_, ability)| matches!(ability.effect.as_ref(), Effect::Draw { .. }))
+        .expect("Orrery's draw ability");
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: orrery,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0, "{{5}} paid");
+    assert!(runner.state().objects[&orrery].tapped, "{{T}} paid");
+    assert_eq!(
+        hand_and_library(runner.state()),
+        (vec![unsubstantiate], library.clone()),
+        "nothing is drawn on activation"
+    );
+    let state = runner.state();
+    let battlefield = Zone::Battlefield;
+    assert_colors_in_zone(state, &[orrery], &[], battlefield);
+    assert_colors_in_zone(state, &bears, &[ManaColor::Green], battlefield);
+    assert_colors_in_zone(state, &[isamaru], &[ManaColor::White], battlefield);
+    assert_colors_in_zone(state, &[propaganda], &[ManaColor::Blue], battlefield);
+    assert_colors_in_zone(state, &[fervor], &[ManaColor::Red], battlefield);
+    assert_colors_in_zone(state, &[blackguard], &[ManaColor::Black], battlefield);
+    assert_eq!(state.objects[&blackguard].controller, P1);
+
+    cast(&mut runner, unsubstantiate, CastPaymentMode::Auto);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(isamaru)),
+            },
+        );
+    }
+    assert_eq!(runner.state().stack.len(), 2);
+    for _ in 0..2 {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().stack.len(), 1, "the draw is still waiting");
+    let state = runner.state();
+    assert_colors_in_zone(state, &[isamaru], &[ManaColor::White], Zone::Hand);
+    assert_colors_in_zone(state, &bears, &[ManaColor::Green], Zone::Battlefield);
+    assert_colors_in_zone(state, &[propaganda], &[ManaColor::Blue], Zone::Battlefield);
+    assert_colors_in_zone(state, &[fervor], &[ManaColor::Red], Zone::Battlefield);
+    assert_eq!(
+        hand_and_library(state),
+        (vec![isamaru], library.clone()),
+        "nothing is drawn before the ability resolves"
+    );
+
+    runner.advance_until_stack_empty();
+    let (hand, remaining) = hand_and_library(runner.state());
+    let drawn: Vec<_> = library
+        .iter()
+        .copied()
+        .filter(|card| !remaining.contains(card))
+        .collect();
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(remaining.len(), library.len() - 3);
+    assert_eq!(hand.len(), 4);
+    assert!(hand.contains(&isamaru));
+    assert!(drawn.iter().all(|card| hand.contains(card)));
+    assert_settled(&runner);
+}
+
+/// CR 106.4 + CR 605.3b + CR 609.4b: Orrery's mana ability puts exactly five
+/// colorless mana in the pool without using the stack; its static lets that
+/// mana pay Painful Truths' {B}, and converge counts no color for it. A second
+/// copy paid with the two left over plus {B} reads one color (control).
+#[test]
+fn chromatic_orrery_mana_is_five_colorless_and_converges_nothing() {
+    let db = crate::support::shared_card_db().expect("fixture database");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P0, &LIBRARY);
+    // Parsed from the full printed text, not read from the card fixture.
+    let orrery = sc
+        .add_artifact_from_oracle(P0, "Chromatic Orrery", CHROMATIC_ORRERY)
+        .as_legendary()
+        .id();
+    let truths = sc.add_real_card(P0, "Painful Truths", Zone::Hand, db);
+    let control = sc.add_real_card(P0, "Painful Truths", Zone::Hand, db);
+    let swamp = sc.add_basic_land(P0, ManaColor::Black);
+    let mut runner = sc.build();
+    assert!(!runner.state().objects[&orrery].tapped);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    let action = mana_action(runner.state(), orrery, None);
+    act(&mut runner, action);
+    assert!(runner.state().objects[&orrery].tapped, "{{T}} paid");
+    assert_settled(&runner);
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 5);
+    assert_eq!(pool.count_color(ManaType::Colorless), 5);
+
+    let life = runner.state().players[0].life;
+    cast(&mut runner, truths, CastPaymentMode::Manual);
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Stack);
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 2, "{{2}}{{B}} paid from the Orrery's mana");
+    assert_eq!(pool.count_color(ManaType::Colorless), 2);
+    assert_eq!(colours_spent(&runner, truths), 0);
+
+    // X is 0: the spell resolves with no card drawn and no life lost.
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&truths].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[0].hand.len(), hand);
+    assert_eq!(runner.state().players[0].life, life);
+    assert_settled(&runner);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+
+    let action = mana_action(runner.state(), swamp, None);
+    act(&mut runner, action);
+    cast(&mut runner, control, CastPaymentMode::Manual);
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_eq!(colours_spent(&runner, control), 1);
+    let hand = runner.state().players[0].hand.len();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].hand.len(), hand + 1);
+    assert_eq!(runner.state().players[0].life, life - 1);
+    assert_settled(&runner);
 }
 
 /// Q1-red: the same permission over an all-red pool.
@@ -1934,8 +2622,8 @@ fn islet_life_payment_that_turns_off_liberator_is_not_certified() {
     );
     assert_eq!(
         (
-            without.objects[&liberator].power,
-            with.objects[&liberator].power
+            without.objects[&liberator].power(Reader::Outside),
+            with.objects[&liberator].power(Reader::Outside)
         ),
         (Some(1), Some(3)),
         "reach: fateful hour makes Liberator 3/4 only after the activation"
