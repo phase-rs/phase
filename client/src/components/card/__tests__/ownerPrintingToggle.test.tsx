@@ -1105,7 +1105,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const src = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
     const objectHooks: Record<string, number> = {
       "components/card/ArtCropCard.tsx": 1, "components/card/CardImage.tsx": 1,
-      "components/card/CardPreview.tsx": 2, "components/hand/MobileHandDrawer.tsx": 1,
+      "components/card/CardPreview.tsx": 2, "components/hand/MobileHandDrawer.tsx": 2,
       "components/hand/OpponentHand.tsx": 1, "components/modal/CardTextboxPreview.tsx": 1,
       "components/stack/StackEntry.tsx": 1, "components/zone/CommandDock.tsx": 1,
       "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
@@ -1275,9 +1275,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
     expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
-    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(28);
+    expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
     expect(draftCarriers).toEqual(expectedDraftCarriers);
-    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
+    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(19);
     expect(images).toEqual(expectedImages);
     expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(52);
     expect(helpers).toEqual(expectedHelpers);
