@@ -150,8 +150,8 @@ interface Fixture {
 let activeFixture: Fixture | undefined;
 
 // A test that times out keeps running. Left alone, its setup goes on to seed
-// stores, stub the platform and take over `activeFixture` inside the tests that
-// follow, so one slow test turned many red. Each await in setup stops it here.
+// stores and take over `activeFixture` inside the tests that follow, so one
+// slow test turned several red. Each await in `setup` and `expectImage` stops it.
 let testRun = 0;
 function whileSameTest() {
   const run = testRun;
@@ -248,7 +248,8 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
 }
 
 async function expectImage(container: HTMLElement, url: string) {
-  await waitFor(() => expect(container.querySelector(`img[src="${url}"]`)).not.toBeNull());
+  const sameTest = whileSameTest();
+  await sameTest(waitFor(() => expect(container.querySelector(`img[src="${url}"]`)).not.toBeNull()));
 }
 
 async function toggleCycle(env: Fixture, container: HTMLElement, ownerUrl = URL_A, viewerUrl = URL_V) {
@@ -259,9 +260,10 @@ async function toggleCycle(env: Fixture, container: HTMLElement, ownerUrl = URL_
   await expectImage(container, ownerUrl);
 }
 
-// The first load of the card, settings and page graph is mostly Vite
-// transforming it, seconds on a busy machine. Pay that once here rather than
-// inside the first test's limit; each test still re-evaluates a fresh graph.
+// Loading the card, settings and page graphs took 2.4 of the first test's 2.8 s
+// on a machine at load 12. Pay the transform once here, outside any test's 5 s;
+// each test still evaluates a fresh graph. The hook's limit is generous because
+// a full parallel run shares the transformer with every other file.
 beforeAll(async () => {
   await import("../../modal/CardChoiceModal.tsx");
   await import("../../settings/PreferencesModal.tsx");
