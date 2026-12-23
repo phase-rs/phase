@@ -1298,6 +1298,8 @@
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
       "rematch": "Revancha",
+      "saveLog": "Guardar registro",
+      "saveReplay": "Guardar repetición",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
       "reviewBanner": "Fin de la partida: revisando el tablero",
@@ -2268,6 +2270,22 @@
       "question": "¿Pagar el coste de cría de {{cost}}?",
       "pay": "Pagar cría",
       "without": "Continuar sin cría"
+    },
+    "repeat": {
+      "squad": {
+        "question": "¿Pagar escuadra {{cost}}?",
+        "again": "¿Volver a pagar escuadra {{cost}}?",
+        "once": "Pagar escuadra una vez",
+        "without": "Continuar sin escuadra"
+      },
+      "replicate": {
+        "question": "¿Pagar reproducir {{cost}}?",
+        "again": "¿Volver a pagar reproducir {{cost}}?",
+        "once": "Pagar reproducir una vez",
+        "without": "Continuar sin reproducir"
+      },
+      "more": "Pagar una vez más ({{total}} en total)",
+      "stop": "Parar en {{declared}}"
     },
     "buyback": {
       "question": "¿Pagar el coste de recuperar de {{cost}}?",

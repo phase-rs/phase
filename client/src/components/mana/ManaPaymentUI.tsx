@@ -523,7 +523,7 @@ export function ManaPaymentUI() {
                           {payLife ? (
                             <>
                               <span aria-label="heart">&#x2764;</span>
-                              <span>2 life</span>
+                              <span>{t("mana.lifeAmount")}</span>
                             </>
                           ) : (
                             <ManaSymbol shard={shard} size="sm" />
@@ -533,7 +533,7 @@ export function ManaPaymentUI() {
                     })}
                     {lifeCost > 0 && (
                       <span className="text-xs text-red-400">
-                        ({lifeCost} life)
+                        {t("mana.lifeCostSummary", { count: lifeCost })}
                       </span>
                     )}
                   </div>

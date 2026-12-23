@@ -60024,6 +60024,103 @@ mod auto_pass_refusal_wire_tests {
         (wire, derived)
     }
 
+    mod transport {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../engine/tests/integration/choice_presentation/repeatable/transport.rs"
+        ));
+    }
+    #[tokio::test]
+    async fn repeatable_transport() {
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::GameState;
+        use engine::types::interaction::InteractionSubmission;
+        use engine::types::player::PlayerId;
+        struct Server<'a> {
+            session: &'a mut GameSession,
+            tokens: Vec<String>,
+            db: &'a engine::database::card_db::CardDatabase,
+        }
+        impl transport::Transport for Server<'_> {
+            fn install(&mut self, state: GameState) {
+                self.session.state = state;
+            }
+            fn state(&self) -> GameState {
+                self.session.state.clone()
+            }
+            fn act(&mut self, actor: PlayerId, action: GameAction) -> bool {
+                self.session
+                    .handle_action_with_card_db_outcome_at(
+                        &self.tokens[usize::from(actor.0)],
+                        action,
+                        Some(self.db),
+                        1,
+                    )
+                    .is_ok()
+            }
+            fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool {
+                self.session
+                    .handle_interaction_with_rejection_at(
+                        &self.tokens[usize::from(actor.0)],
+                        input,
+                        1,
+                    )
+                    .is_ok()
+            }
+            fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
+                let key = server_core::FullSessionKey {
+                    game_code: "COST".into(),
+                    generation: 1,
+                };
+                let spectator = serde_json::to_value(
+                    build_spectator_state_update_message(&key, state, &[], &[], 1).unwrap(),
+                )
+                .unwrap();
+                assert!(spectator["data"]["derived"]
+                    .get("choice_presentation")
+                    .is_none());
+                let (wire, decoded) = sent_frame(state, seat);
+                let prompt = &wire["data"]["derived"]["choice_presentation"];
+                assert_eq!(
+                    serde_json::to_value(decoded.choice_presentation).unwrap(),
+                    *prompt
+                );
+                prompt.clone()
+            }
+        }
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        let mut manager = SessionManager::new();
+        let (code, first) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        let mut tokens = vec![first];
+        for i in 1..3 {
+            tokens.push(
+                session
+                    .join_with_reservation(Default::default(), None, format!("Seat {i}"), None)
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut host = Server {
+            session: &mut session,
+            tokens,
+            db: &db,
+        };
+        transport::run(&mut host, &db);
+    }
     #[tokio::test]
     async fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
@@ -60263,7 +60360,7 @@ mod auto_pass_refusal_wire_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","keyword":keyword},"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");

@@ -1334,6 +1334,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",
@@ -2309,6 +2311,22 @@
       "question": "Pay offspring {{cost}}?",
       "pay": "Pay offspring",
       "without": "Continue without offspring"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
     },
     "buyback": {
       "question": "Pay buyback {{cost}}?",

@@ -24,6 +24,21 @@ import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 
 const EMPTY_ATTACK_TARGETS: ReadonlyMap<ObjectId, AttackTarget | null> = new Map();
+
+/** The attack window's tab and targets, and the attack declaration they were chosen for. */
+export interface AttackTargetDraft {
+  key: string;
+  mode: "all" | "distribute";
+  assignments: ReadonlyMap<ObjectId, AttackTarget | null>;
+}
+
+/** A creature taken out of the attack gives up its kept target, also if it is picked again. */
+function selectAttackers(state: { attackTargetDraft: AttackTargetDraft | null }, selectedAttackers: ObjectId[]) {
+  const draft = state.attackTargetDraft;
+  if (draft === null) return { selectedAttackers };
+  const kept = [...draft.assignments].filter(([id]) => selectedAttackers.includes(id));
+  return { selectedAttackers, attackTargetDraft: { ...draft, assignments: new Map(kept) } };
+}
 export type PreviewPlacement = "cursor" | "side";
 type PreviewInput = "touch" | "other";
 /** Where a preview was opened, for a surface that must close only its own. */
@@ -354,6 +369,9 @@ interface UiStoreState {
   selectedAttackers: ObjectId[];
   /** Unsubmitted picker choices, shared only so the board can expose mixed piles. */
   attackTargetAssignments: ReadonlyMap<ObjectId, AttackTarget | null>;
+  /** What the attack window held when it last closed, for when it opens again. Kept apart from
+   *  `attackTargetAssignments`, so the board shows no targets while the window is shut. */
+  attackTargetDraft: AttackTargetDraft | null;
   /** The blocker awaiting its next assignment (two-click assignment flow).
    *  Lifted out of `ActionButton`'s local state so the collapsed-pile picker
    *  can also read it (`GroupedPermanent.tsx::pickerContext`), which local
@@ -601,6 +619,7 @@ interface UiStoreActions {
   setGroupSelectedAttackers: (groupIds: ObjectId[], selectedIds: ObjectId[]) => void;
   selectAllAttackers: (ids: ObjectId[]) => void;
   setAttackTargetAssignments: (assignments: ReadonlyMap<ObjectId, AttackTarget | null> | null) => void;
+  setAttackTargetDraft: (draft: AttackTargetDraft | null) => void;
   setAttackerBands: (bands: ObjectId[][]) => void;
   setPendingBlocker: (id: ObjectId | null) => void;
   clearCombatSelection: () => void;
@@ -734,6 +753,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   combatMode: null,
   selectedAttackers: [],
   attackTargetAssignments: EMPTY_ATTACK_TARGETS,
+  attackTargetDraft: null,
   pendingBlocker: null,
   attackerBands: [],
   blockerAssignments: new Map(),
@@ -1059,25 +1079,23 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setCombatMode: (mode) => set({ combatMode: mode }),
 
   toggleAttacker: (id) =>
-    set((state) => ({
-      selectedAttackers: state.selectedAttackers.includes(id)
-        ? state.selectedAttackers.filter((a) => a !== id)
-        : [...state.selectedAttackers, id],
-    })),
+    set((state) => selectAttackers(state, state.selectedAttackers.includes(id)
+      ? state.selectedAttackers.filter((a) => a !== id)
+      : [...state.selectedAttackers, id])),
 
   setGroupSelectedAttackers: (groupIds, selectedIds) =>
     set((state) => {
       const groupIdSet = new Set(groupIds);
-      return {
-        selectedAttackers: [
-          ...state.selectedAttackers.filter((id) => !groupIdSet.has(id)),
-          ...selectedIds,
-        ],
-      };
+      return selectAttackers(state, [
+        ...state.selectedAttackers.filter((id) => !groupIdSet.has(id)),
+        ...selectedIds,
+      ]);
     }),
 
-  selectAllAttackers: (ids) => set({ selectedAttackers: ids }),
+  selectAllAttackers: (ids) => set((state) => selectAttackers(state, ids)),
   setAttackTargetAssignments: (assignments) => set({ attackTargetAssignments: assignments ?? EMPTY_ATTACK_TARGETS }),
+
+  setAttackTargetDraft: (draft) => set({ attackTargetDraft: draft }),
 
   setAttackerBands: (bands) => set({ attackerBands: bands }),
 
@@ -1088,6 +1106,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       combatMode: null,
       selectedAttackers: [],
       attackTargetAssignments: EMPTY_ATTACK_TARGETS,
+      attackTargetDraft: null,
       pendingBlocker: null,
       attackerBands: [],
       blockerAssignments: new Map(),

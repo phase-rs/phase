@@ -1298,6 +1298,8 @@
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
       "rematch": "Rivincita",
+      "saveLog": "Salva registro",
+      "saveReplay": "Salva replay",
       "viewBoard": "Vedi il campo",
       "showResults": "Mostra i risultati",
       "reviewBanner": "Partita finita: revisione del campo",
@@ -2268,6 +2270,22 @@
       "question": "Pagare il costo di prole di {{cost}}?",
       "pay": "Paga prole",
       "without": "Continua senza prole"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pagare squadra {{cost}}?",
+        "again": "Pagare di nuovo squadra {{cost}}?",
+        "once": "Paga squadra una volta",
+        "without": "Continua senza squadra"
+      },
+      "replicate": {
+        "question": "Pagare replicare {{cost}}?",
+        "again": "Pagare di nuovo replicare {{cost}}?",
+        "once": "Paga replicare una volta",
+        "without": "Continua senza replicare"
+      },
+      "more": "Paga ancora una volta ({{total}} in totale)",
+      "stop": "Fermati a {{declared}}"
     },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",

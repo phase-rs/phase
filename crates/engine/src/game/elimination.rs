@@ -9519,6 +9519,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -9610,6 +9611,7 @@ mod r4b_staged_elimination_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -9766,6 +9768,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

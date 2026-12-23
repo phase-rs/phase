@@ -1298,6 +1298,8 @@
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
       "rematch": "Rewanż",
+      "saveLog": "Zapisz dziennik gry",
+      "saveReplay": "Zapisz powtórkę",
       "viewBoard": "Zobacz pole bitwy",
       "showResults": "Pokaż wyniki",
       "reviewBanner": "Koniec gry: przegląd pola bitwy",
@@ -2268,6 +2270,22 @@
       "question": "Zapłacić koszt potomstwa {{cost}}?",
       "pay": "Zapłać za potomstwo",
       "without": "Kontynuuj bez potomstwa"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Zapłacić koszt „drużyna” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „drużyna” {{cost}}?",
+        "once": "Zapłać koszt „drużyna” raz",
+        "without": "Kontynuuj bez płacenia kosztu „drużyna”"
+      },
+      "replicate": {
+        "question": "Zapłacić koszt „replikacja” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „replikacja” {{cost}}?",
+        "once": "Zapłać koszt „replikacja” raz",
+        "without": "Kontynuuj bez płacenia kosztu „replikacja”"
+      },
+      "more": "Zapłać jeszcze raz (łącznie {{total}})",
+      "stop": "Zakończ na {{declared}}"
     },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",
