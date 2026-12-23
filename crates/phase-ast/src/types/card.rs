@@ -52,8 +52,8 @@ pub struct CardMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_printing_ids: Vec<String>,
     /// Alchemy "spellbook" — the fixed list of card names this card can draft
-    /// from (MTGJSON `relatedCards.spellbook`). Copied onto a game object's
-    /// `spellbook` so the `DraftFromSpellbook` resolver can present the list.
+    /// from (MTGJSON `relatedCards.spellbook`). Reading the face from the card data
+    /// copies it into the face's `DraftFromSpellbook` instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spellbook: Vec<String>,
     /// CR 202.3d + CR 709.4b + CR 712.8a: The card's OFF-STACK mana value when it

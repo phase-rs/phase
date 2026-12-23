@@ -18,12 +18,17 @@ export function scrollportRect(element: Element): DOMRect {
  * moving away from its home. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
  * Anchors with no matching scrollport ancestor keep their original rectangle;
- * the clamp applies at every scroll position, including `scrollTop = 0`. */
-export function visibleRect(element: Element, rect = element.getBoundingClientRect()): DOMRect {
+ * the clamp applies at every scroll position, including `scrollTop = 0`.
+ * `closest` finds the scrollport around an element that doesn't carry its own marks. */
+export function visibleRect(
+  element: Element,
+  rect = element.getBoundingClientRect(),
+  closest = (inside: Element, selector: string) => inside.closest(selector),
+): DOMRect {
   for (
-    let scroller = element.closest(ARROW_SCROLLPORTS);
+    let scroller = closest(element, ARROW_SCROLLPORTS);
     scroller;
-    scroller = scroller.parentElement?.closest(ARROW_SCROLLPORTS) ?? null
+    scroller = scroller.parentElement && closest(scroller.parentElement, ARROW_SCROLLPORTS)
   ) {
     const band = scrollportRect(scroller);
     const top = Math.min(Math.max(rect.top, band.top), band.bottom);

@@ -31,13 +31,15 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 3,
-              "shards": [],
-              "type": "Cost"
-            },
             "family": {
-              "keyword": "Buyback",
+              "cost": {
+                "cost": {
+                  "generic": 3,
+                  "shards": [],
+                  "type": "Cost"
+                },
+                "type": "Buyback"
+              },
               "type": "Once"
             },
             "type": "PayKeywordCost"
@@ -108,13 +110,15 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 3,
-              "shards": [],
-              "type": "Cost"
-            },
             "family": {
-              "keyword": "Buyback",
+              "cost": {
+                "cost": {
+                  "generic": 3,
+                  "shards": [],
+                  "type": "Cost"
+                },
+                "type": "Buyback"
+              },
               "type": "Once"
             },
             "type": "PayKeywordCost"
@@ -186,13 +190,15 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 5,
-              "shards": [],
-              "type": "Cost"
-            },
             "family": {
-              "keyword": "Buyback",
+              "cost": {
+                "cost": {
+                  "generic": 5,
+                  "shards": [],
+                  "type": "Cost"
+                },
+                "type": "Buyback"
+              },
               "type": "Once"
             },
             "type": "PayKeywordCost"
@@ -296,15 +302,17 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 2,
-              "shards": [
-                "Blue"
-              ],
-              "type": "Cost"
-            },
             "family": {
-              "keyword": "Buyback",
+              "cost": {
+                "cost": {
+                  "generic": 2,
+                  "shards": [
+                    "Blue"
+                  ],
+                  "type": "Cost"
+                },
+                "type": "Buyback"
+              },
               "type": "Once"
             },
             "type": "PayKeywordCost"
@@ -451,12 +459,12 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 2,
-              "shards": [],
-              "type": "Cost"
-            },
             "family": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
               "declared": 0,
               "keyword": "Squad",
               "next_total": 1,
@@ -530,13 +538,15 @@
             }
           ],
           "question": {
-            "cost": {
-              "generic": 5,
-              "shards": [],
-              "type": "Cost"
-            },
             "family": {
-              "keyword": "Buyback",
+              "cost": {
+                "cost": {
+                  "generic": 5,
+                  "shards": [],
+                  "type": "Cost"
+                },
+                "type": "Buyback"
+              },
               "type": "Once"
             },
             "type": "PayKeywordCost"
