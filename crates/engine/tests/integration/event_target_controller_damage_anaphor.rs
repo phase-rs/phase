@@ -24,14 +24,21 @@
 //!  3. **Maarika, Brutal Gladiator** — exercises the other new variant,
 //!     `ControllerRef::EventTargetController`, through a CR 120.10 excess-damage
 //!     intervening-if and a `Sacrifice` population scope.
+//!  4. **Repercussion, Druid's Call, Expedited Inheritance** — the PASSIVE-voice
+//!     form ("whenever a creature is dealt damage"), whose controller anaphor
+//!     names the damaged creature's controller.
 //!
 //! CR 120.1 + CR 120.10 + CR 109.4 + CR 510.1 + CR 608.2c + CR 608.2h.
 
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::types::ability::CastingPermission;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const FLAYED_NIM_TEXT: &str = "Whenever this creature deals combat damage to a creature, that \
@@ -309,4 +316,187 @@ fn maarika_excess_damage_makes_the_victims_controller_sacrifice() {
         "P0 controls Maarika (the damage SOURCE, CR 120.1) and must NOT sacrifice; \
          a sacrifice here is the pre-fix dealer-controller misbinding"
     );
+}
+
+const REPERCUSSION_TEXT: &str = "Whenever a creature is dealt damage, this enchantment deals that \
+                                 much damage to that creature's controller.";
+
+const BLASPHEMOUS_ACT_TEXT: &str = "This spell costs {1} less to cast for each creature on the \
+                                    battlefield.\nBlasphemous Act deals 13 damage to each \
+                                    creature.";
+
+fn life(runner: &engine::game::scenario::GameRunner, player: PlayerId) -> i32 {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .unwrap()
+        .life
+}
+
+fn assert_resolved(runner: &engine::game::scenario::GameRunner) {
+    assert!(runner.state().stack.is_empty(), "stack must be empty");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 603.2c + CR 120.3a + CR 608.2h: each Repercussion trigger damages the
+/// controller of the creature dealt damage, read through LKI after it died.
+#[test]
+fn repercussion_damages_each_damaged_creatures_controller_not_the_dealers() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 40);
+    scenario.with_life(P1, 40);
+
+    scenario.add_enchantment_from_oracle(P0, "Repercussion", REPERCUSSION_TEXT);
+    let bears = [
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2).id(),
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+    ];
+    let act = scenario
+        .add_spell_to_hand_from_oracle(P0, "Blasphemous Act", false, BLASPHEMOUS_ACT_TEXT)
+        .id();
+
+    let mut runner = scenario.build();
+    runner.cast(act).resolve();
+    runner.advance_until_stack_empty();
+
+    for bear in bears {
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+    }
+    assert_resolved(&runner);
+    assert_eq!(life(&runner, P0), 27, "P0 controlled one damaged creature");
+    assert_eq!(life(&runner, P1), 14, "P1 controlled two damaged creatures");
+}
+
+const DRUIDS_CALL_TEXT: &str = "Enchant creature\nWhenever enchanted creature is dealt damage, \
+                                its controller creates that many 1/1 green Squirrel creature \
+                                tokens.";
+
+const EXPEDITED_INHERITANCE_TEXT: &str = "Whenever a creature is dealt damage, its controller may \
+                                          exile that many cards from the top of their library. \
+                                          They may play those cards until the end of their next \
+                                          turn.";
+
+const SHOCK_TEXT: &str = "Shock deals 2 damage to any target.";
+
+fn tokens_controlled_by(runner: &engine::game::scenario::GameRunner, player: PlayerId) -> usize {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let obj = &runner.state().objects[*id];
+            obj.is_token && obj.controller == player
+        })
+        .count()
+}
+
+/// CR 111.2: Druid's Call's "its controller creates" makes the enchanted
+/// creature's controller the tokens' creator, not the Aura's or Shock's.
+#[test]
+fn druids_call_tokens_go_to_the_enchanted_creatures_controller() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let host = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let aura = scenario
+        .add_creature(P0, "Druid's Call", 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["enchant"], DRUIDS_CALL_TEXT)
+        .id();
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK_TEXT)
+        .id();
+
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&aura)
+        .unwrap()
+        .attached_to = Some(AttachTarget::Object(host));
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&host)
+        .unwrap()
+        .attachments
+        .push(aura);
+    runner.state_mut().layers_dirty.mark_full();
+
+    runner.cast(shock).target_object(host).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&host].damage_marked(Reader::Outside),
+        2
+    );
+    assert_resolved(&runner);
+    assert_eq!(
+        tokens_controlled_by(&runner, P1),
+        2,
+        "P1 creates the Squirrels"
+    );
+    assert_eq!(tokens_controlled_by(&runner, P0), 0, "P0 creates none");
+}
+
+/// CR 608.2c: Expedited Inheritance exiles from the damaged creature's
+/// controller's library, and that player is the one who may play the cards.
+#[test]
+fn expedited_inheritance_exiles_and_grants_to_the_damaged_creatures_controller() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    scenario.add_enchantment_from_oracle(P0, "Expedited Inheritance", EXPEDITED_INHERITANCE_TEXT);
+    let host = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let p0_library = [
+        scenario.add_card_to_library_top(P0, "P0 Card A"),
+        scenario.add_card_to_library_top(P0, "P0 Card B"),
+    ];
+    let p1_library = [
+        scenario.add_card_to_library_top(P1, "P1 Card A"),
+        scenario.add_card_to_library_top(P1, "P1 Card B"),
+        scenario.add_card_to_library_top(P1, "P1 Card C"),
+    ];
+    let shock = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK_TEXT)
+        .id();
+
+    let mut runner = scenario.build();
+    runner.cast(shock).target_object(host).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_resolved(&runner);
+    for card in p0_library {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Library);
+    }
+    // `add_card_to_library_top` puts each later card on top, so C and B are the top two.
+    assert_eq!(runner.state().objects[&p1_library[0]].zone, Zone::Library);
+    for card in &p1_library[1..] {
+        let obj = &runner.state().objects[card];
+        assert_eq!(obj.zone, Zone::Exile);
+        assert!(
+            obj.casting_permissions.iter().any(|p| matches!(
+                p,
+                CastingPermission::PlayFromExile { granted_to, .. } if *granted_to == P1
+            )),
+            "P1 may play the exiled card, got {:?}",
+            obj.casting_permissions
+        );
+        assert!(
+            !obj.casting_permissions.iter().any(|p| matches!(
+                p,
+                CastingPermission::PlayFromExile { granted_to, .. } if *granted_to == P0
+            )),
+            "P0 must not be granted the card"
+        );
+    }
 }

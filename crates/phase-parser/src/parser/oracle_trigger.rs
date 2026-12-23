@@ -4134,8 +4134,8 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
-    // CR 120.1 + CR 109.4 + CR 608.2c: An ACTIVE-voice damage trigger with an
-    // OBJECT recipient makes "that creature's controller" / "its controller"
+    // CR 120.1 + CR 109.4 + CR 608.2c: A damage trigger with an OBJECT
+    // recipient makes "that creature's controller" / "its controller"
     // the controller of the damage RECIPIENT. Both `ParentTargetController` and
     // `TriggeringSpellController` resolve via `extract_source_from_event` — the
     // DEALER — so without this rebind every card in the class punishes its own
@@ -4143,8 +4143,10 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // modifier is the same anaphor in a different slot (Plague Fiend, Death
     // Charmer, Soul Charmer).
     //
-    // Gated on `valid_target` naming an object-only recipient, so
-    // "deals combat damage to a player" triggers are untouched.
+    // Gated on the condition naming an object recipient, so
+    // "deals combat damage to a player" triggers are untouched. A self-scoped
+    // `DamageReceived` stays out: it shares its shape with "a source deals
+    // damage to ~", where "that source's controller" is the dealer.
     //
     // Deliberately NOT gated on `execute.optional_targeting`, unlike the
     // event-SOURCE lift above. That flag marks an optional object SLOT
@@ -4162,12 +4164,8 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // inside the rebind helper, which rewrites the current link and then stops
     // as soon as that link introduces a player-chosen object target. Both sides
     // are pinned in `oracle_trigger_tests.rs`.
-    if def.mode == TriggerMode::DamageDone
-        && def
-            .valid_target
-            .as_ref()
-            .is_some_and(damage_recipient_is_object_only)
-    {
+    let recipient_is_event_object = damage_recipient_is_event_object(&def);
+    if recipient_is_event_object {
         if let Some(execute) = def.execute.as_deref_mut() {
             rebind_immediate_parent_target_controller_to_event_target_controller(execute);
         }
@@ -4186,12 +4184,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // exile-performer and play-grant slots are re-pointed at
     // `TriggeringSourceController`, the event-source referent. The gates are
     // mutually exclusive, so neither rebind steals the other's cases.
-    if def.mode == TriggerMode::DamageDone
-        && !def
-            .valid_target
-            .as_ref()
-            .is_some_and(damage_recipient_is_object_only)
-    {
+    if def.mode == TriggerMode::DamageDone && !recipient_is_event_object {
         if let Some(execute) = def.execute.as_deref_mut() {
             rebind_dealer_anaphor_to_triggering_source(execute);
         }
@@ -4775,6 +4768,7 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         rebind_immediate_parent_target_controller_to_event_target_controller(mode);
     }
 
+    let mut exile_performer_rebound = false;
     let mut node = Some(ability);
     while let Some(link) = node {
         if matches!(link.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
@@ -4782,6 +4776,27 @@ fn rebind_immediate_parent_target_controller_to_event_target_controller(
         }
         if let Some(else_ability) = link.else_ability.as_deref_mut() {
             rebind_immediate_parent_target_controller_to_event_target_controller(else_ability);
+        }
+        exile_performer_rebound |= matches!(
+            link.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::ParentTargetController,
+                actor: LibraryInstructionActor::LibraryPlayer,
+                ..
+            } | Effect::ExileTop {
+                actor: LibraryInstructionActor::Player {
+                    player: TargetFilter::ParentTargetController
+                },
+                ..
+            }
+        );
+        if exile_performer_rebound {
+            // CR 608.2c: "they may play those cards" names the player who performed the exile.
+            if let Effect::GrantCastingPermission { grantee, .. } = link.effect.as_mut() {
+                if matches!(grantee, PermissionGrantee::ParentTargetController) {
+                    *grantee = PermissionGrantee::ObjectExiler;
+                }
+            }
         }
         rebind_parent_target_controller_in_effect(link.effect.as_mut());
         // CR 118.12 + CR 608.2c: the unless-clause payer is the same possessive
@@ -4926,6 +4941,11 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
         | Effect::DoublePTAll { target, .. } => rebind_parent_target_controller_in_filter(target),
         _ => {}
     }
+
+    // CR 111.2: "its controller creates" names the token's creator.
+    if let Effect::Token { owner, .. } = effect {
+        rebind_parent_target_controller_in_filter(owner);
+    }
 }
 
 /// The player-reference half of the rebind. `TriggeringSpellController` is
@@ -5012,6 +5032,21 @@ fn damage_recipient_is_object_only(filter: &TargetFilter) -> bool {
         TargetFilter::And { filters } => filters.iter().any(damage_recipient_is_object_only),
         TargetFilter::Or { filters } => {
             !filters.is_empty() && filters.iter().all(damage_recipient_is_object_only)
+        }
+        _ => false,
+    }
+}
+
+/// CR 120.1: the condition names a damage recipient other than the source — active
+/// `valid_target`, or the passive subject `valid_card`.
+fn damage_recipient_is_event_object(def: &TriggerDefinition) -> bool {
+    match def.mode {
+        TriggerMode::DamageDone => def
+            .valid_target
+            .as_ref()
+            .is_some_and(damage_recipient_is_object_only),
+        TriggerMode::DamageReceived => {
+            !matches!(def.valid_card, None | Some(TargetFilter::SelfRef))
         }
         _ => false,
     }
