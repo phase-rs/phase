@@ -106,7 +106,7 @@ fn activate_icy_on(runner: &mut GameRunner, icy: ObjectId, target: ObjectId) {
     );
 }
 
-/// R1: Steelswarm Operator's {U}{U} pays an artifact's ability.
+/// Steelswarm Operator's {U}{U} pays an artifact's ability.
 #[test]
 fn steelswarm_operator_mana_pays_an_artifact_ability() {
     let mut scenario = GameScenario::new();
@@ -123,7 +123,7 @@ fn steelswarm_operator_mana_pays_an_artifact_ability() {
     assert_eq!(pool_total(&runner), 1, "one restricted unit paid the {{1}}");
 }
 
-/// R2: the same mana does not pay a nonartifact source's ability.
+/// The same mana does not pay a nonartifact source's ability.
 #[test]
 fn steelswarm_operator_mana_refuses_a_nonartifact_ability() {
     let mut scenario = GameScenario::new();
@@ -140,7 +140,7 @@ fn steelswarm_operator_mana_refuses_a_nonartifact_ability() {
     assert_eq!(pool_total(&runner), 2);
 }
 
-/// R3: CR 106.6 — the mana is activation-only, so it does not cast an artifact
+/// CR 106.6 — the mana is activation-only, so it does not cast an artifact
 /// spell even though the source-quality gate alone would admit one.
 #[test]
 fn steelswarm_operator_mana_refuses_an_artifact_spell() {
@@ -164,7 +164,7 @@ fn steelswarm_operator_mana_refuses_an_artifact_spell() {
     assert_eq!(runner.state().objects[&millstone].zone, Zone::Hand);
 }
 
-/// R4: Sunken Citadel's mana pays a land's ability; Mishra's Factory is
+/// Sunken Citadel's mana pays a land's ability; Mishra's Factory is
 /// pre-tapped so it cannot pay for itself.
 #[test]
 fn sunken_citadel_mana_pays_a_land_ability() {
@@ -191,7 +191,7 @@ fn sunken_citadel_mana_pays_a_land_ability() {
     assert_eq!(pool_total(&runner), 1);
 }
 
-/// R4: Sunken Citadel's mana does not pay a nonland source's ability.
+/// Sunken Citadel's mana does not pay a nonland source's ability.
 #[test]
 fn sunken_citadel_mana_refuses_a_nonland_ability() {
     let mut scenario = GameScenario::new();
@@ -209,7 +209,7 @@ fn sunken_citadel_mana_refuses_a_nonland_ability() {
     assert_eq!(pool_total(&runner), 2);
 }
 
-/// R5: CR 109.2c — a "land source" is any object with the land type in any zone,
+/// CR 109.2c — a "land source" is any object with the land type in any zone,
 /// so the mana pays Ash Barrens' basic landcycling from hand.
 #[test]
 fn sunken_citadel_mana_pays_a_land_card_ability_from_hand() {
@@ -238,7 +238,7 @@ fn sunken_citadel_mana_pays_a_land_card_ability_from_hand() {
     assert_eq!(pool_total(&runner), 1);
 }
 
-/// R6(a): auto-tap never taps Steelswarm Operator for a nonartifact ability.
+/// Auto-tap never taps Steelswarm Operator for a nonartifact ability.
 #[test]
 fn auto_tap_leaves_steelswarm_operator_untapped_for_a_nonartifact_ability() {
     let mut scenario = GameScenario::new();
@@ -253,7 +253,7 @@ fn auto_tap_leaves_steelswarm_operator_untapped_for_a_nonartifact_ability() {
     assert!(!runner.state().objects[&operator].tapped);
 }
 
-/// R6(b): auto-tap does tap Steelswarm Operator for an artifact's ability.
+/// Auto-tap does tap Steelswarm Operator for an artifact's ability.
 #[test]
 fn auto_tap_taps_steelswarm_operator_for_an_artifact_ability() {
     let mut scenario = GameScenario::new();
