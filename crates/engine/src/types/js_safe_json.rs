@@ -88,7 +88,8 @@ fn restore_rounded(object: &mut Map<String, Value>, field: &str, original: u64) 
 /// that an untagged save lost in JavaScript.
 ///
 /// Two fields have a single possible original for a rounded 2^64:
-/// - `SpecificObject.id`: object ids are allocated upward from 1, so only
+/// - `SpecificObject.id`: real object ids are allocated upward from 1, and the
+///   reserved protection sources are never stored here, so only
 ///   `TRIGGERING_SPELL_PLACEHOLDER` is that large.
 /// - `incarnation`: incarnations count up from 0, so only `LEGACY_INCARNATION` is.
 ///
