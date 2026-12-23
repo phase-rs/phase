@@ -307,7 +307,6 @@ async function loadBoard(page: Page, setup: Setup, state = boardState(setup)) {
   if (setup.motion) return;
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
-  await page.waitForTimeout(1200);
   if (setup.extras?.group === "expanded") {
     // Expand every identical-card group with its own control, as a player would.
     // Each click re-renders the board, so take the first remaining control until none is left (a DOM click: the badge can sit under
