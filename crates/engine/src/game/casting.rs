@@ -39103,11 +39103,8 @@ fn x_cap_life_budget(
     // Use the life total after mana ability activations for the life budget.
     // If life decreased (e.g., Tainted Remedy), this correctly reduces the budget.
     let effective_state = window_state.as_ref().unwrap_or(state);
-    let life_budget = super::life_costs::max_phyrexian_life_payments_for_payment(
-        effective_state,
-        player,
-        ctx,
-    );
+    let life_budget =
+        super::life_costs::max_phyrexian_life_payments_for_payment(effective_state, player, ctx);
     // If life decreased due to mana abilities, the budget is already correct
     // because max_phyrexian_life_payments_for_payment uses the state's life total.
     life_budget

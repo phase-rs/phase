@@ -229,8 +229,8 @@ fn a_turn_face_up_cost_may_pay_its_colored_symbols_with_life() {
 
 /// Tainted Remedy turns Pristine Talisman's life gain into life loss, so the
 /// life budget for Phyrexian symbols does not increase from tapping it.
-/// CR 119.4 + CR 614.12: the replacement effect applies as the life gain would
-/// happen, so the net life change is negative and cannot fund life payments.
+/// CR 119.4 + CR 614.6: the life gain never happens and the loss that replaces it
+/// does, so the net life change is negative and cannot fund life payments.
 #[test]
 fn tainted_remedy_reduces_life_budget_from_pristine_talisman() {
     let db = crate::support::shared_card_db().expect("card fixture database");
@@ -258,10 +258,6 @@ fn tainted_remedy_reduces_life_budget_from_pristine_talisman() {
             assert!(remedy.is_some());
         }
         cast(&mut r, gale, CastPaymentMode::Manual);
-        assert_eq!(
-            highest_x(&r),
-            expected_max,
-            "Tainted Remedy: {has_remedy}"
-        );
+        assert_eq!(highest_x(&r), expected_max, "Tainted Remedy: {has_remedy}");
     }
 }
