@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "standard",
   "version": 1,
-  "updated": "2026-12-21T00:00:00Z",
+  "updated": "2026-12-22T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/standard",
   "decks": [
     {
@@ -14,24 +14,40 @@
       "colors": [
         "W",
         "B",
-        "U",
-        "R"
+        "R",
+        "U"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
           "count": 2,
-          "name": "Consult the Star Charts"
+          "name": "Day of Judgment"
         },
         {
           "count": 1,
-          "name": "Cori Mountain Monastery"
+          "name": "Godless Shrine"
+        },
+        {
+          "count": 3,
+          "name": "Sacred Foundry"
         },
         {
           "count": 2,
-          "name": "Fire Magic"
+          "name": "Shattered Sanctum"
+        },
+        {
+          "count": 1,
+          "name": "Stormcarved Coast"
+        },
+        {
+          "count": 1,
+          "name": "Sundown Pass"
+        },
+        {
+          "count": 3,
+          "name": "No More Lies"
         },
         {
           "count": 2,
@@ -39,15 +55,7 @@
         },
         {
           "count": 1,
-          "name": "Godless Shrine"
-        },
-        {
-          "count": 4,
-          "name": "Great Hall of the Biblioplex"
-        },
-        {
-          "count": 2,
-          "name": "Hallowed Fountain"
+          "name": "Sunbillow Verge"
         },
         {
           "count": 4,
@@ -63,19 +71,23 @@
         },
         {
           "count": 1,
-          "name": "Multiversal Passage"
+          "name": "Cori Mountain Monastery"
         },
         {
-          "count": 3,
-          "name": "No More Lies"
+          "count": 2,
+          "name": "Fire Magic"
+        },
+        {
+          "count": 2,
+          "name": "Consult the Star Charts"
         },
         {
           "count": 1,
-          "name": "Island"
+          "name": "Multiversal Passage"
         },
         {
-          "count": 3,
-          "name": "Sacred Foundry"
+          "count": 1,
+          "name": "Spell Snare"
         },
         {
           "count": 2,
@@ -83,65 +95,57 @@
         },
         {
           "count": 2,
-          "name": "Shattered Sanctum"
+          "name": "Hallowed Fountain"
         },
         {
-          "count": 3,
+          "count": 4,
           "name": "Steam Vents"
-        },
-        {
-          "count": 4,
-          "name": "Stock Up"
-        },
-        {
-          "count": 1,
-          "name": "Stormcarved Coast"
-        },
-        {
-          "count": 1,
-          "name": "Sunbillow Verge"
-        },
-        {
-          "count": 1,
-          "name": "Sundown Pass"
-        },
-        {
-          "count": 4,
-          "name": "Tablet of Discovery"
         },
         {
           "count": 2,
           "name": "Together as One"
         },
         {
+          "count": 4,
+          "name": "Tablet of Discovery"
+        },
+        {
+          "count": 4,
+          "name": "Great Hall of the Biblioplex"
+        },
+        {
           "count": 2,
           "name": "Flashback"
         },
         {
-          "count": 1,
-          "name": "Steam Vents"
+          "count": 4,
+          "name": "Stock Up"
         },
         {
-          "count": 3,
-          "name": "Spell Snare"
+          "count": 2,
+          "name": "Twinned Vision"
         },
         {
           "count": 1,
           "name": "Plains"
         },
         {
-          "count": 2,
-          "name": "Day of Judgment"
+          "count": 1,
+          "name": "Island"
         }
       ],
       "sideboard": [
         {
           "count": 2,
-          "name": "Beza, the Bounding Spring"
+          "name": "Day of Judgment"
         },
         {
           "count": 2,
           "name": "Flashfreeze"
+        },
+        {
+          "count": 2,
+          "name": "Negate"
         },
         {
           "count": 1,
@@ -149,7 +153,15 @@
         },
         {
           "count": 2,
-          "name": "Negate"
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Fire Magic"
+        },
+        {
+          "count": 2,
+          "name": "Spell Snare"
         },
         {
           "count": 2,
@@ -158,18 +170,6 @@
         {
           "count": 1,
           "name": "Thor, God of Thunder"
-        },
-        {
-          "count": 2,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 2,
-          "name": "Day of Judgment"
-        },
-        {
-          "count": 1,
-          "name": "Fire Magic"
         }
       ]
     },
@@ -181,7 +181,7 @@
         "U"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -319,7 +319,7 @@
         "G"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -419,7 +419,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -558,7 +558,7 @@
         "U"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -709,7 +709,7 @@
         "R"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -852,7 +852,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -999,7 +999,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -1142,7 +1142,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
@@ -1286,145 +1286,108 @@
       ]
     },
     {
-      "name": "Azorius Control",
+      "name": "Mono-Red Aggro",
       "author": "MTGGoldfish",
       "colors": [
-        "W",
-        "U"
+        "R"
       ],
       "tags": [
-        "metagame"
+        "standard"
       ],
       "main": [
         {
-          "count": 4,
-          "name": "Deserted Beach"
-        },
-        {
-          "count": 1,
-          "name": "Restless Anchorage"
+          "count": 3,
+          "name": "Burst Lightning"
         },
         {
           "count": 2,
-          "name": "Theorist's Sanctum"
+          "name": "Torch the Tower"
         },
         {
           "count": 4,
-          "name": "Consult the Star Charts"
-        },
-        {
-          "count": 4,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 4,
-          "name": "Floodfarm Verge"
-        },
-        {
-          "count": 4,
-          "name": "Hallowed Fountain"
-        },
-        {
-          "count": 4,
-          "name": "Get Lost"
+          "name": "Hired Claw"
         },
         {
           "count": 2,
-          "name": "Plains"
-        },
-        {
-          "count": 3,
-          "name": "Day of Judgment"
-        },
-        {
-          "count": 2,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 3,
-          "name": "No More Lies"
+          "name": "Manifold Mouse"
         },
         {
           "count": 4,
-          "name": "Countersculpt"
-        },
-        {
-          "count": 2,
-          "name": "Meticulous Archive"
-        },
-        {
-          "count": 3,
-          "name": "Jace's Machinations"
+          "name": "Rockface Village"
         },
         {
           "count": 4,
-          "name": "The Theorist, Jace Beleren"
+          "name": "Sunspine Lynx"
         },
         {
           "count": 3,
-          "name": "Island"
+          "name": "Emberheart Challenger"
         },
         {
           "count": 2,
-          "name": "Pinnacle Starcage"
+          "name": "Soulstone Sanctuary"
         },
         {
-          "count": 1,
-          "name": "Captain Marvel, Earth's Protector"
+          "count": 4,
+          "name": "Stadium Headliner"
         },
         {
           "count": 3,
-          "name": "Petrified Hamlet"
+          "name": "Nova Hellkite"
+        },
+        {
+          "count": 4,
+          "name": "Master of Barbs"
+        },
+        {
+          "count": 4,
+          "name": "Captain James T. Kirk"
+        },
+        {
+          "count": 4,
+          "name": "Quark's Bar"
+        },
+        {
+          "count": 4,
+          "name": "The Naked Time"
+        },
+        {
+          "count": 14,
+          "name": "Mountain"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Spell Pierce"
-        },
-        {
-          "count": 1,
-          "name": "Wan Shi Tong, Librarian"
+          "count": 2,
+          "name": "Giant Cindermaw"
         },
         {
           "count": 2,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Flashfreeze"
-        },
-        {
-          "count": 1,
-          "name": "Emeritus of Ideation"
-        },
-        {
-          "count": 2,
-          "name": "Rest in Peace"
-        },
-        {
-          "count": 1,
-          "name": "Captain Marvel, Earth's Protector"
-        },
-        {
-          "count": 1,
-          "name": "Doorkeeper Thrull"
-        },
-        {
-          "count": 1,
-          "name": "Pyrrhic Strike"
-        },
-        {
-          "count": 1,
-          "name": "Erode"
+          "name": "Torch the Tower"
         },
         {
           "count": 3,
-          "name": "Riverchurn Monument"
+          "name": "Vengeful Tracker"
+        },
+        {
+          "count": 2,
+          "name": "Ghost Vacuum"
+        },
+        {
+          "count": 2,
+          "name": "The Legend of Roku"
+        },
+        {
+          "count": 1,
+          "name": "Sear"
+        },
+        {
+          "count": 2,
+          "name": "Hexing Squelcher"
+        },
+        {
+          "count": 1,
+          "name": "Impractical Joke"
         }
       ]
     }

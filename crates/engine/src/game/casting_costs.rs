@@ -29621,15 +29621,16 @@ mod tests {
     /// CR 608.2b + CR 616.1 (review fix): a free-cast spell carrying the Invoke
     /// Calamity rider FIZZLES under a single Rest in Peace — the rider and RIP
     /// are two simultaneous graveyard→exile redirect candidates, so the fizzle
-    /// arm parks a CR 616.1 ordering prompt. The paused fizzle must still run
-    /// the resolution epilogue (StackResolved emission + trigger-context /
-    /// die-result clears) before bailing — the pre-fix bare `return` skipped it,
-    /// leaking stale cross-resolution context and never emitting StackResolved.
-    /// Answering the prompt via the real `GameAction::ChooseReplacement` then
-    /// delivers the parked move to exile.
+    /// arm parks a CR 616.1 ordering prompt. The paused fizzle clears the
+    /// trigger and die-result context, but does not publish StackResolved
+    /// until `GameAction::ChooseReplacement` delivers the parked move.
     #[test]
     fn invoke_calamity_rider_fizzle_under_rip_parks_choice_with_clean_epilogue() {
+        use crate::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+
         let mut state = GameState::new_two_player(42);
+        state.phase = crate::types::phase::Phase::PreCombatMain;
+        state.turn_number = 2;
 
         // Board-wide RIP-class redirect: any card's graveyard move → exile.
         let rip = create_object(
@@ -29639,36 +29640,34 @@ mod tests {
             "Rest in Peace".to_string(),
             Zone::Battlefield,
         );
-        state
-            .objects
-            .get_mut(&rip)
-            .unwrap()
-            .replacement_definitions
-            .push(
-                ReplacementDefinition::new(ReplacementEvent::Moved)
-                    .destination_zone(Zone::Graveyard)
-                    .execute(AbilityDefinition::new(
-                        AbilityKind::Spell,
-                        Effect::ChangeZone {
-                            actor: crate::types::ability::LibraryInstructionActor::Controller,
-                            library_shuffle: Default::default(),
-                            destination: Zone::Exile,
-                            origin: None,
-                            target: TargetFilter::Any,
-                            owner_library: false,
-                            enter_transformed: false,
-                            enters_under: None,
-                            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                            enters_attacking: false,
-                            up_to: false,
-                            enter_with_counters: vec![],
-                            conditional_enter_with_counters: vec![],
-                            face_down_profile: None,
-                            enters_modified_if: None,
-                        },
-                    ))
-                    .description("Rest in Peace".to_string()),
-            );
+        let rip = state.objects.get_mut(&rip).unwrap();
+        rip.replacement_definitions.push(
+            ReplacementDefinition::new(ReplacementEvent::Moved)
+                .destination_zone(Zone::Graveyard)
+                .execute(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::ChangeZone {
+                        actor: crate::types::ability::LibraryInstructionActor::Controller,
+                        library_shuffle: Default::default(),
+                        destination: Zone::Exile,
+                        origin: None,
+                        target: TargetFilter::Any,
+                        owner_library: false,
+                        enter_transformed: false,
+                        enters_under: None,
+                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        enters_attacking: false,
+                        up_to: false,
+                        enter_with_counters: vec![],
+                        conditional_enter_with_counters: vec![],
+                        face_down_profile: None,
+                        enters_modified_if: None,
+                    },
+                ))
+                .description("Rest in Peace".to_string()),
+        );
+        rip.base_replacement_definitions =
+            std::sync::Arc::new(rip.replacement_definitions.iter_all().cloned().collect());
 
         // Target creature that will be removed to force the fizzle arm.
         let target = create_object(
@@ -29685,13 +29684,13 @@ mod tests {
             obj.set_toughness(Some(2));
         }
 
-        // Free-cast spell carrying the rider, targeting the bear.
+        // Free-cast Lightning Bolt carrying the rider, targeting the bear.
         let card_id = CardId(state.next_object_id);
         let spell = create_object(
             &mut state,
             card_id,
             PlayerId(0),
-            "Free-Cast Bolt".to_string(),
+            "Lightning Bolt".to_string(),
             Zone::Stack,
         );
         state
@@ -29732,6 +29731,15 @@ mod tests {
         // CR 608.2b: remove the target so every target is illegal at resolution.
         crate::game::zones::move_to_zone(&mut state, target, Zone::Graveyard, &mut Vec::new());
 
+        let first_pass = apply_as_current(&mut state, GameAction::PassPriority)
+            .expect("first priority pass must be accepted");
+        assert_eq!(state.stack.back().map(|entry| entry.id), Some(spell));
+        let failure_row = |entry: &&crate::types::log::GameLogEntry| {
+            entry.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve:"))
+            })
+        };
+
         // Seed cross-resolution context the fizzle epilogue must clear even on
         // the paused path (resolve_top does not touch these for a Spell entry
         // before the fizzle arm, so a leaked value is attributable to the bail).
@@ -29750,8 +29758,8 @@ mod tests {
         state.current_trigger_match_count = Some(2);
         state.die_result_this_resolution = Some(4);
 
-        let mut events = Vec::new();
-        super::stack::resolve_top(&mut state, &mut events);
+        let parked = apply_as_current(&mut state, GameAction::PassPriority)
+            .expect("second priority pass must be accepted");
 
         // CR 616.1: rider + RIP are two applicable redirects → ordering prompt.
         assert!(
@@ -29760,9 +29768,19 @@ mod tests {
             state.waiting_for
         );
         assert!(
-            !events.iter().any(|event| matches!(event,
+            !parked.events.iter().any(|event| matches!(event,
             GameEvent::StackResolved { object_id, .. } if *object_id == spell)),
             "a parked final move has not completed"
+        );
+        assert_eq!(
+            first_pass
+                .log_entries
+                .iter()
+                .chain(&parked.log_entries)
+                .filter(failure_row)
+                .count(),
+            0,
+            "the failure row must wait for the final move to complete"
         );
         assert!(
             state.current_trigger_event.is_none(),
@@ -29789,6 +29807,24 @@ mod tests {
         assert_eq!(answer.events.iter().filter(|event| matches!(event,
             GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::AllTargetsIllegal }
                 if *object_id == spell)).count(), 1);
+        let failure_rows: Vec<_> = answer.log_entries.iter().filter(failure_row).collect();
+        let [row] = failure_rows.as_slice() else {
+            panic!("expected one settled failure row, got {failure_rows:?}");
+        };
+        assert_eq!(row.category, LogCategory::Stack);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+        assert_eq!(
+            row.segments,
+            [
+                LogSegment::CardName {
+                    object_id: spell,
+                    name: "Lightning Bolt".into()
+                },
+                LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+            ]
+        );
+        assert!(matches!(answer.waiting_for, WaitingFor::Priority { .. }));
 
         assert_eq!(
             state.objects[&spell].zone,

@@ -48,7 +48,8 @@ function LogCardButton({ card: { object_id, name }, inspect }: {
       onClick={(event) => inspect(object_id, name, click.takePointerType(event))}
       className="-my-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm align-middle font-bold text-yellow-200 underline decoration-yellow-500/50 underline-offset-2 transition hover:text-yellow-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
     >
-      {name}
+      {/* Names on neighbouring lines have overlapping tap areas: a name itself lies over all of them. */}
+      <span className="relative z-10">{name}</span>
     </button>
   );
 }

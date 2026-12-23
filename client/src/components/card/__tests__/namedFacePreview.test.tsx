@@ -111,6 +111,11 @@ function clickLogged(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
+function previewNamed(name: string) {
+  render(<GameCardPreview />);
+  act(() => useUiStore.getState().inspectObjectSticky(ID, name));
+}
+
 afterEach(() => {
   cleanup();
   act(() => useUiStore.getState().dismissPreview());
@@ -212,7 +217,6 @@ describe("a name that is not another printed face changes nothing", () => {
     ["a flip card's lower half", twoFaced("Akki Lavarunner", "Tok-Tok, Volcano Born", "Flip"), "Tok-Tok, Volcano Born"],
     ["an adventure half", twoFaced("Bonecrusher Giant", "Stomp", "Adventure"), "Stomp"],
     ["a split half", twoFaced("Fire", "Ice", "Split"), "Ice"],
-    ["an unrelated name", fable(), "Pithing Needle"],
     ["a token back without its own printing", {
       ...twoFaced("Incubator", "Phyrexian Token"),
       printed_ref: null,
@@ -232,9 +236,15 @@ describe("a name that is not another printed face changes nothing", () => {
     expect(faces(stackCard())).not.toContainEqual([FABLE, FABLE]);
   });
 
+  it("an unrelated name", async () => {
+    show(fable());
+    previewNamed("Pithing Needle");
+    await expectPreview(FABLE);
+  });
+
   it("a face-down permanent keeps its hidden face hidden", async () => {
     show({ ...twoFaced("", FABLE), face_down: true, printed_ref: null });
-    clickLogged(FABLE);
+    previewNamed(FABLE);
     await waitFor(() => expect(previewFaces().map(([alt]) => alt)).toEqual(["Card back"]));
   });
 });

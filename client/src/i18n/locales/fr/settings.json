@@ -478,6 +478,15 @@
       "coreVisuals": "Dos de carte et symboles de mana",
       "nativeEngine": "Moteur natif"
     },
+    "nativeEngineFailures": {
+      "download": "Le téléchargement ne s’est pas terminé. Vérifiez votre connexion, puis relancez la préparation.",
+      "manifest": "Aucun serveur n’a été trouvé pour cette version, ou ses informations n’ont pas pu être lues.",
+      "verification": "Les fichiers du serveur n’ont pas pu être vérifiés et n’ont pas été utilisés.",
+      "storage": "Les fichiers n’ont pas pu être enregistrés. Vérifiez l’espace disque et les autorisations.",
+      "spawn": "Le serveur local n’a pas pu être démarré.",
+      "health": "Le serveur local n’a pas répondu, ou une autre version est encore en cours d’exécution. Redémarrez l’application, puis relancez la préparation.",
+      "other": "Le moteur natif n’a pas pu être préparé."
+    },
     "capabilityStates": {
       "ready": "Prêt",
       "not-ready": "Non prêt",

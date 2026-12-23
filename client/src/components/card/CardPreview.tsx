@@ -23,7 +23,7 @@ import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { cardImageLookup, ownerPrintedRefOf, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { faceDownMarkerRef } from "./faceDownMarker.ts";
-import { shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
+import { isOpenlyNamed, shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
 import type { CardRuling } from "../../services/engineRuntime.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
@@ -105,6 +105,9 @@ interface CardPreviewProps {
    *  still closing after the game was replaced keeps this, so it stops reading the
    *  replacement game's object for that id. Leave unset outside a live game. */
   objectGeneration?: number;
+  /** The card this preview was opened for by name (the game log). It shows `objectId` only while that is openly this card, and
+   *  otherwise the card of this name, so that it never follows a named card into hiding. */
+  openedAs?: string | null;
   backFaceName?: string | null;
   /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
   showsOtherFace?: boolean;
@@ -215,6 +218,7 @@ export function CardPreview({
   cardName,
   objectId,
   objectGeneration,
+  openedAs,
   backFaceName,
   showsOtherFace = false,
   backCatalogName,
@@ -381,6 +385,7 @@ export function CardPreview({
           cardName={cardName}
           objectId={objectId}
           objectGeneration={objectGeneration}
+          openedAs={openedAs}
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
           showsOtherFace={showsOtherFace}
@@ -474,6 +479,7 @@ function CardPreviewInner({
   cardName,
   objectId,
   objectGeneration,
+  openedAs,
   backFaceName: backFaceNameProp,
   showsOtherFace,
   backCatalogName,
@@ -493,6 +499,7 @@ function CardPreviewInner({
   cardName: string;
   objectId?: number | null;
   objectGeneration?: number;
+  openedAs?: string | null;
   backFaceName: string | null;
   showsOtherFace: boolean;
   backCatalogName?: string;
@@ -531,9 +538,10 @@ function CardPreviewInner({
   const sleeve = useRetainedWhileStale(useObjectBack(inObjectsGame ? previewObjectId : null), inObjectsGame);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
-  const liveObj = useGameStore((s) =>
-    previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] ?? null : null,
-  );
+  const liveObj = useGameStore((s) => {
+    const object = previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] : undefined;
+    return object && (openedAs == null || isOpenlyNamed(object, openedAs)) ? object : null;
+  });
   // A zoom that is still closing after the game was replaced keeps the last object
   // it showed, so its art and cost do not change while it fades out.
   const lastObjRef = useRef(liveObj);

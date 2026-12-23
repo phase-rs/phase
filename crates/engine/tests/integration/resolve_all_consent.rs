@@ -42,6 +42,7 @@ use engine::types::interaction::{
     InteractionPresentationSurface, InteractionResponse, InteractionSessionId,
     InteractionSubmission,
 };
+use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -3025,6 +3026,7 @@ fn the_blessing_is_granted_before_the_story_as_the_upkeep_begins() {
     state.waiting_for = WaitingFor::Priority { player: P1 };
 
     let mut events = Vec::new();
+    let mut blessing_rows = Vec::new();
     for _ in 0..50 {
         if state.active_player == P0 && state.phase == Phase::Upkeep {
             if let WaitingFor::Priority { .. } = state.waiting_for {
@@ -3042,7 +3044,13 @@ fn the_blessing_is_granted_before_the_story_as_the_upkeep_begins() {
             }
             other => panic!("unexpected prompt {other:?}"),
         };
-        events.extend(result.expect("the action applies").events);
+        let result = result.expect("the action applies");
+        events.extend(result.events);
+        blessing_rows.extend(result.log_entries.into_iter().filter(|row| {
+            row.segments.iter().any(
+                |segment| matches!(segment, LogSegment::Text(text) if text.contains("city's blessing")),
+            )
+        }));
     }
     assert_eq!(
         (state.active_player, state.phase),
@@ -3060,6 +3068,22 @@ fn the_blessing_is_granted_before_the_story_as_the_upkeep_begins() {
             < position(&GameEvent::EnduringStoryGained { player_id: P0 })
     );
     assert!(state.city_blessing.contains(&P0) && state.enduring_story.contains(&P0));
+    let [blessing] = blessing_rows.as_slice() else {
+        panic!("expected one city's blessing row, got {blessing_rows:?}");
+    };
+    assert_eq!(
+        blessing.segments,
+        [
+            LogSegment::PlayerName {
+                player_id: P0,
+                name: "Player 1".into()
+            },
+            LogSegment::Text(" gets the city's blessing".into()),
+        ]
+    );
+    assert_eq!(blessing.category, LogCategory::Special);
+    assert_eq!(blessing.presentation.importance, LogImportance::Context);
+    assert_eq!(blessing.presentation.visibility, LogVisibility::Public);
     assert_eq!(
         state
             .stack
