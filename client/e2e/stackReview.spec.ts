@@ -2740,6 +2740,11 @@ test.describe("with a mouse", () => {
       const vile = page.locator(`[data-permanent-card="${pressVileId}"]`);
       await expect(vile).toHaveAttribute("data-un-touch-object-id", String(pressVileId));
 
+      // The resting bubble may cover nearly all of the card, so it is moved to leave the left half clear.
+      const [vileBox, bubbleBox] = [await rectangle(vile), await rectangle(bubble)];
+      await slidePanel(page, Math.ceil(vileBox.x + vileBox.width / 2 - bubbleBox.x));
+      await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+      await waitForStill(bubble);
       const exposed = await page.evaluate((id) => {
         const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`);
         const callout = document.querySelector<HTMLElement>('[data-testid="stack-callout"]');

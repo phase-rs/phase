@@ -1212,7 +1212,7 @@ fn armed_with_proof_investigates_two_clues_with_one_equip_each() {
 }
 
 // ---------------------------------------------------------------------------
-// Replay format 14: an older recording is refused where this change renumbers
+// Replay format 15: an older recording is refused where this change renumbers
 // an object's abilities (`ReplayPlayer`'s equip-numbering check). The released
 // v0.148.0 recordings are in `token_equip_replay_released_writer.rs`; these rows
 // cover the shapes no released recording carries.
@@ -1263,7 +1263,7 @@ fn activation(source: ObjectId, index: usize) -> GameAction {
     }
 }
 
-/// The replay stopped at its one action with the format-14 compatibility
+/// The replay stopped at its one action with the format-15 compatibility
 /// error.
 fn assert_equip_numbering_refusal(result: Result<GameState, ReplayError>) {
     match result {

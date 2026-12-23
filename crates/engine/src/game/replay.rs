@@ -22,7 +22,7 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+    CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -30,10 +30,10 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
+    EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
+    FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::ResolutionFrame;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
@@ -134,6 +134,9 @@ fn reconstruct_initial_state_for_version(
         header.player_count,
         header.seed,
     );
+    if format_version < COPIED_CARD_DATA_FORMAT_VERSION {
+        state.copied_card_data = CopiedCardData::HeldByPermanent;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()
@@ -1146,7 +1149,7 @@ fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
 /// CR 205.3g + CR 702.6a: whether `modifications` both make their recipient an
 /// Equipment and grant it an equip ability ("… are Equipment in addition to
 /// their other types and have … equip {N}"), the grant shape whose reading
-/// changed in replay format 14.
+/// changed in replay format 15.
 fn grants_equipment_and_equip(modifications: &[ContinuousModification]) -> bool {
     let adds_equipment = modifications.iter().any(|modification| {
         matches!(
@@ -1195,7 +1198,7 @@ fn equip_numbering_refusal(index: usize, name: &str) -> String {
 
 /// CR 113.2c + CR 702.6a: a recording older than
 /// `EQUIP_NUMBERING_FORMAT_VERSION` names an activated ability by its index in
-/// the source's list, and that list changed in format 14 in two places.
+/// the source's list, and that list changed in format 15 in two places.
 ///
 /// - A token (or a copy of one, CR 707.2) whose own text gives it equip had that
 ///   equip once as its own ability and again as a granted instance from its own
@@ -3559,9 +3562,12 @@ mod tests {
 
     fn assert_coin_replay_boundary(initial: &GameState, live: &GameState, mut log: ReplayLog) {
         let settlement_index = log.actions.last().unwrap().seq;
-        let mut current = player_from(initial, log.clone());
-        assert_eq!(current.seek(current.len()).unwrap(), live);
-        log.format_version = Some(FACE_ONLY_COIN_FORMAT_VERSION - 1);
+        for version in [13, REPLAY_FORMAT_VERSION] {
+            log.format_version = Some(version);
+            let mut current = player_from(initial, log.clone());
+            assert_eq!(current.seek(current.len()).unwrap(), live, "{version}");
+        }
+        log.format_version = Some(12);
         let mut old = player_from(initial, log);
         assert!(!old.seek(settlement_index).unwrap().stack.is_empty());
         let error = old

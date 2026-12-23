@@ -840,63 +840,91 @@ fn impulsive_maneuvers_opponent_controller_keeps_opposite_flips_bound_to_their_s
 
 #[test]
 fn finite_prevention_shield_depletes_after_three_total_simultaneous_damage() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let first = scenario.add_creature(P0, "Two power", 2, 2).id();
-    let second = scenario.add_creature(P0, "Three power", 3, 3).id();
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Shieldmate's Blessing", true, SHIELDMATES_BLESSING)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::White],
-            generic: 0,
-        })
-        .id();
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::White, spell, false, vec![])],
-    );
-    let mut runner = scenario.build();
-    let outcome = runner.cast(spell).target_player(P1).resolve();
-    assert!(matches!(
-        outcome.final_waiting_for(),
-        WaitingFor::Priority { .. }
-    ));
-    assert!(outcome.state().stack.is_empty());
-    assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
-    assert!(
-        outcome
-            .state()
-            .pending_damage_replacements
+    for bears_share in 0..=2 {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shieldmate's Blessing", true, SHIELDMATES_BLESSING)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, spell, false, vec![])],
+        );
+        let mut runner = scenario.build();
+        let outcome = runner.cast(spell).target_player(P1).resolve();
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+        assert!(outcome.state().stack.is_empty());
+        assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
+        assert!(
+            outcome
+                .state()
+                .pending_damage_replacements
+                .iter()
+                .any(|shield| {
+                    shield.shield_kind
+                        == ShieldKind::Prevention {
+                            amount: PreventionAmount::Next(3),
+                        }
+                        && !shield.is_consumed
+                }),
+            "the real Oracle text must install a live finite three-point shield"
+        );
+        let mut events = declare_attacks(&mut runner, &[bears, giant]);
+        events.extend(reach_combat_damage(&mut runner, &[]));
+        // Spend the Giant's share first so both attackers remain eligible for every pick.
+        let recipient = TargetRef::Player(P1);
+        for point in 0..3 {
+            let chosen = if point < 3 - bears_share {
+                giant
+            } else {
+                bears
+            };
+            let action = crate::support::prevent_point_action(
+                runner.state(),
+                P1,
+                None,
+                recipient.clone(),
+                &[bears, giant],
+                chosen,
+            );
+            events.extend(runner.act(action).expect("prevent one point").events);
+        }
+        assert_damage_complete(&runner);
+        // CR 615.7: a finite shield prevents only three points, even though both
+        // sources deal damage simultaneously (CR 510.2). Depletion must stay final.
+        let prevented: u32 = events
             .iter()
-            .any(|shield| {
-                shield.shield_kind
-                    == ShieldKind::Prevention {
-                        amount: PreventionAmount::Next(3),
-                    }
-                    && !shield.is_consumed
-            }),
-        "the real Oracle text must install a live finite three-point shield"
-    );
-    let mut events = declare_attacks(&mut runner, &[first, second]);
-    events.extend(reach_combat_damage(&mut runner, &[]));
-    assert_damage_complete(&runner);
-    // CR 615.7: a finite shield prevents only three points, even though both
-    // sources deal damage simultaneously (CR 510.2). Depletion must stay final.
-    let prevented: u32 = events
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamagePrevented { amount, .. } => Some(*amount),
-            _ => None,
-        })
-        .sum();
-    assert_eq!(prevented, 3);
-    let dealt: u32 = [first, second]
-        .into_iter()
-        .flat_map(|source| damage_amounts(&events, source, TargetRef::Player(P1)))
-        .sum();
-    assert_eq!(
-        dealt, 2,
-        "positive reach: the rest of the simultaneous damage must be delivered"
-    );
-    assert_eq!(runner.life(P1), 18);
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented { amount, .. } => Some(*amount),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(prevented, 3);
+        for (source, expected) in [(bears, 2 - bears_share), (giant, bears_share)] {
+            let dealt = damage_amounts(&events, source, recipient.clone());
+            assert_eq!(
+                dealt.iter().sum::<u32>(),
+                expected,
+                "source {source:?}, Bears share {bears_share}"
+            );
+        }
+        assert_eq!(runner.life(P1), 18);
+        assert!(
+            runner
+                .state()
+                .pending_damage_replacements
+                .iter()
+                .all(|shield| shield.is_consumed),
+            "the depleted shield must not remain available"
+        );
+    }
 }

@@ -20,7 +20,7 @@ use crate::game::ability_scan::{
     trigger_definition_history, trigger_entry_history,
 };
 use crate::game::game_object::{
-    CaseState, CleaveFormState, GameObject, ProtectionProvenance, ProtectionStartGrant,
+    CleaveFormState, GameObject, ProtectionProvenance, ProtectionStartGrant,
     ProtectionStartSnapshot,
 };
 use crate::types::ability::{
@@ -257,6 +257,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         chosen_attributes,
         case_state,
         copied_prepare_face,
+        copied_solve_condition,
         cast_spell_keywords,
         exile_from_stack_rider,
         mana_spent_source_snapshots,
@@ -374,14 +375,17 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             return true;
         }
     }
-    if let Some(case_state) = case_state {
-        let CaseState {
-            is_solved: _,
-            solve_condition,
-        } = case_state;
-        if solve_condition_history(solve_condition).reads_last_turn_damage_history() {
-            return true;
-        }
+    if [
+        case_state
+            .as_ref()
+            .and_then(|case| case.solve_condition.as_deref()),
+        copied_solve_condition.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|condition| solve_condition_history(condition).reads_last_turn_damage_history())
+    {
+        return true;
     }
     if let Some(rider) = exile_from_stack_rider {
         if exiled_spell_rider_history(rider).reads_last_turn_damage_history() {
@@ -594,7 +598,7 @@ mod tests {
     use crate::database::synthesis::synthesize_all;
     use crate::database::CardDatabase;
     use crate::game::ability_scan::trigger_entry_history;
-    use crate::game::game_object::{CleaveFormState, ProtectionStartKey};
+    use crate::game::game_object::{CaseState, CleaveFormState, ProtectionStartKey};
     use crate::game::object_reads::{SnapshotCounters, SnapshotPt};
     use crate::game::printed_cards::{
         rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
@@ -787,6 +791,7 @@ mod tests {
             static_definitions: Arc::new(vec![]),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }
@@ -1123,14 +1128,23 @@ mod tests {
         assert_object_field("case_state", |object, window| {
             object.case_state = Some(CaseState {
                 is_solved: false,
-                solve_condition: SolveCondition::Condition {
+                solve_condition: Some(Arc::new(SolveCondition::Condition {
                     condition: StaticCondition::QuantityComparison {
                         lhs: damage_expr(window),
                         comparator: Comparator::GE,
                         rhs: QuantityExpr::Fixed { value: 1 },
                     },
-                },
+                })),
             });
+        });
+        assert_object_field("copied_solve_condition", |object, window| {
+            object.copied_solve_condition = Some(Arc::new(SolveCondition::Condition {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: damage_expr(window),
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+            }));
         });
         assert_object_field("exile_from_stack_rider", |object, window| {
             object.exile_from_stack_rider = Some(ExiledSpellRider::ReturnTo {

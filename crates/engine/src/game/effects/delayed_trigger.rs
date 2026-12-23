@@ -1246,6 +1246,9 @@ pub fn resolve(
         }
         delayed_ability.set_trigger_source_recursive(source_context);
     }
+    // CR 603.7e: the delayed ability has the same source, so the same card.
+    let copied_face = crate::game::token_presets::token_face(state, ability).cloned();
+    delayed_ability.set_copied_face_recursive(copied_face);
 
     // CR 701.27f: A delayed triggered ability may transform its source only if
     // that permanent has not transformed or converted since the delayed

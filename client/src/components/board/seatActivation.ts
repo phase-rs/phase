@@ -210,7 +210,7 @@ export function madeAt(event: Event): number {
   return replayedFrom.get(event)?.madeAt ?? performance.now();
 }
 
-const pictured = new WeakMap<Element, ReadonlyMap<string, string>>();
+const pictured = new WeakMap<Element, { readonly live: Element; readonly data: ReadonlyMap<string, string> }>();
 
 /**
  * Records the data attributes of the live element that `copy` pictures, as they are now. The
@@ -219,12 +219,80 @@ const pictured = new WeakMap<Element, ReadonlyMap<string, string>>();
 export function markPictured(copy: Element, live: Element): void {
   const data = new Map<string, string>();
   for (const { name, value } of Array.from(live.attributes)) if (name.startsWith("data-")) data.set(name, value);
-  pictured.set(copy, data);
+  pictured.set(copy, { live, data });
 }
 
 /** The data attributes of the live element that an element of a seat's still picture shows. */
 export function picturedData(copy: Element): ReadonlyMap<string, string> | undefined {
-  return pictured.get(copy);
+  return pictured.get(copy)?.data;
+}
+
+/** An element of a still picture, and the live one it was taken of, which may be gone by now. */
+export interface PicturedElement {
+  readonly copy: Element;
+  readonly live: Element;
+}
+
+/** A seat behind its still picture, for as long as the picture is up: a press on it already
+ *  gives the seat back its own layout, some time before the picture goes. */
+export interface CoveredSeat {
+  readonly picture: Element;
+  /** What the picture was taken of. */
+  readonly content: Element;
+}
+
+export function coveredSeats(): CoveredSeat[] {
+  return Array.from(document.querySelectorAll("[data-seat-hold]")).flatMap((picture) => {
+    const content = picture.firstElementChild && pictured.get(picture.firstElementChild)?.live;
+    return content ? [{ picture, content }] : [];
+  });
+}
+
+function standInFor(copy: Element, data: ReadonlyMap<string, string>): Element {
+  const standIn = document.createElement(copy.localName);
+  for (const [name, value] of data) standIn.setAttribute(name, value);
+  return standIn;
+}
+
+/** For each picture, one stand-in per element it shows, with the data attributes that one had. */
+const indexes = new WeakMap<Element, { readonly all: Element; readonly shown: ReadonlyMap<Element, PicturedElement> }>();
+
+/** What `selector` named in a covered seat when its picture was taken. The selector may ask
+ *  for a tag and data attributes of one element. */
+export function findPictured({ picture }: CoveredSeat, selector: string): PicturedElement[] {
+  // A picture never changes, so it is gone through once.
+  let index = indexes.get(picture);
+  if (!index) {
+    const all = document.createElement("div");
+    const shown = new Map<Element, PicturedElement>();
+    for (const copy of Array.from(picture.querySelectorAll("*"))) {
+      const original = pictured.get(copy);
+      if (!original || original.data.size === 0) continue;
+      const standIn = all.appendChild(standInFor(copy, original.data));
+      shown.set(standIn, { copy, live: original.live });
+    }
+    index = { all, shown };
+    indexes.set(picture, index);
+  }
+  const { all, shown } = index;
+  return Array.from(all.querySelectorAll(selector), (standIn) => shown.get(standIn)!);
+}
+
+const standIns = new WeakMap<Element, Element>();
+
+function matchesPictured(element: Element, selector: string): boolean {
+  const data = picturedData(element);
+  if (!data) return element.matches(selector);
+  let standIn = standIns.get(element);
+  if (!standIn) standIns.set(element, standIn = standInFor(element, data));
+  return standIn.matches(selector);
+}
+
+/** `Element.closest` for an element of a still picture, by what it shows. The live page
+ *  around the picture counts too. */
+export function closestPictured(element: Element, selector: string): Element | null {
+  for (let node: Element | null = element; node; node = node.parentElement) if (matchesPictured(node, selector)) return node;
+  return null;
 }
 
 export interface PressCancelSource {

@@ -276,6 +276,7 @@ fn merged_copiable_values_from(
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
     let mut keywords: Vec<crate::types::keywords::Keyword> = Vec::new();
+    let mut solve_condition = None;
 
     type BaseSets = (
         Arc<Vec<crate::types::ability::AbilityDefinition>>,
@@ -297,6 +298,14 @@ fn merged_copiable_values_from(
         // face-down components entirely from the copiable-values union.
         if component_id != topmost_id && obj.face_down {
             continue;
+        }
+        // CR 702.140e: read the same face-up components as the ability sets,
+        // in top-to-bottom order.
+        if !obj.face_down && solve_condition.is_none() {
+            solve_condition = obj
+                .case_state
+                .as_ref()
+                .and_then(|case| case.solve_condition.clone());
         }
         let (abil, trig, stat, repl, kws): BaseSets = (
             obj.base_abilities.clone(),
@@ -337,6 +346,7 @@ fn merged_copiable_values_from(
     values.static_definitions = Arc::new(statics);
     values.replacement_definitions = Arc::new(replacements);
     values.keywords = keywords;
+    values.solve_condition = solve_condition;
     Some((values, display))
 }
 

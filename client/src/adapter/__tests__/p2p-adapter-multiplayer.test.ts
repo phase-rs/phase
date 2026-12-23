@@ -44,7 +44,7 @@ import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { kickerActions } from "./kickerFixture";
-import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, actionFrames, protocolDeclaration } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
@@ -4753,8 +4753,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
-  it.each(repeatableFrames)("forwards each captured declaration once for %s", async (name) => {
-    const { wait, view } = capturedDeclaration(name);
+  it.each(actionFrames)("forwards each captured declaration once for %s", async (name) => {
+    const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
     const { adapter, emitConnection } = makeHost(2);
     await adapter.initialize();
@@ -4766,10 +4766,14 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       mocks.getState.mockResolvedValueOnce({
         players: [], objects: {}, waiting_for: structuredClone(wait), derived: { choice_presentation: structuredClone(view) },
       } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      if (interaction) mocks.getLegalActions.mockResolvedValueOnce({
+        actions: [], autoPassRecommended: false, viewerInteraction: interaction,
+      } as unknown as Awaited<ReturnType<typeof mocks.getLegalActions>>);
       const active = await adapter.getState();
       expect(active.waiting_for).toEqual(wait);
-      expect(wait.data.player).toBe(chooser);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
+      expect(wait.data.player).toBe(0);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
       const before = mocks.submitAction.mock.calls.length;
       const interactions = mocks.submitInteraction.mock.calls.length;
       if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
@@ -8944,10 +8948,7 @@ describe("P2P wire-protocol version gate", () => {
     for (const version of [WIRE_PROTOCOL_VERSION - 1, WIRE_PROTOCOL_VERSION + 1, undefined, WIRE_PROTOCOL_VERSION]) {
       const guest = makeGuest(new FakeDataConnection(), undefined, type === "reconnect_ack" ? "prior-token" : undefined);
       const prior = version === WIRE_PROTOCOL_VERSION - 1;
-      const { wait, view } = capturedDeclaration(prior ? "Capsize" : "SquadAgain");
-      if (prior && view?.question.type === "PayKeywordCost") {
-        view.question = { type: "PayKeywordCost", keyword: "Buyback", cost: view.question.cost } as never;
-      }
+      const { wait, view } = protocolDeclaration(prior);
       const state = { ...bestowState(), waiting_for: wait, derived: { choice_presentation: view } };
       try {
         await guest.adapter.initialize();
