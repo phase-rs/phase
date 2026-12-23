@@ -2156,6 +2156,26 @@ impl SourceKey {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The source this key is the image of; the graph built from it is the graph built from the
+    /// object's own source.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn source(&self) -> AbilitySource<'_> {
+        AbilitySource {
+            mana_cost: &self.mana_cost,
+            card_type: &self.card_type,
+            abilities: &self.abilities,
+            triggers: &self.triggers,
+            replacements: &self.replacements,
+            statics: &self.statics,
+            here: self.here.clone(),
+        }
+    }
+
     fn order(&self) -> (&str, Option<(Zone, ObjectStatus)>) {
         (
             &self.name,
@@ -5721,7 +5741,9 @@ mod tests {
     }
 
     /// CR 109.2: a description with "card" chooses in any zone; one with only a type and no zone
-    /// chooses on the battlefield.
+    /// chooses on the battlefield. The War Doctor: "Whenever one or more other permanents phase
+    /// out and whenever one or more other cards are put into exile from anywhere, put a time
+    /// counter on The War Doctor."
     #[test]
     fn a_description_chooses_where_its_wording_says() {
         let chosen = |name: &str, axis: AxisKey| -> Vec<(TargetFilter, Vec<Zone>)> {
@@ -5735,13 +5757,17 @@ mod tests {
                 .collect()
         };
         let names_card = |filter: &TargetFilter| matches!(filter, TargetFilter::Typed(typed) if typed.type_filters.contains(&TypeFilter::Card));
-        let hew = chosen("Hew the Entwood", AxisKey::Etb);
-        let cards: Vec<&Vec<Zone>> = hew
-            .iter()
-            .filter(|(filter, _)| names_card(filter))
-            .map(|(_, zones)| zones)
-            .collect();
-        assert_eq!(cards, vec![&Vec::<Zone>::new()], "{hew:?}");
+        let doctor = &face("The War Doctor").triggers;
+        let [permanents, cards, ..] = doctor.as_slice() else {
+            panic!("The War Doctor has its two printed triggers: {doctor:?}");
+        };
+        assert_eq!(cards.mode, TriggerMode::ChangesZone);
+        assert_eq!(cards.destination, Some(Zone::Exile));
+        let cards = cards.valid_card.as_ref().expect("other cards");
+        assert!(names_card(cards), "{cards:?}");
+        assert_eq!(choice_zones(cards, None), Vec::<Zone>::new());
+        let permanents = permanents.valid_card.as_ref().expect("other permanents");
+        assert_eq!(choice_zones(permanents, None), vec![Zone::Battlefield]);
         let flickerwisp = chosen("Flickerwisp", AxisKey::Etb);
         assert!(
             flickerwisp

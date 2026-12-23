@@ -12,6 +12,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameScenario, P0};
+use engine::types::ability::{TargetFilter, TypeFilter};
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::zones::Zone;
@@ -965,38 +966,46 @@ fn ke_an_origin_list_naming_the_battlefield_watches_it() {
     ));
 }
 
-/// Oglor, Devoted Assistant's "put into your graveyard from your library or hand" does not admit
-/// the battlefield.
+/// CR 603.6c: Soulcipher Board's "Whenever a creature card is put into your graveyard from
+/// anywhere" and Oglor, Devoted Assistant's "Whenever a creature card is put into your graveyard
+/// from your library or hand" differ only in origin: Ashnod's Altar's sacrifice ("Sacrifice a
+/// creature: Add {C}{C}.") feeds the first and not the second.
 #[test]
 fn og_an_origin_list_without_the_battlefield_watches_no_battlefield_move() {
-    let og = on_battlefield(&["Oglor, Devoted Assistant", "Ashnod's Altar"]);
-    assert!(og.admitted(ALTAR.0, ALTAR.1));
-    assert!(!og.edge(
+    let og = on_battlefield(&[
+        "Soulcipher Board",
+        "Oglor, Devoted Assistant",
+        "Ashnod's Altar",
+    ]);
+    assert!(og.edge(
         ALTAR,
-        ("Oglor, Devoted Assistant@Battlefield", trigger(1)),
-        None
+        ("Soulcipher Board@Battlefield", trigger(0)),
+        Some(AxisKey::Death),
     ));
+    let oglor = ("Oglor, Devoted Assistant@Battlefield", trigger(1));
+    assert!(og.admitted(oglor.0, oglor.1));
+    assert!(!og.edge(ALTAR, oglor, None));
 }
 
-/// Veteran Ghoulcaller's "Whenever a card in your graveyard is put into your hand" chooses in the
-/// graveyard, so Flickerwisp's exile of a permanent does not feed it.
+/// CR 109.2: Man-o'-War's "When this creature enters, return target creature to its owner's hand."
+/// returns a permanent, which feeds Warped Devotion's "Whenever a permanent is returned to a
+/// player's hand, that player discards a card." and not Veteran Ghoulcaller's "Whenever a card in
+/// your graveyard is put into your hand", whose description chooses in the graveyard. Flickerwisp
+/// returning Man-o'-War gives its trigger a node.
 #[test]
 fn ctl_a_description_in_another_zone_watches_no_battlefield_move() {
     let ctl = on_battlefield(&[
         "Veteran Ghoulcaller",
+        "Warped Devotion",
+        "Man-o'-War",
         "Flickerwisp",
-        "Syr Vondam, Sunstar Exemplar",
     ]);
-    assert!(ctl.edge(
-        FLICKERWISP,
-        ("Syr Vondam, Sunstar Exemplar@Battlefield", trigger(1)),
-        Some(AxisKey::Ltb),
-    ));
-    assert!(!ctl.edge(
-        FLICKERWISP,
-        ("Veteran Ghoulcaller@Battlefield", trigger(0)),
-        None
-    ));
+    let man_o_war = ("Man-o'-War@Battlefield", trigger(0));
+    assert!(ctl.admitted(man_o_war.0, man_o_war.1));
+    assert!(ctl.edge(man_o_war, ("Warped Devotion@Battlefield", trigger(0)), None));
+    let ghoulcaller = ("Veteran Ghoulcaller@Battlefield", trigger(0));
+    assert!(ctl.admitted(ghoulcaller.0, ghoulcaller.1));
+    assert!(!ctl.edge(man_o_war, ghoulcaller, None));
 }
 
 /// Flickerwisp's "exile another target permanent" never exiles Flickerwisp, so a lone Flickerwisp
@@ -1087,11 +1096,26 @@ fn tld_a_land_enters_clause_is_fed_by_a_return_from_exile() {
     ));
 }
 
-/// Disa the Restless's "put into your graveyard from anywhere other than the battlefield" watches
-/// no battlefield move.
+/// Disa the Restless's "Whenever a Lhurgoyf permanent card is put into your graveyard from
+/// anywhere other than the battlefield, put it onto the battlefield." watches no battlefield move.
+/// Engine B models no discard or mill event, so no board feeds it; its parsed clause is pinned.
 #[test]
 fn di_a_clause_excluding_the_battlefield_watches_no_battlefield_move() {
+    let face = db()
+        .get_face_by_name("Disa the Restless")
+        .expect("fixture has Disa the Restless");
+    let [clause] = face.triggers[0].zone_change_clauses.as_slice() else {
+        panic!("Disa's first trigger is one zone-change clause");
+    };
+    assert!(!clause.origin.matches_from(&Some(Zone::Battlefield)));
+    assert!(clause.origin.matches_from(&Some(Zone::Hand)));
+    assert!(
+        matches!(&clause.valid_card, Some(TargetFilter::Typed(typed))
+        if typed.type_filters.contains(&TypeFilter::Subtype("Lhurgoyf".to_string())))
+    );
     let di = on_battlefield(&["Disa the Restless", "Ashnod's Altar"]);
+    let disa = ("Disa the Restless@Battlefield", trigger(0));
     assert!(di.admitted(ALTAR.0, ALTAR.1));
-    assert!(!di.edge(ALTAR, ("Disa the Restless@Battlefield", trigger(0)), None));
+    assert!(di.admitted(disa.0, disa.1));
+    assert!(!di.edge(ALTAR, disa, None));
 }

@@ -2529,6 +2529,8 @@ pub struct PlayTraceView {
     pub offered: Option<NamedSpan>,
     /// The live carried spans, in order.
     pub carried: Vec<CarriedView>,
+    /// Each seat's carrying index: the source keys its last Engine B run read, by seat.
+    pub carrying: Vec<(PlayerId, Vec<SourceKey>)>,
 }
 
 /// A live carried span as a test reads it: its seat, reach, entry count, and its key's face.
@@ -2565,6 +2567,13 @@ pub fn play_trace_view(state: &GameState) -> Option<PlayTraceView> {
                 },
             })
             .collect(),
+        carrying: {
+            let mut carrying: Vec<_> = (trace.carrying.iter())
+                .map(|(seat, index)| (*seat, index.faces.clone()))
+                .collect();
+            carrying.sort_by_key(|(seat, _)| *seat);
+            carrying
+        },
     })
 }
 
