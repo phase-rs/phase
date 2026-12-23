@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { markSeatReplay } from "../../components/board/seatActivation.ts";
 import { LONG_PRESS_DELAY_MS, useLongPress } from "../useLongPress.ts";
 
 function Target({ onLongPress }: { onLongPress: () => void }) {
@@ -47,6 +48,53 @@ describe("useLongPress", () => {
     fireEvent.pointerDown(screen.getByTestId("target"), mouse);
     act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
     expect(onLongPress).toHaveBeenCalledOnce();
+  });
+
+  it.each([["at the delay", 0], ["long after it", 700]])("fires once, and not again when a held press lifts %s", (_, longer) => {
+    const onLongPress = vi.fn();
+    render(<Target onLongPress={onLongPress} />);
+    const target = screen.getByTestId("target");
+    fireEvent.pointerDown(target, mouse);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + longer));
+    fireEvent.pointerUp(target, mouse);
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS * 2));
+    expect(onLongPress).toHaveBeenCalledOnce();
+  });
+
+  // A seat's still picture passes a press on later than it was made (useFitSeatZoom).
+  describe("a press that was made earlier than it arrives", () => {
+    const passOn = (type: "pointerdown" | "pointerup", madeAt: number) => {
+      const event = new PointerEvent(type, { ...mouse, bubbles: true, cancelable: true });
+      markSeatReplay(event, new PointerEvent(type), madeAt);
+      act(() => { screen.getByTestId("target").dispatchEvent(event); });
+    };
+
+    it("counts the hold from when it was made, and fires once", () => {
+      const onLongPress = vi.fn();
+      render(<Target onLongPress={onLongPress} />);
+      const start = performance.now();
+      act(() => vi.advanceTimersByTime(300));
+      passOn("pointerdown", start);
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS - 301));
+      expect(onLongPress).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(onLongPress).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(200));
+      passOn("pointerup", performance.now());
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS * 2));
+      expect(onLongPress).toHaveBeenCalledOnce();
+    });
+
+    it.each([["held", LONG_PRESS_DELAY_MS, 1], ["short", LONG_PRESS_DELAY_MS - 1, 0]])("tells a %s press by its own length when its lift arrives with it", (_, length, times) => {
+      const onLongPress = vi.fn();
+      render(<Target onLongPress={onLongPress} />);
+      const start = performance.now();
+      act(() => vi.advanceTimersByTime(900));
+      passOn("pointerdown", start);
+      passOn("pointerup", start + length);
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS * 2));
+      expect(onLongPress).toHaveBeenCalledTimes(times);
+    });
   });
 
   it("fires nothing when a second contact takes over and both end before the delay", () => {

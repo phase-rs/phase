@@ -19,6 +19,7 @@ import {
   resolveOracleIdSync,
   resolvePrintingImageUrl,
 } from "../services/scryfall.ts";
+import { ownTokenArt } from "../services/ownTokenArt.ts";
 import type { ImageSize, PrintingEntry, TokenSearchFilters } from "../services/scryfall.ts";
 import type { CardImageAsset } from "../services/scryfall.ts";
 import { applyChain } from "../services/artSelection.ts";
@@ -812,6 +813,10 @@ async function acquireCachedImageSrc(
         keywords: filterKeywords
           ? decodeTokenFilterKeywords(filterKeywords)
           : undefined,
+      }).catch((error: unknown) => {
+        const own = ownTokenArt(cardName, filterPower, filterHasAbilities);
+        if (!own) throw error;
+        return own;
       });
       asset = remoteAsset(
         remoteSrc,
@@ -1288,6 +1293,13 @@ export function useCardImage(
       ));
       const nextSources = viable.length > 0 ? viable : fallback;
       const installed = nextSources.some((source) => source.kind === "installed");
+      // Offline, no lookup runs, and our own picture ships with the app.
+      const own = !installed && effectiveOffline && isToken ? ownTokenArt(cardName, filterPower, filterHasAbilities) : null;
+      if (own && !failedSources.current.values.has(own)) {
+        const asset = remoteAsset(own, size, { faceIndex: resolvedFaceIndex, alias: cardName.toLowerCase() }, false);
+        publish([asset.source, ...fallback], asset);
+        return;
+      }
       const settled = installed || effectiveOffline || !canResolveRemotely;
       publish(nextSources, undefined, settled);
       if (installed && !isToken && !effectiveOffline) {
