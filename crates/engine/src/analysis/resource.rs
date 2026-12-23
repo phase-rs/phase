@@ -7200,18 +7200,23 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
 /// advance as members re-depart; comparing selection rather than identity
 /// keeps immaterial re-stamps (same characteristics) covered while a changed
 /// snapshot still refuses. Mirrors [`tracked_member_read_authority`]'s
-/// selection exactly (snapshot presence first, zone recording-kind second).
+/// selection for producing departures. An observation always reads live.
 fn origin_read_key<'s>(
     state: &'s GameState,
     member: ObjectId,
     origin: &TrackedMemberOrigin,
 ) -> (bool, Option<&'s LKISnapshot>) {
+    if origin.departed_from.is_none() {
+        return (false, None);
+    }
     let snapshot = state
         .lki_by_incarnation
         .get(&member)
         .and_then(|history| history.get(&origin.departure_incarnation));
     (
-        crate::game::quantity::zone_departure_records_lki(origin.departed_from),
+        origin
+            .departed_from
+            .is_some_and(crate::game::quantity::zone_departure_records_lki),
         snapshot,
     )
 }
@@ -27268,7 +27273,7 @@ mod tests {
                 .insert(
                     member,
                     TrackedMemberOrigin {
-                        departed_from: zone,
+                        departed_from: Some(zone),
                         departure_incarnation: incarnation,
                     },
                 );
@@ -27360,7 +27365,7 @@ mod tests {
                     .insert(
                         member,
                         TrackedMemberOrigin {
-                            departed_from: Zone::Battlefield,
+                            departed_from: Some(Zone::Battlefield),
                             departure_incarnation: *incarnation,
                         },
                     );
@@ -27444,7 +27449,7 @@ mod tests {
             .insert(
                 member,
                 TrackedMemberOrigin {
-                    departed_from: zone,
+                    departed_from: Some(zone),
                     departure_incarnation: incarnation,
                 },
             );

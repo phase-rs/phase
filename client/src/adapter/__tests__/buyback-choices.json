@@ -36,7 +36,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Buyback",
+            "family": {
+              "keyword": "Buyback",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -110,7 +113,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Buyback",
+            "family": {
+              "keyword": "Buyback",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -185,7 +191,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Buyback",
+            "family": {
+              "keyword": "Buyback",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -294,7 +303,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Buyback",
+            "family": {
+              "keyword": "Buyback",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -410,7 +422,55 @@
   "Repeat": {
     "chooser": 0,
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Squad",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -475,7 +535,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Buyback",
+            "family": {
+              "keyword": "Buyback",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
