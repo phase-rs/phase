@@ -240,6 +240,28 @@ describe("MeldForgeAnimation handoff", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  // Ending takes the fade back, and React removes the forge only after the next paint.
+  it.each([
+    ["has finished", () => { played[1].animation.onfinish?.(); }],
+    ["is cut by a change of the card", () => {
+      useGameStore.setState({ gameState: stateWith(melded({ name: "Grizzly Bears" })) });
+    }],
+  ])("keeps the finished card out of sight once its fade %s", async (_name, finish) => {
+    const { onComplete } = forge();
+    commit();
+    await pass(50);
+    await arrive();
+    await pass(50);
+    expect(screen.getByTestId("meld-forge-animation")).toBeVisible();
+
+    act(finish);
+    await pass(50);
+
+    expect(played[0].animation.cancel).toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("meld-forge-animation")).not.toBeVisible();
+  });
+
   it("leaves only the legal-choice outline of a tile whose picture is loading", () => {
     const css = readFileSync(join(__dirname, "../../../index.css"), "utf8");
     const selector = /^(\[data-tile-unpainted\][^{]*)\{\s*opacity: 0 !important;/m.exec(css)![1].trim();

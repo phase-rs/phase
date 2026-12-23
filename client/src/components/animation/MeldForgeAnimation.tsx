@@ -309,6 +309,9 @@ export function MeldForgeAnimation({
     };
     const end = () => {
       if (stopped) return;
+      // React takes the forge away after the next paint. Without its fade, the
+      // finished card would flash back until then.
+      if (root.current) root.current.style.visibility = "hidden";
       stop();
       latest.current.onComplete();
     };
