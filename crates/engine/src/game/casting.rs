@@ -32779,8 +32779,8 @@ pub(super) fn find_targeted_remove_counter_cost(
 /// Identified by its spell announcement (its incarnation as a spell) and the
 /// stack entry that announcement pushed.
 ///
-/// The single authority every off-zone target enumeration and hand/graveyard
-/// cost-fodder enumeration consults.
+/// The single authority the hand, graveyard, exile and library target
+/// enumeration and every hand/graveyard cost-fodder enumeration consult.
 pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
