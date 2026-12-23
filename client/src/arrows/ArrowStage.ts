@@ -40,9 +40,11 @@ const GLIDE_MS = 200;
 const CLOSE_UP_MS = 75;
 /** A card can be off the page for a moment while the board is rebuilt around it. */
 const LOST_MS = 250;
-/** A striking card is still on its way back when its step ends, and first strike and
- *  regular damage can follow each other closely. */
+/** First strike and regular damage can follow each other closely. */
 const STRIKE_HOLD_MS = 600;
+/** A card on its way to a hit or back. How long that takes depends on its power and the
+ *  player's animation speed, so it can outlast its step and the hold. */
+const SWINGING = "[data-slamming]";
 const STILL_FRAMES = 3;
 /** An arrow counts as coming from another side once it lies this much more that way. */
 const SIDE_MARGIN = 1.25;
@@ -394,7 +396,7 @@ export class ArrowStage {
       this.struck = true;
       this.struckRun = run;
       this.struckUntil = now + STRIKE_HOLD_MS;
-    } else if (now >= this.struckUntil) {
+    } else if (this.struck && now >= this.struckUntil && !document.querySelector(SWINGING)) {
       this.struck = false;
     }
   }

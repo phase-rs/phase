@@ -626,6 +626,21 @@ describe("ArrowLayer", () => {
     expect(strength("100->p1"), "all damage is dealt").toBe(0);
   });
 
+  it("stays away until the striking card is back, however long after its step that is", () => {
+    const { giant } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    settle();
+    giant.dataset.slamming = "";
+    act(() => { useAnimationStore.setState({ activeStep: strike, isPlaying: true }); });
+    for (let count = 0; count < 20; count++) frame();
+    act(() => { useAnimationStore.setState({ activeStep: null, isPlaying: false }); });
+    for (let count = 0; count < 120; count++) frame();
+    expect(strength("100->p1")).toBe(0);
+    delete giant.dataset.slamming;
+    settle();
+    expect(strength("100->p1")).toBe(1);
+  });
+
   it("returns at once when the player skips the strike, whatever plays next", () => {
     twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
