@@ -83,36 +83,36 @@ rows! {
     r10b: &["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage", "Adanto Vanguard"], Control, &["Plains"];
     r11: &["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal"], Fix, &["Thriving Bluff"];
     r11b: &["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal", "Adanto Vanguard"], Control, &["Mountain"];
-    r12: &["Forest", "Forest", "Forest", "Karplusan Forest"], &["Terramorphic Expanse", "Forest"], &["Unnatural Growth"], Fix, &["Forest"];
+    r12: &["Forest", "Forest", "Forest", "Karplusan Forest"], &["Terramorphic Expanse", "Forest"], &["Unnatural Growth"], NotRanked, &[];
     r13: &["Swamp", "Forest", "Island"], &["Thriving Grove", "Undergrowth Stadium"], &["Corpsejack Menace"], Control, &["Undergrowth Stadium"];
-    r14: &["Swamp", "Swamp", "Forest", "Forest", "Forest"], &["Evolving Wilds", "Swamp"], &["Massacre Wurm"], Control, &["Swamp"];
+    r14: &["Swamp", "Swamp", "Forest", "Forest", "Forest"], &["Evolving Wilds", "Swamp"], &["Massacre Wurm"], NotRanked, &[];
     r15: &["Plains"], &["Plains", "Prairie Stream"], &["Aethergeode Miner"], Control, &["Plains"];
     r16: &["Island"], &["Academy Ruins", "Forest"], &["Growth Spiral"], NotRanked, &[];
     r18: &["Island", "Mountain"], &["Swamp", "Forest"], &["Animar, Soul of Elements"], Control, &["Forest"];
     r20: &["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &["Iron Monger, Sadistic Tycoon"], Control, &["Island"];
     r20b: &["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &[], Fix, &["Island"];
-    r21: &["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"], Control, &["Forest"];
+    r21: &["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"], NotRanked, &[];
     r22: &["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"], NotRanked, &[];
     r23: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Control, &["Cascade Bluffs"];
     r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], NotRanked, &[];
-    r24: &["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"], Fix, &["Foreboding Ruins"];
+    r24: &["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"], NotRanked, &[];
     r25: &["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], Fix, &["Foreboding Ruins"];
     r26: &["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"], NotRanked, &[];
     r26b: &["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"], NotRanked, &[];
     r27: &["Plains", "Plains"], &["Castle Vantress", "Sea of Clouds"], &["Mindwhisker"], Control, &["Sea of Clouds"];
     r28: &["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &["Massacre Wurm"], Fix, &["Razorverge Thicket"];
-    s17: &["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"], Control, &["Llanowar Wastes"];
+    s17: &["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"], NotRanked, &[];
     g1: &[], &["Gateway Plaza", "Temple of Enlightenment"], &[], NotRanked, &[];
-    r4b: &["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"], Control, &[];
+    r4b: &["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"], NotRanked, &[];
     r12b: &["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[], Control, &[];
     r13b: &["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"], Control, &[];
     r14b: &["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"], Control, &[];
-    r15b: &["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"], Control, &[];
+    r15b: &["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"], NotRanked, &[];
     r16b: &["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"], NotRanked, &[];
     r18b: &["Island","Mountain"], &["Swamp","Forest"], &[], Control, &[];
     r21b: &["Forest","Plains"], &["Evolving Wilds","Forest"], &[], Control, &[];
     r22b: &["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"], NotRanked, &[];
-    r24b: &["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"], Fix, &["Foreboding Ruins","Swamp"];
+    r24b: &["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"], NotRanked, &[];
     r25b: &["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"], Control, &[];
     r27b: &["Plains";2], &["Castle Vantress","Sea of Clouds"], &["Mindwhisker"], Control, &[];
     r28b: &["Plains"], &["Plains","Razorverge Thicket"], &["Massacre Wurm"], Control, &[];
@@ -125,7 +125,22 @@ rows! {
     targetless_control: &[], &["Mountain","Oran-Rief, the Vastwood"], &[], Fix, &["Oran-Rief, the Vastwood"];
     suppressed: &[], &["Island","Simic Growth Chamber"], &[], NotRanked, &[];
     suppressed_control: &[], &["Island","Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
-    two_castable: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"], NotRanked, &[];
+    tied: &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
+    tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], Control, &["Tropical Island"];
+    exploration: &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], NotRanked, &[];
+    exploration_control: &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], Fix, &["Simic Guildgate"];
+    suspend_untapped: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], NotRanked, &[];
+    suspend_untapped_control: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], Fix, &["Mountain"];
+    rift: &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &["Rift Bolt"], NotRanked, &[];
+    rift_control: &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &[], Fix, &["Seachrome Coast"];
+    rock_divination: &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"], NotRanked, &[];
+    rock_divination_control: &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], Fix, &["Mountain"];
+    cycling_untapped: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Striped Riverwinder"], NotRanked, &[];
+    cycling_untapped_control: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], Fix, &["Mountain"];
+    own_ability: &[], &["Island", "Evolving Wilds"], &["Ponder"], NotRanked, &[];
+    own_ability_control: &[], &["Island", "Forest"], &["Ponder"], Fix, &["Island"];
+    two_castable: &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], NotRanked, &[];
+    two_castable_control: &["Forest", "Forest"], &["Forest", "Island"], &["Divination"], Fix, &["Island"];
     x_cost: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"], NotRanked, &[];
     foretell: &["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"], NotRanked, &[];
     plot: &["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"], Control, &["Mountain"];
@@ -221,7 +236,7 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
             p,
             match (n, row.name) {
                 (0, "r12" | "r12b") => 1,
-                (1, "lava" | "bolt" | "bolt_shortcut") => 3,
+                (1, "lava" | "bolt" | "bolt_shortcut" | "rift" | "rift_control") => 3,
                 _ => 40,
             },
         );
@@ -296,7 +311,8 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
     for id in board {
         let o = r.state_mut().objects.get_mut(&id).unwrap();
         assert_eq!(o.zone, Zone::Battlefield);
-        o.tapped = row.name == "r23" && o.name == "Island";
+        o.tapped =
+            matches!(row.name, "rift" | "rift_control") || row.name == "r23" && o.name == "Island";
     }
     (r.state().clone(), ids, spells)
 }

@@ -33,7 +33,7 @@
 //! unless-pay rider term instead.
 
 use engine::ai_support::CandidateAction;
-use engine::ai_support::{is_etb_self_trigger, PriorityOptions, SelfEntryTrigger};
+use engine::ai_support::{is_etb_self_trigger, SelfEntryTrigger};
 use engine::game::game_object::GameObject;
 use engine::game::mana_payment::{mana_type_to_demand_index, outer_cost_color_demand, ColorDemand};
 use engine::types::ability::{
@@ -497,12 +497,14 @@ pub(super) fn land_preference(
         })
         .collect::<Option<Vec<_>>>()?;
     let best = keys.iter().map(|&(_, key)| key).max()?;
-    if best.entry == LandEntry::Tapped {
-        for ((_, key), slot) in keys.iter().zip(&analysis.lands) {
-            if key.entry == LandEntry::Untapped
-                && (analysis.root_options != PriorityOptions::LandsManaOrPass
-                    || slot.as_ref()?.priority_options != Some(PriorityOptions::LandsManaOrPass))
-            {
+    let ranked = keys.iter().zip(&analysis.lands);
+    for ((_, key), winner) in ranked.clone() {
+        if *key != best {
+            continue;
+        }
+        let winner = winner.as_ref()?;
+        for ((_, other_key), other) in ranked.clone() {
+            if *other_key < best && !winner.offers_all_of(other.as_ref()?) {
                 return None;
             }
         }

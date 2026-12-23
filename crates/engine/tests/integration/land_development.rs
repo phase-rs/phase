@@ -650,7 +650,7 @@ fn review_domain_pending() {
         fact(&a, ids[1]).self_entry_trigger,
         SelfEntryTrigger::Absent
     );
-    assert_eq!(sewers.priority_options, None);
+    assert_eq!(sewers.offered, None);
     assert_eq!(sewers.enabled_now, None);
     assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
 }
@@ -825,6 +825,66 @@ fn timing_only_includes_the_actors_own_commanders() {
 }
 
 #[test]
+fn remaining_land_offer_refuses_the_whole_forecast() {
+    let hand = &["Forest", "Forest", "Simic Guildgate", "Cultivate"];
+    let (control, _) = position(&["Forest"], hand);
+    let analysis = analyze(control.state());
+    assert_eq!(analysis.work.priority_queries, 4);
+    assert!(analysis
+        .lands
+        .iter()
+        .all(|slot| slot.as_ref().unwrap().offered == Some(vec![])));
+
+    // CR 305.2: Exploration allows a second play before Cultivate.
+    let (mut runner, ids) = position(&["Forest", "Exploration"], hand);
+    let lands = issued(runner.state());
+    assert_eq!(lands.len(), 3);
+    let mut work = LandAnalysisWork::default();
+    assert!(analyze_land_plays_with_work(
+        runner.state(),
+        P0,
+        &lands,
+        LIMITS,
+        Deadline::none(),
+        &mut work
+    )
+    .is_none());
+    assert_eq!(work.priority_queries, 2);
+    for (i, &id) in ids[..2].iter().enumerate() {
+        play(&mut runner, id);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(issued(runner.state()).len(), if i == 0 { 2 } else { 0 });
+        assert_eq!(
+            candidate_actions(runner.state()).iter().any(
+                |c| matches!(c.action, GameAction::CastSpell {object_id,..} if object_id == ids[3])
+            ),
+            i == 1
+        );
+    }
+}
+
+#[test]
+fn successor_offers_preserve_shared_actions_and_distinguish_other_sources() {
+    let (runner, ids) = position(
+        &["Swamp"],
+        &["Forest", "Island", "Arcane Signet", "Rampant Growth"],
+    );
+    let analysis = analyze(runner.state());
+    let forest = fact(&analysis, ids[0]);
+    let island = fact(&analysis, ids[1]);
+    assert!(
+        matches!(island.offered.as_deref(), Some([GameAction::CastSpell {object_id,..}]) if *object_id == ids[2])
+    );
+    assert_eq!(forest.offered.as_ref().unwrap().len(), 2);
+    assert!(forest.offers_all_of(island));
+    assert!(!island.offers_all_of(forest));
+}
+
+#[test]
 fn priority_options_follow_issued_actions_at_each_mana_threshold() {
     use PriorityOptions::{LandsManaOrPass, OtherAction};
     for (board, basic, gate, spell) in [
@@ -847,16 +907,9 @@ fn priority_options_follow_issued_actions_at_each_mana_threshold() {
         let (mut runner, ids) = position(board, &[basic, gate, spell]);
         let analysis = analyze(runner.state());
         assert_eq!(analysis.root_options, LandsManaOrPass, "{spell}");
-        assert_eq!(
-            fact(&analysis, ids[0]).priority_options,
-            Some(OtherAction),
-            "{spell}"
-        );
-        assert_eq!(
-            fact(&analysis, ids[1]).priority_options,
-            Some(LandsManaOrPass),
-            "{spell}"
-        );
+        let basic_offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
+        assert!(!basic_offers.is_empty(), "{spell}");
+        assert_eq!(fact(&analysis, ids[1]).offered, Some(vec![]), "{spell}");
         play(&mut runner, ids[0]);
         assert!(
             runner.state().stack.is_empty()
@@ -865,21 +918,22 @@ fn priority_options_follow_issued_actions_at_each_mana_threshold() {
                     WaitingFor::Priority { player: P0 }
                 )
         );
-        assert!(
-            candidate_actions(runner.state())
-                .iter()
-                .any(|c| match c.action {
-                    GameAction::ActivateAbility { source_id, .. } =>
-                        if spell == "Platinum Angel" {
-                            runner.state().objects[&source_id].name == "Jayemdae Tome"
-                        } else {
-                            source_id == ids[2]
-                        },
-                    GameAction::Foretell { object_id, .. } => object_id == ids[2],
-                    _ => false,
-                }),
-            "{spell}"
-        );
+        let issued = candidate_actions(runner.state())
+            .into_iter()
+            .map(|c| c.action)
+            .filter(|action| match action {
+                GameAction::ActivateAbility { source_id, .. } => {
+                    if spell == "Platinum Angel" {
+                        runner.state().objects[source_id].name == "Jayemdae Tome"
+                    } else {
+                        *source_id == ids[2]
+                    }
+                }
+                GameAction::Foretell { object_id, .. } => *object_id == ids[2],
+                _ => false,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(basic_offers, issued, "{spell}");
     }
     for (name, basic, gate, n) in [
         ("Kavu Titan", "Forest", "Simic Guildgate", 4),
@@ -898,7 +952,7 @@ fn priority_options_follow_issued_actions_at_each_mana_threshold() {
 
 #[test]
 fn untapped_play_can_unlock_an_activation_on_either_land() {
-    use PriorityOptions::{LandsManaOrPass, OtherAction};
+    use PriorityOptions::LandsManaOrPass;
     for (untapped, tapped, source) in [
         ("Spire Garden", "Rain-Slicked Copse", 1),
         ("Command Beacon", "Clifftop Retreat", 0),
@@ -906,11 +960,11 @@ fn untapped_play_can_unlock_an_activation_on_either_land() {
         let (mut runner, ids) = position(&["Swamp"], &[untapped, tapped, "Cultivate"]);
         let analysis = analyze(runner.state());
         assert_eq!(analysis.root_options, LandsManaOrPass);
-        assert_eq!(fact(&analysis, ids[0]).priority_options, Some(OtherAction));
-        assert_eq!(
-            fact(&analysis, ids[1]).priority_options,
-            Some(LandsManaOrPass)
+        let offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
+        assert!(
+            matches!(offers, [GameAction::ActivateAbility {source_id,..}] if *source_id == ids[source])
         );
+        assert_eq!(fact(&analysis, ids[1]).offered, Some(vec![]));
         play(&mut runner, ids[0]);
         assert!(
             runner.state().stack.is_empty()

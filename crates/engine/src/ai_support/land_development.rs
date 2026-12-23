@@ -101,12 +101,23 @@ pub struct LandPlayFacts {
     pub self_entry_trigger: SelfEntryTrigger,
     /// CR 603.3: all triggers left on the stack, including their sources and continuations.
     pub pending: Vec<ResolvedAbility>,
-    /// The issued actions and newly castable sources are observed only at
-    /// actor priority with an empty stack.
-    pub priority_options: Option<PriorityOptions>,
+    /// Non-land, non-mana actions other than passing, as issued at actor
+    /// priority with an empty stack. A pending stack leaves both lists absent.
+    pub offered: Option<Vec<GameAction>>,
     pub enabled_now: Option<Vec<ObjectId>>,
     pub tapped_left_behind: Option<u8>,
     pub side_effects: LandSideEffects,
+}
+
+impl LandPlayFacts {
+    /// Compare exact issued actions, including the payment mode required by
+    /// the decision contract. Missing observations cannot establish inclusion.
+    pub fn offers_all_of(&self, other: &Self) -> bool {
+        match (&self.offered, &other.offered) {
+            (Some(ours), Some(theirs)) => theirs.iter().all(|action| ours.contains(action)),
+            _ => false,
+        }
+    }
 }
 
 /// Observations at priority, excluding the entrant's own move.
@@ -284,7 +295,14 @@ pub fn analyze_land_plays_with_work(
             return None;
         }
     }
-    let root_options = scan.priority_options(state)?;
+    let root_options = if scan
+        .priority_actions(state)?
+        .any(|action| !matches!(action, GameAction::PlayLand { .. }))
+    {
+        PriorityOptions::OtherAction
+    } else {
+        PriorityOptions::LandsManaOrPass
+    };
     let castable_at_root = scan.castable(state, &[])?;
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
@@ -296,9 +314,17 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         };
-        let (priority_options, enabled_now) = if next.stack.is_empty() {
+        let (offered, enabled_now) = if next.stack.is_empty() {
+            let mut actions = Vec::new();
+            for action in scan.priority_actions(&next)? {
+                // CR 305.2: an additional land play exceeds this one-play forecast.
+                if matches!(action, GameAction::PlayLand { .. }) {
+                    return None;
+                }
+                actions.push(action);
+            }
             (
-                Some(scan.priority_options(&next)?),
+                Some(actions),
                 Some(scan.castable(&next, &castable_at_root)?),
             )
         } else {
@@ -345,7 +371,7 @@ pub fn analyze_land_plays_with_work(
             self_entry_trigger,
             land,
             entry,
-            priority_options,
+            offered,
             enabled_now,
             tapped_left_behind,
             side_effects,
@@ -373,22 +399,23 @@ struct Forecast<'a> {
     sources: &'a [ObjectId],
 }
 impl Forecast<'_> {
-    fn priority_options(&mut self, state: &GameState) -> Option<PriorityOptions> {
+    fn priority_actions<'s>(
+        &mut self,
+        state: &'s GameState,
+    ) -> Option<impl Iterator<Item = GameAction> + 's> {
         count(self.deadline, &mut self.work.priority_queries)?;
-        let other = candidate_actions(state).iter().any(|candidate| {
-            !matches!(
-                candidate.action,
-                GameAction::PlayLand { .. } | GameAction::PassPriority
-            ) && !activates_mana_ability(state, &candidate.action)
-        });
-        Some(if other {
-            PriorityOptions::OtherAction
-        } else {
-            PriorityOptions::LandsManaOrPass
-        })
+        Some(
+            candidate_actions(state)
+                .into_iter()
+                .map(|c| c.action)
+                .filter(|action| {
+                    !matches!(action, GameAction::PassPriority)
+                        && !activates_mana_ability(state, action)
+                }),
+        )
     }
 
-    // CR 304.1 + CR 702.8a: timing is independent of current affordability or targets.
+    // CR 304.1 + CR 702.8a: asked once, at the root. Printed and granted flash are read by presence; an alternative-cost, offering or target-dependent flash route (CR 601.3c, CR 118.9, CR 702.48a) is read only as it stands now.
     fn spell_timing(&mut self, state: &GameState, id: ObjectId) -> Option<SpellTiming> {
         use crate::game::keywords::object_has_effective_keyword_kind;
         use crate::types::keywords::KeywordKind;

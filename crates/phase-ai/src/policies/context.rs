@@ -86,9 +86,10 @@ impl<'a> PolicySweep<'a> {
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// Require a complete, clean forecast for two to four issued hand lands,
-    /// at most one castable source and no instant-speed face in hand or among
-    /// own commanders. A tapped winner over an untapped alternative also needs
-    /// only land, mana or pass offers at root and after every untapped play.
+    /// no instant-speed face in hand or among own commanders, only land, mana
+    /// or pass offers at root, and no further land play after any entry.
+    /// Every best land must preserve every non-mana action other than passing
+    /// offered after each lower-ranked land.
     ///
     /// This misses mana uses offered only later in the turn cycle, including
     /// abilities or non-hand casts awaiting a step or target (combat ninjutsu,
@@ -100,7 +101,7 @@ impl<'a> PolicySweep<'a> {
         config: &AiConfig,
         deadline: engine::util::Deadline,
     ) {
-        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
+        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits, PriorityOptions};
         if config.search.determinization_samples != 0
             || crate::search::has_large_battlefield(self.state)
             || !matches!(self.state.waiting_for, WaitingFor::Priority { player } if player == ai_player)
@@ -126,7 +127,7 @@ impl<'a> PolicySweep<'a> {
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            if analysis.castable_at_root.len() > 1 {
+            if analysis.root_options != PriorityOptions::LandsManaOrPass {
                 return;
             }
             self.land_preference = super::land_sequencing::land_preference(&lands, &analysis);

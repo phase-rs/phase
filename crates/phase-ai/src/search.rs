@@ -29698,9 +29698,10 @@ mod land_root_tests {
                     scenario.add_real_card(p, "Wastes", Zone::Library, db());
                 }
             }
-            for card in board {
-                scenario.add_real_card(P0, card, Zone::Battlefield, db());
-            }
+            let board_ids = board
+                .iter()
+                .map(|card| scenario.add_real_card(P0, card, Zone::Battlefield, db()))
+                .collect::<Vec<_>>();
             let mut hand = lands.iter().chain(spells).collect::<Vec<_>>();
             if reverse {
                 hand.reverse();
@@ -29714,6 +29715,22 @@ mod land_root_tests {
             }
             let mut runner = scenario.build();
             let state = runner.state_mut();
+            if matches!(name, "rift" | "rift_control") {
+                state.players[1].life = 3;
+                for id in board_ids {
+                    state.objects.get_mut(&id).unwrap().tapped = true;
+                }
+            }
+            if name == "two_castable" {
+                let casts = engine::ai_support::candidate_actions(state)
+                    .into_iter()
+                    .filter_map(|c| match c.action {
+                        GameAction::CastSpell { object_id, .. } => Some(object_id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(casts, [ids[2]]);
+            }
             if name == "companion" {
                 declare_jegantha(state, db());
                 for &id in &ids {
@@ -29748,6 +29765,22 @@ mod land_root_tests {
     }
 
     free_turn_rows! {
+        dominance_tied: "tied", &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
+        dominance_tied_control: "tied_control", &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[ENABLE,ENABLE,U];
+        dominance_exploration: "exploration", &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[];
+        dominance_exploration_control: "exploration_control", &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[LEFT,LEFT,T];
+        dominance_suspend_untapped: "suspend_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], &[];
+        dominance_suspend_untapped_control: "suspend_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], &[LEFT,U,T];
+        dominance_rift: "rift", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &["Rift Bolt"], &[];
+        dominance_rift_control: "rift_control", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &[], &[LEFT,U];
+        dominance_rock_divination: "rock_divination", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"], &[];
+        dominance_rock_divination_control: "rock_divination_control", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
+        dominance_cycling_untapped: "cycling_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Striped Riverwinder"], &[];
+        dominance_cycling_untapped_control: "cycling_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
+        dominance_own_ability: "own_ability", &[], &["Island", "Evolving Wilds"], &["Ponder"], &[];
+        dominance_own_ability_control: "own_ability_control", &[], &["Island", "Forest"], &["Ponder"], &[ENABLE,U];
+        dominance_two_castable: "two_castable", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[];
+        dominance_two_castable_control: "two_castable_control", &["Forest", "Forest"], &["Forest", "Island"], &["Divination"], &[U,ENABLE];
         free_turn_titan: "titan", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Kavu Titan"], &[];
         free_turn_titan_control: "titan_control", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], &[LEFT, T];
         free_turn_roost: "roost", &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Roost of Drakes"], &[];
@@ -29829,36 +29862,36 @@ mod land_root_tests {
             ("r10b",&["Plains"], &["Plains", "Barren Moor"], &["Teyo, the Shieldmage", "Adanto Vanguard"],&[ENABLE_LEFT,T]),
             ("r11",&["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal"],&[LEFT,T]),
             ("r11b",&["Plains"], &["Mountain", "Thriving Bluff"], &["Cut a Deal", "Adanto Vanguard"],&[ENABLE_LEFT,T]),
-            ("r12",&["Forest", "Forest", "Forest", "Karplusan Forest"], &["Terramorphic Expanse", "Forest"], &["Unnatural Growth"],&[U,ENABLE]),
+            ("r12",&["Forest", "Forest", "Forest", "Karplusan Forest"], &["Terramorphic Expanse", "Forest"], &["Unnatural Growth"],&[]),
             ("r13",&["Swamp", "Forest", "Island"], &["Thriving Grove", "Undergrowth Stadium"], &["Corpsejack Menace"],&[T,ENABLE_LEFT]),
-            ("r14",&["Swamp", "Swamp", "Forest", "Forest", "Forest"], &["Evolving Wilds", "Swamp"], &["Massacre Wurm"],&[U,ENABLE]),
+            ("r14",&["Swamp", "Swamp", "Forest", "Forest", "Forest"], &["Evolving Wilds", "Swamp"], &["Massacre Wurm"],&[]),
             ("r15",&["Plains"], &["Plains", "Prairie Stream"], &["Aethergeode Miner"],&[ENABLE,T]),
             ("r16",&["Island"], &["Academy Ruins", "Forest"], &["Growth Spiral"],&[]),
             ("r18",&["Island", "Mountain"], &["Swamp", "Forest"], &["Animar, Soul of Elements"],&[U,ENABLE]),
             ("r20",&["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &["Iron Monger, Sadistic Tycoon"],&[ENABLE,T]),
             ("r20b",&["Island", "Luxury Suite"], &["Island", "Smoldering Marsh"], &[],&[U,T]),
-            ("r21",&["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"],&[U,ENABLE]),
+            ("r21",&["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"],&[]),
             ("r22",&["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"],&[]),
             ("r23",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,ENABLE_LEFT]),
             ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[]),
-            ("r24",&["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"],&[U,ENABLE,ENABLE_LEFT]),
+            ("r24",&["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"],&[]),
             ("r25",&["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"],&[LEFT,U]),
             ("r26",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
             ("r26b",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
             ("r27",&["Plains", "Plains"], &["Castle Vantress", "Sea of Clouds"], &["Mindwhisker"],&[T,ENABLE_LEFT]),
             ("r28",&["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &["Massacre Wurm"],&[LEFT,U]),
-            ("s17",&["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"],&[U,ENABLE]),
+            ("s17",&["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"],&[]),
             ("g1",&[], &["Gateway Plaza", "Temple of Enlightenment"], &[],&[]),
-            ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[U,U,U]),
+            ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[]),
             ("r12b",&["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[],&[U,U]),
             ("r13b",&["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"],&[T_LEFT,T_LEFT]),
             ("r14b",&["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"],&[U,U]),
-            ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[U,U]),
+            ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[]),
             ("r16b",&["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"],&[]),
             ("r18b",&["Island","Mountain"], &["Swamp","Forest"], &[],&[U,U]),
             ("r21b",&["Forest","Plains"], &["Evolving Wilds","Forest"], &[],&[U,U]),
             ("r22b",&["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"],&[]),
-            ("r24b",&["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"],&[U,ENABLE,ENABLE,U]),
+            ("r24b",&["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"],&[]),
             ("r25b",&["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"],&[U,U,U]),
             ("r27b",&["Plains";2], &["Castle Vantress","Sea of Clouds"], &["Mindwhisker"],&[T_LEFT,T_LEFT]),
             ("r28b",&["Plains"], &["Plains","Razorverge Thicket"], &["Massacre Wurm"],&[U,U]),
@@ -29871,7 +29904,6 @@ mod land_root_tests {
             ("targetless_control",&[], &["Mountain","Oran-Rief, the Vastwood"], &[],&[LEFT,T]),
             ("suppressed",&[], &["Island","Simic Growth Chamber"], &[],&[]),
             ("suppressed_control",&[], &["Island","Dimir Guildgate"], &[],&[LEFT,T]),
-            ("two_castable",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"],&[]),
             ("x_cost",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"],&[]),
             ("foretell",&["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"],&[]),
             ("plot",&["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"],&[ENABLE_LEFT,T]),
