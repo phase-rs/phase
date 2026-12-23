@@ -1756,20 +1756,12 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: (object.power(Reader::Bookkeeping)).into(),
-                    toughness: (object.toughness(Reader::Bookkeeping)).into(),
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
                     mana_value: object.effective_mana_value(),
                     controller: object.controller,
                     owner: object.owner,
-                    counters: (object
-                        .counters(Reader::Bookkeeping)
-                        .iter()
-                        .map(|(counter_type, count)| (counter_type.clone(), *count))
-                        .collect::<HashMap<_, _>>())
-                    .into(),
                 })
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
@@ -1829,7 +1821,9 @@ pub fn apply_resolved_counter_edit(
     // Mark layers dirty unconditionally rather than whitelisting counter kinds.
     state.layers_dirty.mark_full();
     if let Some(record) = added_record {
-        state.counter_added_this_turn.push_back(record);
+        state
+            .counter_added_this_turn
+            .insert(record, std::num::NonZeroU32::MIN);
     }
     Ok(())
 }
@@ -7237,14 +7231,22 @@ mod tests {
             state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
-        assert_eq!(state.counter_added_this_turn.len(), 1);
-        assert_eq!(state.counter_added_this_turn[0].actor, PlayerId(0));
-        assert_eq!(state.counter_added_this_turn[0].object_id, obj_id);
+        assert_eq!(state.counter_added_this_turn.entries().len(), 1);
         assert_eq!(
-            state.counter_added_this_turn[0].counter_type,
+            state.counter_added_this_turn.entries()[0].record.actor,
+            PlayerId(0)
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0].record.object_id,
+            obj_id
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0]
+                .record
+                .counter_type,
             CounterType::Plus1Plus1
         );
-        assert_eq!(state.counter_added_this_turn[0].count, 2);
+        assert_eq!(state.counter_added_this_turn.entries()[0].record.count, 2);
     }
 
     #[test]

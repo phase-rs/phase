@@ -27049,8 +27049,9 @@ fn evaluate_trigger_condition_with_source(
         // CR 122.1: "if you put a counter on a permanent this turn"
         TriggerCondition::CounterAddedThisTurn => state
             .counter_added_this_turn
+            .entries()
             .iter()
-            .any(|record| record.actor == controller),
+            .any(|entry| entry.record.actor == controller),
         // CR 603.4: "if an opponent lost life during their last turn" — check the opponent's
         // snapshotted life_lost_last_turn. True if any opponent lost life during the previous turn.
         TriggerCondition::LostLifeLastTurn => state

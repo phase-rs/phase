@@ -18838,10 +18838,11 @@ mod tests {
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             assert!(state
                 .counter_added_this_turn
+                .entries()
                 .iter()
-                .any(|record| record.object_id == recipient
-                    && record.counter_type == CounterType::Minus1Minus1
-                    && record.count == 2));
+                .any(|entry| entry.record.object_id == recipient
+                    && entry.record.counter_type == CounterType::Minus1Minus1
+                    && entry.record.count == 2));
         } else {
             assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
             assert_eq!(state.players[1].life, 0);

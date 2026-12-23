@@ -4992,14 +4992,117 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: SnapshotPt,
-    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default)]
-    pub counters: SnapshotCounters,
+}
+
+/// CR 122.6: one counter-placement event and how many identical ones were made this turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterAddedEntry {
+    #[serde(flatten)]
+    pub record: CounterAddedRecord,
+    /// A record saved without a count is one event.
+    #[serde(default = "one_event")]
+    pub repeats: std::num::NonZeroU32,
+}
+
+fn one_event() -> std::num::NonZeroU32 {
+    std::num::NonZeroU32::MIN
+}
+
+impl CounterAddedEntry {
+    /// CR 122.6: the counters this entry's events put, summed over its repeats.
+    pub fn counters_placed(&self) -> u32 {
+        self.record.count.saturating_mul(self.repeats.get())
+    }
+}
+
+/// CR 122.6: the turn's counter placements, identical events kept once with a repeat count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CounterAddedLedger(im::Vector<CounterAddedEntry>);
+
+impl CounterAddedLedger {
+    /// Records `repeats` identical placement events.
+    pub fn insert(&mut self, record: CounterAddedRecord, repeats: std::num::NonZeroU32) {
+        if records_each_counter_placement() {
+            for _ in 0..repeats.get() {
+                self.0.push_back(CounterAddedEntry {
+                    record: record.clone(),
+                    repeats: one_event(),
+                });
+            }
+            return;
+        }
+        // ponytail: O(distinct events) compares per insertion; index by recipient and counter type if that grows.
+        // Index the hit, not `iter_mut()`, so a shared vector copies only the chunk written.
+        match self.0.iter().position(|entry| entry.record == record) {
+            Some(index) => {
+                let entry = &mut self.0[index];
+                entry.repeats = entry.repeats.saturating_add(repeats.get());
+            }
+            None => self.0.push_back(CounterAddedEntry { record, repeats }),
+        }
+    }
+
+    pub fn entries(&self) -> &im::Vector<CounterAddedEntry> {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+
+    pub(crate) fn records_mut(&mut self) -> impl Iterator<Item = &mut CounterAddedRecord> {
+        self.0.iter_mut().map(|entry| &mut entry.record)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static RECORD_EACH_COUNTER_PLACEMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held, the counter-added ledger keeps one entry per event on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub struct RecordEachCounterPlacement(bool);
+
+#[cfg(any(test, feature = "test-support"))]
+impl RecordEachCounterPlacement {
+    pub fn enter() -> Self {
+        Self(RECORD_EACH_COUNTER_PLACEMENT.with(|each| each.replace(true)))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for RecordEachCounterPlacement {
+    fn drop(&mut self) {
+        RECORD_EACH_COUNTER_PLACEMENT.with(|each| each.set(self.0));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn records_each_counter_placement() -> bool {
+    RECORD_EACH_COUNTER_PLACEMENT.with(std::cell::Cell::get)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn records_each_counter_placement() -> bool {
+    false
 }
 
 #[cfg(feature = "test-support")]
@@ -5017,13 +5120,10 @@ impl Clone for CounterAddedRecord {
             subtypes,
             supertypes,
             keywords,
-            power,
-            toughness,
             colors,
             mana_value,
             controller,
             owner,
-            counters,
         } = self;
         Self {
             actor: *actor,
@@ -5036,13 +5136,10 @@ impl Clone for CounterAddedRecord {
             subtypes: subtypes.clone(),
             supertypes: supertypes.clone(),
             keywords: keywords.clone(),
-            power: *power,
-            toughness: *toughness,
             colors: colors.clone(),
             mana_value: *mana_value,
             controller: *controller,
             owner: *owner,
-            counters: counters.clone(),
         }
     }
 }
@@ -39603,8 +39700,8 @@ declare_game_state! {
     /// characteristics for filtered "tokens you created this turn" quantities.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub created_tokens_this_turn: im::Vector<ZoneChangeRecord>,
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
-    pub counter_added_this_turn: im::Vector<CounterAddedRecord>,
+    #[serde(default, skip_serializing_if = "CounterAddedLedger::is_empty")]
+    pub counter_added_this_turn: CounterAddedLedger,
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub players_who_discarded_card_this_turn: HashSet<PlayerId>,
@@ -51757,7 +51854,7 @@ impl GameState {
             players_who_created_token_this_turn: HashSet::new(),
             players_who_flipped_coins_this_turn: HashSet::new(),
             created_tokens_this_turn: im::Vector::new(),
-            counter_added_this_turn: im::Vector::new(),
+            counter_added_this_turn: CounterAddedLedger::default(),
             players_who_discarded_card_this_turn: HashSet::new(),
             cards_discarded_this_turn_by_player: HashMap::new(),
             players_who_sacrificed_artifact_this_turn: HashSet::new(),
@@ -55605,9 +55702,12 @@ impl GameState {
         );
         // CR 122.6 + CR 400.7: a counter record's recipient stamp is ranked with the live
         // incarnation it is compared against, so a stale stamp stays distinct from the current one.
-        for record in self.counter_added_this_turn.iter() {
-            if let Some(stamp) = record.incarnation {
-                present.entry(record.object_id).or_default().push(stamp);
+        for entry in self.counter_added_this_turn.entries() {
+            if let Some(stamp) = entry.record.incarnation {
+                present
+                    .entry(entry.record.object_id)
+                    .or_default()
+                    .push(stamp);
             }
         }
         may_trigger_origins(self, &mut |definition_ref| {
@@ -55975,7 +56075,7 @@ impl GameState {
         self.for_each_loop_ability_carrier_mut(&mut |_, ability| {
             ability.for_each_creation_lookback_event_mut(&mut rank_event);
         });
-        for record in self.counter_added_this_turn.iter_mut() {
+        for record in self.counter_added_this_turn.records_mut() {
             if let Some(stamp) = record.incarnation.as_mut() {
                 *stamp = canonical(record.object_id, *stamp);
             }
@@ -70540,13 +70640,10 @@ mod tests {
             subtypes: Vec::new(),
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: (Some(2)).into(),
-            toughness: (Some(2)).into(),
             colors: Vec::new(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
-            counters: (HashMap::new()).into(),
         }
     }
 
@@ -70574,7 +70671,7 @@ mod tests {
         for stamp in [Some(5), Some(3)] {
             state
                 .counter_added_this_turn
-                .push_back(counter_record(runner, stamp));
+                .insert(counter_record(runner, stamp), std::num::NonZeroU32::MIN);
         }
         // Only the current-incarnation record counts: exactly one counter, not two.
         let filter: TargetFilter = TypedFilter::creature()
@@ -70602,15 +70699,16 @@ mod tests {
         let live = normalized.objects[&runner].incarnation;
         let stamps: Vec<Option<u64>> = normalized
             .counter_added_this_turn
+            .entries()
             .iter()
-            .map(|record| record.incarnation)
+            .map(|entry| entry.record.incarnation)
             .collect();
         assert_eq!(stamps.iter().filter(|s| **s == Some(live)).count(), 1);
         assert!(stamps.iter().all(Option::is_some));
         // A legacy record (no stamp) keeps the object-id-only match and survives normalization.
         state
             .counter_added_this_turn
-            .push_back(counter_record(runner, None));
+            .insert(counter_record(runner, None), std::num::NonZeroU32::MIN);
         assert!(!read(&state), "legacy record adds a second counter");
         assert!(!read(&state.normalize_for_loop()));
     }

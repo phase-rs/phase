@@ -10958,10 +10958,7 @@ fn spike_thune_slice_reapplies_its_counter_records() {
     let delta =
         engine::analysis::repetition_delta::certify([s[0], s[1], s[2]], GameState::clone, P0)
             .expect("certified");
-    assert_eq!(
-        delta.settles(),
-        engine::game::period_batch::Settles::AtEachPoint
-    );
+    assert_eq!(delta.settles(), engine::game::period_batch::Settles::AtEnd);
     let mut applied = s[2].clone();
     assert_eq!(
         engine::game::period_batch::apply(&mut applied, &delta, 1),
@@ -11155,8 +11152,9 @@ fn a_counter_recipient_with_a_dynamic_quantity_keeps_every_settle() {
     assert_eq!(
         starts[1]
             .counter_added_this_turn
+            .entries()
             .last()
-            .map(|record| record.object_id),
+            .map(|entry| entry.record.object_id),
         Some(malignus)
     );
     assert_eq!(
