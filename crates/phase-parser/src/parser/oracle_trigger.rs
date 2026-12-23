@@ -9466,7 +9466,7 @@ impl IfExtraction {
 /// attackers or blockers in the current combat, including creatures since removed
 /// from combat (CR 506.4). A creature that entered attacking or blocking never
 /// "attacked" or "blocked" (CR 508.4 + CR 509.4).
-fn parse_combat_history_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
+fn parse_declared_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
     use super::oracle_nom::condition::parse_ge_threshold;
 
     let source_history = map(
@@ -9940,7 +9940,7 @@ fn extract_if_condition_with_card_name(
     }
 
     // CR 603.4: Only a leading if-clause gates the trigger and its resolution.
-    if let Ok((rest, condition)) = parse_combat_history_condition(&lower) {
+    if let Ok((rest, condition)) = parse_declared_this_combat_condition(&lower) {
         return IfExtraction::hoisted(
             strip_condition_clause(text, 0, lower.len() - rest.len()),
             condition,
