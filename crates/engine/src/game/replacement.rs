@@ -6440,7 +6440,7 @@ fn coin_flip_applier(
             // `UntilLoss` run is not a "flip N coins instead" count, so both fall to the
             // unchanged `_ => count`.
             Effect::FlipCoins {
-                flips: flips @ CoinFlipRun::Exactly { count: qty },
+                flips: flips @ CoinFlipRun::Exactly { count: qty, .. },
                 ..
             } if !flips.is_single_flip() => resolve_event_replacement_quantity(qty, count)
                 .map(|resolved| resolved.max(0) as u32)
@@ -12332,6 +12332,18 @@ pub(crate) fn has_ambiguous_legacy_escape_entry(state: &GameState) -> bool {
         })
 }
 
+/// CR 614.1c-d + CR 614.12 + CR 110.1: evaluate `condition` as the replaced
+/// `event` would happen. A battlefield entry that is part of a simultaneous
+/// multi-permanent entry is checked against the battlefield as it was before
+/// that entry: a card entering in the same event is not yet a permanent
+/// (CR 110.1), so "enters tapped unless you control a Forest or an Island" or
+/// "if you control five or more untapped lands, this creature enters with …"
+/// never counts a co-arriving card, whatever order the batch delivers its
+/// members in. The active pre-entry snapshot (captured before the first member
+/// enters, see `engine_replacement::pre_entry_snapshot_for_entry`) is the one
+/// authority for what entered together; its rules view also drops the
+/// co-entrants' static effects. Conditions that do not read the battlefield, and
+/// every non-entry event, read the live state.
 fn evaluate_replacement_condition(
     condition: &ReplacementCondition,
     controller: PlayerId,
@@ -12340,28 +12352,71 @@ fn evaluate_replacement_condition(
     affected_object_id: Option<ObjectId>,
     event: &ProposedEvent,
 ) -> bool {
+    let pre_choice_life = match event {
+        ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Battlefield,
+            ..
+        } => state.pre_choice_player_life_for_entry(*object_id),
+        _ => None,
+    };
+    let pre_entry_view = matches!(
+        event,
+        ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            ..
+        }
+    )
+    .then(|| state.active_pre_entry_battlefield_snapshot())
+    .flatten()
+    .filter(|_| crate::game::engine_replacement::replacement_condition_reads_battlefield(condition))
+    .and_then(|snapshot| {
+        crate::game::pre_entry_view::PreEntrySnapshotView::of_snapshot(state, snapshot)
+    });
+    evaluate_replacement_condition_on(
+        condition,
+        controller,
+        source_id,
+        pre_entry_view.as_ref().map_or(state, |view| view.board()),
+        affected_object_id,
+        event,
+        pre_choice_life,
+    )
+}
+
+fn evaluate_replacement_condition_on(
+    condition: &ReplacementCondition,
+    controller: PlayerId,
+    source_id: ObjectId,
+    state: &GameState,
+    affected_object_id: Option<ObjectId>,
+    event: &ProposedEvent,
+    pre_choice_life: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
+) -> bool {
     match condition {
         ReplacementCondition::Not { condition } => {
             // Preserve the bare legacy enters-tapped fallback without letting
             // an unsupported predicate authorize a negated replacement.
             condition.first_unrecognized().is_none()
-                && !evaluate_replacement_condition(
+                && !evaluate_replacement_condition_on(
                     condition,
                     controller,
                     source_id,
                     state,
                     affected_object_id,
                     event,
+                    pre_choice_life,
                 )
         }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
-            evaluate_replacement_condition(
+            evaluate_replacement_condition_on(
                 condition,
                 controller,
                 source_id,
                 state,
                 affected_object_id,
                 event,
+                pre_choice_life,
             )
         }),
         // CR 702.37b: true iff the in-flight PAID turn-face-up published this
@@ -12414,12 +12469,15 @@ fn evaluate_replacement_condition(
             });
             !controls_any
         }
-        // CR 614.1d + CR 810.9a: Bond lands — "unless a player has N or less
+        // CR 614.1d + CR 810.9a + CR 104.3a: "unless a player has N or less
         // life". Each player's life reads the team total in a team format, so
-        // the OR over players is "any team total <= N".
+        // the OR over players is "any team total <= N". Skip players who have
+        // left the game: off-2HG `shared_life_members` returns empty for them,
+        // so their life would otherwise read as 0.
         ReplacementCondition::UnlessPlayerLifeAtMost { amount } => {
-            let any_player_low = state.players.iter().any(|p| {
-                crate::game::players::team_life_total(state, p.id) <= u32_to_i32_saturating(*amount)
+            let any_player_low = state.players.iter().filter(|p| !p.is_eliminated).any(|p| {
+                crate::game::players::team_life_total_with_override(state, p.id, pre_choice_life)
+                    <= u32_to_i32_saturating(*amount)
             });
             !any_player_low
         }
@@ -12500,8 +12558,9 @@ fn evaluate_replacement_condition(
             }
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller.
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12561,8 +12620,9 @@ fn evaluate_replacement_condition(
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller (Land
             // Equilibrium's LHS "an opponent who controls at least as many lands").
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12576,7 +12636,13 @@ fn evaluate_replacement_condition(
         // CR 604.2 + CR 611.3a: a printed "while <state>" read live by the static
         // condition authority (Jared Carthalion, True Heir; Outfitted Jouster).
         ReplacementCondition::OnlyIfStatic { condition } => {
-            super::layers::evaluate_condition(state, condition, controller, source_id)
+            super::layers::evaluate_condition_with_context(
+                state,
+                condition,
+                controller,
+                source_id,
+                super::layers::ConditionContext::NONE.with_pre_choice_life(pre_choice_life),
+            )
         }
         ReplacementCondition::HasMaxSpeed => super::speed::has_max_speed(state, controller),
         // CR 702.138b–c: check whether the entering permanent escaped.
@@ -13753,6 +13819,29 @@ fn object_replacement_candidate_applies_on_entry_board(
             }
             Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) => true,
             None => *searcher == replacement_player,
+        };
+        if !player_ok {
+            return false;
+        }
+    }
+    // CR 614.1b + CR 102.3 + CR 805.8: a turn skip scoped to opponents spares
+    // the source's controller and teammates. Unlike the draw and life events, a
+    // `BeginTurn` definition with no scope is not limited to any player.
+    if let ProposedEvent::BeginTurn { player_id, .. } = event {
+        let player_ok = match &repl_def.valid_player {
+            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
+                crate::game::players::is_opponent(state, replacement_player, *player_id)
+            }
+            // CR 805.8: on a shared turn the event names the team's representative
+            // seat, so compare the controller's representative.
+            Some(crate::types::ability::ReplacementPlayerScope::You) => {
+                *player_id
+                    == crate::game::topology::normalize_shared_turn_recipient(
+                        state,
+                        replacement_player,
+                    )
+            }
+            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) | None => true,
         };
         if !player_ok {
             return false;
@@ -20659,7 +20748,7 @@ fn candidate_materiality(
             // count to scale, so it is not a count write.
             (
                 Effect::FlipCoins {
-                    flips: flips @ CoinFlipRun::Exactly { count },
+                    flips: flips @ CoinFlipRun::Exactly { count, .. },
                     ..
                 },
                 ProposedEvent::CoinFlip { .. },
@@ -39566,6 +39655,29 @@ mod tests {
 
         let result = begin_turn_applier(proposed, rid, &mut state, &mut events);
         assert!(matches!(result, ApplyResult::Prevented));
+    }
+
+    /// CR 805.8: "you" skips the shared turn even when the source's controller is
+    /// not the seat that represents the team, and leaves the other team's alone.
+    #[test]
+    fn begin_turn_you_scope_matches_a_non_representative_controller_in_2hg() {
+        let mut repl = make_repl(ReplacementEvent::BeginTurn);
+        repl.valid_player = Some(crate::types::ability::ReplacementPlayerScope::You);
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 42);
+        let id = ObjectId(10);
+        let mut obj = GameObject::new(
+            id,
+            CardId(1),
+            PlayerId(1),
+            "Test".to_string(),
+            Zone::Battlefield,
+        );
+        obj.replacement_definitions = vec![repl].into();
+        state.objects.insert(id, obj);
+        state.battlefield.push_back(id);
+
+        assert!(begin_turn_would_be_prevented(&state, PlayerId(0), false));
+        assert!(!begin_turn_would_be_prevented(&state, PlayerId(2), false));
     }
 
     #[test]
