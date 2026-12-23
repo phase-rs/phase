@@ -11,6 +11,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::CastPaymentMode::{self, Auto, Manual};
 use engine::types::game_state::{ActionResult, CastOfferKind, WaitingFor};
+use engine::types::game_state::{DistributionScope, DistributionUnit};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::mana::ManaCostShard::{self, Black, Blue, Red, White, X};
@@ -136,7 +137,7 @@ impl Game {
     /// Discards and passes priority until a card can be revealed or cast.
     fn play_on(&mut self) {
         for _ in 0..20 {
-            let action = match self.runner.state().waiting_for {
+            let action = match &self.runner.state().waiting_for {
                 WaitingFor::MiracleReveal { .. } | WaitingFor::CastOffer { .. } => return,
                 WaitingFor::DiscardChoice { .. } | WaitingFor::PayCost { .. } => {
                     let cards = vec![match self.kind {
@@ -145,7 +146,8 @@ impl Game {
                     }];
                     GameAction::SelectCards { cards }
                 }
-                _ => GameAction::PassPriority,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                prompt => panic!("no offer, but {prompt:?}"),
             };
             self.act(action);
         }
@@ -399,6 +401,44 @@ fn a_cancel_at_the_division_prompt_reopens_the_offer() {
             assert_eq!(game.tapped_lands(), 3, "paid once");
         }
     }
+}
+
+/// With targets, the damage is divided before the spell is paid for (CR 601.2d).
+#[test]
+fn a_cancel_while_dividing_damage_reopens_the_offer() {
+    let mut scenario = board(Library, &["Mountain"; 3]);
+    let card = add(&mut scenario, P0, "Violent Eruption", Hand);
+    let mut game = Game::madness(scenario, LOOTER, card, cost(1, &[Red, Red]));
+    let bears = game.id(P1, "Grizzly Bears");
+    let targets = vec![TargetRef::Object(bears), TargetRef::Player(P1)];
+    let division = WaitingFor::DistributeAmong {
+        player: P0,
+        total: 4,
+        targets: targets.clone(),
+        unit: DistributionUnit::Damage,
+        scope: DistributionScope::AnnouncedTargets,
+    };
+
+    for cancelled in [true, false] {
+        game.cast(Auto).expect("announce Violent Eruption");
+        for target in &targets {
+            game.pick(Some(target.clone())).expect("a legal target");
+        }
+        game.pick(None).expect("two targets are enough");
+        assert_eq!(game.runner.state().waiting_for, division);
+        assert_eq!(game.tapped_lands(), 0);
+        if cancelled {
+            game.cancel();
+        }
+    }
+
+    let distribution = targets.into_iter().map(|target| (target, 2)).collect();
+    game.act(GameAction::DistributeAmong { distribution });
+    game.runner.advance_until_stack_empty();
+    game.assert_at(&PRIORITY, Graveyard);
+    assert_eq!(game.runner.state().objects[&bears].zone, Graveyard);
+    assert_eq!(game.runner.life(P1), 18);
+    assert_eq!(game.tapped_lands(), 3, "paid once");
 }
 
 /// With Lorehold gone the card has no miracle left to read a cost from. A normal cast after the
