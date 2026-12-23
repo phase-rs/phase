@@ -174,9 +174,7 @@ fn setup_end_step_game(p1_pts: &[(i32, i32)]) -> (GameRunner, ObjectId, Vec<Obje
 /// Drive P1's precombat main through an empty combat into P1's end step.
 fn advance_to_p1_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    // CR 805.10b: every living teammate stages a share, so one empty submit
-    // only stages the current holder's — keep staging empty shares until the
-    // merged (empty) declaration commits and the step moves on.
+    // Submit an empty declaration while the engine still requests attackers.
     for _ in 0..16 {
         if !matches!(
             runner.state().waiting_for,

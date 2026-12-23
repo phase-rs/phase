@@ -708,9 +708,7 @@ fn the_remaining_horde_seat_is_the_active_player() {
                     valid_attacker_ids,
                     ..
                 } => {
-                    // CR 805.10b: each living teammate stages a share, so the
-                    // prompt visits every declarer; record only the first —
-                    // whose seat declares first and what is eligible then.
+                    // Record the initial declarer and eligible attackers before any handoff.
                     if declared.is_none() {
                         declared = Some((player, valid_attacker_ids));
                     }

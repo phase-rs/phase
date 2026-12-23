@@ -101,9 +101,7 @@ fn exile(runner: &mut GameRunner, dawnhand: ObjectId, card: ObjectId, bearer: Ob
 
 fn finish_combat_and_reach_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    // CR 805.10b: every living teammate stages a share, so one empty submit
-    // only stages the current holder's — keep staging empty shares until the
-    // merged (empty) declaration commits and the step moves on.
+    // Submit an empty declaration while the engine still requests attackers.
     for _ in 0..16 {
         if !matches!(
             runner.state().waiting_for,
