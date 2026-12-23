@@ -4,6 +4,7 @@
 //! printed, with its verbatim Oracle text.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
@@ -11,9 +12,13 @@ use rand::SeedableRng;
 use engine::ai_support::build_decision_context;
 use engine::game::engine::apply_as_current;
 use engine::game::scenario::GameScenario;
+use engine::game::DeckEntry;
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, CostResume, GameState, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CostResume, GameState, PayCostKind, PlayerDeckPool, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
@@ -24,8 +29,9 @@ use crate::config::{create_config, AiDifficulty, Platform};
 use crate::context::AiContext;
 use crate::policies::context::{PolicyContext, SearchDepth};
 use crate::policies::registry::{PolicyVerdict, TacticalPolicy};
+use crate::policies::self_cost::payoff_reads_cost_paid_object;
 use crate::policies::self_cost_value::SelfCostValuePolicy;
-use crate::search::score_candidates;
+use crate::search::{choose_action, score_candidates};
 use crate::session::AiSession;
 
 const AI: PlayerId = PlayerId(0);
@@ -38,6 +44,12 @@ const SAI: &str = "Whenever you cast an artifact spell, create a 1/1 colorless T
 const CARRION_FEEDER: &str =
     "This creature can't block.\nSacrifice a creature: Put a +1/+1 counter on this creature.";
 const REPURPOSING_BAY: &str = "{2}, {T}, Sacrifice another artifact: Search your library for an artifact card with mana value equal to 1 plus the sacrificed artifact's mana value, put that card onto the battlefield, then shuffle. Activate only as a sorcery.";
+const ZULAPORT_CUTTHROAT: &str = "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
+const ALTAR_OF_DEMENTIA: &str =
+    "Sacrifice a creature: Target player mills cards equal to the sacrificed creature's power.";
+const EVERETH: &str = "Flying\nSacrifice another creature or artifact: Put a +1/+1 counter on Evereth. If the sacrificed permanent was a Treasure, Evereth gains lifelink until end of turn. Activate only as a sorcery.\nWhen Evereth dies, you may pay {1}{B/R}. When you do, Evereth deals damage equal to its power to each opponent.";
+const CLEAVER_SKAAB: &str = "{3}, {T}, Sacrifice another Zombie: Create two tokens that are copies of the sacrificed creature.";
+const SANGUINE_PRAETOR: &str = "{B}, Sacrifice a creature: Destroy each creature with the same mana value as the sacrificed creature.";
 const MANALITH: &str = "{T}: Add one mana of any color.";
 const MOX_RUBY: &str = "{T}: Add {R}.";
 const CLUE: &str = "{2}, Sacrifice this token: Draw a card.";
@@ -440,6 +452,126 @@ fn a_payoff_that_reads_the_sacrificed_permanent_keeps_every_choice() {
         assert_eq!(
             (*delta, reason.kind),
             (0.0, "self_cost_payoff_reads_fodder")
+        );
+    }
+}
+
+/// Each true row reaches a different part of the predicate: an amount, a
+/// condition, a copied object, a mass population and a search filter.
+#[test]
+fn payoffs_that_read_the_sacrificed_permanent() {
+    for (name, oracle, core_type, reads) in [
+        (
+            "Altar of Dementia",
+            ALTAR_OF_DEMENTIA,
+            CoreType::Artifact,
+            true,
+        ),
+        (
+            "Evereth, Viceroy of Plunder",
+            EVERETH,
+            CoreType::Creature,
+            true,
+        ),
+        ("Cleaver Skaab", CLEAVER_SKAAB, CoreType::Creature, true),
+        (
+            "Sanguine Praetor",
+            SANGUINE_PRAETOR,
+            CoreType::Creature,
+            true,
+        ),
+        ("Repurposing Bay", REPURPOSING_BAY, CoreType::Artifact, true),
+        ("Umbral Collar Zealot", ZEALOT, CoreType::Creature, false),
+        ("Baron Bertram Graywater", BARON, CoreType::Creature, false),
+    ] {
+        let mut board = Board::new();
+        let id = match core_type {
+            CoreType::Creature => board.creature(name, 1, 1, oracle),
+            _ => board
+                .scenario
+                .add_artifact_from_oracle(AI, name, oracle)
+                .id(),
+        };
+        let state = board.build();
+        let outlets: Vec<_> = state.objects[&id]
+            .abilities
+            .iter()
+            .filter(|ability| ability.cost.is_some())
+            .collect();
+        assert_eq!(outlets.len(), 1, "{name}: one activated ability");
+        assert_eq!(payoff_reads_cost_paid_object(outlets[0]), reads, "{name}");
+    }
+}
+
+/// Either creature's death wins through Zulaport Cutthroat, which also sees its
+/// own, though the Treasure is the cheaper payment for the surveil itself.
+#[test]
+fn a_death_payoff_keeps_the_winning_creatures_selectable() {
+    let mut board = Board::new();
+    let zealot = board.creature("Umbral Collar Zealot", 3, 2, ZEALOT);
+    let cutthroat = board.creature("Zulaport Cutthroat", 1, 1, ZULAPORT_CUTTHROAT);
+    let bears = board.scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
+    board.token("Treasure", TREASURE);
+    board.scenario.with_life(OPP, 1);
+    let mut state = board.build();
+    // The session learns the payoff the way a game does, from the AI's deck.
+    let deck = [zealot, cutthroat, bears].map(|id| {
+        let object = &state.objects[&id];
+        DeckEntry {
+            card: CardFace {
+                name: object.name.clone(),
+                card_type: object.card_types.clone(),
+                abilities: object.base_abilities.to_vec(),
+                triggers: object.base_trigger_definitions.to_vec(),
+                ..Default::default()
+            },
+            count: 4,
+        }
+    });
+    state.deck_pools.push(PlayerDeckPool {
+        player: AI,
+        current_main: Arc::new(deck.to_vec()),
+        ..Default::default()
+    });
+    assert_eq!(
+        AiSession::from_game(&state).features[&AI]
+            .aristocrats
+            .death_trigger_names,
+        ["Zulaport Cutthroat"]
+    );
+    let state = at_payment(state, zealot);
+
+    for difficulty in [AiDifficulty::Medium, AiDifficulty::VeryHard] {
+        let scores = payment_scores(&state, difficulty);
+        let score_of = |name: &str| {
+            scores
+                .iter()
+                .find(|(names, _)| names == &[name])
+                .unwrap_or_else(|| panic!("{difficulty:?}: {name} is not offered in {scores:?}"))
+                .1
+        };
+        for creature in ["Grizzly Bears", "Zulaport Cutthroat"] {
+            assert!(
+                score_of(creature).is_finite() && score_of(creature) > score_of("Treasure"),
+                "{difficulty:?}: {creature} must beat the Treasure: {scores:?}"
+            );
+        }
+
+        let config = create_config(difficulty, Platform::Native);
+        let action = choose_action(&state, AI, &config, &mut SmallRng::seed_from_u64(0))
+            .expect("the AI answers the prompt");
+        let mut won = state.clone();
+        apply_as_current(&mut won, action).expect("the payment is legal");
+        for _ in 0..8 {
+            if !matches!(won.waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            apply_as_current(&mut won, GameAction::PassPriority).expect("priority can pass");
+        }
+        assert!(
+            matches!(won.waiting_for, WaitingFor::GameOver { winner: Some(AI) }),
+            "{difficulty:?}: the drain must win, got {:?}",
+            won.waiting_for
         );
     }
 }

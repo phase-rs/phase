@@ -89,7 +89,9 @@
 //! Clue on board admits the activation and a creature the gate would have
 //! refused can still pay for it. So the same rule judges each offered selection
 //! at its own price. The cheapest selection is never refused, because the AI
-//! must be able to answer the prompt.
+//! must be able to answer the prompt. The rule stands down when the choice
+//! changes what the payment buys: the ability reads the sacrificed permanent, or
+//! the AI controls a death payoff.
 
 use engine::ai_support::{AppliedActivation, PaymentSurplusSeeds, SurplusManaActivation};
 use engine::types::ability::{AbilityDefinition, AbilityTag};
@@ -103,9 +105,9 @@ use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyRegistry, PolicyVerdict, TacticalPolicy,
 };
 use super::self_cost::{
-    appraise_benefit, cost_is_material, payoff_reads_cost_paid_object, real_self_cost,
-    self_cost_in_scope, self_counter_cost_preview, synergy_justifies_self_cost, BenefitAppraisal,
-    SelfCounterCostPreview,
+    appraise_benefit, cost_is_material, count_death_triggers_on_board,
+    payoff_reads_cost_paid_object, real_self_cost, self_cost_in_scope, self_counter_cost_preview,
+    synergy_justifies_self_cost, BenefitAppraisal, SelfCounterCostPreview,
 };
 use super::stack_awareness::StackForecast;
 use super::strategy_helpers::sacrifice_cost;
@@ -361,6 +363,23 @@ fn sacrifice_payment_verdict(
     };
     if payoff_reads_cost_paid_object(&ability) {
         return neutral("self_cost_payoff_reads_fodder");
+    }
+    // The appraisal prices only the ability's own effect. A death payoff in play
+    // can make the creature worth more than the token, even win the game.
+    if ctx
+        .context
+        .session
+        .features
+        .get(&ctx.ai_player)
+        .is_some_and(|features| {
+            count_death_triggers_on_board(
+                ctx.state,
+                ctx.ai_player,
+                &features.aristocrats.death_trigger_names,
+            ) > 0
+        })
+    {
+        return neutral("self_cost_payment_death_payoff");
     }
 
     let price_of = |cards: &[ObjectId]| -> f64 {
