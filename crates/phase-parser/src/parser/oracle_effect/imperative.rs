@@ -61,8 +61,8 @@ use crate::types::ability::{filter_grammar_any, CardTypeSetSource, FilterGrammar
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
-    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipCall, CoinFlipResult,
+    CoinFlipRun, ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
     ExtraPhaseRecipient, FaceDownProfile, FilterProp, ForceBlockAttackerRef, GrantedAbilityScope,
@@ -19365,7 +19365,10 @@ fn try_parse_flip_n_coins(lower: &str) -> Option<ImperativeFamilyAst> {
     }
 
     Some(ImperativeFamilyAst::FlipCoins {
-        flips: CoinFlipRun::Exactly { count: expr },
+        flips: CoinFlipRun::Exactly {
+            count: expr,
+            call: CoinFlipCall::Called,
+        },
     })
 }
 

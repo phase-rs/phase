@@ -12025,7 +12025,8 @@ fn flip_coins_present_tense_win_effect_folds_last_created_riders() {
             &*exec.effect,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
-                    count: QuantityExpr::Fixed { value: 2 }
+                    count: QuantityExpr::Fixed { value: 2 },
+                    ..
                 },
                 ..
             }

@@ -17,6 +17,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::counter::parse_counter_type;
 use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BattlefieldDepartureSourceContext, CounterAddedRecord, CounterCostChoice, CounterMoveChoice,
@@ -1570,6 +1571,12 @@ fn apply_pending_counter_post_action(
     }
 }
 
+/// CR 400.7: which permanent `object` is, for the display of a counter change;
+/// none off the battlefield, where a display has no permanent to name.
+fn battlefield_incarnation(object: &GameObject) -> DisplayOnly<Option<u64>> {
+    DisplayOnly::new((object.zone == Zone::Battlefield).then_some(object.incarnation))
+}
+
 /// CR 122.1 + CR 122.6: Apply an already-accepted counter addition and record
 /// the actor/recipient snapshot for "counters you've put this turn" quantities.
 pub(crate) fn apply_counter_addition(
@@ -1584,12 +1591,13 @@ pub(crate) fn apply_counter_addition(
         return;
     }
 
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old) = {
         let Some(object) = state.objects.get(&object_id) else {
             return;
         };
         (
             ObjectIncarnationRef::from_object(object),
+            battlefield_incarnation(object),
             object
                 .counters(Reader::Rule)
                 .get(&counter_type)
@@ -1624,6 +1632,7 @@ pub(crate) fn apply_counter_addition(
         // "whenever you/an opponent put counters" triggers can match.
         actor,
         instruction_lead,
+        battlefield_incarnation,
     });
 }
 
@@ -1847,12 +1856,13 @@ pub(crate) fn apply_counter_removal(
     if count == 0 {
         return 0;
     }
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old) = {
         let Some(object) = state.objects.get(&object_id) else {
             return 0;
         };
         (
             ObjectIncarnationRef::from_object(object),
+            battlefield_incarnation(object),
             object
                 .counters(Reader::Rule)
                 .get(&counter_type)
@@ -1887,6 +1897,7 @@ pub(crate) fn apply_counter_removal(
         counter_type,
         count: removed,
         instruction_lead,
+        battlefield_incarnation,
     });
     removed
 }
@@ -11299,6 +11310,7 @@ mod same_number_overflow_tests {
             count,
             actor: PlayerId(1),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
