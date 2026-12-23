@@ -23,6 +23,7 @@ use crate::types::ability::{
 };
 use crate::types::counter::CounterType;
 use crate::types::events::{DamageResultSource, GameEvent};
+use crate::types::game_state::{combine_prevented_display, prevented_hits_less};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
     DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
@@ -4022,6 +4023,7 @@ fn combat_prevention_entries(
             return false;
         }
         total.amount -= entry.amount;
+        total.hits = prevented_hits_less(&total.hits, &entry.hits);
         true
     });
     entries.extend(
@@ -4033,6 +4035,8 @@ fn combat_prevention_entries(
                 amount: prevented.amount,
                 damage_source: prevented.damage_source,
                 runtime_execute: prevented.runtime_execute,
+                hits: prevented.hits,
+                is_combat: prevented.is_combat,
             }),
     );
     entries.sort_by_key(|entry| {
@@ -4312,10 +4316,17 @@ fn push_prevented_events(
             Some(source) if !matches!(origin, DamageBatchOrigin::BatchInstruction) => source,
             _ => shield_host,
         };
+        let (hits, is_combat) = combine_prevented_display(
+            recipient
+                .iter()
+                .map(|row| (row.amount, &row.hits, &row.is_combat)),
+        );
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),
             amount: amount as u32,
+            hits,
+            is_combat,
         });
     }
 }
@@ -10220,6 +10231,8 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10310,6 +10323,8 @@ mod tests {
             amount,
             damage_source: None,
             runtime_execute,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         let mut parked = vec![entry(1, None)];
         for owed in 1..=2 {
@@ -10369,6 +10384,8 @@ mod tests {
                 amount,
                 damage_source: None,
                 runtime_execute,
+                hits: Default::default(),
+                is_combat: Default::default(),
             };
             let tally = tally_map_from_record_entries(&[entry(1, Some(held)), entry(2, None)]);
             let group = sorted_prevention_entries(tally);
@@ -10760,6 +10777,8 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10926,6 +10945,8 @@ mod tests {
                     source_id,
                     target,
                     amount,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })

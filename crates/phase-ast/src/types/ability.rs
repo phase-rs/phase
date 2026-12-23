@@ -47519,7 +47519,8 @@ impl TriggerDefinition {
 
     /// CR 615.13 (Matt M5): whether this `DamagePreventedOnce` def carries
     /// qualifiers the engine cannot honor. `GameEvent::DamagePrevented`
-    /// carries no combat flag and its `source_id` names the aggregate
+    /// carries no rules-readable combat flag (`is_combat` and `hits` are
+    /// display only) and its `source_id` names the aggregate
     /// shield host (or the floating-shield sentinel), never the actual
     /// damage source — so a kind qualifier or a source filter has no true
     /// reading. Shared single authority: the runtime matcher refuses to

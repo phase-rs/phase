@@ -1,0 +1,277 @@
+//! `DamagePrevented.hits` / `is_combat`: the display-only account of who would
+//! have dealt the damage a prevention stopped (CR 615.13), through the real
+//! combat and resolution pipelines.
+
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_events_for_viewer;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::display_only::rules_projection;
+use engine::types::events::{GameEvent, PreventedHit};
+use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
+
+// Verbatim Oracle text from data/mtgjson/AtomicCards.json.
+const FOG: &str = "Prevent all combat damage that would be dealt this turn.";
+const MENDING_HANDS: &str =
+    "Prevent the next 4 damage that would be dealt to any target this turn.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+/// One prevention event, flattened: recipient, amount, `(source, share)` sorted
+/// by source, and the combat flag.
+type Prevented = (TargetRef, u32, Vec<(ObjectId, u32)>, Option<bool>);
+
+fn prevented(events: &[GameEvent]) -> Vec<Prevented> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target,
+                amount,
+                hits,
+                is_combat,
+                ..
+            } => {
+                let mut shares: Vec<_> = hits
+                    .get()
+                    .iter()
+                    .map(|PreventedHit { source_id, amount }| (*source_id, *amount))
+                    .collect();
+                shares.sort();
+                Some((target.clone(), *amount, shares, *is_combat.get()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn damage_dealt(events: &[GameEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::DamageDealt { .. }))
+        .count()
+}
+
+/// Attack with `attackers` into P1, block as given, and play out combat,
+/// returning every event from the block declaration on.
+fn fight(
+    runner: &mut GameRunner,
+    attackers: &[ObjectId],
+    blocks: &[(ObjectId, ObjectId)],
+) -> Vec<GameEvent> {
+    runner.advance_to_combat();
+    let attacks: Vec<_> = attackers
+        .iter()
+        .map(|&id| (id, AttackTarget::Player(P1)))
+        .collect();
+    let mut events = runner
+        .declare_attackers(&attacks)
+        .expect("attack declaration")
+        .events;
+    for _ in 0..64 {
+        if matches!(
+            runner.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ) {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: blocks.to_vec(),
+            },
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            other => panic!("unexpected prompt in combat: {other:?}"),
+        };
+        events.extend(runner.act(action).expect("combat action").events);
+    }
+    events
+}
+
+#[test]
+fn fog_names_every_attacker_and_blocker_that_would_have_dealt_damage() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let open = scenario.add_creature(P0, "Open", 2, 2).id();
+    let other_open = scenario.add_creature(P0, "Other Open", 3, 3).id();
+    let blocked = scenario.add_creature(P0, "Blocked", 4, 4).id();
+    let blocker = scenario.add_creature(P1, "Blocker", 1, 5).id();
+    let fog = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(fog).resolve();
+
+    let events = fight(
+        &mut runner,
+        &[open, other_open, blocked],
+        &[(blocker, blocked)],
+    );
+
+    assert_eq!(damage_dealt(&events), 0);
+    let mut got = prevented(&events);
+    got.sort_by_key(|row| row.1);
+    let mut open_shares = vec![(open, 2), (other_open, 3)];
+    open_shares.sort();
+    assert_eq!(
+        got,
+        vec![
+            (
+                TargetRef::Object(blocked),
+                1,
+                vec![(blocker, 1)],
+                Some(true)
+            ),
+            (
+                TargetRef::Object(blocker),
+                4,
+                vec![(blocked, 4)],
+                Some(true)
+            ),
+            (TargetRef::Player(P1), 5, open_shares, Some(true)),
+        ]
+    );
+}
+
+#[test]
+fn a_partly_prevented_hit_lists_only_the_prevented_part() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Big", 6, 6).id();
+    let hands = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(hands).target_player(P1).resolve();
+
+    let events = fight(&mut runner, &[attacker], &[]);
+
+    assert_eq!(
+        prevented(&events),
+        vec![(TargetRef::Player(P1), 4, vec![(attacker, 4)], Some(true))]
+    );
+    assert_eq!(damage_dealt(&events), 1);
+}
+
+#[test]
+fn two_shields_each_report_their_own_share() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Huge", 10, 10).id();
+    let first = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let second = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(first).target_player(P1).resolve();
+    runner.cast(second).target_player(P1).resolve();
+
+    let events = fight(&mut runner, &[attacker], &[]);
+
+    assert_eq!(
+        prevented(&events),
+        vec![
+            (TargetRef::Player(P1), 4, vec![(attacker, 4)], Some(true)),
+            (TargetRef::Player(P1), 4, vec![(attacker, 4)], Some(true)),
+        ]
+    );
+}
+
+#[test]
+fn each_combat_damage_step_reports_only_its_own_hits() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let striker = scenario
+        .add_creature(P0, "Fencing Ace", 1, 1)
+        .with_keyword(Keyword::DoubleStrike)
+        .id();
+    let fog = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(fog).resolve();
+
+    let events = fight(&mut runner, &[striker], &[]);
+
+    let step = (TargetRef::Player(P1), 1, vec![(striker, 1)], Some(true));
+    assert_eq!(prevented(&events), vec![step.clone(), step]);
+}
+
+#[test]
+fn a_prevented_spell_reports_the_spell_and_no_combat() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hands = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(hands).target_player(P1).resolve();
+    let outcome = runner.cast(bolt).target_player(P1).resolve();
+
+    assert_eq!(
+        prevented(outcome.events()),
+        vec![(TargetRef::Player(P1), 3, vec![(bolt, 3)], Some(false))]
+    );
+}
+
+#[test]
+fn the_display_fields_make_no_difference_to_rules_and_load_when_absent() {
+    let event = |hits, is_combat| GameEvent::DamagePrevented {
+        source_id: ObjectId(1),
+        target: TargetRef::Player(P1),
+        amount: 3,
+        hits,
+        is_combat,
+    };
+    let bare = event(Default::default(), Default::default());
+    let mut json = serde_json::to_value(&bare).unwrap();
+    assert!(json["data"].get("hits").is_none() && json["data"].get("is_combat").is_none());
+    json["data"]["hits"] = serde_json::json!([{ "source_id": 1, "amount": 3 }]);
+    json["data"]["is_combat"] = serde_json::json!(true);
+    let full: GameEvent = serde_json::from_value(json.clone()).unwrap();
+
+    assert_eq!(full, bare);
+    assert_eq!(
+        rules_projection(&full).unwrap(),
+        rules_projection(&bare).unwrap()
+    );
+    assert_eq!(serde_json::to_value(&full).unwrap(), json);
+}
+
+#[test]
+fn every_viewer_gets_the_same_ids_and_no_hidden_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Secret Attacker", 2, 2).id();
+    let fog = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
+        .id();
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&attacker).unwrap();
+        object.face_down = true;
+    }
+    runner.cast(fog).resolve();
+    let events = fight(&mut runner, &[attacker], &[]);
+
+    let expected = vec![(TargetRef::Player(P1), 2, vec![(attacker, 2)], Some(true))];
+    for viewer in [P0, P1] {
+        let seen = filter_events_for_viewer(&events, runner.state(), viewer);
+        assert_eq!(prevented(&seen), expected);
+        // A hit is an id and a number: it carries no name for anyone.
+        let hits = seen
+            .iter()
+            .find(|event| matches!(event, GameEvent::DamagePrevented { .. }))
+            .map(|event| serde_json::to_string(event).unwrap())
+            .unwrap();
+        assert!(!hits.contains("Secret Attacker"), "{hits}");
+    }
+}

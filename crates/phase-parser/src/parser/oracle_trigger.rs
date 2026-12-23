@@ -30546,7 +30546,8 @@ mod damage_prevented_trigger_tests {
 
     /// Combat-qualified prevention is REFUSED by design, not silently accepted.
     ///
-    /// `GameEvent::DamagePrevented` carries no `is_combat` field, so the qualifier
+    /// `GameEvent::DamagePrevented` carries no rules-readable combat flag (its
+    /// `is_combat` is display only), so the qualifier
     /// cannot be honored. Accepting the text and dropping the qualifier would be
     /// the "text accepted, semantics dropped" failure. Zero cards are printed in
     /// this shape; the refusal is a forward correctness guard.

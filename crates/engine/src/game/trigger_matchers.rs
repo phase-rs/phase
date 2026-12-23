@@ -6110,8 +6110,8 @@ pub(super) fn damage_received_filters_match(
 /// is the recipient, and vice versa.
 ///
 /// `trigger.damage_kind` and `trigger.valid_source` are consulted only as a
-/// refusal: `GameEvent::DamagePrevented` carries no `is_combat` flag and its
-/// `source_id` names the shield host, so a kind qualifier or source filter
+/// refusal: `GameEvent::DamagePrevented` carries no combat flag a rule may
+/// read (`is_combat` and `hits` are display only) and its `source_id` names the shield host, so a kind qualifier or source filter
 /// cannot be honored on this event and the def stays silent. The parser
 /// refuses those phrasings rather than accepting the text and dropping the
 /// qualifier; this matcher extends the same honesty to typed defs.
@@ -6125,6 +6125,7 @@ pub(super) fn match_damage_prevented(
         source_id: damage_source_id,
         target,
         amount,
+        ..
     } = event
     else {
         return false;
@@ -6135,7 +6136,7 @@ pub(super) fn match_damage_prevented(
         return false;
     }
     // CR 615.13 (Matt M5): qualifier-bearing defs never fire — the event
-    // carries no combat flag and names the shield host, not the damage
+    // carries no rules-readable combat flag and names the shield host, not the damage
     // source, so neither qualifier has a true reading. Shared authority
     // with the three coverage gates (see `TriggerDefinition::
     // unsupported_damage_prevention_qualifiers`).
@@ -7743,6 +7744,8 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         assert!(
             from_registry(
@@ -7791,6 +7794,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -7807,6 +7812,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Player(other),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7825,6 +7832,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Object(object),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7844,6 +7853,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(source),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7857,6 +7868,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7870,6 +7883,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(bystander),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7898,6 +7913,8 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         let ctx = test_trigger_source_context(&state, source);
 
@@ -7959,6 +7976,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 0,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -7975,6 +7994,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 1,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,

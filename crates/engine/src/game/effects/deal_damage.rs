@@ -34,6 +34,8 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
@@ -679,6 +681,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     source_id: ObjectId,
     target: &TargetRef,
     amount: u32,
+    is_combat: bool,
     quality: MatchedProtectionQuality,
     events: &mut Vec<GameEvent>,
 ) {
@@ -689,12 +692,15 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            is_combat,
         );
     } else {
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: target.clone(),
             amount,
+            hits: PreventedHit::alone(source_id, amount),
+            is_combat: DisplayOnly::new(Some(is_combat)),
         });
     }
 }
@@ -3309,10 +3315,17 @@ pub(crate) fn tally_map_from_record_entries(
             amount: entry.amount,
             damage_source: entry.damage_source,
             runtime_execute: entry.runtime_execute,
+            hits: entry.hits.clone(),
+            is_combat: entry.is_combat,
         };
-        map.entry((entry.key, entry.recipient.clone()))
-            .and_modify(|previous| previous.merge(prevented))
-            .or_insert(prevented);
+        match map.entry((entry.key, entry.recipient.clone())) {
+            std::collections::hash_map::Entry::Occupied(mut previous) => {
+                previous.get_mut().merge(prevented)
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(prevented);
+            }
+        }
     }
     map
 }

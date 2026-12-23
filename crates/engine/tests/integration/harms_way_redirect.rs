@@ -598,6 +598,7 @@ fn answer_partial_redirect(
             source_id,
             target: TargetRef::Object(id),
             amount: 2,
+            ..
         } if *source_id == prevention_source && *id == wall
     )));
     assert!(result.events.iter().any(|event| matches!(
@@ -1589,6 +1590,7 @@ fn partial_redirect_excess_settles_before_gain_and_counter_choices() {
                     source_id,
                     target: TargetRef::Object(object),
                     amount,
+                    ..
                 } if *object == wall => Some((*source_id, *amount)),
                 _ => None,
             })
@@ -3513,6 +3515,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -3603,6 +3606,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => {
                     assert_eq!(*source_id, source);
                     prevented.push((target.clone(), *amount));
@@ -3711,6 +3715,7 @@ mod finite_allocation {
                     source_id,
                     target,
                     amount,
+                    ..
                 } => prevented.push((source_id, target, amount)),
                 GameEvent::CounterAdded {
                     object_id,
