@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, LayoutKind, StackEntry as StackEntryType } from "../../../adapter/types.ts";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -154,6 +155,19 @@ describe("a preview shows the face its surface names", () => {
     await waitFor(() => expect(faces(stackCard())).toEqual([[FABLE, FABLE]]));
 
     fireEvent.click(stackCard());
+    await expectPreview(FABLE);
+  });
+
+  it("a long press on a chapter ability previews its Saga after the source transformed", async () => {
+    show(reflection());
+    renderChapter();
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(stackCard(), { button: 0, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+    } finally {
+      vi.useRealTimers();
+    }
     await expectPreview(FABLE);
   });
 
