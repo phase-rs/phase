@@ -5,13 +5,14 @@ use std::sync::LazyLock;
 
 use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
-    rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
-    DamageKindFilter, DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter,
-    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    rewrite_filter_props, AbilityTag, BlockerCountThreshold, ControllerRef, DamageKindFilter,
+    DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter, OriginConstraint,
+    PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
     ZoneChangeOccurrence,
 };
 use crate::types::events::{
-    BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
+    flip_result, BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind,
+    TriggeredAbilityOrigin,
 };
 use crate::types::game_state::{DamageRecord, GameState, TriggerSourceContext};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -3593,6 +3594,7 @@ pub(super) fn match_counter_added(
         count,
         actor,
         instruction_lead: _,
+        battlefield_incarnation: _,
     } = event
     {
         if !valid_card_matches(trigger, state, *object_id, source_context) {
@@ -6560,19 +6562,18 @@ pub(super) fn match_flipped_coin(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    if let GameEvent::CoinFlipped { player_id, won } = event {
-        // CR 705.2: If the trigger specifies a result filter, check it.
-        if let Some(required) = &trigger.coin_flip_result {
-            let event_won = *won;
-            let matches = match required {
-                CoinFlipResult::Won => event_won,
-                CoinFlipResult::Lost => !event_won,
-            };
-            if !matches {
-                return false;
-            }
-        }
-        valid_player_matches(trigger, state, *player_id, source_context)
+    if let GameEvent::CoinFlipped {
+        player_id,
+        won,
+        reading,
+    } = event
+    {
+        // CR 705.2: An uncalled flip without an indicated result can match
+        // the occurrence, but matches neither a win nor a loss.
+        trigger
+            .coin_flip_result
+            .is_none_or(|required| flip_result(*won, *reading) == Some(required))
+            && valid_player_matches(trigger, state, *player_id, source_context)
     } else {
         false
     }
@@ -7514,8 +7515,8 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle_trigger::parse_trigger_line;
     use crate::types::ability::{
-        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, DieResultFilter,
-        FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
+        CoinFlipResult, Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold,
+        DieResultFilter, FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
         TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::CoreType;
@@ -9056,6 +9057,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9065,6 +9067,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: false,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9074,11 +9077,63 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(1),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
             &state,
         ));
+    }
+
+    #[test]
+    fn face_only_coin_is_neither_a_loss_nor_an_unknown_legacy_event() {
+        use crate::types::ability::CoinFace;
+        use crate::types::events::CoinFlipReading;
+
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Karplusan Minotaur".to_string(),
+            Zone::Battlefield,
+        );
+        let source = test_trigger_source_context(&state, source);
+        let legacy: GameEvent =
+            serde_json::from_str(r#"{"type":"CoinFlipped","data":{"player_id":0,"won":false}}"#)
+                .expect("older events have no reading");
+        assert!(matches!(
+            legacy,
+            GameEvent::CoinFlipped { reading: None, .. }
+        ));
+
+        let make_event = |reading| GameEvent::CoinFlipped {
+            player_id: PlayerId(0),
+            won: false,
+            reading: Some(reading),
+        };
+        let tails = make_event(CoinFlipReading::FaceOnly {
+            face: CoinFace::Tails,
+            result: None,
+        });
+        let lost = make_event(CoinFlipReading::Called {
+            result: CoinFlipResult::Lost,
+        });
+        let minotaur = crate::test_support::shared_card_db()
+            .get_face_by_name("Karplusan Minotaur")
+            .expect("printed loss observer");
+        let trigger = minotaur
+            .triggers
+            .iter()
+            .find(|trigger| trigger.coin_flip_result == Some(CoinFlipResult::Lost))
+            .expect("Minotaur has a loss trigger");
+        let mut unfiltered = trigger.clone();
+        unfiltered.coin_flip_result = None;
+        // CR 705.2: The unfiltered trigger sees the flip; a loss filter does not see tails.
+        assert!(match_flipped_coin(&tails, &unfiltered, &source, &state));
+        assert!(!match_flipped_coin(&tails, trigger, &source, &state));
+        assert!(match_flipped_coin(&lost, trigger, &source, &state));
+        assert!(match_flipped_coin(&legacy, trigger, &source, &state));
     }
 
     #[test]
@@ -15669,6 +15724,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Trigger for chapter 1 (threshold=1) should fire: 0 < 1 <= 1
@@ -15739,6 +15795,7 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
         assert!(
             match_counter_added(
@@ -15788,6 +15845,7 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
         assert!(
             match_counter_added(
@@ -15815,6 +15873,7 @@ mod tests {
             count: 2,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
         let p1p1_trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
             .valid_card(TargetFilter::SelfRef)
@@ -15855,6 +15914,7 @@ mod tests {
             count: 2, // Added 2 at once
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Both chapter 1 (threshold=1) and chapter 2 (threshold=2) should fire
@@ -15927,6 +15987,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
 
         let trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
@@ -15969,6 +16030,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Filter with no threshold fires on any addition of the matching type

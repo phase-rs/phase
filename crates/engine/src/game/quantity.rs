@@ -421,7 +421,7 @@ enum CharacteristicMember {
 
 impl<'a> CharacteristicView<'a> {
     /// CR 205.2a: the member's card types.
-    fn core_types(&self) -> &[CoreType] {
+    pub(super) fn core_types(&self) -> &[CoreType] {
         match self {
             CharacteristicView::Object(obj) => &obj.card_types.core_types,
             CharacteristicView::Lki(lki) => &lki.card_types,
@@ -1637,7 +1637,8 @@ fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionCon
         }
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
-        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
+        | TargetSelectionConstraint::SameZoneOwner { .. }
+        | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => true,
     }
 }
 
@@ -31529,6 +31530,7 @@ mod tests {
         crate::game::effects::flip_coin::resume_after_keep(
             &mut state,
             pending,
+            None,
             vec![true],
             &mut events,
         )

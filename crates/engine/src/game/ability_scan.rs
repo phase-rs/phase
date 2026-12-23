@@ -699,6 +699,7 @@ fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMod
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
         TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
+        TargetSelectionConstraint::DistinctCardTypes { categories: _ } => Axes::NONE,
         TargetSelectionConstraint::Total {
             property,
             value,
@@ -1623,6 +1624,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             target,
             count,
             cost: _,
+            constraint: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
@@ -2505,7 +2507,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             flipper,
         } => {
             let flips = match flips {
-                CoinFlipRun::Exactly { count } => scan_quantity_expr(count, mode),
+                CoinFlipRun::Exactly { count, .. } => scan_quantity_expr(count, mode),
                 CoinFlipRun::UntilLoss => Axes::NONE,
             };
             [win_effect, lose_effect].into_iter().flatten().fold(
