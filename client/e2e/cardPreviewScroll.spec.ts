@@ -9,8 +9,9 @@ const scrollTop = (element: Locator) => element.evaluate((el) => el.scrollTop);
 // The creature row can scroll at this height. Use the ordinary, unscrolled
 // land row to exercise wheel forwarding from the battlefield.
 const cards = ["Forest", "Mountain"];
+const LAST_LEGEND = 208;
 
-async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift", surface?: "keyword" | "log" | "lands" | "support") {
+async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift", surface?: "keyword" | "log" | "lands" | "support" | "chooser" | "legend") {
   const state = sceneState("board", 2);
   const objects = state.objects as Record<number, GameObject>;
   // Keep the hand fan clear of the land row at this height.
@@ -26,6 +27,8 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
     // Leave room to page again after the focused keyword has scrolled away.
     choices.push("Swamp", "Plains", "Llanowar Elves", "Serra Angel", "Grizzly Bears", "Opt", "Shock");
   }
+  // Overflow the details in a tall window as well.
+  if (surface === "legend") for (let i = 0; i < 20; i++) choices.push(`Card ${i}`);
   forest.chosen_attributes = mountain.chosen_attributes = choices.map((value) => ({ type: "CardName", value }));
   if (surface === "lands" || surface === "support") {
     const source = surface === "lands" ? forest
@@ -36,6 +39,19 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
       (state.battlefield as number[]).push(id);
     }
   }
+  const activations = ["{1}: Untap this.", "{2}, {T}: You gain 1 life.", "{3}, {T}: Untap target creature.", "{4}, {T}: Tap target creature.", "{5}, {T}: Draw a card."];
+  if (surface === "chooser") forest.abilities = activations.map((description) => ({ kind: "Activated", description, effect: { type: "Unknown" } })) as unknown as GameObject["abilities"];
+  if (surface === "legend") {
+    // Enough candidates to put one under the docked preview.
+    const candidates = [forest.id, mountain.id];
+    for (let id = 200; id <= LAST_LEGEND; id++) {
+      objects[id] = { ...forest, id, card_id: id };
+      (state.battlefield as number[]).push(id);
+      candidates.push(id);
+    }
+    state.waiting_for = { type: "ChooseLegend", data: { player: 0, legend_name: forest.name, candidates } };
+    state.derived = { ...(state.derived as object), legend_candidate_identities: Object.fromEntries(candidates.map((id) => [id, "Original"])) };
+  }
   const images = Object.fromEntries(cards.map((name, i) => [name.toLowerCase(), {
     name, mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
     oracle_id: `00000000-0000-4000-8000-00000000000${i}`, face_names: [name.toLowerCase()],
@@ -44,10 +60,13 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
   await page.route("https://{cards,backs}.scryfall.io/**", (route) => route.fulfill({
     contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680"/></svg>',
   }));
-  const { deliver } = await openOnlineFixture(page, state, {
+  const { actions, deliver } = await openOnlineFixture(page, state, {
     database, images, playerCount: 2,
+    ...(surface === "chooser" ? { legalActionsByObject: { [forest.id]: activations.map((_, ability_index) => ({
+      type: "ActivateAbility" as const, data: { source_id: forest.id, ability_index },
+    })) } } : {}),
     preferences: {
-      cardPreviewMode, logPanelLastChoice: surface === "log" ? "open" : "closed",
+      cardPreviewMode, logPanelLastChoice: surface === "log" || surface === "chooser" ? "open" : "closed",
       collapseLands: surface === "lands" ? "on" : "off",
       collapseSupport: surface === "support" ? "on" : "off",
     },
@@ -67,7 +86,7 @@ async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift
   const preview = page.locator("[data-card-preview]");
   const info = preview.locator("[data-preview-info]");
   const hint = preview.getByText("PgUp / PgDn");
-  return { preview, info, hint, first: source(forest), second: source(mountain) };
+  return { preview, info, hint, actions, first: source(forest), second: source(mountain) };
 }
 
 for (const mode of ["side", "shift"] as const) {
@@ -211,3 +230,45 @@ for (const [mode, zone] of [["side", "lands"], ["side", "support"], ["follow", "
     await expect.poll(() => scrollTop(info)).toBe(0);
   });
 }
+
+test("a preview from the ability chooser stays clear of its rows with the log open", async ({ page }) => {
+  const { preview, info, actions, first } = await openBoard(page, "follow", "chooser");
+  await expect(page.locator("[data-game-log-panel]")).toBeVisible();
+  await first.click();
+  const chooser = page.getByRole("dialog", { name: "Forest" });
+  const row = chooser.getByRole("button", { name: /Draw a card/ });
+  await chooser.hover();
+  await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  const box = (await chooser.boundingBox())!;
+  // The right end of the lower rows, where a preview docked beside the log would lie.
+  const x = box.x + box.width - 40;
+  await page.mouse.move(x, 460);
+  const body = row.locator("xpath=ancestor::*[contains(@class, 'overflow-y-auto')][1]");
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(() => scrollTop(body)).toBeGreaterThan(0);
+  expect(await scrollTop(info)).toBe(0);
+  expect((await preview.boundingBox())!.x).toBeGreaterThanOrEqual(box.x + box.width);
+  const target = (await row.boundingBox())!;
+  // The chooser ignores a click in its first half second.
+  await expect(async () => {
+    await page.mouse.click(x, target.y + target.height / 2);
+    expect(actions.map(({ action }) => action)).toContainEqual(expect.objectContaining({
+      type: "ActivateAbility", data: expect.objectContaining({ ability_index: 4 }),
+    }));
+  }).toPass({ timeout: 4000 });
+});
+
+test("a preview over a wide chooser leaves its cards clickable", async ({ page }) => {
+  // Tall enough for the cards to reach down beside the preview's details.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const { info, actions } = await openBoard(page, "follow", "legend");
+  const card = page.getByRole("dialog").getByRole("button", { name: /^Keep/ }).last();
+  await card.hover();
+  await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  const [cardBox, infoBox] = [(await card.boundingBox())!, (await info.boundingBox())!];
+  const point = { x: cardBox.x + cardBox.width / 2, y: infoBox.y + 20 };
+  expect(point.x).toBeGreaterThan(infoBox.x);
+  expect(point.y).toBeLessThan(cardBox.y + cardBox.height);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => actions.map(({ action }) => action)).toContainEqual({ type: "ChooseLegend", data: { keep: LAST_LEGEND } });
+});

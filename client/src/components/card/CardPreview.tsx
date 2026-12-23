@@ -116,6 +116,9 @@ interface CardPreviewProps {
    *  covering the board. Drives the "side" card-preview preference. Ignored
    *  when an explicit `position` is given or on mobile. */
   dockSide?: boolean;
+  /** The inspected card is in a dialog. The dialog already covers the docked
+   *  log, and it keeps the pointer where the preview lies over its choices. */
+  fromDialog?: boolean;
   /** Vertical placement for a side-docked desktop preview. */
   dockPosition?: CardPreviewDockPosition;
   /** Overrides the mobile-overlay dismiss handler. Contexts that drive the
@@ -220,6 +223,7 @@ export function CardPreview({
   scryfallId,
   sourcePrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout = "modal",
@@ -385,6 +389,7 @@ export function CardPreview({
           scryfallId={scryfallId}
           sourcePrinting={sourcePrinting}
           dockSide={dockSide}
+          fromDialog={fromDialog}
           dockPosition={dockPosition}
           onDismiss={onDismiss}
           mobileLayout={mobileLayout}
@@ -477,6 +482,7 @@ function CardPreviewInner({
   scryfallId,
   sourcePrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout,
@@ -495,6 +501,7 @@ function CardPreviewInner({
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
   dockSide?: boolean;
+  fromDialog?: boolean;
   dockPosition?: CardPreviewDockPosition;
   onDismiss?: () => void;
   mobileLayout?: CardPreviewProps["mobileLayout"];
@@ -828,7 +835,7 @@ function CardPreviewInner({
   const viewportWidth = viewport.width;
   const viewportHeight = viewport.height;
   const gap = 20;
-  const dockRight = "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(var(--game-log-width, 0px), var(--right-drawer-width, 0px)))";
+  const dockRight = `calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(${fromDialog ? "0px" : "var(--game-log-width, 0px)"}, var(--right-drawer-width, 0px)))`;
   const dockTop = "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)";
   const topInset = dockSide && dockPosition !== "middle-right" && !position ? dockTop : `${margin}px`;
   const defaultDesktopStyle: React.CSSProperties =
@@ -1396,6 +1403,7 @@ function CardPreviewInner({
             cardName={displayName}
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
+            fromDialog={fromDialog}
             maxPreviewHeight={`calc(100dvh - ${topInset} - ${margin}px)`}
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview && !touchHoldCard}
@@ -1687,6 +1695,7 @@ function CardImagePreview({
   cardName,
   classLevel,
   showInfoPanel,
+  fromDialog,
   maxPreviewHeight,
   showFooter,
   compactDesktop,
@@ -1707,6 +1716,7 @@ function CardImagePreview({
   cardName: string;
   classLevel?: number | null;
   showInfoPanel?: boolean;
+  fromDialog?: boolean;
   maxPreviewHeight: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
@@ -1902,7 +1912,7 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <PreviewInfoScroll key={obj.id} objectId={obj.id}>
+        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog}>
           <CardInfoPanel
             obj={obj}
             altAvailable={altAvailable}
@@ -2138,7 +2148,12 @@ function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspecte
 }
 
 /** The pointer often has to stay on the permanent to keep its preview open. */
-function PreviewInfoScroll({ objectId, children }: { objectId: number; children: React.ReactNode }) {
+function PreviewInfoScroll({ objectId, passPointer, children }: {
+  objectId: number;
+  /** Leave clicks and the wheel to what lies under the preview. */
+  passPointer?: boolean;
+  children: React.ReactNode;
+}) {
   const { t } = useTranslation("game");
   const isPresent = useIsPresent();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -2218,7 +2233,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
         ref={scrollRef}
         data-preview-info
         data-card-hover
-        className={`thin-scrollbar min-h-0 overflow-y-auto overscroll-contain ${overflow && isPresent ? "pointer-events-auto" : ""}`}
+        className={`thin-scrollbar min-h-0 overflow-y-auto overscroll-contain ${overflow && isPresent && !passPointer ? "pointer-events-auto" : ""}`}
       >
         {children}
       </div>
