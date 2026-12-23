@@ -5037,8 +5037,8 @@ fn damage_recipient_is_object_only(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 120.1: the condition names a damage recipient other than the source — active
-/// `valid_target`, or the passive subject `valid_card`.
+/// CR 120.1: the condition names an object as the damage recipient — an object-only
+/// active `valid_target`, or a passive `valid_card` subject other than this object.
 fn damage_recipient_is_event_object(def: &TriggerDefinition) -> bool {
     match def.mode {
         TriggerMode::DamageDone => def
