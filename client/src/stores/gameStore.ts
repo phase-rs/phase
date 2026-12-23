@@ -32,8 +32,10 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
+import { announcedSince, arrivedNow } from "../animation/announcedEvents";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
+import { audioManager } from "../audio/AudioManager";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
@@ -276,6 +278,10 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** The events that may be announced as news with the last accepted board,
+   *  unanimated catch-up included. A stale reply's events, and those a lost
+   *  connection or an undo overtook, reach only the history. */
+  announcedEvents: readonly GameEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -427,6 +433,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "announcedEvents"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -517,6 +524,8 @@ interface GameStoreActions {
       presentEvents?: boolean;
       /** Events queued for presentation of this exact pair; omitted on bare or superseded commits. */
       presentedEvents?: readonly GameEvent[];
+      /** The part of `events` that may be announced as news; all of it when omitted. */
+      announcedEvents?: readonly GameEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -718,6 +727,21 @@ export function bindLocalGame(
     || !adapter.mutateLocal || isAuthorityRemote(current.gameMode)) return undefined;
   localBinding = createLocalGameBinding(claim, position, current, trusted);
   return localBinding;
+}
+
+/** The events whose sound an answer keeps: what it cast, made or played. */
+const ANSWER_CUES: ReadonlySet<GameEvent["type"]> = new Set(["SpellCast", "TokenCreated", "LandPlayed"]);
+
+/**
+ * The sounds of an answer given through `dispatch`, which runs no animation: one
+ * of each kind. A caller checks that no other presenter on this seat gets the
+ * same events.
+ */
+function playAnsweredCues(events: GameEvent[]): void {
+  if (typeof document !== "undefined" && document.hidden) return;
+  for (const type of new Set(events.map((event) => event.type))) {
+    if (ANSWER_CUES.has(type)) audioManager.playSfx(type);
+  }
 }
 
 function createLocalGameBinding(
@@ -1879,6 +1903,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  announcedEvents: null,
   eventsPresented: false,
   eventHistory: [],
   logHistory: [],
@@ -2038,6 +2063,8 @@ export const useGameStore = create<GameStore>()(
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
+                // An init/resume/restore reset wins here just as it does for history.
+                announcedEvents: opts?.extraState?.events === undefined ? opts?.announcedEvents ?? opts?.events ?? null : null,
                 presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }
@@ -2352,11 +2379,17 @@ export const useGameStore = create<GameStore>()(
           throw rejection;
         }
         if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return [];
+        // The sound follows the answer's own board, published by this read or a
+        // retry. A refused board, or a later one that covers it, makes none.
+        const { events } = receipt.outcome.result;
+        watchLocalMutationPublication(binding, receipt, () => isLocalGameBindingCurrent(binding), (exact) => {
+          if (exact) playAnsweredCues(events);
+        });
         if (receipt.pair?.kind === "read") {
           const turn = await captureLocalMutation(binding, receipt);
           if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
         } else retryLocalMutationRead(binding, receipt);
-        return receipt.outcome.result.events;
+        return events;
       }
 
       // Save current state for undo. Three conditions must hold:
@@ -2419,6 +2452,7 @@ export const useGameStore = create<GameStore>()(
         if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
+      const arrival = arrivedNow(result.events, result.stale);
       // ONE atomic pair â€” a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
@@ -2442,6 +2476,7 @@ export const useGameStore = create<GameStore>()(
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
       const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
+        announcedEvents: announcedSince(arrival),
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
@@ -2451,7 +2486,10 @@ export const useGameStore = create<GameStore>()(
       // modal answers through here without `runAction`. Show the batch's rolls
       // and scry once its board is committed; `result.events` is also what
       // `runAction` presents, so the board's own dispatch still shows it once.
-      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
+      if (accepted && !result.stale) {
+        presentBatchOnce(result.events, result.events);
+        if (!adapter.presentsOwnReplies) playAnsweredCues(result.events);
+      }
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

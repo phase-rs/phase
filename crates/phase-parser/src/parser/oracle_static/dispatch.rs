@@ -203,26 +203,23 @@ pub(crate) fn is_speed_unlock_sentence(lower: &str) -> bool {
     .is_ok()
 }
 
-/// CR 609.4b: Match a board-wide "[you|players] may spend mana as though it were
-/// mana of any color" static (Chromatic Orrery / Mycosynth Lattice / Mycosynthwave),
-/// with no activation-source or spell-class qualifier tail. Both subject prefixes
-/// map to the same all-players concession — the runtime scopes
-/// `TargetFilter::Player` to every player — so they share one recognizer. Replaces
-/// a verbatim-string `==` match; the tailed forms ("... to activate abilities of
+/// CR 609.4b + CR 109.5: Match an unqualified "[you|players] may spend mana as
+/// though it were mana of any color" static, with no activation-source or
+/// spell-class qualifier tail, and return whom it affects: "you" is the source's
+/// controller (Chromatic Orrery), "players" is everyone (Mycosynth Lattice /
+/// Mycosynthwave). The tailed forms ("... to activate abilities of
 /// X", "... to cast it") are consumed by earlier arms and never reach here.
-fn parse_board_wide_spend_any_color(lower: &str) -> bool {
+fn parse_board_wide_spend_any_color(lower: &str) -> Option<TargetFilter> {
     all_consuming(terminated(
-        preceded(
-            alt((
-                tag::<_, _, OracleError<'_>>("you may "),
-                tag("players may "),
-            )),
-            tag("spend mana as though it were mana of any color"),
+        terminated(
+            parse_mana_static_subject,
+            tag("may spend mana as though it were mana of any color"),
         ),
         opt(tag(".")),
     ))
     .parse(lower)
-    .is_ok()
+    .ok()
+    .map(|(_, affected)| affected)
 }
 
 /// CR 305.2: static land-play permissions with an explicit additional-drop
@@ -1647,14 +1644,12 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 609.4b: "[You|Players] may spend mana as though it were mana of any
-    // color." The controller form (Chromatic Orrery, "You may ...") and the
-    // all-players form (Mycosynth Lattice / Mycosynthwave, "Players may ...")
-    // both grant the board-wide any-color concession with no activation-source
-    // or spell-class qualifier tail. The runtime scopes
-    // `affected: TargetFilter::Player` to every player (`check_static_ability`),
-    // so the two phrasings share one static shape.
-    if parse_board_wide_spend_any_color(tp.lower) {
+    // CR 609.4b + CR 109.5: "[You|Players] may spend mana as though it were mana
+    // of any color." The cost is unqualified (no activation-source or spell-class
+    // tail); the printed subject decides who gets the concession. The runtime
+    // reads `affected: Controller` as the source's controller and `Player` as
+    // every player (`check_static_ability`).
+    if let Some(affected) = parse_board_wide_spend_any_color(tp.lower) {
         return Some(
             StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
@@ -1662,7 +1657,7 @@ pub(crate) fn parse_static_line_inner(
                 input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             })
-            .affected(TargetFilter::Player)
+            .affected(affected)
             .description(text.to_string()),
         );
     }

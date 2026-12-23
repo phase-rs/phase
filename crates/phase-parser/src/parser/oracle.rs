@@ -10303,6 +10303,28 @@ fn parse_normalized_oracle_ir(
                     continue;
                 }
             }
+        }
+
+        // Leftover permanent text can still be a valid static even when classifier
+        // heuristics miss it. Ask the actual static parser before any effect parser,
+        // which would read an ongoing bonus as a one-shot spell effect. The static
+        // parser strips a known ability word itself, so the line goes in as printed.
+        let static_line = normalize_self_refs_for_static(&line, card_name);
+        let defs = parse_static_line_with_graveyard_keyword_continuation(
+            &static_line,
+            Some(raw_line),
+            Some(card_name),
+        );
+        if !defs.is_empty() {
+            for __item in defs {
+                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
+            }
+            i += 1;
+            continue;
+        }
+
+        // Not a static: the body under the ability word may still be an effect.
+        if let Some(effect_text) = strip_ability_word(&line) {
             // Try as effect
             ctx.subject = None;
             ctx.actor = None;
@@ -10325,23 +10347,6 @@ fn parse_normalized_oracle_ir(
                 i += 1;
                 continue;
             }
-        }
-
-        // Leftover permanent text can still be a valid static even when classifier
-        // heuristics miss it. Try the actual static parser before falling through
-        // to generic dispatch/unimplemented categorization.
-        let static_line = normalize_self_refs_for_static(&line, card_name);
-        let defs = parse_static_line_with_graveyard_keyword_continuation(
-            &static_line,
-            Some(raw_line),
-            Some(card_name),
-        );
-        if !defs.is_empty() {
-            for __item in defs {
-                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
-            }
-            i += 1;
-            continue;
         }
 
         // Priority 14a: the dispatcher parses once and retains successful spell IR.
@@ -15991,6 +15996,7 @@ mod has_unimplemented_wrapper_recursion_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 win_effect: Some(payload("flips_win")),
                 lose_effect: Some(payload("flips_lose")),

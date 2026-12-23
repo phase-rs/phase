@@ -49,6 +49,15 @@ export function visibleAnimationImageSnapshot(
   };
 }
 
+/** The face an effect may draw over a permanent that stays on the battlefield.
+ *  The board shows a face-down permanent (CR 708.2a) as a back or marker to
+ *  everyone, its controller included, so an effect drawn over it has no face
+ *  even for a viewer who may look at the card (CR 708.5). */
+export function paintedPermanentSnapshot(object: GameObject | undefined): AnimationImageSnapshot | null {
+  if (object?.zone === "Battlefield" && object.face_down) return null;
+  return visibleAnimationImageSnapshot(object);
+}
+
 type AnimationImageAttributes = Omit<
   ImgHTMLAttributes<HTMLImageElement>,
   "alt" | "onError" | "onLoad" | "src" | "srcSet"

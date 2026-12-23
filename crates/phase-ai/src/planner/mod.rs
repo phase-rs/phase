@@ -6919,7 +6919,7 @@ pub(crate) mod tests {
                 replacement: Box::new(
                     ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             };
             state
         };
@@ -7031,6 +7031,68 @@ pub(crate) mod tests {
             q == quick && p == position,
             "the waiting state is not in the position keys"
         );
+        assert!(c != candidate && t != transposition);
+    }
+
+    /// CR 400.7 + CR 104.4b: a counter event stored at each planner root names a permanent for
+    /// display only, so its number moves no key. Its count is a rules value and does.
+    #[test]
+    fn planner_keys_ignore_counter_recipient_incarnation() {
+        use engine::types::events::GameEvent;
+
+        let fixture = |counts: [u32; 3], stamp: Option<u64>| {
+            let event = |count: u32| -> GameEvent {
+                let mut json = serde_json::json!({
+                    "type": "CounterRemoved",
+                    "data": { "object_id": 9, "counter_type": "P1P1", "count": count },
+                });
+                if let Some(stamp) = stamp {
+                    json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+                }
+                serde_json::from_value(json).unwrap()
+            };
+            let mut state = printing_carrier_fixture(None, [2, 2, 2]);
+            state
+                .active_optional_effect_frame_mut()
+                .unwrap()
+                .trigger_event = Some(event(counts[0]));
+            let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut state.stack[0].kind
+            else {
+                panic!("the fixture stacks a trigger");
+            };
+            *trigger_event = Some(event(counts[1]));
+            let WaitingFor::TriggerTargetSelection { trigger_event, .. } = &mut state.waiting_for
+            else {
+                panic!("the fixture waits for a trigger's target");
+            };
+            *trigger_event = Some(event(counts[2]));
+            state
+        };
+
+        // Reach: each root's wire form holds the number.
+        let four = fixture([1, 1, 1], Some(4));
+        let marker = r#""battlefield_incarnation":4"#;
+        for wire in [
+            serde_json::to_string(&four.resolution_stack).unwrap(),
+            serde_json::to_string(&four.stack[0]).unwrap(),
+            serde_json::to_string(&four.waiting_for).unwrap(),
+        ] {
+            assert_eq!(wire.matches(marker).count(), 1, "{wire}");
+        }
+
+        let keys = planner_keys(&four);
+        assert_eq!(keys, planner_keys(&fixture([1, 1, 1], Some(6))));
+        assert_eq!(keys, planner_keys(&fixture([1, 1, 1], None)));
+
+        let changed = |counts: [u32; 3]| planner_keys(&fixture(counts, Some(4)));
+        let [quick, position, candidate, transposition] = keys;
+        let [q, p, c, t] = changed([2, 1, 1]);
+        assert!(q != quick && p != position && c != candidate && t != transposition);
+        let [q, p, c, t] = changed([1, 2, 1]);
+        assert!(q == quick && c == candidate);
+        assert!(p != position && t != transposition);
+        let [q, p, c, t] = changed([1, 1, 2]);
+        assert!(q == quick && p == position);
         assert!(c != candidate && t != transposition);
     }
 

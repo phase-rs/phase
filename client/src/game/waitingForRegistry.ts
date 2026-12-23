@@ -42,6 +42,9 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "MeldPairChoice",
     "MeldAttackTargetChoice",
     "EntryAttackTargetChoice",
+    // CR 509.4: choose which attacker a token entering blocking blocks
+    // (board pick via TargetingOverlay, answered by ChooseTarget).
+    "EntryBlockingAttackerChoice",
     // Cast / activation chain — ManaPayment + PhyrexianPayment share ManaPaymentUI.
     ...MANA_PAYMENT_WAITING_FOR_TYPES,
     "ManaSourceSelection",

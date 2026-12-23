@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "endTurn": "Finir le tour",
+    "passAll": "Tout passer",
     "stopPassing": "Ne plus passer",
     "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
     "passing": "Passage…",
@@ -894,6 +895,8 @@
     "collapsePanel": "Réduire le panneau de la pile",
     "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
     "allTargets": "Toutes les cibles",
+    "allTargetsIllegal": "Toutes les cibles sont illégales",
+    "allTargetsIllegalAnnouncement": "{{name}} : toutes les cibles sont illégales",
     "moreTargets_one": "+{{count}} de plus",
     "moreTargets_other": "+{{count}} de plus",
     "moreTargets_few": "+{{count}} de plus",
@@ -952,6 +955,8 @@
     "chooseCreatureTokenToPopulate": "Choisissez un jeton de créature à peupler",
     "chooseReturnAsAuraTarget": "Choisissez un permanent à enchanter",
     "chooseTokenHost": "Choisissez un hôte pour le jeton",
+    "chooseBlockingAttacker": "Choisissez quel attaquant {{name}} bloque",
+    "chooseBlockingAttackerUnnamed": "Choisissez quel attaquant il bloque",
     "chooseOneHighlighted": "Choisissez l'une des options en surbrillance",
     "chooseUpToOneHighlighted": "Choisissez jusqu'à une des options en surbrillance",
     "tapUntappedCreatures_one": "Engagez {{count}} créature dégagée",
@@ -1294,6 +1299,8 @@
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
       "rematch": "Revanche",
+      "saveLog": "Enregistrer le journal",
+      "saveReplay": "Enregistrer le replay",
       "viewBoard": "Voir le plateau",
       "showResults": "Voir les résultats",
       "reviewBanner": "Partie terminée : consultation du plateau",
@@ -2264,6 +2271,22 @@
       "question": "Payer le coût de progéniture de {{cost}} ?",
       "pay": "Payer la progéniture",
       "without": "Continuer sans progéniture"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Payer escouade {{cost}} ?",
+        "again": "Payer à nouveau escouade {{cost}} ?",
+        "once": "Payer escouade une fois",
+        "without": "Continuer sans escouade"
+      },
+      "replicate": {
+        "question": "Payer duplication {{cost}} ?",
+        "again": "Payer à nouveau duplication {{cost}} ?",
+        "once": "Payer duplication une fois",
+        "without": "Continuer sans duplication"
+      },
+      "more": "Payer encore une fois ({{total}} au total)",
+      "stop": "Arrêter à {{declared}}"
     },
     "buyback": {
       "question": "Payer le coût de rappel de {{cost}} ?",
@@ -3376,8 +3399,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} manas",
     "detailsTitle": "Détails de la barre",
-    "moreAria": "Afficher plus de détails de la barre"
+    "moreAria": "Afficher plus de détails de la barre",
+    "phaseGroupBeginning": "Début",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Fin",
+    "phaseGroupSteps": "Étapes"
   },
   "stateDisplay": {
     "turn": {

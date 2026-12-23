@@ -3,36 +3,40 @@ use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityDefinition, ChoiceType, ConjureSource, CopiableValues, Effect, PtValue, QuantityExpr,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
-    StaticDefinition, TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
+    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
+    ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition, TargetFilter,
+    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
 // import would be an `unused_imports` error.
 #[cfg(test)]
 use crate::types::ability::CounterSourceRider;
-#[cfg(test)]
-use crate::types::ability_visit::visit_effect;
 use crate::types::ability_visit::{
-    visit_ability_def, visit_replacement, visit_static, visit_trigger,
+    visit_ability_def, visit_continuous_mod, visit_effect, visit_replacement, visit_static,
+    visit_trigger,
 };
 use crate::types::card::{CardFace, CardLayout, LayoutKind, PrintedCardRef, PrintedLoyalty};
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
-use crate::types::game_state::{GameState, MeldPairRecord, OutsideGameFaces, StackEntryKind};
+use crate::types::game_state::{
+    GameState, MeldPairRecord, OutsideGameFaces, PendingCastOwner, StackEntryKind,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use super::game_object::{BackFaceData, GameObject};
+use super::effects::spellbook::recover_spellbook_lists;
+use super::game_object::{BackFaceData, CaseState, GameObject};
+use super::layers::{filter_names_single_object, transient_effect_is_live};
 use super::morph::apply_face_down_creature_characteristics;
 use super::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
@@ -149,6 +153,8 @@ fn printed_colors_from_face(card_face: &CardFace) -> Vec<ManaColor> {
 }
 
 pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
+    // A deck entry can carry a face that was not read from the card data.
+    let card_face = &*crate::database::card_db::with_spellbook_lists(card_face);
     // CR 400.7 + CR 614.3: refreshing printed characteristics does not move
     // this object to a new zone, so preserve its installed resolution
     // replacements with their duration and consumption state intact.
@@ -230,10 +236,15 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     if !was_initialized {
         obj.base_trigger_definitions = trigger_definitions;
         obj.materialize_base_trigger_definitions();
-    } else if obj.base_trigger_definitions.as_ref() == card_face.triggers.as_slice() {
+    } else if super::effects::spellbook::same_triggers_except_books(
+        &obj.base_trigger_definitions,
+        &card_face.triggers,
+    ) {
         // Rehydrating the same face must preserve the recorded base-set
         // generation; payload equality here is only an intentional-face
         // restoration discriminator, never a live trigger identity decision.
+        // An older save has no spellbook lists, so take the face's definitions.
+        obj.base_trigger_definitions = trigger_definitions;
         obj.materialize_base_trigger_definitions();
     } else {
         obj.install_trigger_base_definitions(trigger_definitions)
@@ -306,15 +317,14 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         }
     }
 
-    // CR 719.1: Initialize Case solve state from the card face.
-    if card_face.card_type.subtypes.iter().any(|s| s == "Case") {
-        if let Some(ref sc) = card_face.solve_condition {
-            obj.case_state = Some(super::game_object::CaseState {
-                is_solved: false,
-                solve_condition: sc.clone(),
-            });
-        }
-    }
+    // CR 719.3b: refreshing the face replaces the condition, not the designation.
+    obj.case_state = case_state_with_condition(
+        obj,
+        card_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
+    );
     if card_face.card_type.subtypes.iter().any(|s| s == "Room") {
         obj.room_unlocks.get_or_insert_with(Default::default);
     }
@@ -735,6 +745,10 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
             .any(|s| s == "Room")
             .then(|| crate::game::room::own_room_halves(obj)),
         prepare_face: copiable_prepare_face(obj),
+        // CR 708.2: the face-down profile has no "To solve" ability.
+        solve_condition: (!obj.face_down)
+            .then(|| obj.case_state.as_ref()?.solve_condition.clone())
+            .flatten(),
         // CR 707.9b exceptions are folded in by `compute_current_copiable_values`,
         // never by the printed form.
         name_origin: Default::default(),
@@ -778,6 +792,31 @@ pub(crate) fn effective_prepare_face(obj: &GameObject) -> Option<&BackFaceData> 
         return obj.copied_prepare_face.as_deref();
     }
     stored_alternative_face(obj).filter(|face| is_prepare_spell_face(face))
+}
+
+fn case_state_with_condition(
+    obj: &GameObject,
+    solve_condition: Option<Arc<SolveCondition>>,
+) -> Option<CaseState> {
+    let is_solved = obj.case_state.as_ref().is_some_and(|case| case.is_solved);
+    (is_solved || solve_condition.is_some()).then_some(CaseState {
+        is_solved,
+        solve_condition,
+    })
+}
+
+/// CR 707.2a + CR 719.3b: a copy replaces the condition, not the designation.
+pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
+    let condition = if obj.face_down {
+        None
+    } else if obj.layer1_copy_effect.is_some() {
+        obj.copied_solve_condition.clone()
+    } else {
+        obj.case_state
+            .as_ref()
+            .and_then(|case| case.solve_condition.clone())
+    };
+    case_state_with_condition(obj, condition)
 }
 
 /// CR 722.2b: the prepare spell a database card face's printed card carries —
@@ -931,6 +970,10 @@ pub(crate) fn copiable_values_from_face(
         // draw via `printed_prepare_face`; a meld result is not a preparation
         // card and passes `None`).
         prepare_face,
+        solve_condition: result_face
+            .solve_condition
+            .as_ref()
+            .map(|condition| Arc::new(condition.clone())),
         name_origin: Default::default(),
         static_definitions: Arc::new(result_face.static_abilities.clone()),
     }
@@ -1029,6 +1072,8 @@ pub fn apply_copiable_values(
     // loses it). Layer-derived, not written into the stored `back_face`;
     // `effective_prepare_face` selects between the two.
     obj.copied_prepare_face = values.prepare_face.clone();
+    obj.copied_solve_condition
+        .clone_from(&values.solve_condition);
     // CR 707.9b + CR 707.3 + CR 613.1a: EVERY applied copy assigns the name
     // origin — a later ordinary copy therefore resets an earlier exception,
     // and a chained copy of an exception-named copy keeps the folded
@@ -1104,6 +1149,11 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     if values.prepare_face.is_some() {
         obj.back_face = stored_alternative_of_values(values);
     }
+    // CR 707.2a + CR 719.3b: materialize the abilities, not the donor's designation.
+    obj.case_state = values.solve_condition.as_ref().map(|condition| CaseState {
+        is_solved: false,
+        solve_condition: Some(Arc::clone(condition)),
+    });
     // CR 707.9b: a folded name EXCEPTION is part of the materialized base —
     // the Step-1 seed restores the runtime marker from this every pass.
     obj.base_name_origin = (values.name_origin
@@ -1418,6 +1468,9 @@ fn collect_conjure_names(effect: &Effect, out: &mut OutsideGameSeeds) {
         // objects the resolver finds by printed identity — they need no registry
         // seeding.
         Effect::Meld { result, .. } => out.paper.push(result.clone()),
+        Effect::DraftFromSpellbook {
+            book: Some(book), ..
+        } => out.digital.extend(book.iter().cloned()),
         _ => {}
     }
 }
@@ -1450,7 +1503,16 @@ fn walk_static(static_def: &StaticDefinition, out: &mut OutsideGameSeeds) {
     });
 }
 
-#[cfg(test)]
+fn walk_resolved(ability: &ResolvedAbility, out: &mut OutsideGameSeeds) {
+    walk_effect(&ability.effect, out);
+    for mode in &ability.mode_abilities {
+        walk_ability_def(mode, out);
+    }
+    for (_, child) in ability.child_links() {
+        walk_resolved(child, out);
+    }
+}
+
 fn walk_effect(effect: &Effect, out: &mut OutsideGameSeeds) {
     let _ = visit_effect(effect, &mut |e| {
         collect_conjure_names(e, out);
@@ -1461,19 +1523,48 @@ fn walk_effect(effect: &Effect, out: &mut OutsideGameSeeds) {
 /// Collect every outside-the-game name seeded by the faces present in the game:
 /// each object's printed face (resolved via the database) plus every deck-pool
 /// face (carried inline as `DeckEntry.card`).
-///
-/// Boundary: only printed faces are seeds. A sourceless object (a token or
-/// emblem with no `printed_ref`) whose granted ability conjures would not seed
-/// its target. No current card hits this; revisit if a printed-faceless
-/// conjure source is ever added.
+/// An object's own abilities, copy effects and waiting abilities seed too: a token or a
+/// departed source can leave no other face with the same instruction.
 fn collect_seed_conjure_names(state: &GameState, db: &CardDatabase) -> OutsideGameSeeds {
     let mut names = OutsideGameSeeds::default();
 
     for object in state.objects.values() {
+        for ability in object.base_abilities.iter() {
+            walk_ability_def(ability, &mut names);
+        }
+        for trigger in object.base_trigger_definitions.iter() {
+            walk_trigger(trigger, &mut names);
+        }
+        for static_def in object.base_static_definitions.iter() {
+            walk_static(static_def, &mut names);
+        }
+        for replacement in object.base_replacement_definitions.iter() {
+            walk_replacement(replacement, &mut names);
+        }
         if let Some(printed_ref) = &object.printed_ref {
             if let Some(face) = db.get_face_by_printed_ref(printed_ref) {
                 collect_conjure_names_from_face(face, &mut names);
             }
+        }
+    }
+
+    for modification in state
+        .transient_continuous_effects
+        .iter()
+        .flat_map(|effect| &effect.modifications)
+    {
+        let _ = visit_continuous_mod(modification, &mut |effect| {
+            collect_conjure_names(effect, &mut names);
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    state.for_each_loop_ability_carrier(&mut |_, ability| walk_resolved(ability, &mut names));
+    for ability in state.resolution_stack.paused_abilities() {
+        walk_resolved(ability, &mut names);
+    }
+    for owner in PendingCastOwner::ALL {
+        if let Some(pending) = state.pending_cast_at(owner) {
+            walk_resolved(&pending.ability, &mut names);
         }
     }
 
@@ -1853,6 +1944,9 @@ pub fn rehydrate_game_from_card_db_with_finalization(
     db: &CardDatabase,
     finalization: CardDbRehydrationFinalization,
 ) {
+    restore_legacy_copy_solve_conditions(state, db);
+    // A recovered trigger can be the only seed for its draft choices.
+    recover_spellbook_lists(state, db);
     rehydrate_card_db_metadata(state, db);
     rehydrate_printed_faces(state, db, finalization);
     rehydrate_recovery_checkpoint_faces(state, db);
@@ -1879,6 +1973,51 @@ fn rehydrate_printed_faces(
     }
 }
 
+/// The display face is a candidate, not proof: restore only the condition of an
+/// ability stored in the copy.
+fn restore_legacy_copy_solve_conditions(state: &mut GameState, db: &CardDatabase) {
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for modification in effect.modifications.iter_mut() {
+            let ContinuousModification::CopyValues { values, display } = modification else {
+                continue;
+            };
+            if values.solve_condition.is_some() {
+                continue;
+            }
+            let Some(reference) = &display.printed_ref else {
+                continue;
+            };
+            let Some(face) = db.get_face_by_printed_ref(reference) else {
+                continue;
+            };
+            let origins = &values.trigger_printed_origins;
+            let matching_trigger =
+                |saved: &TriggerDefinition, printed: &TriggerDefinition, index: usize| {
+                    saved == printed
+                        && origins
+                            .get(index)
+                            .and_then(Option::as_ref)
+                            .is_none_or(|origin| origin.printed_ref == *reference)
+                };
+            if face.solve_condition.is_some()
+                && face.triggers.iter().any(|printed| {
+                    matches!(printed.condition, Some(TriggerCondition::SolveConditionMet))
+                        && values
+                            .trigger_definitions
+                            .iter()
+                            .enumerate()
+                            .any(|(index, saved)| matching_trigger(saved, printed, index))
+                })
+            {
+                values.solve_condition = face
+                    .solve_condition
+                    .as_ref()
+                    .map(|condition| Arc::new(condition.clone()));
+            }
+        }
+    }
+}
+
 /// A staged payment's recovery checkpoint is a second executable board: its
 /// prompt is answered on it and settlement installs it as the game. It takes
 /// the same printed-face restore as the board that carries it, so settling the
@@ -1893,6 +2032,8 @@ fn rehydrate_recovery_checkpoint_faces(state: &mut GameState, db: &CardDatabase)
     else {
         return;
     };
+    restore_legacy_copy_solve_conditions(&mut checkpoint.state, db);
+    recover_spellbook_lists(&mut checkpoint.state, db);
     rehydrate_printed_faces(
         &mut checkpoint.state,
         db,
@@ -2067,29 +2208,119 @@ fn collect_meld_effects_from_ability<'a>(
     }
 }
 
-/// Re-apply printed faces from `db` to every object that carries a `printed_ref`.
+fn restore_missing_back_face_layout(
+    back_face: &mut BackFaceData,
+    db: &CardDatabase,
+    card_face: &CardFace,
+) {
+    if back_face.layout_kind.is_some() {
+        return;
+    }
+    back_face.layout_kind = db
+        .get_by_name(&card_face.name)
+        .and_then(|rules| match &rules.layout {
+            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
+            CardLayout::Transform(..) => Some(LayoutKind::Transform),
+            CardLayout::Modal(..) => Some(LayoutKind::Modal),
+            CardLayout::Meld(..) => Some(LayoutKind::Meld),
+            CardLayout::Omen(..) => Some(LayoutKind::Omen),
+            // CR 710.1b: restore the flip tag to keep the stored alternative
+            // half out of the double-faced paths.
+            CardLayout::Flip(..) => Some(LayoutKind::Flip),
+            // CR 722.2b + CR 722.2c: the prepare spell is a copiable alternative
+            // of one card. Its tag keeps it out of the double-faced paths.
+            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
+            _ => None,
+        })
+        .or_else(|| {
+            // Export-loaded databases have no CardRules.
+            card_face
+                .scryfall_oracle_id
+                .as_deref()
+                .and_then(|id| db.get_layout_kind(id))
+        });
+}
+
+fn populate_specialize_faces(obj: &mut GameObject, db: &CardDatabase, card_face: &CardFace) {
+    if obj.specialize_faces.is_none() {
+        if let Some(CardLayout::Specialize(_, variants)) =
+            db.get_by_name(&card_face.name).map(|rules| &rules.layout)
+        {
+            obj.specialize_faces =
+                Some(super::specialize::specialize_faces_from_variants(variants));
+        }
+    }
+}
+
+/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
 /// Does not finalize public state or flush layers.
 fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
     let object_ids: Vec<_> = state.objects.keys().copied().collect();
     let mut refreshed_ids = Vec::new();
     let mut changed_any = false;
     let mut changed_battlefield = false;
+    let copied_ids: HashSet<_> = state
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(modification, ContinuousModification::CopyValues { .. })
+            }) && transient_effect_is_live(state, effect)
+        })
+        .filter_map(|effect| filter_names_single_object(&effect.affected, effect.source_id))
+        .collect();
 
     for object_id in object_ids {
-        let Some(printed_ref) = state
-            .objects
-            .get(&object_id)
-            .and_then(|obj| obj.printed_ref.clone())
-        else {
+        let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-
-        let Some(card_face) = db.get_face_by_printed_ref(&printed_ref).cloned() else {
-            continue;
-        };
-
-        let object = &state.objects[&object_id];
         let zone = object.zone;
+        // Equal printed refs use the normal refresh; there is no different face to protect.
+        // CR 613.2a: otherwise live effects restore copy and merge overlays.
+        // CR 702.26f: an expired copy can stay frozen in the live fields until phase-in.
+        if (object.base_printed_ref.is_none() || object.printed_ref != object.base_printed_ref)
+            && (copied_ids.contains(&object_id)
+                || (object.base_printed_ref.is_some() && object.is_phased_out_permanent()))
+        {
+            changed_battlefield |= zone == Zone::Battlefield;
+            // CR 111.3: token art does not identify the token's stored faces.
+            if !object.component_is_represented_by_a_card() {
+                continue;
+            }
+            let Some(card_face) = object
+                .base_printed_ref
+                .as_ref()
+                .and_then(|identity| db.get_face_by_printed_ref(identity))
+            else {
+                continue;
+            };
+            let obj = state
+                .objects
+                .get_mut(&object_id)
+                .expect("id from live keys");
+            if let Some(back_face) = obj.back_face.as_mut() {
+                restore_missing_back_face_layout(back_face, db, card_face);
+            } else if !obj.is_face_down_component() {
+                // CR 701.27a + CR 708.2a: recover the other face, not a face-down stash.
+                obj.back_face = back_face_for_card_face_with_printed_ref(
+                    db,
+                    card_face,
+                    obj.base_printed_ref.as_ref(),
+                );
+            }
+            populate_specialize_faces(obj, db, card_face);
+            changed_any = true;
+            continue;
+        }
+
+        let Some(printed_ref) = object.printed_ref.as_ref() else {
+            continue;
+        };
+
+        let Some(card_face) = db.get_face_by_printed_ref(printed_ref).cloned() else {
+            continue;
+        };
+
         let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
         // actual spell, including its parked resolving carrier, until Stack exit.
@@ -2175,30 +2406,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // reference names whatever the token copies (Encouraging Aviator under
                 // Mirrorweave), so inferring from it would make a double-faced token
                 // single-faced.
-                if !obj.is_token && back_face.layout_kind.is_none() {
-                    back_face.layout_kind = db
-                        .get_by_name(&card_face.name)
-                        .and_then(|rules| match &rules.layout {
-                            CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
-                            CardLayout::Transform(..) => Some(LayoutKind::Transform),
-                            CardLayout::Modal(..) => Some(LayoutKind::Modal),
-                            CardLayout::Meld(..) => Some(LayoutKind::Meld),
-                            CardLayout::Omen(..) => Some(LayoutKind::Omen),
-                            // CR 710.1b: restore the flip tag so a reloaded
-                            // flip permanent's stashed alternative face stays
-                            // excluded from the double-faced paths.
-                            CardLayout::Flip(..) => Some(LayoutKind::Flip),
-                            // CR 722.2b + CR 722.2c: a preparation card's prepare spell is a stored alternative of one card, so its face keeps the `Prepare` tag (a single-faced alternative, not a double face).
-                            CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
-                            _ => None,
-                        })
-                        .or_else(|| {
-                            // Fallback for export-loaded databases where `cards` is empty.
-                            card_face
-                                .scryfall_oracle_id
-                                .as_deref()
-                                .and_then(|id| db.get_layout_kind(id))
-                        });
+                if !obj.is_token {
+                    restore_missing_back_face_layout(back_face, db, &card_face);
                 }
             }
 
@@ -2227,15 +2436,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 continue;
             }
 
-            // Digital-only Specialize: load all specialized faces for runtime choice.
-            if obj.specialize_faces.is_none() {
-                if let Some(rules) = db.get_by_name(&card_face.name) {
-                    if let CardLayout::Specialize(_, variants) = &rules.layout {
-                        obj.specialize_faces =
-                            Some(super::specialize::specialize_faces_from_variants(variants));
-                    }
-                }
-            }
+            populate_specialize_faces(obj, db, &card_face);
 
             populate_back_face_if_dfc(obj, db, &card_face);
             if let Some(prohibition) = cast_prohibition {
@@ -5960,6 +6161,7 @@ mod tests {
             (
                 crate::types::ability::CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 "flips_win",
                 "flips_lose",
@@ -6027,7 +6229,7 @@ mod tests {
         )));
         let add_target_repl = Effect::AddTargetReplacement {
             replacement: Box::new(atr_replacement),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         };
         walk_effect(&add_target_repl, &mut names);
 

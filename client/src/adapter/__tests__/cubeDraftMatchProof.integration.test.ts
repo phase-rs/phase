@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { clear as idbClear, set as idbSet } from "idb-keyval";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { readFileSync } from "node:fs";
@@ -12,22 +13,13 @@ import initEngine, {
   get_card_face_data, search_cards_js,
 } from "@wasm/engine";
 
-const { hostRoom, saveDraftHostSession } = vi.hoisted(() => ({
+const { hostRoom } = vi.hoisted(() => ({
   hostRoom: vi.fn(),
-  saveDraftHostSession: vi.fn(async () => {}),
 }));
 
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom,
-}));
-
-vi.mock("../../services/draftPersistence", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
-  clearDraftHostSession: vi.fn(async () => {}),
-  loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
-  saveActiveDraftPod: vi.fn(),
-  saveDraftHostSession,
 }));
 
 import fixture from "../../test/fixtures/draftMatchProof.json";
@@ -43,7 +35,13 @@ import {
 } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
 import { formatMetadata } from "../../data/formatRegistry";
-import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import {
+  clearActiveDraftPod,
+  getDraftStore,
+  loadDraftHostSession,
+  saveActiveDraftPod,
+  type PersistedDraftHostSession,
+} from "../../services/draftPersistence";
 import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from "../types";
 import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
@@ -553,6 +551,15 @@ describe("custom Cube submission to real Limited game", () => {
     const store = useMultiplayerDraftStore.getState;
     vi.stubGlobal("fetch", vi.fn(async () => new Response(cardData())));
     try {
+      await idbClear(getDraftStore());
+      await idbSet(`phase-draft-host:${session.persistenceId}`, session, getDraftStore());
+      // A recovery resumes the pod the stored locator leads to, as the saved
+      // pod resume does, so the locator names this record before resuming.
+      saveActiveDraftPod({
+        id: session.persistenceId, roomCode: session.roomCode, kind: session.kind, podSize: session.podSize,
+        hostDisplayName: session.hostDisplayName, tournamentFormat: session.tournamentFormat,
+        podPolicy: session.podPolicy, phase: "deckbuilding", pickCount: 0, updatedAt: Date.now(),
+      });
       expect(await store().resumeHostedDraft({
         config: { ...session, preferredRoomCode: session.roomCode, recovery: { session } },
         isCurrent: () => true, routeSignal: new AbortController().signal,
@@ -565,6 +572,8 @@ describe("custom Cube submission to real Limited game", () => {
       expect((await adapter.getViewForSeat(0)).pool[0]).toMatchObject({ name: back, cmc: 3, type_line: "Sorcery" });
     } finally {
       await store().leave(true);
+      clearActiveDraftPod();
+      await idbClear(getDraftStore());
       vi.unstubAllGlobals();
     }
   });
@@ -720,12 +729,9 @@ describe("custom Cube submission to real Limited game", () => {
     expect(recoveredSession).not.toBe(installedSession);
     expect(await engine.exportSession()).toBe(installedSession);
 
-    const savedUnder = (persistenceId: string) => saveDraftHostSession.mock.calls
-      .filter((call) => (call as unknown[])[0] === persistenceId)
-      .map((call) => ((call as unknown[])[1] as PersistedDraftHostSession).draftSessionJson);
     mockHostRoom();
     const poolInput = { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } };
-    const started = vi.spyOn(P2PDraftHost.prototype, "initialize");
+    const started = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation");
     const realImport = DraftAdapter.prototype.importSession;
     let releaseImport!: () => void;
     const importReleased = new Promise<void>((resolveRelease) => {
@@ -735,16 +741,9 @@ describe("custom Cube submission to real Limited game", () => {
     const importReached = new Promise<void>((resolveReach) => {
       reachImport = resolveReach;
     });
-    // Holds the recovering host after its real import has installed its session.
-    const imports = vi.spyOn(DraftAdapter.prototype, "importSession").mockImplementation(
-      async function (this: DraftAdapter, json: string, difficulty: number) {
-        const view = await realImport.call(this, json, difficulty);
-        reachImport();
-        await importReleased;
-        return view;
-      },
-    );
+    let imports: ReturnType<typeof vi.spyOn> | null = null;
     try {
+      await idbClear(getDraftStore());
       await expect(useMultiplayerDraftStore.getState().hostDraft({
         poolInput,
         kind: "Premier",
@@ -755,12 +754,23 @@ describe("custom Cube submission to real Limited game", () => {
         persistenceId: "installed-owner",
       })).resolves.toEqual({ status: "opened" });
       const installed = started.mock.contexts[0] as P2PDraftHost;
+      const boundAdapter = Reflect.get(installed, "boundAdapter") as DraftAdapter;
+      await boundAdapter.importSession(installedSession, 2);
       Reflect.set(installed, "draftStarted", true);
       const saveInstalled = () =>
         (Reflect.get(installed, "persistSessionStrict") as () => Promise<void>).call(installed);
+      // Each save carries a distinct draft code, so a landed save is told from
+      // the bytes an earlier save left.
+      Reflect.set(installed, "draftCode", "before-window-code");
       await saveInstalled();
       // Reach: the installed host's own save path saves its own session.
-      expect(savedUnder("installed-owner")).toContain(installedSession);
+      const beforeSaved = await loadDraftHostSession("installed-owner");
+      expect(beforeSaved.type).toBe("admitted");
+      if (beforeSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(beforeSaved.session.draftSessionJson).toBe(installedSession);
+      expect(beforeSaved.session.draftCode).toBe("before-window-code");
+      const baseGeneration = beforeSaved.session.generation;
+      expect(baseGeneration).toBeGreaterThan(0);
 
       const recovered: PersistedDraftHostSession = {
         persistenceId: "recovered-host",
@@ -778,6 +788,18 @@ describe("custom Cube submission to real Limited game", () => {
         draftSessionJson: recoveredSession,
         poolInput,
       };
+      await idbSet("phase-draft-host:recovered-host", recovered, getDraftStore());
+
+      // Holds the recovering host after its real import has installed its session.
+      imports = vi.spyOn(DraftAdapter.prototype, "importSession").mockImplementation(
+        async function (this: DraftAdapter, json: string, difficulty: number) {
+          const view = await realImport.call(this, json, difficulty);
+          reachImport();
+          await importReleased;
+          return view;
+        },
+      );
+
       let current = true;
       const outcome = useMultiplayerDraftStore.getState().resumeHostedDraft({
         config: {
@@ -796,20 +818,44 @@ describe("custom Cube submission to real Limited game", () => {
       });
       await importReached;
       // Reach: the recovering host's restore imported its exact saved session.
-      expect(imports.mock.calls.map(([json]) => json)).toEqual([recoveredSession]);
+      expect(imports.mock.calls.map((call: unknown[]) => call[0])).toEqual([recoveredSession]);
 
-      await saveInstalled();
+      Reflect.set(installed, "draftCode", "during-window-code");
+      const saving = saveInstalled();
       current = false;
       releaseImport();
       await outcome;
+      // The in-window save is an observed outcome: it lands.
+      await expect(saving).resolves.toBeUndefined();
 
-      expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
+      const afterSaved = await loadDraftHostSession("installed-owner");
+      expect(afterSaved.type).toBe("admitted");
+      if (afterSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(afterSaved.session.draftCode).toBe("during-window-code");
+      expect(afterSaved.session.draftSessionJson).not.toBe(recoveredSession);
+      expect(afterSaved.session.draftSessionJson).toBe(installedSession);
+      // Two writes landed in the window: the recovery's capture of the installed
+      // host persists its record once, and the in-window save is the second.
+      expect(afterSaved.session.generation).toBe(baseGeneration! + 2);
+
+      // The recovery was superseded and compensated: the installed host still
+      // owns its record and writes again.
+      expect(Reflect.get(installed, "lifecycle")).toBe("installed");
+      Reflect.set(installed, "draftCode", "after-rollback-code");
+      await expect(saveInstalled()).resolves.toBeUndefined();
+      const finalSaved = await loadDraftHostSession("installed-owner");
+      expect(finalSaved.type).toBe("admitted");
+      if (finalSaved.type !== "admitted") throw new Error("the installed host's record was not admitted");
+      expect(finalSaved.session.draftCode).toBe("after-rollback-code");
+      expect(finalSaved.session.draftSessionJson).toBe(installedSession);
+      expect(finalSaved.session.generation).toBe(baseGeneration! + 3);
       const { hostPersistenceId } = useMultiplayerDraftStore.getState();
-      expect(hostPersistenceId).not.toBeNull();
-      expect(JSON.parse(await engine.exportSession())).toEqual(JSON.parse(ownSession[hostPersistenceId!]!));
+      expect(hostPersistenceId).toBe("installed-owner");
+      expect(JSON.parse(await new DraftAdapter().exportSession())).toEqual(JSON.parse(ownSession[hostPersistenceId!]!));
     } finally {
       releaseImport();
       await useMultiplayerDraftStore.getState().leave(true);
+      await idbClear(getDraftStore());
       vi.restoreAllMocks();
     }
   }, 300_000);
@@ -890,9 +936,10 @@ describe("custom Cube submission to real Limited game", () => {
       expect(outcome).toBe("incompatible");
       expect(imports).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe("installed-owner");
-      expect(JSON.parse(await engine.exportSession())).toEqual(JSON.parse(installedSession));
+      expect(JSON.parse(await new DraftAdapter().exportSession())).toEqual(JSON.parse(installedSession));
     } finally {
       await useMultiplayerDraftStore.getState().leave(true);
+      await idbClear(getDraftStore());
       vi.restoreAllMocks();
     }
   }, 300_000);
@@ -921,6 +968,46 @@ describe("custom Cube submission to real Limited game", () => {
     expect(resolved.llmOutcome.seat).toBe(1);
     expect(resolved.llmOutcome.used, resolved.llmOutcome.error).toBe(true);
     expect(resolved.view.seats[1].fifo_progress?.completed_steps).toBe(1);
+  }, 300_000);
+
+  it("drafts_an_untimed_two_seat_cube_through_explicit_time_actions_alone", async () => {
+    const started = await new DraftAdapter().initializeCube(
+      cubeList, "Explicit-time proof", settings(20), 0, 291, "EngineBots", PROOF_NOW_MS,
+    );
+    let selections = 0;
+    let botSelections = 0;
+    for (; selections < 40; selections += 1) {
+      const legal = await withDraftEngineOperation((lease) =>
+        lease.legalDraftAutoSelection(started.owner, 0, PROOF_NOW_MS));
+      if (legal === null) break;
+      const deltas = await withDraftEngineOperation((lease) =>
+        lease.applyDraftActionAt(started.owner, legal, PROOF_NOW_MS));
+      const seats = deltas.flatMap((d) => (d.type === "SelectionAccepted" ? [d.data.seat] : []));
+      expect(seats[0]).toBe(0);
+      botSelections += seats.filter((seat) => seat === 1).length;
+    }
+    // The bot's selections arrive in the same calls, so the draft ends without a second driver.
+    expect(botSelections).toBeGreaterThan(0);
+    const view = await withDraftEngineOperation((lease) => lease.localFifoView(started.owner));
+    expect(view.status).toBe("Deckbuilding");
+    expect(view.pool).toHaveLength(20);
+    expect(selections).toBe(view.pool.length);
+  }, 300_000);
+
+  it("keeps_an_llm_seats_head_through_an_explicit_time_selection", async () => {
+    const started = await new DraftAdapter().initializeCube(
+      cubeList, "LLM explicit-time proof", settings(20), 0, 291, "LlmSeats", PROOF_NOW_MS,
+    );
+    const legal = await withDraftEngineOperation((lease) =>
+      lease.legalDraftAutoSelection(started.owner, 0, PROOF_NOW_MS));
+    expect(legal).not.toBeNull();
+    const deltas = await withDraftEngineOperation((lease) =>
+      lease.applyDraftActionAt(started.owner, legal!, PROOF_NOW_MS));
+    expect(deltas.flatMap((d) => (d.type === "SelectionAccepted" ? [d.data.seat] : []))).toEqual([0]);
+    const endpoint = JSON.stringify({ provider: "OpenAiCompatible", baseUrl: "https://provider.test/v1", model: "test" });
+    const entries = await withDraftEngineOperation((lease) =>
+      lease.localFifoBuildLlmRequests(started.owner, endpoint, {}));
+    expect(entries.map((entry) => [entry.kind, entry.seat])).toEqual([["request", 1]]);
   }, 300_000);
   it.each([true, false])("draft_wasm_gyruda_reveal_purchase_or_decline_then_living_wish (reveal=%s)", async (reveal) => {
     const gyruda = "Gyruda, Doom of Depths";

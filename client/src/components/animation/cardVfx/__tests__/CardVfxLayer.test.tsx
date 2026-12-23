@@ -10,6 +10,7 @@ import { useGameSleeveImage } from "../../../../services/gameSleeves";
 import { CARD_BACK_URL } from "../../../../services/scryfall.ts";
 import { assetKey, catalogRoot, packId } from "../../../../services/visualPacks/types.ts";
 import { DAMAGE_CAUSE_IMPACT_MS } from "../../../../animation/types.ts";
+import { resetDrawApproachEstimate } from "../../../../animation/drawApproach.ts";
 import { BOARD_CAST_MS, type BoardFlightTiming } from "../../../../animation/boardMotion.ts";
 import { cancelPresentationTails, discardPresentationTail, presentationCancelEpoch } from "../../../../animation/presentationTail.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../../stores/animationStore.ts";
@@ -17,7 +18,7 @@ import { useGameStore } from "../../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildStackEntry } from "../../../../test/factories/gameStateFactory.ts";
 import type { AnimationImageSnapshot } from "../../ResolvedAnimationImage.tsx";
 import {
   ABANDON_FADE_MS,
@@ -343,6 +344,7 @@ async function readyLayer(options?: Parameters<typeof renderLayer>[0]) {
 let unveilSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  resetDrawApproachEstimate();
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
   });
@@ -3415,4 +3417,57 @@ it("does not veil a back-only quiet flight if animation speed is now zero", asyn
   } finally {
     usePreferencesStore.setState({ animationSpeedMultiplier: previous });
   }
+});
+
+// CR 708.5: a player may look at a face-down permanent they control, so their
+// own state carries its real name. The board still shows its back.
+it.each([
+  ["never loads the art of a face-down creature and plays the Classic hit once", true],
+  ["loads the art of a face-up creature instead of falling back", false],
+])("a spell's damage %s", async (_name, faceDown) => {
+  const SHOCK = 20;
+  const state = buildGameState({
+    objects: buildObjectMap(
+      gameObjectFactory.withId(X).named("Coral Trickster").creature(2, faceDown ? 2 : 1).onBattlefield()
+        .params({ face_down: faceDown, display_visible_to_viewer: true }).build(),
+      gameObjectFactory.withId(SHOCK).named("Shock").instant()
+        .params({ zone: "Stack", color: ["Red"], display_visible_to_viewer: true }).build(),
+    ),
+    stack: [buildStackEntry({ id: SHOCK, source_id: SHOCK })],
+  });
+  const event = {
+    type: "DamageDealt", data: { source_id: SHOCK, target: { Object: X }, amount: 2, is_combat: false },
+  } as const;
+  const hit = cardVfxSpecFor(event, {
+    pre: state, post: state, stepEvents: [event], pace: 1, owningStepMs: 900, snapshotSeq: queuedSeq(),
+  });
+  if (!hit) throw new Error("the damage offered no strike");
+  const { present } = await readyLayer();
+  anchor({ "data-stack-entry": String(SHOCK) }, 600, 300);
+  addFace(anchor({ "data-permanent-card": String(X) }, 300, 100));
+
+  const classic = present(hit);
+  await frames(2);
+
+  expect(faceLoader("Coral Trickster") === null).toBe(faceDown);
+  expect(classic).toHaveBeenCalledTimes(faceDown ? 1 : 0);
+});
+
+it("a knockback with no face plays the Classic one once and never hides the card", async () => {
+  const { present } = await readyLayer();
+  anchor({ "data-permanent-card": String(X) }, 40, 400);
+  addFace(anchor({ "data-permanent-card": String(Y) }, 300, 400));
+
+  const classic = present({
+    kind: "knockback", objectId: Y, face: null, sourceId: X, amount: 3, pace: 1,
+    owningStepMs: 900, startMs: performance.now(), impactDelayMs: 200,
+  });
+  const hidden = [veiled(Y)];
+  for (let ms = 0; ms < 200 + HIT_S * 1000; ms += 100) {
+    await advance(100);
+    hidden.push(veiled(Y));
+  }
+
+  expect(classic).toHaveBeenCalledTimes(1);
+  expect(hidden).not.toContain(true);
 });
