@@ -4,6 +4,9 @@
 //! creature", was not supported. "Those tokens" and "them" then fell back to the chosen creatures:
 //! no token was made, and the original creatures gained haste and were exiled at the end step.
 //!
+//! Red Sun's Twilight ends with the same two sentences. Cast with no targets, it gave haste to the
+//! tokens an earlier spell made, and exiled them at the end step.
+//!
 //! Rulings the tests follow:
 //! - Hate Mirage: "If one of the two target creatures become illegal, you create one token that's
 //!   a copy of the one that's still a legal target. You don't create two tokens."
@@ -13,13 +16,13 @@
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, CastOutcome, GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -28,6 +31,9 @@ const HATE_MIRAGE: &str = "Choose up to two target creatures you don't control. 
     those creatures, create a token that's a copy of that creature. Those tokens gain haste. \
     Exile them at the beginning of the next end step.";
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+const RED_SUNS_TWILIGHT: &str = "Destroy up to X target artifacts. If X is 5 or more, for each \
+    artifact destroyed this way, create a token that's a copy of it. Those tokens gain haste. \
+    Exile them at the beginning of the next end step.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 
 /// The most passes one step of a test needs, so that a stuck game fails with a message.
@@ -40,12 +46,14 @@ const GRIZZLY_BEARS: Printed = ("Grizzly Bears", 2, 2, "Bear");
 const HILL_GIANT: Printed = ("Hill Giant", 3, 3, "Giant");
 const GRAY_OGRE: Printed = ("Gray Ogre", 2, 2, "Ogre");
 
-/// P0 controls nothing and holds Hate Mirage and Raise the Alarm. P1 controls the three creatures
-/// and holds Unsummon. Every spell is free to cast.
+/// P0 controls nothing and holds Hate Mirage, Raise the Alarm and Red Sun's Twilight. P1 controls
+/// the three creatures and holds Unsummon. Every spell is free to cast, except that Red Sun's
+/// Twilight has its printed cost, {X}{R}{R}. P0 has the mana to pay it with X = 5.
 struct Board {
     runner: GameRunner,
     mirage: ObjectId,
     alarm: ObjectId,
+    twilight: ObjectId,
     unsummon: ObjectId,
     bears: ObjectId,
     giant: ObjectId,
@@ -74,10 +82,20 @@ impl Board {
         let mirage = add_spell(P0, "Hate Mirage", false, HATE_MIRAGE);
         let alarm = add_spell(P0, "Raise the Alarm", true, RAISE_THE_ALARM);
         let unsummon = add_spell(P1, "Unsummon", true, UNSUMMON);
+        let twilight = scenario
+            .add_spell_to_hand_from_oracle(P0, "Red Sun's Twilight", false, RED_SUNS_TWILIGHT)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+        scenario.with_mana_pool(P0, vec![red; 7]);
         Self {
             runner: scenario.build(),
             mirage,
             alarm,
+            twilight,
             unsummon,
             bears,
             giant,
@@ -85,13 +103,19 @@ impl Board {
         }
     }
 
-    /// Casts Hate Mirage and checks that it waits on the stack with exactly `targets`.
-    fn cast_mirage(&mut self, targets: &[ObjectId]) -> CastCommit<'_> {
-        let commit = self
-            .runner
-            .cast(self.mirage)
-            .target_objects(targets)
-            .commit();
+    /// Casts `spell`, with `x` for the X in its cost, and checks that it waits on the stack with
+    /// exactly `targets`.
+    fn cast_spell(
+        &mut self,
+        spell: ObjectId,
+        x: Option<u32>,
+        targets: &[ObjectId],
+    ) -> CastCommit<'_> {
+        let mut cast = self.runner.cast(spell).target_objects(targets);
+        if let Some(x) = x {
+            cast = cast.x(x);
+        }
+        let commit = cast.commit();
         let chosen = commit
             .state()
             .stack
@@ -99,8 +123,12 @@ impl Board {
             .and_then(|entry| entry.ability())
             .map(|ability| ability.targets.clone());
         let expected: Vec<_> = targets.iter().copied().map(TargetRef::Object).collect();
-        assert_eq!(chosen, Some(expected), "Hate Mirage has the chosen targets");
+        assert_eq!(chosen, Some(expected), "the spell has the chosen targets");
         commit
+    }
+
+    fn cast_mirage(&mut self, targets: &[ObjectId]) -> CastCommit<'_> {
+        self.cast_spell(self.mirage, None, targets)
     }
 
     /// Casts Hate Mirage, lets P1 return `returned` to hand with Unsummon in response, and then
@@ -205,6 +233,40 @@ impl Board {
         assert_in_p1s_hand(state, returned);
         assert_untouched(state, &untouched);
     }
+
+    /// Makes two Soldiers and then casts `spell` with no targets. Checks that nothing is copied,
+    /// and that the Soldiers neither gain haste nor are exiled at the end step.
+    fn assert_does_nothing_without_targets(&mut self, spell: ObjectId, x: Option<u32>) {
+        let originals = [self.bears, self.giant, self.ogre];
+        let soldiers = self.raise_the_alarm();
+        let state = self.runner.state();
+        assert_eq!(
+            state.last_created_token_ids,
+            p0_tokens(state),
+            "before the cast, the last tokens created are P0's two Soldiers"
+        );
+
+        let outcome = self.cast_spell(spell, x, &[]).resolve();
+        assert_eq!(
+            stack_outcomes(&outcome, spell),
+            [StackResolutionOutcome::Resolved]
+        );
+        let state = outcome.state();
+        assert!(
+            state.last_created_token_ids.is_empty(),
+            "the spell made no token, so no token counts as the last one created"
+        );
+        assert_eq!(p0_tokens(state), soldiers, "no copy is made");
+        for soldier in &soldiers {
+            assert!(!has_haste(state, *soldier), "a Soldier does not gain haste");
+        }
+        assert_untouched(state, &originals);
+
+        assert!(self.exiled_by_the_end_step().is_empty());
+        let state = self.runner.state();
+        assert_eq!(p0_tokens(state), soldiers, "both Soldiers remain");
+        assert_untouched(state, &originals);
+    }
 }
 
 fn names<'a>(state: &'a GameState, ids: &[ObjectId]) -> Vec<&'a str> {
@@ -266,7 +328,7 @@ fn assert_hasty_copies(state: &GameState, expected: &[Printed]) -> Vec<ObjectId>
     copies
 }
 
-/// Checks that Hate Mirage did nothing to these creatures of P1.
+/// Checks that the spell did nothing to these creatures of P1.
 fn assert_untouched(state: &GameState, creatures: &[ObjectId]) {
     for id in creatures {
         let creature = &state.objects[id];
@@ -308,44 +370,21 @@ fn each_chosen_creature_gets_one_copy_until_the_end_step() {
     assert_untouched(state, &originals);
 }
 
-/// CR 115.6: "up to two" also allows no target. The copy step still runs, and makes nothing, so
-/// "those tokens" and "them" name no token, not even the ones P0 made before.
+/// CR 115.6: "up to two" also allows no target. Nothing is copied, so "those tokens" and "them"
+/// name no token, not even the ones P0 made before.
 #[test]
 fn no_chosen_creature_means_no_copy_and_no_effect_on_earlier_tokens() {
     let mut board = Board::new();
-    let originals = [board.bears, board.giant, board.ogre];
-    let soldiers = board.raise_the_alarm();
+    board.assert_does_nothing_without_targets(board.mirage, None);
+}
 
-    let outcome = board.cast_mirage(&[]).resolve();
-    assert_eq!(
-        stack_outcomes(&outcome, board.mirage),
-        [StackResolutionOutcome::Resolved]
-    );
-    let copy_steps = outcome
-        .events()
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                GameEvent::EffectResolved { kind: EffectKind::CopyTokenOf, source_id, .. }
-                    if *source_id == board.mirage
-            )
-        })
-        .count();
-    assert_eq!(copy_steps, 1, "Hate Mirage's copy step runs once");
-    assert_eq!(p0_tokens(outcome.state()), soldiers, "no copy is made");
-    for soldier in &soldiers {
-        assert!(
-            !has_haste(outcome.state(), *soldier),
-            "a Soldier does not gain haste"
-        );
-    }
-    assert_untouched(outcome.state(), &originals);
-
-    assert!(board.exiled_by_the_end_step().is_empty());
-    let state = board.runner.state();
-    assert_eq!(p0_tokens(state), soldiers, "both Soldiers remain");
-    assert_untouched(state, &originals);
+/// CR 115.6: the "up to X" of Red Sun's Twilight also allows no target. With X = 5 its copy
+/// sentence applies, but nothing was destroyed, so "those tokens" and "them" name no token, not
+/// even the ones P0 made before.
+#[test]
+fn red_suns_twilight_without_targets_leaves_earlier_tokens_alone() {
+    let mut board = Board::new();
+    board.assert_does_nothing_without_targets(board.twilight, Some(5));
 }
 
 /// CR 608.2b: the first target is illegal on resolution, so only the second one is copied.
