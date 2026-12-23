@@ -424,10 +424,9 @@ mod tests {
 
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        scenario.with_mana_pool(
-            P0,
-            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 13],
-        );
+        let mut mana = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 13];
+        mana.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+        scenario.with_mana_pool(P0, mana);
         for player in [P0, P1] {
             scenario.with_library_top(player, &["Plains"; 10]);
         }
@@ -435,7 +434,7 @@ mod tests {
             P1, "Adanto Vanguard", 1, 1,
             "As long as this creature is attacking, it gets +2/+0.\nPay 4 life: This creature gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
         ).id();
-        let [first_expel, second_expel, retribution] = [
+        let [first_expel, second_expel, retribution, hydrosurge] = [
             EXPEL,
             EXPEL,
             (
@@ -443,10 +442,15 @@ mod tests {
                 "{2}{W}",
                 "Destroy all creatures with power 4 or greater. They can't be regenerated.",
             ),
+            (
+                "Hydrosurge",
+                "{U}",
+                "Target creature gets -5/-0 until end of turn.",
+            ),
         ]
         .map(|(name, cost, text)| {
             scenario
-                .add_spell_to_hand_from_oracle(P0, name, false, text)
+                .add_spell_to_hand_from_oracle(P0, name, name == "Hydrosurge", text)
                 .with_mana_cost(parse_mtgjson_mana_cost(cost))
                 .id()
         });
@@ -529,6 +533,16 @@ mod tests {
         announce(&mut other, retribution);
         assert_eq!(other.state().players[0].chosen_number(), Some(10));
         assert_eq!(answer(&other), keeps_its_life);
+
+        // No number from 0 up reaches power -4, so the 4 life would buy nothing.
+        let mut shrunk = GameRunner::from_state(runner.state().clone());
+        shrunk.cast(hydrosurge).target_object(vanguard).resolve();
+        assert_eq!(
+            shrunk.state().objects[&vanguard].power(Reader::Outside),
+            Some(-4)
+        );
+        announce(&mut shrunk, second_expel);
+        assert_eq!(answer(&shrunk), keeps_its_life);
 
         announce(&mut runner, second_expel);
         assert_eq!(runner.state().players[0].chosen_number(), Some(10));
