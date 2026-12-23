@@ -175,7 +175,8 @@ async function loadCastablePendingCast(page: Page, boardLayout: "split" | "focus
 /** Stops the page's clock and lets every animation under way come to rest, so
  *  the surface does not move between aiming and pressing. */
 async function stopClock(page: Page): Promise<void> {
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  // The clock runs on until this call reaches the page, which takes seconds on a slow runner.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
   await page.clock.runFor(2000);
 }
 
