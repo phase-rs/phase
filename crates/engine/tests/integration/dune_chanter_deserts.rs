@@ -21,7 +21,7 @@ use engine::game::engine::EngineError;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::AbilityKind;
+use engine::types::ability::{AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
@@ -129,6 +129,12 @@ fn add_mana(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaType]) 
         .map(|color| ManaUnit::new(*color, ObjectId(0), false, vec![]))
         .collect();
     scenario.with_mana_pool(player, units);
+}
+
+/// Gives a hand-built game the creature types a real game starts with, which
+/// "loses all other ... creature types" reads (CR 205.3m).
+fn know_every_creature_type(runner: &mut GameRunner) {
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
 }
 
 // ---------------------------------------------------------------------------
@@ -919,6 +925,427 @@ fn an_older_effect_waits_for_the_newer_one_that_changes_what_it_applies_to() {
         "Life and Limb animates the new Forest",
     );
     assert_subtypes(&runner, bears, &["Forest", "Saproling"], "the new Forest");
+}
+
+/// CR 305.7 + CR 613.7: Song of the Dryads on a land makes nothing a land that
+/// wasn't one, so Dune Chanter's older effect doesn't depend on the Song's. The
+/// Song applies last and replaces Desert.
+#[test]
+fn song_of_the_dryads_on_your_land_removes_desert() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let enchanted = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Green; 3]);
+    let mut runner = scenario.build();
+
+    runner.cast(song).target_object(enchanted).resolve();
+
+    assert_zone(&runner, song, Zone::Battlefield, "the Song");
+    assert_subtypes(&runner, enchanted, FOREST, "the enchanted Forest");
+    assert_subtypes(&runner, other, DESERT_FOREST, "your other Forest");
+}
+
+/// Song of the Dryads on your creature does make it a land, so Dune Chanter's
+/// older effect waits for the Song's and adds Desert to the new Forest.
+#[test]
+fn song_of_the_dryads_on_your_creature_makes_it_a_desert() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Green; 3]);
+    let mut runner = scenario.build();
+
+    runner.cast(song).target_object(bears).resolve();
+
+    assert_core_types(&runner, bears, &[CoreType::Land], "the enchanted Bears");
+    assert_subtypes(&runner, bears, DESERT_FOREST, "the enchanted Bears");
+}
+
+/// P0's Dune Chanter and two Forests, one of them made an Island by Jinx on P1's
+/// turn. P1 then cast a card whose effect is newer than Jinx's.
+struct JinxedBoard {
+    runner: GameRunner,
+    jinxed: ObjectId,
+    /// P1's permanent the newer effect applies to.
+    companion: ObjectId,
+}
+
+/// Builds a [`JinxedBoard`] where P1 casts `newer`, on `companion` if it targets.
+/// Asserts what every such board shares. The newer effect makes no permanent of
+/// P0's a land that wasn't one, so Dune Chanter's effect doesn't depend on it
+/// (CR 613.8a) and stays before Jinx's (CR 613.7).
+#[track_caller]
+fn jinx_a_forest_then_cast(
+    newer: &str,
+    mana: &[ManaType],
+    companion: &str,
+    targets_companion: bool,
+    other_forest: &[&str],
+) -> JinxedBoard {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let jinxed = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let jinx = scenario.add_real_card(P0, "Jinx", Zone::Hand, db());
+    let companion = scenario.add_real_card(P1, companion, Zone::Battlefield, db());
+    let newer = scenario.add_real_card(P1, newer, Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Colorless]);
+    add_mana(&mut scenario, P1, mana);
+    let mut runner = build_with_active(scenario, P1);
+    know_every_creature_type(&mut runner);
+
+    pass(&mut runner);
+    runner
+        .cast(jinx)
+        .target_object(jinxed)
+        .choose_option("Island")
+        .resolve();
+    assert_subtypes(&runner, jinxed, &["Island"], "before the newer effect");
+    if runner.state().waiting_for == (WaitingFor::Priority { player: P0 }) {
+        pass(&mut runner);
+    }
+    let mut cast = runner.cast(newer);
+    if targets_companion {
+        cast = cast.target_object(companion);
+    }
+    cast.resolve();
+
+    assert_zone(&runner, newer, Zone::Battlefield, "P1's card");
+    assert_subtypes(&runner, jinxed, &["Island"], "the jinxed Forest");
+    assert_subtypes(&runner, other, other_forest, "your other Forest");
+    JinxedBoard {
+        runner,
+        jinxed,
+        companion,
+    }
+}
+
+/// Imprisoned in the Moon replaces the card types of P1's creature.
+#[test]
+fn imprisoning_an_opponents_creature_does_not_restore_desert() {
+    let JinxedBoard {
+        runner, companion, ..
+    } = jinx_a_forest_then_cast(
+        "Imprisoned in the Moon",
+        &[ManaType::Blue; 3],
+        "Grizzly Bears",
+        true,
+        DESERT_FOREST,
+    );
+    assert_core_types(&runner, companion, &[CoreType::Land], "P1's Bears");
+    assert_subtypes(&runner, companion, &[], "P1's Bears");
+}
+
+/// Darksteel Mutation replaces card types too, with types Dune Chanter's effect
+/// doesn't read.
+#[test]
+fn darksteel_mutation_does_not_restore_desert() {
+    let JinxedBoard {
+        runner, companion, ..
+    } = jinx_a_forest_then_cast(
+        "Darksteel Mutation",
+        &[ManaType::White; 2],
+        "Grizzly Bears",
+        true,
+        DESERT_FOREST,
+    );
+    assert_core_types(
+        &runner,
+        companion,
+        &[CoreType::Artifact, CoreType::Creature],
+        "P1's Bears",
+    );
+    assert_subtypes(&runner, companion, &["Insect"], "P1's Bears");
+}
+
+/// Awaken the Ancient says "It's still a land" of an enchanted Mountain, which is
+/// a land already (CR 205.1b).
+#[test]
+fn awaken_the_ancient_does_not_restore_desert() {
+    let JinxedBoard {
+        runner, companion, ..
+    } = jinx_a_forest_then_cast(
+        "Awaken the Ancient",
+        &[ManaType::Red; 4],
+        "Mountain",
+        true,
+        DESERT_FOREST,
+    );
+    assert_core_types(
+        &runner,
+        companion,
+        &[CoreType::Land, CoreType::Creature],
+        "P1's Mountain",
+    );
+    assert_subtypes(&runner, companion, &["Mountain", "Giant"], "P1's Mountain");
+}
+
+/// P1's Ashaya makes only P1's creatures lands.
+#[test]
+fn an_opponents_ashaya_does_not_restore_desert() {
+    let JinxedBoard {
+        runner, companion, ..
+    } = jinx_a_forest_then_cast(
+        "Ashaya, Soul of the Wild",
+        &[ManaType::Green; 5],
+        "Grizzly Bears",
+        false,
+        DESERT_FOREST,
+    );
+    assert_core_types(
+        &runner,
+        companion,
+        &[CoreType::Creature, CoreType::Land],
+        "P1's Bears",
+    );
+    assert_subtypes(&runner, companion, &["Bear", "Forest"], "P1's Bears");
+}
+
+/// P1's Toph makes only P1's artifacts lands.
+#[test]
+fn an_opponents_toph_does_not_restore_desert() {
+    let JinxedBoard {
+        runner, companion, ..
+    } = jinx_a_forest_then_cast(
+        "Toph, the First Metalbender",
+        &[
+            ManaType::Red,
+            ManaType::Green,
+            ManaType::White,
+            ManaType::White,
+        ],
+        "Sol Ring",
+        false,
+        DESERT_FOREST,
+    );
+    assert_core_types(
+        &runner,
+        companion,
+        &[CoreType::Artifact, CoreType::Land],
+        "P1's Sol Ring",
+    );
+    assert_subtypes(&runner, companion, &[], "P1's Sol Ring");
+}
+
+/// Life and Limb applies to every Forest and Saproling, but with no Saproling
+/// everything it applies to is a land already. The jinxed land is no Forest when
+/// Life and Limb applies.
+#[test]
+fn life_and_limb_without_a_saproling_does_not_restore_desert() {
+    let JinxedBoard {
+        runner,
+        jinxed,
+        companion,
+    } = jinx_a_forest_then_cast(
+        "Life and Limb",
+        &[ManaType::Green; 4],
+        "Forest",
+        false,
+        &["Forest", "Desert", "Saproling"],
+    );
+    assert_core_types(&runner, jinxed, &[CoreType::Land], "the jinxed Forest");
+    assert_core_types(
+        &runner,
+        companion,
+        &[CoreType::Land, CoreType::Creature],
+        "P1's Forest",
+    );
+    assert_subtypes(&runner, companion, &["Forest", "Saproling"], "P1's Forest");
+}
+
+/// Your own Toph does make your artifact a land, so Dune Chanter's older effect
+/// waits for Toph's.
+#[test]
+fn an_artifact_your_toph_makes_a_land_is_a_desert() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db());
+    let toph = scenario.add_real_card(P0, "Toph, the First Metalbender", Zone::Hand, db());
+    add_mana(
+        &mut scenario,
+        P0,
+        &[
+            ManaType::Red,
+            ManaType::Green,
+            ManaType::White,
+            ManaType::White,
+        ],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(toph).resolve();
+
+    assert_core_types(
+        &runner,
+        ring,
+        &[CoreType::Artifact, CoreType::Land],
+        "your Sol Ring",
+    );
+    assert_subtypes(&runner, ring, &["Desert"], "your Sol Ring");
+}
+
+/// CR 613.8a: Toph reads the artifact card type Darksteel Mutation gives your
+/// Bears, so Toph's older effect waits for the Mutation's.
+#[test]
+fn toph_waits_for_darksteel_mutation_to_make_an_artifact() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Toph, the First Metalbender", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::White; 2]);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(mutation).target_object(bears).resolve();
+
+    assert_core_types(
+        &runner,
+        bears,
+        &[CoreType::Artifact, CoreType::Creature, CoreType::Land],
+        "the mutated Bears",
+    );
+    assert_subtypes(&runner, bears, &["Insect"], "the mutated Bears");
+}
+
+/// CR 613.7 + CR 613.8a: Imprisoned in the Moon on an opponent's creature gives
+/// Prismatic Omen no new land, so the Omen's effect stays before Ultima's newer
+/// one and the blighted land keeps no land type.
+#[test]
+fn imprisoned_in_the_moon_does_not_restore_types_ultima_removed() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Prismatic Omen", Zone::Battlefield, db());
+    let ultima = scenario.add_real_card(P0, "Ultima, Origin of Oblivion", Zone::Battlefield, db());
+    let blighted = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    }
+    let imprisoned = scenario.add_real_card(P0, "Imprisoned in the Moon", Zone::Hand, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(ultima, AttackTarget::Player(P1))])
+        .expect("Ultima attacks");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(blighted)),
+        })
+        .expect("your Forest is a legal target");
+    runner.advance_until_stack_empty();
+    let every_basic_type = ["Forest", "Plains", "Island", "Swamp", "Mountain"];
+    assert_subtypes(&runner, blighted, &[], "blighted, before Imprisoned");
+    assert_subtypes(&runner, other, &every_basic_type, "before Imprisoned");
+
+    pass_until(&mut runner, "P0's second main phase", |r| {
+        r.state().phase == Phase::PostCombatMain
+            && r.state().waiting_for == (WaitingFor::Priority { player: P0 })
+    });
+    runner.cast(imprisoned).target_object(bears).resolve();
+
+    assert_core_types(&runner, bears, &[CoreType::Land], "P1's Bears");
+    assert_subtypes(&runner, blighted, &[], "the blighted Forest");
+    assert_subtypes(&runner, other, &every_basic_type, "your other Forest");
+}
+
+/// CR 205.1a + CR 613.7: Darksteel Mutation on your creature leaves it a
+/// creature, so Arcane Adaptation's older effect doesn't depend on the
+/// Mutation's, which removes the chosen type.
+#[test]
+fn darksteel_mutation_removes_the_type_arcane_adaptation_added() {
+    let mut scenario = board();
+    let adaptation = scenario.add_real_card(P0, "Arcane Adaptation", Zone::Hand, db());
+    let mutation = scenario.add_real_card(P0, "Darksteel Mutation", Zone::Hand, db());
+    let mutated = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let mut mana = vec![ManaType::Blue; 3];
+    mana.extend([ManaType::White; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(adaptation).choose_option("Elf").resolve();
+    assert_subtypes(&runner, mutated, &["Bear", "Elf"], "before the Mutation");
+    runner.cast(mutation).target_object(mutated).resolve();
+
+    assert_core_types(
+        &runner,
+        mutated,
+        &[CoreType::Artifact, CoreType::Creature],
+        "the mutated Bears",
+    );
+    assert_subtypes(&runner, mutated, &["Insect"], "the mutated Bears");
+    assert_subtypes(&runner, other, &["Bear", "Elf"], "your other Bears");
+}
+
+/// CR 613.8a: Awaken the Ancient makes your Mountain a creature, so Arcane
+/// Adaptation's older effect waits for it.
+#[test]
+fn arcane_adaptation_waits_for_awaken_the_ancient_to_make_a_creature() {
+    let mut scenario = board();
+    let adaptation = scenario.add_real_card(P0, "Arcane Adaptation", Zone::Hand, db());
+    let awaken = scenario.add_real_card(P0, "Awaken the Ancient", Zone::Hand, db());
+    let mountain = scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db());
+    let mut mana = vec![ManaType::Blue; 3];
+    mana.extend([ManaType::Red; 4]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+
+    runner.cast(adaptation).choose_option("Elf").resolve();
+    assert_subtypes(&runner, mountain, &["Mountain"], "not a creature yet");
+    runner.cast(awaken).target_object(mountain).resolve();
+
+    assert_subtypes(
+        &runner,
+        mountain,
+        &["Mountain", "Giant", "Elf"],
+        "the awakened Mountain",
+    );
+}
+
+/// CR 613.8a + CR 613.8c: whether one effect waits for another is read from the
+/// whole battlefield, also when only a new permanent is being evaluated. March of
+/// the Machines makes your legendary artifact a creature, so Xenograft's older
+/// effect waits for it and applies after Curse of Conformity's, which reads only
+/// nonlegendary creatures and waits for nothing. A creature that resolves later
+/// gets the same order as the one already there.
+#[test]
+fn a_permanent_that_enters_later_follows_the_same_order() {
+    let mut scenario = board();
+    let xenograft = scenario.add_real_card(P0, "Xenograft", Zone::Hand, db());
+    let curse = scenario.add_real_card(P0, "Curse of Conformity", Zone::Hand, db());
+    let march = scenario.add_real_card(P0, "March of the Machines", Zone::Hand, db());
+    let thumb = scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db());
+    let old_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let new_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    let mut mana = vec![ManaType::Blue; 9];
+    mana.extend([ManaType::White; 5]);
+    mana.extend([ManaType::Green; 2]);
+    add_mana(&mut scenario, P0, &mana);
+    let mut runner = scenario.build();
+    know_every_creature_type(&mut runner);
+
+    runner.cast(xenograft).choose_option("Elf").resolve();
+    assert_subtypes(&runner, old_bears, &["Bear", "Elf"], "under Xenograft");
+    runner.cast(curse).target_player(P0).resolve();
+    assert_subtypes(&runner, old_bears, &[], "the Curse is newer");
+    runner.cast(march).resolve();
+    assert_subtypes(&runner, thumb, &["Elf"], "the animated Krark's Thumb");
+    assert_subtypes(
+        &runner,
+        old_bears,
+        &["Elf"],
+        "Xenograft waits for the March",
+    );
+
+    runner.cast(new_bears).resolve();
+
+    assert_zone(&runner, new_bears, Zone::Battlefield, "the new Bears");
+    assert_subtypes(&runner, new_bears, &["Elf"], "the new Bears");
 }
 
 // ---------------------------------------------------------------------------

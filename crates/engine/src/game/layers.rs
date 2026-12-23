@@ -6554,6 +6554,17 @@ fn prepare_incremental_flush(
             &active_effects,
         )
         || any_active_static_condition_perturbed_by_entry(state, entered_ids, truth)
+        || {
+            // CR 613.8a: whether one layer-4 effect changes what another applies to
+            // is read from the whole board, and the order it gives also holds for an
+            // entrant the change doesn't touch. The restricted pass previews only
+            // the entrants, so it can't decide that order.
+            let type_effects: Vec<&ActiveContinuousEffect> = active_effects
+                .iter()
+                .filter(|effect| effect.layer == Layer::Type)
+                .collect();
+            type_selection_can_depend_on_state(state, &type_effects)
+        }
         // CR 613.1 + CR 613.1b: the incremental arm re-derives only BATTLEFIELD recipients
         // (`incremental_recipient_ids`), so a continuous effect naming a STACK object as a
         // recipient would leave that object's controller at whatever the last full pass wrote
@@ -11011,8 +11022,8 @@ fn order_with_dependencies(
 
     // CR 613.8c: This fixed graph serves buckets no live selector takes. `depends_on`
     // compares what the effects write and read, which applying an effect of the bucket
-    // doesn't change. Buckets with a live provider read, a control change, or a layer-4
-    // dependency decided by the current state use the one-at-a-time selectors below.
+    // doesn't change. Buckets with a live provider read, a control change, or a possible
+    // layer-4 dependency use the one-at-a-time selectors below, which ask the current state.
     // Each effect's modifications are emitted together, in written order (an engine
     // convention; CR 613.7a gives a static ability's effects one shared timestamp).
     dependency_application_order(dependencies, in_degree)
@@ -11106,13 +11117,29 @@ fn needs_creature_type_grant_selection(
     })
 }
 
-/// CR 613.8a: whether a layer-4 bucket needs the live selector: it holds a
-/// grant of every creature type with a possible dependency
-/// (`needs_creature_type_grant_selection`), or a land-type setting that can end
+/// CR 613.8a: whether a layer-4 bucket needs the live selector: it holds an
+/// effect whose selection another one may change
+/// (`type_selection_can_depend_on_state`), or a land-type setting that can end
 /// another effect (`needs_land_type_setting_selection`).
 fn needs_live_type_selection(state: &GameState, effects: &[&ActiveContinuousEffect]) -> bool {
+    needs_land_type_setting_selection(effects) || type_selection_can_depend_on_state(state, effects)
+}
+
+/// CR 613.8a: whether a layer-4 bucket holds two effects one of which writes a
+/// type the other's affected filter reads (`depends_on`), or a grant of every
+/// creature type with a possible dependency
+/// (`needs_creature_type_grant_selection`). Whether applying the one changes
+/// what the other applies to depends on every object either can reach.
+fn type_selection_can_depend_on_state(
+    state: &GameState,
+    effects: &[&ActiveContinuousEffect],
+) -> bool {
     needs_creature_type_grant_selection(state, effects)
-        || needs_land_type_setting_selection(effects)
+        || effects.iter().any(|dependent| {
+            effects
+                .iter()
+                .any(|provider| depends_on(dependent, provider, state))
+        })
 }
 
 /// CR 305.7 + CR 613.8a: whether a layer-4 bucket holds a land-type setting and
@@ -11162,28 +11189,6 @@ fn type_change_can_change_selection(
         .intersects(effect_affected_filter_reads(state, effect))
         && FilterTypeLineReads::of(state, &effect.affected_filter, effect.source_id)
             .can_be_changed_by(modification)
-}
-
-/// CR 205.2a: the one card type a type filter names.
-fn named_card_type(type_filter: &TypeFilter) -> Option<CoreType> {
-    match type_filter {
-        TypeFilter::Creature => Some(CoreType::Creature),
-        TypeFilter::Land => Some(CoreType::Land),
-        TypeFilter::Artifact => Some(CoreType::Artifact),
-        TypeFilter::Enchantment => Some(CoreType::Enchantment),
-        TypeFilter::Instant => Some(CoreType::Instant),
-        TypeFilter::Sorcery => Some(CoreType::Sorcery),
-        TypeFilter::Planeswalker => Some(CoreType::Planeswalker),
-        TypeFilter::Battle => Some(CoreType::Battle),
-        TypeFilter::Kindred => Some(CoreType::Kindred),
-        TypeFilter::Scheme => Some(CoreType::Scheme),
-        TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Any
-        | TypeFilter::Non(_)
-        | TypeFilter::Subtype(_)
-        | TypeFilter::AnyOf(_) => None,
-    }
 }
 
 /// CR 205.1 + CR 613.8a: what an affected filter reads, with the card types,
@@ -11266,7 +11271,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | TypeFilter::Planeswalker
             | TypeFilter::Battle
             | TypeFilter::Kindred
-            | TypeFilter::Scheme => self.card_types.extend(named_card_type(type_filter)),
+            | TypeFilter::Scheme => self.card_types.extend(type_filter.named_card_type()),
         }
     }
 
@@ -11337,34 +11342,6 @@ impl<'a> FilterTypeLineReads<'a> {
     }
 }
 
-/// CR 613.8a: whether `provider` adds a card type that everything it applies to
-/// already has, so applying it changes nothing another effect can read. True
-/// when its filter requires that card type ("Enchanted land ... is still a
-/// land"), or when it is bound to particular objects that all have it: an
-/// animated land's "It's still a land" (CR 205.1b).
-fn adds_card_type_already_held(state: &GameState, provider: &ActiveContinuousEffect) -> bool {
-    let ContinuousModification::AddType { core_type } = provider.modification else {
-        return false;
-    };
-    let holds = |id: &ObjectId| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|object| object.card_types.core_types.contains(&core_type))
-    };
-    if let Some(fixed) = &provider.fixed_affected_set {
-        return fixed.iter().all(|recipient| holds(&recipient.object_id));
-    }
-    match &provider.affected_filter {
-        TargetFilter::SelfRef => holds(&provider.source_id),
-        TargetFilter::SpecificObject { id } => holds(id),
-        TargetFilter::Typed(TypedFilter { type_filters, .. }) => type_filters
-            .iter()
-            .any(|required| named_card_type(required) == Some(core_type)),
-        _ => false,
-    }
-}
-
 /// The characteristic kinds `effect`'s affected filter reads, evaluated from
 /// the effect's own source in the current state
 /// (`source_relative_filter_characteristic_reads`).
@@ -11407,9 +11384,10 @@ fn continuous_effect_identity(
 
 /// CR 613.1d + CR 613.8a-c: apply a layer-4 bucket one effect at a time when
 /// some of its dependencies are questions about the current state
-/// (`needs_live_type_selection`): those of a grant of every creature type, and
-/// whether a land-type setting ends another effect
-/// (`live_land_type_setting_dependencies`).
+/// (`needs_live_type_selection`): whether a type change changes what another
+/// effect applies to (`live_type_selection_providers`), those of a grant of
+/// every creature type (`live_creature_type_grant_dependencies`), and whether a
+/// land-type setting ends another effect (`live_land_type_setting_dependencies`).
 ///
 /// CR 205.3d: "An object can't gain a subtype that doesn't correspond to one of
 /// that object's types", so the grant adds creature types only to a recipient
@@ -11423,7 +11401,6 @@ fn continuous_effect_identity(
 /// (CR 613.8c): an effect that animates the recipient only once an earlier
 /// effect has stopped it being a creature becomes a dependency then, and one
 /// that animates a recipient already a creature, or another object, is none.
-/// The `depends_on` relation supplies every other edge.
 fn apply_type_effects_in_dependency_order(
     state: &mut GameState,
     effects: &[&ActiveContinuousEffect],
@@ -11434,31 +11411,20 @@ fn apply_type_effects_in_dependency_order(
 ) {
     let sorted = sorted_for_dependency_ordering(effects);
     let (members, node_of) = effect_nodes_with_index(&sorted, state);
-    // `static_dependencies[node]` lists the nodes `node` depends on.
-    let mut static_dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    // `selection_providers[node]` lists the nodes that may change what `node`
+    // applies to. A layer-4 bucket holds no copy effect (layer 1) and no grant of
+    // a static ability (layer 6), so every `depends_on` pair is of that kind.
+    let mut selection_providers: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
     for (provider, dependent) in fixed_node_dependencies(&sorted, &node_of, state) {
-        static_dependencies[dependent].push(provider);
+        selection_providers[dependent].push(provider);
     }
 
     // Pending nodes stay in `effect_nodes` order, which `select_next_effect`
     // reads as timestamp order.
     let mut pending: Vec<usize> = (0..members.len()).collect();
-    let mut position_of: Vec<Option<usize>> = vec![None; members.len()];
     while !pending.is_empty() {
         let next = {
-            position_of.fill(None);
-            for (position, &node) in pending.iter().enumerate() {
-                position_of[node] = Some(position);
-            }
-            let mut edges: Vec<Vec<usize>> = pending
-                .iter()
-                .map(|&node| {
-                    static_dependencies[node]
-                        .iter()
-                        .filter_map(|&provider| position_of[provider])
-                        .collect()
-                })
-                .collect();
+            let mut edges: Vec<Vec<usize>> = vec![Vec::new(); pending.len()];
             for (dependent_position, provider_position) in live_creature_type_grant_dependencies(
                 state,
                 &sorted,
@@ -11482,6 +11448,29 @@ fn apply_type_effects_in_dependency_order(
                     edges[dependent_position].push(provider_position);
                 }
             }
+            // CR 613.8b: the oldest effect applies next when it depends on nothing,
+            // so the others' selections are read only when it does.
+            let mut dependent_position = 0;
+            while dependent_position < pending.len()
+                && (dependent_position == 0 || !edges[0].is_empty())
+            {
+                for provider_position in live_type_selection_providers(
+                    state,
+                    &sorted,
+                    &members,
+                    &pending,
+                    dependent_position,
+                    &selection_providers[pending[dependent_position]],
+                    restrict_to,
+                    abilities_suppressed,
+                    started_effect_sets,
+                ) {
+                    if !edges[dependent_position].contains(&provider_position) {
+                        edges[dependent_position].push(provider_position);
+                    }
+                }
+                dependent_position += 1;
+            }
             select_next_effect(&edges)
         };
         // An effect's modifications apply together, in written order (`effect_nodes`).
@@ -11496,6 +11485,63 @@ fn apply_type_effects_in_dependency_order(
             );
         }
     }
+}
+
+/// CR 613.8a: the positions in `pending` of the effects that would change what
+/// the effect at `dependent_position` applies to, in the current state.
+/// `candidates` lists the nodes that write a type its affected filter reads;
+/// each pending one is previewed. Dune Chanter's "Lands you control" waits for
+/// Imprisoned in the Moon on your creature, which becomes a land, but not for
+/// one on a land or on an opponent's creature: those change none of your lands,
+/// and the two effects apply in timestamp order (CR 613.7).
+#[allow(clippy::too_many_arguments)]
+fn live_type_selection_providers(
+    state: &mut GameState,
+    sorted: &[&ActiveContinuousEffect],
+    members: &[Vec<usize>],
+    pending: &[usize],
+    dependent_position: usize,
+    candidates: &[usize],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> Vec<usize> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut zone_cache = LayerZoneObjectCache::default();
+    let mut affected_ids = |state: &GameState, effect: &ActiveContinuousEffect| {
+        prospective_affected_ids(
+            state,
+            effect,
+            restrict_to,
+            abilities_suppressed,
+            &mut zone_cache,
+            started_effect_sets,
+        )
+    };
+    // CR 613.6: one effect's modifications share one affected set.
+    let dependent = sorted[members[pending[dependent_position]][0]];
+    let without = affected_ids(state, dependent);
+    let mut providers = Vec::new();
+    for (position, &node) in pending.iter().enumerate() {
+        if !candidates.contains(&node) {
+            continue;
+        }
+        let entries: Vec<&ActiveContinuousEffect> =
+            members[node].iter().map(|&entry| sorted[entry]).collect();
+        let reach = affected_ids(state, entries[0]);
+        if reach.is_empty() {
+            continue;
+        }
+        let with = read_with_type_effect_applied(state, &reach, &entries, |state| {
+            affected_ids(state, dependent)
+        });
+        if with != without {
+            providers.push(position);
+        }
+    }
+    providers
 }
 
 /// CR 305.7 + CR 613.8a: `(dependent, provider)` positions into `pending` for
@@ -11874,10 +11920,11 @@ fn owns_creature_types_after<'m>(
 /// CR 613.1d + CR 613.8a: `read` of the state as it stands with one effect's
 /// layer-4 modifications (`entries`, in written order) applied to
 /// `recipients` through the per-object layer-4 authority, then those
-/// recipients restored. The preview restores each recipient's card types.
-/// Basic land-type setters run in the full apply path;
-/// `live_land_type_setting_dependencies` accounts for the abilities they remove
-/// (CR 305.7).
+/// recipients restored. A land-type setting replaces the land's subtypes and
+/// removes its abilities (CR 305.7), so its recipients are restored whole; any
+/// other layer-4 modification changes only card types.
+/// `live_land_type_setting_dependencies` accounts for the effects those
+/// abilities generate.
 fn read_with_type_effect_applied<R>(
     state: &mut GameState,
     recipients: &[ObjectId],
@@ -11890,13 +11937,27 @@ fn read_with_type_effect_applied<R>(
         .iter()
         .map(|entry| effect_chosen_subtype(state, entry))
         .collect();
-    let mut saved = Vec::with_capacity(recipients.len());
+    let sets_land_type = entries
+        .iter()
+        .any(|entry| removes_abilities_in_type_layer(&entry.modification));
+    let mut saved_card_types = Vec::with_capacity(recipients.len());
+    let mut saved_objects = Vec::new();
     for &id in recipients {
         let Some(object) = state.objects.get_mut(&id) else {
             continue;
         };
-        saved.push((id, object.card_types.clone()));
+        if sets_land_type {
+            saved_objects.push((id, object.clone()));
+        } else {
+            saved_card_types.push((id, object.card_types.clone()));
+        }
         for (entry, chosen_subtype) in entries.iter().zip(&chosen_subtypes) {
+            if let Some(land_type) =
+                land_type_set_by(&entry.modification, chosen_subtype.as_deref())
+            {
+                set_land_subtype_replacing(object, land_type.to_string());
+                continue;
+            }
             let _ = apply_type_or_color_modification(
                 object,
                 &entry.modification,
@@ -11908,10 +11969,13 @@ fn read_with_type_effect_applied<R>(
         }
     }
     let result = read(state);
-    for (id, card_types) in saved {
+    for (id, card_types) in saved_card_types {
         if let Some(object) = state.objects.get_mut(&id) {
             object.card_types = card_types;
         }
+    }
+    for (id, object) in saved_objects {
+        state.objects.insert(id, object);
     }
     result
 }
@@ -12680,11 +12744,12 @@ fn granted_static_dependency(
 /// it stays over-broad: for a type change, `b` need only write a type `a`'s
 /// filter tests (`type_change_can_change_selection`); for abilities and P/T, any
 /// change counts whenever the filter references that axis. It covers "what it
-/// applies to" only. Existence changed by a land-type setting (CR 305.7) and
-/// every edge of a grant of every creature type are decided in the current
-/// state by the layer-4 selector (`needs_live_type_selection`), and the
-/// referenced-provider reader uses the state-aware preview above, each with
-/// one-at-a-time CR 613.8c reevaluation.
+/// applies to" only. The layer-4 selector (`needs_live_type_selection`) asks the
+/// current state whether such a type change does change the affected set, and
+/// also decides existence changed by a land-type setting (CR 305.7) and every
+/// edge of a grant of every creature type. The referenced-provider reader uses
+/// the state-aware preview above. Each reevaluates one effect at a time
+/// (CR 613.8c).
 fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &GameState) -> bool {
     // CR 613.7a + CR 613.8a: A single static ability's modifications share one
     // timestamp and apply in the order written (613.7a). "Depend on" (613.8a) is a
@@ -12724,7 +12789,6 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
     if b.modification.layer() == Layer::Type
         && !is_every_creature_type_grant(b)
         && a.fixed_affected_set.is_none()
-        && !adds_card_type_already_held(state, b)
     {
         // CR 607.2d: a chosen type is written as the type chosen for b's source.
         let chosen = matches!(
@@ -15218,22 +15282,16 @@ fn apply_continuous_effect_filtered(
             // own printed continuous statics for the rest of this pass so layer
             // 6 cannot re-install rules-text abilities the subtype change removed
             // (Song of the Dryads class — issue #3279).
-            ContinuousModification::SetBasicLandType { land_type } => {
-                set_land_subtype_replacing(obj, land_type.as_subtype_str().to_string());
-                abilities_suppressed.insert(id);
-            }
-            // CR 305.7 + CR 305.6: Set the land's subtype to the basic land type
-            // chosen by the granting source (Phantasmal Terrain, Convincing
-            // Mirage). Identical replacement semantics to `SetBasicLandType` —
-            // remove old land subtypes (CR 205.3i), clear abilities/triggers/
-            // replacements/statics/keywords generated from rules text — except
-            // the concrete subtype is the source's pre-read `chosen_subtype`
-            // (read above for `BasicLandType`). The intrinsic mana ability is
-            // derived from the subtype in `mana_sources.rs` (CR 305.6). If no
-            // choice was recorded, this is a no-op.
-            ContinuousModification::SetChosenBasicLandType => {
-                if let Some(ref subtype) = chosen_subtype {
-                    set_land_subtype_replacing(obj, subtype.clone());
+            // CR 305.7 + CR 305.6: `SetChosenBasicLandType` sets the basic land
+            // type chosen by the granting source (Phantasmal Terrain, Convincing
+            // Mirage), the pre-read `chosen_subtype`. If no choice was recorded,
+            // this is a no-op.
+            ContinuousModification::SetBasicLandType { .. }
+            | ContinuousModification::SetChosenBasicLandType => {
+                if let Some(land_type) =
+                    land_type_set_by(&effect.modification, chosen_subtype.as_deref())
+                {
+                    set_land_subtype_replacing(obj, land_type.to_string());
                     abilities_suppressed.insert(id);
                 }
             }
@@ -15545,6 +15603,19 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::RemoveManaCost => return TypeColorModification::OtherLayer,
     }
     TypeColorModification::Applied
+}
+
+/// CR 305.7: the basic land type a layer-4 `modification` sets, `None` when it
+/// sets none. `chosen_subtype` is the type chosen for the effect's source.
+fn land_type_set_by<'a>(
+    modification: &ContinuousModification,
+    chosen_subtype: Option<&'a str>,
+) -> Option<&'a str> {
+    match modification {
+        ContinuousModification::SetBasicLandType { land_type } => Some(land_type.as_subtype_str()),
+        ContinuousModification::SetChosenBasicLandType => chosen_subtype,
+        _ => None,
+    }
 }
 
 // CR 305.7: Setting a land subtype replaces old land subtypes and removes the
@@ -32716,21 +32787,13 @@ mod tests {
         }
     }
 
-    /// CR 613.8a: `depends_on` asks what applying the provider would change.
-    /// "It's still a land" on an animated land adds nothing, a chosen type is the
-    /// type chosen (CR 607.2d), and a set of objects fixed when the effect began
-    /// (CR 611.2c) isn't read from the filter again.
+    /// CR 613.8a: `depends_on` reads a chosen type as the type chosen (CR 607.2d),
+    /// and doesn't read the filter again when the set of objects was fixed as the
+    /// effect began (CR 611.2c).
     #[test]
-    fn a_type_change_that_changes_nothing_read_is_no_dependency() {
+    fn depends_on_reads_the_chosen_type_and_skips_a_fixed_set() {
         let mut state = setup();
-        let village = make_creature(&mut state, "Treetop Village", 3, 3, PlayerId(0));
         let bears = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
-        state
-            .objects
-            .get_mut(&village)
-            .unwrap()
-            .card_types
-            .core_types = vec![CoreType::Land];
         let adaptation = make_creature(&mut state, "Arcane Adaptation", 0, 0, PlayerId(0));
         state
             .objects
@@ -32771,12 +32834,11 @@ mod tests {
             effect.affected_filter = TargetFilter::SpecificObject { id: recipient };
             effect
         };
-        assert!(!depends_on(&lands, &still_a_land(village), &state));
         assert!(depends_on(&lands, &still_a_land(bears), &state));
 
         let mut fixed_lands = lands.clone();
         fixed_lands.fixed_affected_set = Some(vec![ObjectIncarnationRef::from_object(
-            &state.objects[&village],
+            &state.objects[&bears],
         )]);
         assert!(!depends_on(&fixed_lands, &still_a_land(bears), &state));
 
@@ -32798,6 +32860,55 @@ mod tests {
         };
         assert!(depends_on(&of_type("Elf"), &chosen_type, &state));
         assert!(!depends_on(&of_type("Saproling"), &chosen_type, &state));
+    }
+
+    /// CR 305.7 + CR 613.8a: previewing a land-type setting shows the replaced
+    /// land types and the removed abilities, and leaves the land as it was. The
+    /// type chosen for the source sets it too; without a choice nothing changes.
+    #[test]
+    fn a_previewed_land_type_setting_is_seen_and_undone() {
+        let mut state = setup();
+        let land = make_creature(&mut state, "Dryad Arbor", 1, 1, PlayerId(0));
+        let source = make_creature(&mut state, "Phantasmal Terrain", 0, 0, PlayerId(0));
+        {
+            let object = state.objects.get_mut(&land).unwrap();
+            object.card_types.core_types = vec![CoreType::Land, CoreType::Creature];
+            object.card_types.subtypes = vec!["Forest".to_string(), "Dryad".to_string()];
+            object.keywords = vec![Keyword::Reach];
+        }
+        let shown = |state: &GameState| {
+            let object = &state.objects[&land];
+            (object.card_types.clone(), object.keywords.clone())
+        };
+        let printed = shown(&state);
+        let mountain = ContinuousModification::SetBasicLandType {
+            land_type: BasicLandType::Mountain,
+        };
+        let chosen = ContinuousModification::SetChosenBasicLandType;
+        let preview = |state: &mut GameState, modification: &ContinuousModification| {
+            let setting = entry(source, Some(0), None, 0, 1, modification.clone());
+            let seen = read_with_type_effect_applied(state, &[land], &[&setting], shown);
+            assert_eq!(shown(state), printed, "{modification:?} is undone");
+            seen
+        };
+
+        let (types, keywords) = preview(&mut state, &mountain);
+        assert_eq!(types.core_types, [CoreType::Land, CoreType::Creature]);
+        assert_eq!(types.subtypes, ["Dryad", "Mountain"]);
+        assert!(keywords.is_empty(), "{keywords:?}");
+
+        assert_eq!(preview(&mut state, &chosen), printed, "no type chosen");
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .chosen_attributes
+            .push(crate::types::ability::ChosenAttribute::BasicLandType(
+                BasicLandType::Island,
+            ));
+        let (types, keywords) = preview(&mut state, &chosen);
+        assert_eq!(types.subtypes, ["Dryad", "Island"]);
+        assert!(keywords.is_empty(), "{keywords:?}");
     }
 
     /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted
