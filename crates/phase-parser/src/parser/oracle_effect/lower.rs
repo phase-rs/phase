@@ -6936,89 +6936,90 @@ pub(crate) fn strip_for_each_prefix_with_difference(
     )
 }
 
-pub(super) fn split_for_each_prefix(lower: &str) -> OracleResult<'_, &str> {
-    delimited(tag("for each "), take_until(", "), tag(", ")).parse(lower)
-}
-
 /// The leading `for each` grammar behind [`strip_for_each_prefix_with_difference`]:
 /// the bare count, its comparison provenance, and the body.
 fn peel_for_each_prefix_count(text: &str) -> (Option<QuantityExpr>, Option<QuantityExpr>, String) {
     let lower = text.to_lowercase();
-    if let Ok((remainder, clause)) = split_for_each_prefix(&lower) {
-        // CR 608.2c: "for each of those cards, <effect> that card" iterates the
-        // chain's tracked set one member at a time — the body's "that card"
-        // anaphor binds the per-iteration member (Sword-Point Diplomacy).
-        // Gated on the body naming "that card" so the distributive-but-not-
-        // per-member readings ("its owner may play it", "pay N life or ...")
-        // keep their own lowerings.
-        if tag::<_, _, OracleError<'_>>("of those cards")
-            .parse(clause)
-            .is_ok_and(|(clause_rest, _)| clause_rest.is_empty())
-            && nom_primitives::scan_contains(remainder, "that card")
+    if let Some(((), rest)) = nom_on_lower(text, &lower, |i| value((), tag("for each ")).parse(i)) {
+        let rest_lower = &lower[text.len() - rest.len()..];
+        if let Ok((remainder, clause)) =
+            terminated(take_until(", "), tag::<_, _, OracleError<'_>>(", ")).parse(rest_lower)
         {
-            if let Some(body) = TextPair::new(text, &lower).original_remainder(remainder) {
+            // CR 608.2c: "for each of those cards, <effect> that card" iterates the
+            // chain's tracked set one member at a time — the body's "that card"
+            // anaphor binds the per-iteration member (Sword-Point Diplomacy).
+            // Gated on the body naming "that card" so the distributive-but-not-
+            // per-member readings ("its owner may play it", "pay N life or ...")
+            // keep their own lowerings.
+            if tag::<_, _, OracleError<'_>>("of those cards")
+                .parse(clause)
+                .is_ok_and(|(clause_rest, _)| clause_rest.is_empty())
+                && nom_primitives::scan_contains(remainder, "that card")
+            {
+                if let Some(body) = TextPair::new(text, &lower).original_remainder(remainder) {
+                    return (
+                        Some(QuantityExpr::Ref {
+                            qty: QuantityRef::TrackedSetSize,
+                        }),
+                        None,
+                        body.to_string(),
+                    );
+                }
+            }
+            let parsed_comparison = nom_quantity::parse_for_each_clause_ref_with_difference(clause)
+                .ok()
+                .and_then(|(rest, parsed)| rest.is_empty().then_some(parsed));
+            if let Some(short_of) = parse_for_each_short_of_clause_expr(clause) {
+                let offset = text.len() - remainder.len();
+                return (Some(short_of), None, text[offset..].to_string());
+            }
+            // CR 107.1 + CR 608.2c: "for each N <things>" repeats once per
+            // complete group of N (Sage of Hours).
+            if let Some(grouped) = parse_for_each_grouped_clause_expr(clause) {
+                let offset = text.len() - remainder.len();
+                return (Some(grouped), None, text[offset..].to_string());
+            }
+            let parsed_clause = parsed_comparison
+                .clone()
+                .map(|(qty, difference)| (qty, Some(difference)))
+                .or_else(|| parse_for_each_clause(clause).map(|qty| (qty, None)));
+            if let Some((qty, difference)) = parsed_clause {
+                // CR 105.1: "for each color among [X], add one mana of that color"
+                // must NOT be split into (repeat_for, "add one mana of that color").
+                // The "that color" anaphors the per-iteration color, not the
+                // source's `ChosenAttribute::Color`. Let the full text flow
+                // through to `try_parse_for_each_color_mana_public` which emits a
+                // single `ManaProduction::DistinctColorsAmongPermanents` mana
+                // ability (a DIFFERENT enum from the `QuantityRef` matched here).
+                if matches!(qty, QuantityRef::DistinctColorsAmong { .. })
+                    && remainder
+                        .trim_end_matches('.')
+                        .trim()
+                        .eq_ignore_ascii_case("add one mana of that color")
+                {
+                    return (None, None, text.to_string());
+                }
+                let mut copy_ctx = ParseContext::default();
+                if parse_for_each_object_copy_parts(text, &lower, &mut copy_ctx).is_some() {
+                    return (None, None, text.to_string());
+                }
+                // CR 606.3: The Chain Veil's "For each planeswalker you control,
+                // you may activate one of its loyalty abilities once this turn..."
+                // is parsed as a single Effect::GrantExtraLoyaltyActivations —
+                // the "for each planeswalker" preamble names the beneficiaries
+                // (every planeswalker the controller controls gets +1 cap), not
+                // a repeat count. Bailing out keeps the residual text intact so
+                // the imperative dispatch can recognize the full pattern.
+                if is_chain_veil_for_each_grant(&lower) {
+                    return (None, None, text.to_string());
+                }
+                let offset = text.len() - remainder.len();
                 return (
-                    Some(QuantityExpr::Ref {
-                        qty: QuantityRef::TrackedSetSize,
-                    }),
-                    None,
-                    body.to_string(),
+                    Some(QuantityExpr::Ref { qty }),
+                    difference,
+                    text[offset..].to_string(),
                 );
             }
-        }
-        let parsed_comparison = nom_quantity::parse_for_each_clause_ref_with_difference(clause)
-            .ok()
-            .and_then(|(rest, parsed)| rest.is_empty().then_some(parsed));
-        if let Some(short_of) = parse_for_each_short_of_clause_expr(clause) {
-            let offset = text.len() - remainder.len();
-            return (Some(short_of), None, text[offset..].to_string());
-        }
-        // CR 107.1 + CR 608.2c: "for each N <things>" repeats once per
-        // complete group of N (Sage of Hours).
-        if let Some(grouped) = parse_for_each_grouped_clause_expr(clause) {
-            let offset = text.len() - remainder.len();
-            return (Some(grouped), None, text[offset..].to_string());
-        }
-        let parsed_clause = parsed_comparison
-            .clone()
-            .map(|(qty, difference)| (qty, Some(difference)))
-            .or_else(|| parse_for_each_clause(clause).map(|qty| (qty, None)));
-        if let Some((qty, difference)) = parsed_clause {
-            // CR 105.1: "for each color among [X], add one mana of that color"
-            // must NOT be split into (repeat_for, "add one mana of that color").
-            // The "that color" anaphors the per-iteration color, not the
-            // source's `ChosenAttribute::Color`. Let the full text flow
-            // through to `try_parse_for_each_color_mana_public` which emits a
-            // single `ManaProduction::DistinctColorsAmongPermanents` mana
-            // ability (a DIFFERENT enum from the `QuantityRef` matched here).
-            if matches!(qty, QuantityRef::DistinctColorsAmong { .. })
-                && remainder
-                    .trim_end_matches('.')
-                    .trim()
-                    .eq_ignore_ascii_case("add one mana of that color")
-            {
-                return (None, None, text.to_string());
-            }
-            let mut copy_ctx = ParseContext::default();
-            if parse_for_each_object_copy_parts(text, &lower, &mut copy_ctx).is_some() {
-                return (None, None, text.to_string());
-            }
-            // CR 606.3: The Chain Veil's "For each planeswalker you control,
-            // you may activate one of its loyalty abilities once this turn..."
-            // is parsed as a single Effect::GrantExtraLoyaltyActivations —
-            // the "for each planeswalker" preamble names the beneficiaries
-            // (every planeswalker the controller controls gets +1 cap), not
-            // a repeat count. Bailing out keeps the residual text intact so
-            // the imperative dispatch can recognize the full pattern.
-            if is_chain_veil_for_each_grant(&lower) {
-                return (None, None, text.to_string());
-            }
-            let offset = text.len() - remainder.len();
-            return (
-                Some(QuantityExpr::Ref { qty }),
-                difference,
-                text[offset..].to_string(),
-            );
         }
     }
     (None, None, text.to_string())

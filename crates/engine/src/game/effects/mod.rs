@@ -31348,82 +31348,54 @@ fn rebound_ability(
     Box::new(owned)
 }
 
-/// CR 608.2c + CR 701.20a: count the disclosed cards across all seats
-/// before creating copies. A copy's own entry choice publishes its result as
-/// the latest tracked set (a devour, CR 702.82a), so a later read would miss
-/// them. Only the sibling checking that same population is frozen.
+/// CR 608.2c + CR 701.20a: count the cards every seat revealed before a token
+/// copies them. A copy's own entry choice publishes its result as the latest
+/// tracked set (a devour, CR 702.82a), so a later read would miss them. Only
+/// the next instruction, checking that same population, is frozen.
 fn bind_scoped_reveal_count(
     state: &GameState,
     reveal: &ResolvedAbility,
     copy: &mut ResolvedAbility,
 ) {
-    use crate::types::ability::Comparator;
-
-    if reveal.player_scope != Some(PlayerFilter::All)
-        || !matches!(
-            reveal.effect,
-            Effect::RevealTop {
-                player: TargetFilter::ScopedPlayer,
-                count: 1
-            }
-        )
-        || reveal.optional
-        || reveal.condition.is_some()
-        || reveal.repeat_for.is_some()
-        || !plain_instruction_node(copy)
-        || copy.sub_link != SubAbilityLink::SequentialSibling
-        || copy.source_id != reveal.source_id
-        || copy.scoped_player.is_some()
-    {
-        return;
-    }
-    let Effect::CopyTokenOf {
-        target:
-            TargetFilter::TrackedSetFiltered {
-                id: TrackedSetId(0),
-                filter,
-                caused_by: None,
-            },
-        source_filter: None,
-        owner: TargetFilter::Controller,
-        count: QuantityExpr::Fixed { value: 1 },
-        ..
-    } = &copy.effect
+    let (
+        Effect::RevealTop { .. },
+        Effect::CopyTokenOf {
+            target:
+                TargetFilter::TrackedSetFiltered {
+                    id: TrackedSetId(0),
+                    filter: copied,
+                    caused_by: None,
+                },
+            ..
+        },
+        Some(guarded),
+    ) = (
+        &reveal.effect,
+        &copy.effect,
+        copy.sub_ability.as_deref_mut(),
+    )
     else {
         return;
     };
-    let Some(guard) = copy.sub_ability.as_deref_mut() else {
-        return;
-    };
-    if guard.sub_link != SubAbilityLink::SequentialSibling
-        || guard.source_id != reveal.source_id
-        || guard.scoped_player.is_some()
-        || guard.player_scope.is_some()
-        || guard.repeat_for.is_some()
-    {
-        return;
-    }
-    let Some(AbilityCondition::QuantityCheck {
-        lhs:
-            lhs @ QuantityExpr::Ref {
-                qty:
-                    QuantityRef::FilteredTrackedSetSize {
-                        filter: checked,
-                        caused_by: None,
-                        destination: None,
-                    },
-            },
-        comparator: Comparator::EQ,
-        rhs: QuantityExpr::Fixed { value: 0 },
-    }) = guard.condition.as_ref()
-    else {
-        return;
-    };
-    if filter == checked {
-        let value = crate::game::quantity::resolve_quantity_with_targets(state, lhs, guard);
-        if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = guard.condition.as_mut() {
-            *lhs = QuantityExpr::Fixed { value };
+    let value = match &guarded.condition {
+        Some(AbilityCondition::QuantityCheck {
+            lhs:
+                lhs @ QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::FilteredTrackedSetSize {
+                            filter,
+                            caused_by: None,
+                            destination: None,
+                        },
+                },
+            ..
+        }) if filter == copied => {
+            crate::game::quantity::resolve_quantity_with_targets(state, lhs, guarded)
         }
+        _ => return,
+    };
+    if let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &mut guarded.condition {
+        *lhs = QuantityExpr::Fixed { value };
     }
 }
 

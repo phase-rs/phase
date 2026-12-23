@@ -209,7 +209,7 @@ fn devouring_copy_does_not_return_the_spell() {
         );
         let devoured = state.objects[&ring].zone == Zone::Graveyard;
         assert_eq!(devoured, devours);
-        // CR 702.82a: the 1/1 copy has a counter for a devoured artifact.
+        // CR 702.82c: the 1/1 copy has a counter for a devoured artifact.
         let mut tokens: Vec<_> = state
             .objects
             .values()

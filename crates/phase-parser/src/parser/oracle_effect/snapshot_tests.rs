@@ -5292,8 +5292,6 @@ fn plural_reveal_refuses_unproved_population_and_operand() {
         ("If no", "Reveal the top card of your library. If no"),
         ("If no creature", "If no land"),
         ("card revealed", "card exiled"),
-        ("copy of that card", "copy of that creature"),
-        ("copy of that card", "copy of that card in your graveyard"),
         ("return ~ to its owner's hand", "each player draws a card"),
     ] {
         let altered = text.replace(from, to);

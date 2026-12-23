@@ -55258,24 +55258,6 @@ fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
     }
 }
 
-// CR 608.2c + CR 707.2: a scalar count loses the identity of "that card".
-// Prove both the verb and the operand before relying on the parsed repeat:
-// other verbs share the count, and "that creature" also lowers to ParentTarget.
-fn revealed_copy_operand(lower: &str) -> Option<QuantityRef> {
-    let (body, description) = lower::split_for_each_prefix(lower).ok()?;
-    let (operand, _) = token::parse_copy_token_entry_modifiers(body).ok()?;
-    terminated(
-        tag::<_, _, OracleError<'_>>(" that card"),
-        alt((
-            all_consuming(recognize(opt(tag(".")))),
-            recognize((opt(tag(",")), tag(" except "))),
-        )),
-    )
-    .parse(operand)
-    .ok()?;
-    super::oracle_quantity::parse_filtered_revealed_this_way(description)
-}
-
 // CR 701.20a: whose library a one-card public reveal shows. Assembly demotes
 // an unpatched public library Dig to RevealTop, so both shapes are the reveal.
 fn single_top_reveal_player(effect: &Effect) -> Option<&TargetFilter> {
@@ -55319,10 +55301,10 @@ fn bind_revealed_copies(clauses: &mut [ClauseIr], filter: &TargetFilter) -> Opti
     {
         return None;
     }
-    let qty = revealed_copy_operand(&copy.source.fragment()?.to_lowercase())?;
-    if !matches!(&qty, QuantityRef::FilteredTrackedSetSize { filter: source, caused_by: None, destination: None } if source.as_ref() == filter)
-        || copy.repeat_for != Some(QuantityExpr::Ref { qty })
-    {
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        return None;
+    };
+    if copy.repeat_for.as_ref() != Some(lhs) {
         return None;
     }
     let Effect::CopyTokenOf {
