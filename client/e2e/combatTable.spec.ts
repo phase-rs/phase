@@ -114,6 +114,9 @@ interface PrintedImage {
   names: [number, number, number, number][];
 }
 
+const oracleId = (images: Record<string, PrintedImage>, name: string) =>
+  `00000000-0000-4000-8000-${String(Object.keys(images).indexOf(name)).padStart(12, "0")}`;
+
 type LoadMotion = { reducedMotion: boolean; animationSpeed: number };
 const MOTION_OFF: LoadMotion = { reducedMotion: true, animationSpeed: 0 };
 const MOTION_ON: LoadMotion = { reducedMotion: false, animationSpeed: 1 };
@@ -123,8 +126,8 @@ async function load(page: Page, seats: 2 | 3 | 4, scene: Scene = "priority", dup
     : { ...MOTION_OFF, ...motion };
   await page.emulateMedia({ reducedMotion: settings.reducedMotion ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: Object.fromEntries(Object.entries(images).map(([name, { layout, orientation, faces = [name] }], index) => [name.toLowerCase(), {
-    oracle_id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name: faces.join(" // "), layout, face_names: faces.map((face) => face.toLowerCase()),
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: Object.fromEntries(Object.entries(images).map(([name, { layout, orientation, faces = [name] }], index) => [oracleId(images, name), {
+    oracle_id: oracleId(images, name), name: faces.join(" // "), layout, face_names: faces.map((face) => face.toLowerCase()),
     mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
     faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg`, orientation }],
   }])) }));
@@ -585,12 +588,15 @@ test("full_card: lines are see-through over the whole name of an attacked battle
     "Akki Lavarunner": { layout: "flip", orientation: "portrait", faces: ["Akki Lavarunner", "Tok-Tok, Volcano Born"], names: [[44, 46, 244, 74], [168, 584, 448, 612]] },
   };
   const [BEARS, BATTLE, ROOM, FLIP] = [100, 190, 191, 192];
+  // As in a real game, a card finds its image by its printing. A Room with both doors locked has no name (CR 709.5).
+  const printed = (name: string) => ({ printed_ref: { oracle_id: oracleId(images, name), face_name: name } });
   const permanent = (id: number, name: string, core: string, subtypes: string[], more: Record<string, unknown> = {}) => {
     const types = { supertypes: [], core_types: [core], subtypes };
-    return object(id, 0, "forest", { name, base_name: name, card_types: types, base_card_types: types, ...more });
+    return object(id, 0, "forest", { name, base_name: name, card_types: types, base_card_types: types, ...printed(name), ...more });
   };
   await load(page, 2, "priority", false, "full_card", false, 1, (state) => {
     for (let id = 101; id < 108; id++) delete state.objects[id];
+    Object.assign(state.objects[BEARS], printed("Grizzly Bears"));
     Object.assign(state.objects, {
       // The other player protects it, so its controller can attack it (CR 310.9b).
       [BATTLE]: permanent(BATTLE, "Invasion of Zendikar", "Battle", ["Siege"], {
