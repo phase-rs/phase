@@ -841,7 +841,10 @@ fn priority_probe_filter_land_route_memo_matches_the_uncached_witness() {
 /// Mystic Gate's "{W/U}, {T}: Add {W}{W}, {W}{U}, or {U}{U}." (its second
 /// ability) and Azorius Signet's "{1}, {T}: Add {W}{U}.", minus the producer's
 /// own source. Mystic Gate's "{T}: Add {C}." costs no mana, Simic Signet is
-/// tapped, and Sunken Ruins is the opponent's.
+/// tapped, and Sunken Ruins is the opponent's. Azorius Signet's rows also carry
+/// the choice owed to Kinnan, Bonder Prodigy's "Whenever you tap a nonland
+/// permanent for mana, add one mana of any type that permanent produced."
+/// (CR 605.4a + CR 106.12a).
 #[test]
 fn route_filter_selections_match_the_full_enumeration_on_real_cards() {
     let db = crate::test_support::shared_card_db();
