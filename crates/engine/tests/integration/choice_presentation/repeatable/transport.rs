@@ -13,6 +13,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionResponse, InteractionSessionId,
     InteractionSubmission,
@@ -32,7 +33,7 @@ pub trait Transport {
     fn view(&self, state: &GameState, seat: PlayerId) -> Value;
 }
 
-fn acceptance(state: &GameState, seat: PlayerId) -> InteractionSubmission {
+fn exact_choice(state: &GameState, seat: PlayerId, expected: &GameAction) -> InteractionSubmission {
     let filtered = filter_state_for_viewer(state, seat);
     let interaction = derive_viewer_interaction(state, &filtered, seat);
     let offer = &interaction.opportunities[0];
@@ -48,16 +49,40 @@ fn acceptance(state: &GameState, seat: PlayerId) -> InteractionSubmission {
             },
         })
         .find(|input| {
-            matches!(
-                resolve_interaction_response(state, seat, input),
-                Ok(GameAction::DecideOptionalCost { index: 0 })
-            )
+            resolve_interaction_response(state, seat, input)
+                .as_ref()
+                .ok()
+                == Some(expected)
         })
         .unwrap()
 }
 
 pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
     for (name, origin, color, budget, hidden, depth) in [
+        (
+            "Beseech the Mirror",
+            Origin::Bargain,
+            ManaColor::Black,
+            4,
+            false,
+            0,
+        ),
+        (
+            "Beseech the Mirror",
+            Origin::Bargain,
+            ManaColor::Black,
+            4,
+            true,
+            0,
+        ),
+        (
+            "Torch the Tower",
+            Origin::Bargain,
+            ManaColor::Red,
+            5,
+            false,
+            0,
+        ),
         (
             "Arco-Flagellant",
             Origin::Squad,
@@ -90,6 +115,12 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     s.add_real_card(player, "Forest", Zone::Library, db);
                 }
             }
+            let food = (origin == Origin::Bargain)
+                .then(|| s.add_real_card(P0, "Memnite", Zone::Battlefield, db));
+            let bear = (name == "Torch the Tower").then(|| {
+                s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db);
+                s.add_real_card(PlayerId(2), "Grizzly Bears", Zone::Battlefield, db)
+            });
             let other = s.add_basic_land(P1, ManaColor::Red);
             let mut lands = vec![];
             let units =
@@ -106,6 +137,10 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     ManaType::Red,
                     ManaType::Red,
                 ];
+                if food.is_some() {
+                    mana.truncate(5);
+                    mana.extend([ManaType::Black; 3]);
+                }
                 if budget == 6 {
                     mana.push(ManaType::Red);
                 }
@@ -177,11 +212,21 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                 assert!(r.state().objects[&id].face_down);
                 assert_eq!(r.state().players[0].mana_pool.total(), budget);
                 assert_eq!(
-                    r.state().players[0].mana_pool.count_color(ManaType::Red),
-                    budget - 3
+                    r.state().players[0]
+                        .mana_pool
+                        .count_color(if food.is_some() {
+                            ManaType::Black
+                        } else {
+                            ManaType::Red
+                        }),
+                    if food.is_some() { 3 } else { budget - 3 }
                 );
             }
             let initial = r.state();
+            if let Some(food) = food {
+                bargain_transport(t, initial, seat, id, food, bear, other);
+                continue;
+            }
             let target = TargetRef::Player(if hidden { P1 } else { PlayerId(2) });
             let pre = origin == Origin::Replicate;
             let price = parse_mtgjson_mana_cost(if pre { "{1}{R}" } else { "{2}" });
@@ -261,7 +306,7 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                         if viewer == seat && !hidden {
                             assert_eq!(
                                 view["question"],
-                                json!({"type":"PayKeywordCost","cost":price,"family":{"type":"Repeatable","keyword":origin,"declared":i,"next_total":i+1}})
+                                json!({"type":"PayKeywordCost","family":{"type":"Repeatable","cost":price,"keyword":origin,"declared":i,"next_total":i+1}})
                             );
                             assert_eq!(
                                 view["interaction_id"],
@@ -288,7 +333,8 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                         assert!(t.act(seat, GameAction::DecideOptionalCost { index: 1 }));
                         break;
                     }
-                    let input = acceptance(&state, seat);
+                    let input =
+                        exact_choice(&state, seat, &GameAction::DecideOptionalCost { index: 0 });
                     assert!(t.submit(seat, input.clone()));
                     let after = t.state();
                     assert_ne!(
@@ -358,6 +404,167 @@ pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
                     );
                 }
             }
+        }
+    }
+}
+
+fn bargain_transport(
+    t: &mut impl Transport,
+    initial: &GameState,
+    seat: PlayerId,
+    id: ObjectId,
+    food: ObjectId,
+    bear: Option<ObjectId>,
+    other: ObjectId,
+) {
+    let hidden = initial.objects[&id].face_down;
+    let announce = |t: &mut dyn Transport, action: &GameAction| {
+        assert!(t.act(
+            seat,
+            GameAction::CastSpell {
+                object_id: id,
+                card_id: initial.objects[&id].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto
+            }
+        ));
+        if let Some(target) = bear {
+            assert!(t.act(
+                seat,
+                GameAction::SelectTargets {
+                    targets: vec![TargetRef::Object(target)]
+                }
+            ));
+        }
+        let state = t.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                player: P0,
+                origin: Origin::Bargain,
+                times_kicked: 0,
+                ..
+            }
+        ));
+        let input = exact_choice(&state, seat, action);
+        for viewer in [P0, P1, PlayerId(2)] {
+            let v = t.view(&state, viewer);
+            assert_eq!(
+                v,
+                json!(ClientGameStateRef::wrap(&state, Some(viewer)))["derived"]
+                    ["choice_presentation"]
+            );
+            if viewer == seat && !hidden {
+                assert_eq!(
+                    v["question"],
+                    json!({"type":"PayKeywordCost","family":{"type":"Once","cost":{"type":"Bargain"}}})
+                );
+                assert_eq!(v["interaction_id"], json!(input.interaction_id));
+                assert_eq!(v["source"]["object_id"], json!(id));
+            } else {
+                assert!(v.is_null());
+            }
+        }
+        assert!(
+            json!(ClientGameStateRef::wrap(&state, None))["derived"]["choice_presentation"]
+                .is_null()
+        );
+        input
+    };
+    for action in [
+        GameAction::DecideOptionalCost { index: 0 },
+        GameAction::DecideOptionalCost { index: 1 },
+        GameAction::CancelCast,
+    ] {
+        t.install(initial.clone());
+        let input = announce(t, &action);
+        let offered = t.state();
+        let wrong = if seat == P0 { P1 } else { P0 };
+        assert!(!t.submit(wrong, input.clone()));
+        assert_eq!(json!(t.state()), json!(offered));
+        assert!(!t.act(wrong, action.clone()));
+        assert_eq!(json!(t.state()), json!(offered));
+        t.install(offered.clone());
+        assert!(t.act(seat, action.clone()));
+        let plain = t.state();
+        t.install(offered);
+        assert!(t.submit(seat, input.clone()));
+        assert_eq!(json!(t.state()), json!(plain));
+        assert!(!t.submit(seat, input.clone()));
+        assert_eq!(json!(t.state()), json!(plain));
+        if action == GameAction::CancelCast {
+            let restored = t.state();
+            assert_eq!(restored.objects[&id].zone, initial.objects[&id].zone);
+            assert_eq!(
+                restored.objects[&id].casting_permissions,
+                initial.objects[&id].casting_permissions
+            );
+            assert_eq!(restored.players[0].mana_pool, initial.players[0].mana_pool);
+            assert!(restored.stack.is_empty() && restored.pending_cast.is_none());
+            let fresh = announce(t, &action);
+            assert_ne!(input.interaction_id, fresh.interaction_id);
+            let before = json!(t.state());
+            assert!(!t.submit(seat, input));
+            assert_eq!(json!(t.state()), before);
+            continue;
+        }
+        let paid = matches!(action, GameAction::DecideOptionalCost { index: 0 });
+        if paid {
+            let pay = t.state();
+            assert!(matches!(&pay.waiting_for,WaitingFor::PayCost{choices,..}if choices==&[food]));
+
+            assert!(t.act(seat, GameAction::SelectCards { cards: vec![food] }));
+        }
+        let state = t.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && state.pending_cast.is_none()
+        );
+        assert_eq!(
+            state.objects[&food].zone,
+            if paid {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert_eq!(state.objects[&id].zone, Zone::Stack);
+        let mut row = Payment::new(Origin::Bargain, 1);
+        row.objects_paid = 1;
+        assert_eq!(
+            state.objects[&id].additional_cost_payments,
+            &[row][..usize::from(paid)]
+        );
+        let StackEntryKind::Spell {
+            actual_mana_spent,
+            ability: Some(a),
+            ..
+        } = &state.stack.iter().find(|e| e.id == id).unwrap().kind
+        else {
+            panic!()
+        };
+        let spent = if bear.is_some() { 1 } else { 4 };
+        assert_eq!(*actual_mana_spent, spent);
+        assert_eq!(
+            a.context.additional_cost_payments,
+            state.objects[&id].additional_cost_payments
+        );
+        assert_eq!(
+            a.targets,
+            bear.map(TargetRef::Object).into_iter().collect::<Vec<_>>()
+        );
+        assert!(!state.objects[&other].tapped);
+        if hidden {
+            assert_eq!(state.players[0].mana_pool.total(), 0);
+        } else {
+            assert_eq!(
+                state
+                    .battlefield
+                    .iter()
+                    .filter(|k| state.objects[k].controller == P0 && state.objects[k].tapped)
+                    .count(),
+                spent as usize
+            );
         }
     }
 }

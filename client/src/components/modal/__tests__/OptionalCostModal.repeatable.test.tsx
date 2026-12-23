@@ -280,9 +280,9 @@ it.each(["Arco1", "Pyro1", "Leap1"] as const)("malformed %s", (name) => {
   for (const patch of [...invalid, { generic: 8 }, { shards: ["Green"] }, { shards: ["Red", "Blue"] }]) {
     for (const both of invalid.includes(patch) ? [false, true] : [false]) {
       fallback(name, (f) => {
-        const { q, offer } = parts(f);
-        Object.assign(q.cost, patch);
-        if (both) offer.cost.cost = q.cost;
+        const { family, offer } = parts(f);
+        Object.assign(family.cost, patch);
+        if (both) offer.cost.cost = family.cost;
       }, !both ? "repeat" : patch.shards?.[0] === "X" ? "x"
         : patch.type === "NoCost" && name !== "Arco1" ? "decline" : "empty");
     }
@@ -321,10 +321,10 @@ it.each(["Arco0", "Pyro0"] as const)("inspection and symbols %s", (name) => {
   }
   for (const [symbol, shard] of [["C", "Colorless"], ["W/U", "WhiteBlue"]]) {
     const f = capturedDeclaration(name);
-    const { q, view, offer } = parts(f);
+    const { family, view, offer } = parts(f);
     view.source!.name = "Another face";
-    q.cost = { type: "Cost", generic: 0, shards: [shard] } as ManaCost;
-    offer.cost.cost = q.cost;
+    family.cost = { type: "Cost", generic: 0, shards: [shard] } as ManaCost;
+    offer.cost.cost = family.cost;
     mount(f);
     expect(button(typedAnswer)).toBeTruthy();
     expect(screen.getByAltText(symbol)).toBeTruthy();

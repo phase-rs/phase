@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   SET_AUTO_PASS,
@@ -24,13 +24,11 @@ const ORPHAN = { type: "OrphanEngineChoice", data: { player: 0 } } as unknown as
 // Store fixture, mocked dispatch and mocked clipboard: the real global shortcut
 // hook beside the real fail-loud safety net, which takes focus on mount.
 describe("UnhandledWaitingForModal global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
     copyTextMock.mockReset().mockResolvedValue(true);
   });
 
@@ -47,7 +45,7 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
   // every row lets that frame pass so the initial focus cannot land after the
   // row's own.
   async function mountUnhandled(gameState = orphan()) {
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     const onExit = vi.fn();
     renderWithShortcuts(
       <UnhandledWaitingForModal onExit={onExit} exitLabel="Return to menu" />
@@ -75,7 +73,6 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
     expect(copyTextMock).toHaveBeenCalledTimes(1);
     expect(onExit).not.toHaveBeenCalled();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["{Enter}", " "])("activates the focused exit button on %s", async (key) => {
@@ -89,7 +86,6 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
 
     expect(onExit).toHaveBeenCalledTimes(1);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("wraps Tab and Shift+Tab inside the dialog", async () => {
@@ -116,7 +112,6 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
     expect(onExit).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Action required, but UI is missing" })).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("returns focus to the control that held it once the orphan state clears", async () => {
@@ -124,10 +119,10 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
     const outside = screen.getByRole("button", { name: "Outside shortcuts" });
     outside.focus();
 
-    setShortcutGameState(orphan(), storeDispatch);
+    setShortcutGameState(orphan());
     await waitFor(() => expect(screen.getByRole("button", { name: "Copy diagnostic" })).toHaveFocus());
 
-    setShortcutGameState(priority(), storeDispatch);
+    setShortcutGameState(priority());
     await waitFor(() => expect(outside).toHaveFocus());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -153,7 +148,6 @@ describe("UnhandledWaitingForModal global activation boundary", () => {
     await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(onExit).not.toHaveBeenCalled();
     expect(copy).toHaveFocus();
   });

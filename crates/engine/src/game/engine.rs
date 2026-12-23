@@ -15053,6 +15053,12 @@ fn apply_action(
         return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
     }
 
+    // CR 732.2a: a seat opens or closes its recording window; only Tournament reads the key.
+    if let GameAction::SetLoopRecordingKey { key } = &action {
+        state.set_loop_recording_key(actor, *key);
+        return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
+    }
+
     // CR 402.3: Hand order has no game-rules significance — ReorderHand is a
     // display-preference update on the actor's own hand. Validated as a strict
     // permutation of the current hand and applied with no event emission, no
