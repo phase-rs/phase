@@ -215,6 +215,7 @@ fn prompt(waiting: &WaitingFor) -> Prompt<'_> {
         | ChooseLegend { .. }
         | CommanderZoneChoice { .. }
         | BattleProtectorChoice { .. }
+        | SectorAssignment { .. }
         | ProliferateChoice { .. }
         | TimeTravelChoice { .. }
         | ChooseObjectsSelection { .. }
