@@ -5,6 +5,7 @@ import {
   type PressIdentity, seatAuthority, type SeatActivationTracker, sendPressCancel, trackSeatActivations, uniqueRelease, trackPictureAuthority,
 } from "./seatActivation.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { screenScale } from "../../utils/screenScale.ts";
 
 /** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
 export const KEEP_TAP_SIZE = { zoom: "calc(1 / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
@@ -19,6 +20,45 @@ const MIN_SEAT_ZOOM = 0.35;
 const ROW_OVERLAP_PX = 0.25;
 /** The most a seat gives up to keep a tilted card's corner off another row's card. */
 const TILT_SHRINK_FLOOR = 0.85;
+/** The least room a row that is folded to one front card may be left with. */
+const FOLDED_ROW_PX = 24;
+/** What a row keeps free on touch for its regroup control: a 44px header and a row gap. */
+export const REGROUP_RESERVE_PX = 56;
+
+/** The rows folded to one front card. A row that scrolls instead holds its cards at their own size. */
+const foldedRows = (content: HTMLElement) =>
+  Array.from(content.querySelectorAll<HTMLElement>('[data-pile-layout]:not([data-pile-layout="scroll"])')).filter((row) => row.parentElement);
+
+/** The part of a folded row's height that its regroup control takes, as FittedCreatures reserves it (BattlefieldRow). */
+const regroupReserve = (row: HTMLElement) =>
+  row.hasAttribute("data-regroup") && matchMedia("(pointer: coarse)").matches ? REGROUP_RESERVE_PX : 0;
+
+/**
+ * Gives every folded row the height it will have at the zoom being tried, as FittedCreatures measures it (BattlefieldRow). It keeps the
+ * height of its last render until it renders again, and its front card takes its size from that: judged like that, the card would say
+ * something about the last zoom and nothing about this one. Returns what puts the heights back.
+ */
+function resizeFoldedRows(content: HTMLElement): () => void {
+  const rows = foldedRows(content).map((row) => ({ row, before: row.style.height }));
+  const heights = rows.map(({ row }) => {
+    const cell = row.parentElement!;
+    const css = getComputedStyle(cell);
+    let zoom = 1;
+    for (let node: Element | null = cell; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+    // Above 1080p a row of the split view also spends the gap to the next one.
+    const gap = screenScale() > 1 && cell.parentElement && cell.closest("[data-split-seats]") ? parseFloat(getComputedStyle(cell.parentElement).rowGap) || 0 : 0;
+    return Math.max(0, (cell.clientHeight - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0) + gap) * zoom - regroupReserve(row));
+  });
+  // A row that already has its height is left alone: the board's style observers need not hear of a look that changes nothing.
+  const outdated = rows.map(({ row, before }, i) => ({ row, before, height: heights[i] })).filter(({ before, height }) => !(Math.abs(parseFloat(before) - height) < 0.1));
+  for (const { row, height } of outdated) row.style.height = `${height}px`;
+  return () => { for (const { row, before } of outdated) row.style.height = before; };
+}
+
+/** Whether every folded row has room for its front card. One that shows its button alone has no card to make room for. */
+const foldedRowsHaveRoom = (content: HTMLElement) =>
+  foldedRows(content).every((row) => !row.querySelector("[data-permanent-card]") || row.parentElement!.getBoundingClientRect().height - regroupReserve(row) >= FOLDED_ROW_PX);
+
 /** How long a press on the still copy waits for the rows to settle back, at least and at most. In between it goes on once no card moves. */
 const PRESS_WAIT_MS = 50;
 const PRESS_WAIT_MAX_MS = 400;
@@ -28,9 +68,11 @@ const PRESS_WAIT_MAX_MS = 400;
  *  the zoom, so counting them would drive the seat to the smallest zoom without ever fitting. */
 function seatFits(content: HTMLElement, countTiltedCorners = false): boolean {
   content.setAttribute("data-seat-fit-probe", "");
+  const restoreFoldedRows = resizeFoldedRows(content);
   try {
     return placesFit(content, countTiltedCorners);
   } finally {
+    restoreFoldedRows();
     content.removeAttribute("data-seat-fit-probe");
   }
 }
@@ -56,7 +98,10 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
     const margins = getComputedStyle(card);
     const left = rect.left - (parseFloat(margins.marginLeft) || 0) * zoom;
     const right = rect.right + (parseFloat(margins.marginRight) || 0) * zoom;
-    if (rowRect && (left < rowRect.left - 0.5 || right > rowRect.right + 0.5)) return false;
+    // A folded row's front card is held by the seat, not by its row: by how many pixels it sticks out of the row depends on where the
+    // row last put its button, and no zoom changes that for good.
+    const bounds = card.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') ? seat : rowRect;
+    if (bounds && (left < bounds.left - 0.5 || right > bounds.right + 0.5)) return false;
     // Inside an overflowing scrollport the card is reached by scrolling: the scrollport is what has to fit.
     const frame = scroller ? scroller.getBoundingClientRect() : rect;
     if (frame.left < seat.left - ROW_OVERLAP_PX || frame.right > seat.right + ROW_OVERLAP_PX || frame.top < seat.top - ROW_OVERLAP_PX || frame.bottom > seat.bottom + ROW_OVERLAP_PX) return false;
@@ -160,22 +205,32 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (zoom) content.style.setProperty("--seat-zoom", zoom);
       else content.style.removeProperty("--seat-zoom");
     };
+    const fits = (countTiltedCorners = false) => {
+      if (!seatFits(content, countTiltedCorners)) return false;
+      if (foldedRowsHaveRoom(content)) return true;
+      // Where even the smallest zoom leaves a folded row too little room, the seat fits without it.
+      const { zoom } = content.style;
+      setZoom(String(MIN_SEAT_ZOOM));
+      const isAttainable = foldedRowsHaveRoom(content);
+      setZoom(zoom);
+      return !isAttainable;
+    };
     // The largest zoom at which the seat fits, no larger than `from` ("" is full size).
     const fit = (from = "") => {
       setZoom(from);
-      if (seatFits(content, true)) return;
+      if (fits(true)) return;
       const top = Number(from || 1);
       // A tilted corner on another row's card is worth a little size, never much: beyond the floor, fit the places alone.
       setZoom(String(Math.min(top, TILT_SHRINK_FLOOR)));
-      const corners = seatFits(content, true);
+      const corners = fits(true);
       setZoom(from);
-      if (!corners && seatFits(content)) return;
+      if (!corners && fits()) return;
       let low = corners ? Math.min(top, TILT_SHRINK_FLOOR) : MIN_SEAT_ZOOM;
       let high = top;
       for (let step = 0; step < 7; step++) {
         const mid = (low + high) / 2;
         setZoom(String(mid));
-        if (seatFits(content, corners)) low = mid;
+        if (fits(corners)) low = mid;
         else high = mid;
       }
       setZoom(String(low));
@@ -647,7 +702,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // fits steps down from where it is, a few times at most, so it cannot swing back.
     const confirm = (looks = 3) => {
       timer = window.setTimeout(() => {
-        if (looks === 0 || seatFits(content)) return;
+        if (looks === 0 || fits()) return;
         fit(content.style.zoom);
         confirm(looks - 1);
       }, SETTLE_MS);
@@ -677,7 +732,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         hold();
         setZoom("");
         afterRowsResolve(() => {
-          if (seatFits(content, true)) {
+          if (fits(true)) {
             done();
             return;
           }
@@ -686,7 +741,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         });
         return;
       }
-      if (seatFits(content)) {
+      if (fits()) {
         confirm();
         return;
       }
@@ -721,7 +776,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           continue;
         }
         const now = (record.target as Element).getAttribute(record.attributeName!);
-        const regrouped = record.attributeName === "data-expanded-groups" && now !== record.oldValue;
+        const regrouped = (record.attributeName === "data-expanded-groups" || record.attributeName === "data-regroup") && now !== record.oldValue;
         const fanClosed = record.attributeName === "data-fan-reserve" && Number(now ?? 0) < Number(record.oldValue ?? 0);
         if (regrouped || fanClosed) kind = "relax";
         else kind ??= "tighten";
@@ -730,7 +785,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     });
     changed.observe(content, {
       childList: true, subtree: true, attributeOldValue: true,
-      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups"],
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-regroup"],
     });
 
     let pane = "";
