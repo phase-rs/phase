@@ -50,8 +50,9 @@ use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::players;
 use engine::game::quantity::resolve_quantity;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, CostCategory, Effect, QuantityExpr, TargetFilter,
-    EXILE_COST_ANY_NUMBER,
+    effect_parent_ref_slots, filter_grammar_any, mass_population_target, AbilityCondition,
+    AbilityCost, AbilityDefinition, CostCategory, Effect, FilterGrammarNode, FilterProp,
+    QuantityExpr, TargetFilter, EXILE_COST_ANY_NUMBER,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -60,7 +61,7 @@ use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::ability_chain::collect_chain_effects;
+use crate::ability_chain::{collect_chain_effects, collect_scoped_nodes, AbilityScope};
 use crate::config::PolicyPenalties;
 use crate::eval::board_stats;
 use crate::features::landfall::ability_searches_library_for_land;
@@ -375,6 +376,48 @@ fn sacrifice_leaf_cost(
     } else {
         0.0
     }
+}
+
+/// CR 608.2k: whether the payoff reads the permanent sacrificed for its cost, so
+/// that what the ability is worth depends on which one is chosen.
+///
+/// Wider than `Effect::references_cost_paid_object`, which leaves out search
+/// filters, mass populations, copy sources and token power/toughness.
+pub(crate) fn payoff_reads_cost_paid_object(ability: &AbilityDefinition) -> bool {
+    let filter_reads = |filter: &TargetFilter| {
+        filter_grammar_any(filter, &|node| match node {
+            FilterGrammarNode::Filter(filter) => matches!(filter, TargetFilter::CostPaidObject),
+            FilterGrammarNode::Prop(
+                FilterProp::Cmc { value, .. }
+                | FilterProp::PtComparison { value, .. }
+                | FilterProp::Counters { count: value, .. },
+            ) => value.references_cost_paid_object(),
+            FilterGrammarNode::Prop(_) | FilterGrammarNode::Player(_) => false,
+        })
+    };
+    collect_scoped_nodes(ability, AbilityScope::Potential)
+        .into_iter()
+        .any(|node| {
+            let effect = &*node.effect;
+            let mut quantity_reads = false;
+            effect.for_each_quantity_expr(&mut |quantity| {
+                quantity_reads |= quantity.references_cost_paid_object();
+            });
+            let searched = match effect {
+                Effect::SearchLibrary { filter, .. } | Effect::Seek { filter, .. } => Some(filter),
+                _ => None,
+            };
+            quantity_reads
+                || node
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::references_cost_paid_object)
+                || effect_parent_ref_slots(effect)
+                    .into_iter()
+                    .chain(mass_population_target(effect))
+                    .chain(searched)
+                    .any(filter_reads)
+        })
 }
 
 /// Outcome of pricing an in-scope self-cost ability's payoff chain.

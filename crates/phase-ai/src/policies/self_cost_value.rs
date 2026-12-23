@@ -81,24 +81,35 @@
 //! Altar's sacrifice), multi-mana and rider-bearing units, ability payments
 //! (CR 602.2b), and any spend permission (CR 609.4b) are not certified and stay
 //! neutral.
+//!
+//! # The sacrifice payment
+//!
+//! The activation is admitted at the price of its cheapest fodder, but which
+//! permanent is given up is a later, separate sample. Without a bound there, a
+//! Clue on board admits the activation and a creature the gate would have
+//! refused can still pay for it. So the same rule judges each offered selection
+//! at its own price. The cheapest selection is never refused, because the AI
+//! must be able to answer the prompt.
 
 use engine::ai_support::{AppliedActivation, PaymentSurplusSeeds, SurplusManaActivation};
 use engine::types::ability::{AbilityDefinition, AbilityTag};
 use engine::types::actions::GameAction;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{CostResume, GameState, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 
-use super::context::PolicyContext;
+use super::context::{PolicyContext, PolicySweep, SacrificePayment};
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyRegistry, PolicyVerdict, TacticalPolicy,
 };
 use super::self_cost::{
-    appraise_benefit, cost_is_material, real_self_cost, self_cost_in_scope,
-    self_counter_cost_preview, synergy_justifies_self_cost, BenefitAppraisal,
+    appraise_benefit, cost_is_material, payoff_reads_cost_paid_object, real_self_cost,
+    self_cost_in_scope, self_counter_cost_preview, synergy_justifies_self_cost, BenefitAppraisal,
     SelfCounterCostPreview,
 };
-use crate::cast_facts::mana_activation_ability;
+use super::stack_awareness::StackForecast;
+use super::strategy_helpers::sacrifice_cost;
+use crate::cast_facts::{effective_activated_ability, mana_activation_ability};
 use crate::decision_kind::classify as classify_decision;
 use crate::features::DeckFeatures;
 use crate::planner::PreparedCandidate;
@@ -131,16 +142,13 @@ impl TacticalPolicy for SelfCostValuePolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
-        self.verdict_in_sweep(
-            ctx,
-            &mut super::context::PolicySweep::new(ctx.state, ctx.decision),
-        )
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
     }
 
     fn verdict_in_sweep(
         &self,
         ctx: &PolicyContext<'_>,
-        sweep: &mut super::context::PolicySweep<'_>,
+        sweep: &mut PolicySweep<'_>,
     ) -> PolicyVerdict {
         // CR 601.2g: at a spell's payment step only the surplus arm runs, so an
         // activation the payment needs stays exactly neutral.
@@ -148,6 +156,10 @@ impl TacticalPolicy for SelfCostValuePolicy {
             == DecisionKind::ManaPayment
         {
             return payment_surplus_verdict(ctx, PolicyRegistry::shared());
+        }
+
+        if let GameAction::SelectCards { cards } = &ctx.candidate.action {
+            return sacrifice_payment_verdict(ctx, sweep, cards);
         }
 
         let GameAction::ActivateAbility { source_id, .. } = &ctx.candidate.action else {
@@ -194,13 +206,16 @@ impl TacticalPolicy for SelfCostValuePolicy {
 
         let cost_milli = (cost_value * 1000.0) as i64;
 
-        match appraise_benefit(
+        let appraisal = appraise_benefit(
             &mut sweep.stack,
             ctx.ai_player,
             *source_id,
             &ability,
             ctx.penalties(),
-        ) {
+        );
+        let refused = trade_is_refused(appraisal, cost_value);
+
+        match appraisal {
             BenefitAppraisal::Trivial { any_unmodeled } => {
                 // Two independent grounds for the same categorical veto. The
                 // priced one applies to every chain that reached here. The
@@ -208,7 +223,7 @@ impl TacticalPolicy for SelfCostValuePolicy {
                 // an unmodeled effect in the chain, "trivial" is an absence of
                 // evidence rather than a finding, and a bound may not rest on
                 // it. See the module docs for why the second is a life count.
-                if cost_value >= REAL_COST_FLOOR
+                if refused
                     || (!any_unmodeled
                         && cost_is_material(
                             ctx.state,
@@ -235,12 +250,8 @@ impl TacticalPolicy for SelfCostValuePolicy {
                 )
             }
             BenefitAppraisal::Priced { value } => {
-                let net = value - cost_value;
                 let benefit_milli = (value * 1000.0) as i64;
-                // Cost and benefit are summed from different coefficients, so an
-                // exact-cover trade can land a few ULPs below zero. This veto is
-                // categorical, so that rounding must not decide the boundary.
-                if net >= -f64::EPSILON * value.abs().max(cost_value.abs()).max(1.0) {
+                if !refused {
                     // Inclusive boundary: net == 0 covers. A 0/1 creature token
                     // prices at `max(creature_combat_value(0,1) = 1.0, 0.5) =
                     // 1.0` against draw(1) = 1.0 — exactly 0. Cracking it is
@@ -295,6 +306,104 @@ impl TacticalPolicy for SelfCostValuePolicy {
             }
         }
     }
+}
+
+/// Whether giving up `price` for this payoff is a loss the policy refuses.
+fn trade_is_refused(appraisal: BenefitAppraisal, price: f64) -> bool {
+    match appraisal {
+        BenefitAppraisal::Trivial { .. } => price >= REAL_COST_FLOOR,
+        // Cost and benefit are summed from different coefficients, so an
+        // exact-cover trade can land a few ULPs below zero. This veto is
+        // categorical, so that rounding must not decide the boundary.
+        BenefitAppraisal::Priced { value } => {
+            value - price < -f64::EPSILON * value.abs().max(price.abs()).max(1.0)
+        }
+        BenefitAppraisal::Unpriced => false,
+    }
+}
+
+/// CR 602.2b + CR 601.2h: the activation's cost is paid after the ability is
+/// announced, so the permanent given up is chosen here. Rejects a selection the
+/// activation gate would refuse at that price while a cheaper one is offered.
+fn sacrifice_payment_verdict(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    cards: &[ObjectId],
+) -> PolicyVerdict {
+    let neutral = |reason| PolicyVerdict::neutral(PolicyReason::new(reason));
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        resume: CostResume::Spell { spell },
+        count,
+        min_count,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return neutral("self_cost_value_na");
+    };
+    // With a variable count the payoff may grow with the number given up.
+    let Some(ability_index) = spell
+        .activation_ability_index
+        .filter(|_| count == min_count)
+    else {
+        return neutral("self_cost_value_na");
+    };
+    let source_id = spell.object_id;
+    let Some(ability) = effective_activated_ability(
+        ctx.state,
+        &GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: spell.payment_mode,
+        },
+    ) else {
+        return neutral("self_cost_value_na");
+    };
+    if payoff_reads_cost_paid_object(&ability) {
+        return neutral("self_cost_payoff_reads_fodder");
+    }
+
+    let price_of = |cards: &[ObjectId]| -> f64 {
+        cards
+            .iter()
+            .map(|&id| sacrifice_cost(ctx.state, id, ctx.penalties()))
+            .sum()
+    };
+    let price = price_of(cards);
+    let payment = *sweep.sacrifice_payment.get_or_insert_with(|| {
+        // A draw can be priced only while a player has priority. Appraise on
+        // the priority window the ability was activated in.
+        let mut at_activation = ctx.state.clone();
+        at_activation.waiting_for = WaitingFor::Priority {
+            player: ctx.ai_player,
+        };
+        SacrificePayment {
+            cheapest: ctx
+                .decision
+                .candidates
+                .iter()
+                .filter_map(|candidate| match &candidate.action {
+                    GameAction::SelectCards { cards } => Some(price_of(cards)),
+                    _ => None,
+                })
+                .fold(f64::INFINITY, f64::min),
+            appraisal: appraise_benefit(
+                &mut StackForecast::new(&at_activation),
+                ctx.ai_player,
+                source_id,
+                &ability,
+                ctx.penalties(),
+            ),
+        }
+    });
+    if price > payment.cheapest && trade_is_refused(payment.appraisal, price) {
+        return PolicyVerdict::reject(
+            PolicyReason::new("self_cost_payment_over_payoff")
+                .with_fact("cost_milli", (price * 1000.0) as i64)
+                .with_fact("cheapest_milli", (payment.cheapest * 1000.0) as i64),
+        );
+    }
+    neutral("self_cost_payment_admitted")
 }
 
 /// The mana activation the payment arm prices: `action` activates a mana
