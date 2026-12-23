@@ -1460,6 +1460,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             results,
             keep_count,
+            ..
         } => {
             // CR 705.1 + CR 614.1a: Krark's Thumb keep choice. `keep_count` is
             // always 1 for the only consumer today, so each candidate keeps a
@@ -5365,9 +5366,14 @@ fn priority_actions_with_probe_inner(
                         if let crate::types::keywords::Keyword::Crew { once_per_turn, .. } = kw {
                             // CR 602.5 + CR 702.122a: Do not offer Crew when a
                             // `CantActivateDuring` static blocks this Vehicle's abilities.
-                            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                                state, player, obj_id,
-                            ) {
+                            if casting::non_mana_keyword_activation_block_reason(
+                                state,
+                                player,
+                                obj_id,
+                                split_second_active,
+                            )
+                            .is_some()
+                            {
                                 break;
                             }
                             // CR 602.5b: "Activate only once each turn" — don't offer a
@@ -5420,9 +5426,14 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.171a: Do not offer Saddle when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                        state, player, obj_id,
-                    ) {
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
+                    {
                         continue;
                     }
                     // CR 702.171a: Saddle taps "any number of OTHER untapped
@@ -5462,9 +5473,14 @@ fn priority_actions_with_probe_inner(
                     }
                     // CR 602.5 + CR 702.184a: Do not offer Station when blocked by
                     // a `CantActivateDuring` static.
-                    if casting::is_non_mana_activation_blocked_by_cant_activate_during(
-                        state, player, obj_id,
-                    ) {
+                    if casting::non_mana_keyword_activation_block_reason(
+                        state,
+                        player,
+                        obj_id,
+                        split_second_active,
+                    )
+                    .is_some()
+                    {
                         continue;
                     }
                     // CR 702.184a: Station taps "ANOTHER untapped creature you
@@ -5533,11 +5549,14 @@ fn priority_actions_with_probe_inner(
         for (ninjutsu_object_id, _card_id, variant, cost) in &family_cards {
             // CR 602.5 + CR 702.49a: Do not offer Ninjutsu when blocked by a
             // `CantActivateDuring` static.
-            if casting::is_non_mana_activation_blocked_by_cant_activate_during(
+            if casting::non_mana_keyword_activation_block_reason(
                 state,
                 player,
                 *ninjutsu_object_id,
-            ) {
+                split_second_active,
+            )
+            .is_some()
+            {
                 continue;
             }
             let returnable = keywords::returnable_creatures_for_variant(state, player, variant);

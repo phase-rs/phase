@@ -5,7 +5,7 @@ import {
   discoverLanServers, getLanServerStatus, initializeLanCapabilities, normalizeLanEndpoint,
   startLanServer, stopLanServer, type DiscoveredLanServer, type LanServerStatus,
 } from "../../services/lan";
-import { nativeEngineKeyForCurrentOrigin } from "../../services/nativeEngine";
+import { nativeEngineFailure, nativeEngineKeyForCurrentOrigin } from "../../services/nativeEngine";
 import { MAX_USER_LOBBY_SOURCES, useMultiplayerStore, type LobbySource } from "../../stores/multiplayerStore";
 import { menuButtonClass } from "../menu/buttonStyles";
 
@@ -38,10 +38,7 @@ export function LanServers() {
   const button = `${menuButtonClass({ tone: "neutral", size: "sm" })} min-h-11 disabled:opacity-50`;
 
   const reportError = useCallback((failure: unknown) => {
-    const detail = failure instanceof Error ? failure.message
-      : typeof failure === "object" && failure !== null && "detail" in failure
-        ? String(failure.detail) : String(failure);
-    setError(t("lan.error", { detail }));
+    setError(t("lan.error", { detail: nativeEngineFailure(failure).detail }));
   }, [t]);
 
   useEffect(() => {

@@ -444,6 +444,53 @@ describe("WebSocketAdapter", () => {
     bridge.dispose();
   });
 
+  it("sounds a native pregame reply once, through the remote-update listener", async () => {
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+      import("../../stores/gameStore"), import("../../stores/preferencesStore"),
+      import("../../game/dispatch"), import("../../audio/AudioManager"),
+    ]);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    // The sidecar speaks command ids, so this session is opened on a hello that announces them.
+    adapter.dispose();
+    MockWebSocket.last = null;
+    adapter = new WebSocketAdapter(
+      "wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] }, "GAME01",
+      undefined, undefined, undefined, { stateCodecSessionProvider: null },
+    );
+    const initPromise = adapter.initialize();
+    ws = await completeHandshake(adapter, CORRELATED_HELLO);
+    ws.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: { state_revision: 1, state: createMockState(), your_player: 0 } }));
+    await initPromise;
+    (adapter as unknown as { options: { nativePregame: boolean } }).options.nativePregame = true;
+    adapter.onEvent((event) => {
+      if (event.type === "stateChanged") void processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets);
+    });
+    useGameStore.setState({ gameMode: "online", gameState: createMockState(), adapter });
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    try {
+      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
+      const commandId = lastSubmissionCommandId(ws);
+      expect(commandId).toBeDefined();
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        command_id: commandId,
+        data: {
+          state_revision: 2, state: createMockState(), log_entries: [],
+          events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+        },
+      }));
+      await answered;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+    } finally {
+      playSfx.mockRestore();
+      abandonPendingDispatches();
+      useGameStore.getState().reset();
+    }
+  });
+
   it("sends the payload-free authenticated whole-match concession intent", () => {
     expect(supportsMatchConcede(adapter)).toBe(true);
 

@@ -4442,9 +4442,9 @@ export type GameEvent =
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
-  | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number } }
+  | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "ObjectIntensified"; data: { object_id: ObjectId; amount: number } }
-  | { type: "CounterRemoved"; data: { object_id: ObjectId; counter_type: string; count: number } }
+  | { type: "CounterRemoved"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }
   | { type: "TokenCreated"; data: { object_id: ObjectId; name: string; source_id: ObjectId } }
   | { type: "CreatureDestroyed"; data: { object_id: ObjectId; source_id: ObjectId | null } }
   | { type: "PermanentSacrificed"; data: { object_id: ObjectId; player_id: PlayerId } }
@@ -5500,6 +5500,8 @@ export interface DerivedViews {
    * crash. Mirrors `engine::game::derived_views::DerivedViews::teammates`.
    */
   teammates?: Record<number, PlayerId[]>;
+  /** Engine-projected winning side, including departed teammates. Omitted before a result and on draws. */
+  game_winners?: PlayerId[];
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */
@@ -6974,6 +6976,11 @@ export type AiProposalSubmission =
 export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
 
 export interface EngineAdapter {
+  /**
+   * True when this seat's own accepted replies also reach the remote-update
+   * listener (a native engine sidecar), which then presents them.
+   */
+  readonly presentsOwnReplies?: boolean;
   initialize(): Promise<void>;
   initializeGame(
     deckData?: unknown,
