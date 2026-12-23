@@ -58,6 +58,7 @@ function installedSources(src: string) {
 function mockNoRemoteScryfall(
   resolveFaceIndexSync: (...args: unknown[]) => number | null = () => null,
   isCardImageRotatedSync: (...args: unknown[]) => boolean = () => false,
+  isCardImageFlipLayoutSync: (...args: unknown[]) => boolean = () => false,
 ) {
   const remoteWork = vi.fn(() => Promise.reject(new Error("remote work must stay idle")));
   vi.doMock("../../services/scryfall.ts", () => ({
@@ -69,7 +70,7 @@ function mockNoRemoteScryfall(
     findPrintingById: vi.fn(),
     getCardPrintings: remoteWork,
     imageUrlSize: vi.fn(() => null),
-    isCardImageFlipLayoutSync: vi.fn(() => false),
+    isCardImageFlipLayoutSync,
     isCardImageRotatedSync,
     isLocaleArtReady: vi.fn(() => true),
     loadLocaleArt: remoteWork,
@@ -1009,22 +1010,25 @@ describe("useCardImage", () => {
     expect(late.result.current.src).toBeNull();
   });
 
-  it("keeps a sideways card sideways across a visual-pack revision", async () => {
-    mockNoRemoteScryfall(() => null, () => true);
+  it.each([
+    ["sideways", "Fire // Ice", "isRotated"],
+    ["flip", "Erayo, Soratami Ascendant", "isFlip"],
+  ] as const)("keeps a %s card's layout across a visual-pack revision", async (_layout, cardName, flag) => {
+    mockNoRemoteScryfall(() => null, () => flag === "isRotated", () => flag === "isFlip");
     const repository = await mockRevisedRepository(installedSources("/new.jpg"));
     const { useCardImage } = await import("../useCardImage");
-    const seen: { src: string | null; isRotated: boolean }[] = [];
+    const seen: { src: string | null; hasLayout: boolean }[] = [];
     const { result } = renderHook(() => {
-      const image = useCardImage("Fire // Ice");
-      seen.push({ src: image.src, isRotated: image.isRotated });
+      const image = useCardImage(cardName);
+      seen.push({ src: image.src, hasLayout: image[flag] });
       return image;
     });
-    await waitFor(() => expect(result.current).toMatchObject({ src: "/old.jpg", isRotated: true }));
+    await waitFor(() => expect(result.current).toMatchObject({ src: "/old.jpg", [flag]: true }));
     seen.length = 0;
     repository.bump();
     await repository.release();
     await waitFor(() => expect(result.current.src).toBe("/new.jpg"));
-    expect(seen.filter((image) => image.src !== null && !image.isRotated)).toEqual([]);
+    expect(seen.filter((image) => image.src !== null && !image.hasLayout)).toEqual([]);
   });
 
   it("resolves the fixed back without face identity and advances installed to remote to null", async () => {

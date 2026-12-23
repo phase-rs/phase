@@ -469,9 +469,22 @@ describe("CardImage as a battlefield tile", () => {
     const tile = screen.getByTestId("card-art-fallback");
     expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
     expect(tile.compareDocumentPosition(screen.getByAltText("Grizzly Bears")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // jsdom does not paint: only a positioned image draws over the absolutely positioned tile.
+    expect(screen.getByAltText("Grizzly Bears")).toHaveClass("relative");
 
     rerender(<CardImage cardName="Grizzly Bears" />);
     expect(screen.getByAltText("Grizzly Bears")).toBeInTheDocument();
     expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+  });
+
+  it("keeps the card back, never the card's name, under a face-down marker", () => {
+    mockUseCardImage.mockReturnValue({ src: "marker.png", isLoading: false, isRotated: false, isFlip: false });
+
+    render(<CardImage battlefieldTile cardName="Grizzly Bears" faceDown faceDownCause="Morph" />);
+
+    const back = screen.getByAltText("Card back");
+    expect(back.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(back.compareDocumentPosition(screen.getByAltText("Morph")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Grizzly Bears")).toBeNull();
   });
 });

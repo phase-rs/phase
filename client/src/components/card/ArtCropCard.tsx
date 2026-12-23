@@ -185,12 +185,11 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
             <div className="w-full h-full relative rounded-[1.5px] overflow-hidden border border-black/80 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)] bg-black">
               {/* Issue #6156: a token with no official paper printing (Kibo,
                   Uktabi Prince's Banana) resolves to a null src, as does any
-                  card whose art fetch is rejected. Swapping only the art —
-                  rather than returning a bare tile before the frame — keeps the
-                  header name, P/T box, counters and loyalty badge on screen, so
-                  an artless permanent loses its picture but never its game
-                  state. Face-down cards instead use marker-only art followed
-                  by the shared fixed-back presentation. */}
+                  card whose art fetch is rejected. Layering the art over a name
+                  tile inside the frame keeps the header name, P/T box, counters
+                  and loyalty badge on screen, so an artless permanent loses its
+                  picture but never its game state. Face-down cards layer their
+                  marker, if any, over the shared card back. */}
               <div aria-hidden={artSrc ? true : undefined} className="absolute inset-0">
                 {renderCardBack ? (
                   <CardBackFallback sleeve={sleeve} className="h-full w-full" />
