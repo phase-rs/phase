@@ -225,6 +225,7 @@ pub(super) fn note_meaningful_action(state: &mut GameState, actor: PlayerId, act
                 | GameAction::SetMayTriggerAutoChoice { .. }
                 | GameAction::SetReplacementAutoChoice { .. }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::ReorderHand { .. }
                 | GameAction::PrecastCopyShortcut { .. }
         )

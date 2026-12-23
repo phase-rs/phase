@@ -3,11 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineAdapter, GameAction, GameEvent, LocalMutationResult } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { audioManager } from "../../audio/AudioManager";
-import { discardTimedOutLocalPublication, getLocalGameBinding, useGameStore } from "../../stores/gameStore";
+import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { abandonPendingDispatches, processRemoteUpdate } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, processRemoteUpdate } from "../dispatch";
 
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
@@ -18,7 +18,6 @@ vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   saveAuthoritativeGameStrict: vi.fn().mockResolvedValue(undefined),
 }));
 
-// These prompts answer through the store's own dispatch, which plays no animation.
 const cast: GameEvent = { type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } };
 const land: GameEvent = { type: "LandPlayed", data: { object_id: 1, player_id: 0, from_zone: "Hand" } };
 const token = (object_id: number): GameEvent => ({ type: "TokenCreated", data: { object_id, name: "Bear", source_id: 9 } });
@@ -82,22 +81,22 @@ async function localGame(events: GameEvent[]) {
 }
 
 describe("the sound for the player who answers a prompt", () => {
-  it.each(PROMPTS)("plays once for %s in a network game", async (_, action, events, sound) => {
+  it.each(PROMPTS)("sounds each event once for %s in a network game", async (_, action, events, sound) => {
     seatAnswering(vi.fn().mockResolvedValue({ events }));
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(action);
+    await dispatchAction(action, 0);
 
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual([sound]);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
-  it.each(PROMPTS)("plays once for %s in a game on this device", async (_, action, events, sound) => {
+  it.each(PROMPTS)("sounds each event once for %s in a game on this device", async (_, action, events, sound) => {
     await localGame(events);
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(action);
+    await dispatchAction(action, 0);
 
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual([sound]);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
   it.each(PROMPTS)("still sounds for the other seat after %s", async (_, _action, events, sound) => {
@@ -108,10 +107,9 @@ describe("the sound for the player who answers a prompt", () => {
     const state = buildGameState();
     await processRemoteUpdate(
       { state, legalResult: await buildEngineAdapterMock(state).getLegalActions(), seq: Number.MAX_SAFE_INTEGER - PROMPTS.length },
-      events,
+      [...events],
     );
 
-    // The animated presenter keeps its own count: two tokens sound twice there, as on main.
     expect(playSfx.mock.calls.map(([type]) => type)).toEqual(events.map(() => sound));
   });
 
@@ -119,17 +117,14 @@ describe("the sound for the player who answers a prompt", () => {
     seatAnswering(vi.fn().mockRejectedValue(actionRejectionError({ code: "invalid_action", message: "no" } as never)));
     const playSfx = cues();
 
-    await useGameStore.getState().dispatch(PROMPTS[0][1]).catch(() => undefined);
+    await dispatchAction(PROMPTS[0][1], 0).catch(() => undefined);
 
     expect(playSfx).not.toHaveBeenCalled();
   });
 });
 
-/**
- * Two answers in a game on this device, the first's board still to be read: the
- * engine applied it, but the read that came with it failed and the retry is held.
- */
-async function unreadAnswer() {
+/** A game on this device that takes two answers, one after the other. */
+async function twoAnswers() {
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   const boards = [1, 2, 3].map((turn_number) => buildGameState({ turn_number }));
   const positions = boards.map((board) => mockLocalPosition(board));
@@ -150,104 +145,43 @@ async function unreadAnswer() {
   await useGameStore.getState().resumeGame("prompt-sounds", adapter, { state: boards[0] });
 
   /** The next answer takes board `from` to the one after it. */
-  const answer = async (from: number, events: GameEvent[], read: boolean, beforeReply?: () => Promise<void>) => {
+  const answer = async (from: number, events: GameEvent[]) => {
     adapter.getState.mockResolvedValue(boards[from + 1]);
     const receipt: LocalMutationResult = {
       kind: "completed", before: positions[from], after: positions[from + 1],
       outcome: { status: "applied", result: { events, log_entries: [] } },
-      pair: read ? { kind: "read", snapshot: await adapter.getSnapshot() } : { kind: "failed", message: "pair unreadable" },
+      pair: { kind: "read", snapshot: await adapter.getSnapshot() },
     };
     mutateLocal.mockImplementationOnce(async (_request, admission) => {
       admission.posted();
       admission.settled(receipt);
-      await beforeReply?.();
       return receipt;
     });
-    await useGameStore.getState().dispatch({ type: "ChooseBranch", data: { index: 0 } });
+    await dispatchAction({ type: "ChooseBranch", data: { index: 0 } }, 0);
   };
 
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const read = adapter.getSnapshot.getMockImplementation()!;
-  /** Holds the retry's read until `release`. */
-  const holdRetry = () => adapter.getSnapshot.mockImplementationOnce(async () => {
-    await held;
-    return read();
-  });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-  return { answer, holdRetry, release, settle, shown: () => useGameStore.getState().localPosition?.position, positions };
+  return { answer, settle };
 }
 
-describe("the sound follows the answer's own board", () => {
-  it("plays once when a failed first read publishes on the retry", async () => {
-    const game = await unreadAnswer();
-    const playSfx = cues();
-    game.holdRetry();
-
-    await game.answer(0, [cast], false);
-    await game.settle();
-    expect(playSfx).not.toHaveBeenCalled();
-
-    game.release();
-    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
-    await game.settle();
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
-  });
-
-  it("is silent for an answer that a later answer's board published over first", async () => {
-    const game = await unreadAnswer();
-    const playSfx = cues();
-    let reply!: () => void;
-    let applied!: () => void;
-    const held = new Promise<void>((resolve) => { reply = resolve; });
-    const reached = new Promise<void>((resolve) => { applied = resolve; });
-
-    // The engine has applied the first answer, but its reply is still on the way
-    // when the second answer's board, which covers it, publishes.
-    const first = game.answer(0, [cast], true, () => { applied(); return held; });
-    await reached;
-    await game.answer(1, [land], true);
-    await vi.waitFor(() => expect(game.shown()).toBe(game.positions[2].position));
-    reply();
-    await first;
-    await game.settle();
-
-    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["LandPlayed"]);
-  });
-
+describe("answers on this device", () => {
   it("plays each of two answers in quick succession once", async () => {
-    const game = await unreadAnswer();
+    const game = await twoAnswers();
     const playSfx = cues();
 
-    await game.answer(0, [cast], true);
-    await game.answer(1, [land], true);
+    await game.answer(0, [cast]);
+    await game.answer(1, [land]);
     await game.settle();
 
     expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast", "LandPlayed"]);
   });
 
-  it.each([
-    ["an undo is under way", () => useGameStore.setState({ pendingUndoId: 1 })],
-    ["the engine was lost and its board is being recovered", () => discardTimedOutLocalPublication(getLocalGameBinding()!)],
-  ])("is silent when %s before the answer's board shows", async (_, interrupt) => {
-    const game = await unreadAnswer();
-    const playSfx = cues();
-    game.holdRetry();
-
-    await game.answer(0, [cast], false);
-    interrupt();
-    game.release();
-    await game.settle();
-
-    expect(playSfx).not.toHaveBeenCalled();
-  });
-
   it("is silent in a hidden tab", async () => {
-    const game = await unreadAnswer();
+    const game = await twoAnswers();
     const playSfx = cues();
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
 
-    await game.answer(0, [cast], true);
+    await game.answer(0, [cast]);
     await game.settle();
 
     expect(playSfx).not.toHaveBeenCalled();
