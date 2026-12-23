@@ -17,6 +17,7 @@ import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
+import { isSpectatorModeNow } from "../hooks/useSpectatorMode";
 import { audioManager } from "../audio/AudioManager";
 import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
@@ -66,6 +67,8 @@ import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { isHostDialogPrompt } from "../viewmodel/dialogPrompts";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
+import { isGameVictory } from "../viewmodel/gameResult";
+import { turnDisplayFor } from "../viewmodel/stateDisplay";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -75,6 +78,24 @@ export function turnBannerText(turnPlayerId: number, isYourTurn: boolean): strin
     ? i18n.t("turnBanner.yourTurn")
     : i18n.t("turnBanner.opponentTurn", { name: getOpponentDisplayName(turnPlayerId) });
   return text.toLocaleUpperCase(i18n.language);
+}
+
+function flashTurnBanner(state: GameState, { player_id, turn_number }: Extract<GameEvent, { type: "TurnStarted" }>["data"]): void {
+  const me = getPlayerId();
+  const spectating = isSpectatorModeNow();
+  const { turn, turnOwner, turnSeats } = turnDisplayFor(state, me, spectating);
+  if (turn === "none") return;
+  const mine = turn === "mine" || (turn === "beforeGame" && !spectating && player_id === me);
+  // A side of one (an archenemy) reads "Your turn", as in the status bar. Another side is named by the
+  // seat whose turn count the banner shows.
+  const text = mine && turnOwner?.type === "Team" && turnSeats.length > 1
+    ? i18n.t("game:stateDisplay.turn.yourTeam").toLocaleUpperCase(i18n.language)
+    : turnBannerText(player_id, mine);
+  // CR 500: the engine increments the representative's turns_taken before TurnStarted.
+  useUiStore.getState().flashTurnBanner(text, state.players[player_id]?.turns_taken ?? 1, mine, () => {
+    const committed = useGameStore.getState().gameState;
+    return committed?.turn_number === turn_number && committed.active_player === player_id;
+  });
 }
 
 /**
@@ -1079,18 +1100,7 @@ async function runAction(
   if (!isDispatchContextCurrent(generation, session)) return lost();
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
-  if (turnEvent && "data" in turnEvent) {
-    const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
-    const isYourTurn = turnPlayerId === getPlayerId();
-    const bannerText = turnBannerText(turnPlayerId, isYourTurn);
-    // CR 500: per-player turn count (skipped turns excluded). Engine increments
-    // turns_taken before TurnStarted fires, so newState already has the value.
-    const turnNumber = newState.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
-      const gs = useGameStore.getState().gameState;
-      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
-    });
-  }
+  if (turnEvent) flashTurnBanner(newState, turnEvent.data);
 
   // A hidden tab (e.g. a P2P host whose AI keeps acting in the background)
   // skips presentation entirely: queued animation steps, notices and SFX would
@@ -1216,24 +1226,24 @@ async function runAction(
       ? decide(shown)
       : decide({ status: "superseded", cause: "stale-commit" });
     // The legacy terminal audio follows the commit attempt, not its disposition.
-    playGameOverStinger(events);
+    playGameOverStinger(events, newState);
     if (committed) commitPresentationTail(snapshotResult.seq);
     else discardPresentationTail(snapshotResult.seq);
     return outcome;
   }
 }
 
-function playGameOverStinger(events: GameEvent[]): void {
+function playGameOverStinger(events: GameEvent[], state = useGameStore.getState().gameState): void {
   const gameOverEvent = events.find((e) => e.type === "GameOver");
-  if (gameOverEvent && gameOverEvent.type === "GameOver") {
-    const winner = (gameOverEvent.data as { winner: number | null }).winner;
-    if (winner === null) {
-      // Draw — just fade out
-      audioManager.stopMusic(2.0);
-    } else {
-      const myId = getPlayerId();
-      audioManager.playStinger(winner === myId ? "victory" : "defeat");
-    }
+  if (!gameOverEvent) return;
+  const { winner } = gameOverEvent.data;
+  const me = getPlayerId();
+  if (winner === null || me === SPECTATOR_PLAYER_ID) {
+    // A draw, or a spectator who neither won nor lost: just fade out.
+    audioManager.stopMusic(2.0);
+  } else {
+    const won = isGameVictory(winner, me, state?.derived);
+    audioManager.playStinger(won ? "victory" : "defeat");
   }
 }
 
@@ -1784,17 +1794,7 @@ async function processRemoteUpdateInner(
   // newer snapshot. Announce the turn that belongs to that snapshot.
   const turnEvent = events.find((event) => event.type === "TurnStarted"
     && event.data.turn_number === state.turn_number && event.data.player_id === state.active_player);
-  if (!stale && turnEvent?.type === "TurnStarted") {
-    const turnPlayerId = turnEvent.data.player_id;
-    const isYourTurn = turnPlayerId === getPlayerId();
-    const bannerText = turnBannerText(turnPlayerId, isYourTurn);
-    // CR 500: per-player turn count from the post-update state.
-    const turnNumber = state.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
-      const gs = useGameStore.getState().gameState;
-      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
-    });
-  }
+  if (!stale && turnEvent?.type === "TurnStarted") flashTurnBanner(state, turnEvent.data);
 
   // A catch-up or stale batch queues no per-event notices; history is retained.
   if (!skipAnimation) presentBatchOnce(events, events);
@@ -1873,16 +1873,7 @@ async function processRemoteUpdateInner(
   }
 
   // 6. Play victory/defeat stinger on GameOver
-  const gameOverEvent = events.find((e) => e.type === "GameOver");
-  if (gameOverEvent && gameOverEvent.type === "GameOver") {
-    const winner = (gameOverEvent.data as { winner: number | null }).winner;
-    if (winner === null) {
-      audioManager.stopMusic(2.0);
-    } else {
-      const myId = getPlayerId();
-      audioManager.playStinger(winner === myId ? "victory" : "defeat");
-    }
-  }
+  playGameOverStinger(events, state);
 }
 
 /**

@@ -16,6 +16,7 @@ import { isAnswerPending } from "../../game/answerPending.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
+import { pressesOverHelp } from "../help/helpPresses.ts";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 import { PEEK_OPTION_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
@@ -193,7 +194,9 @@ export function DialogShell({
     // answering Escape for a prompt the player can no longer see or reach.
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || isAnswerPending()) return;
+      // A press made over the Help sheet is the sheet's, an auto-repeat of a held
+      // press belongs to whatever took the press, and an answered dialog takes none.
+      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e) || isAnswerPending()) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);

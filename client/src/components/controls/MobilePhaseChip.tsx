@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import type { Phase, PhaseStopScope } from "../../adapter/types";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DialogShell } from "../modal/DialogShell.tsx";
@@ -52,10 +53,10 @@ export function MobilePhaseChip({
   const [sheetOpen, setSheetOpen] = useState(false);
   const phase = useGameStore((s) => s.gameState?.phase);
   const activePlayer = useGameStore((s) => s.gameState?.active_player);
+  const { perspective, turn } = useStateDisplay();
   const phaseStops = usePreferencesStore((s) => s.phaseStops);
-  // Unconditional hook call (before the early return); resolves NEUTRAL for
-  // an absent player, which is never rendered thanks to the guard below.
-  const turnSeatColor = useSeatColor(activePlayer);
+  // Another side's turn takes the active player's color, the player the turn banner names.
+  const turnSeatColor = useSeatColor(turn === "mine" ? perspective : activePlayer);
 
   if (phase === undefined) return null;
 
