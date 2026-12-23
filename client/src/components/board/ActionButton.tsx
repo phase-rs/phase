@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -214,6 +214,26 @@ export function ActionButton() {
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
+  // The window closes with the attack buttons: when the attack is over, is no longer this player's
+  // to declare, or belongs to another turn or game. Anything else that changes meanwhile (a new
+  // token, an untapped creature, a departed opponent) leaves it open; the window itself drops a
+  // target that is gone. The seat the prompt names is no sign of another attack: when it leaves,
+  // a teammate takes over the same declaration (CR 805.10b).
+  const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const attackTurn = mode === "combat-attackers" ? gameState?.turn_number : null;
+  useLayoutEffect(() => setShowTargetPicker(false), [attackTurn, gameSessionGeneration]);
+  // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
+  // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
+  // keep their targets.
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.valid_attacker_ids : null;
+  useLayoutEffect(() => {
+    if (!listedAttackers) return;
+    const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
+    const listed = selected.filter((id) => listedAttackers.includes(id));
+    if (listed.length === selected.length) return;
+    selectAllAttackers(listed);
+    if (listed.length === 0) setShowTargetPicker(false);
+  }, [listedAttackers]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -348,6 +368,8 @@ export function ActionButton() {
   }
 
   function handleClearAttackers() {
+    // Reachable with the window moved aside: it goes too, or its Cancel would bring back its tab.
+    setShowTargetPicker(false);
     clearCombatSelection();
     setCombatMode("attackers");
   }
@@ -398,13 +420,15 @@ export function ActionButton() {
     : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step";
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
-  // The request ends when the current turn does, whoever's turn it is, and reads End turn on every turn (Howard 2026-12-18).
-  const passTurnLabel = t("actionButton.endTurn");
+  // The request ends when the current turn does, whoever's turn it is; a turn that is not yours is not yours to end, so there it reads Pass All.
+  // The press guard tells the two apart: a press that began on End turn never passes the next player's turn.
+  const passTurnLabel = otherTurn ? t("actionButton.passAll") : t("actionButton.endTurn");
   const passWordList = passTurnLabel.split(" ");
   const passLast = passWordList.pop() ?? "";
   const passHead = passWordList.length > 0 ? `${passWordList.join(" ")} ` : "";
   const passTurnButton = (
-    <button {...corner("turn", "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+    <button {...corner("turn", otherTurn ? "passAll" : "endTurn", passTurnLabel, blocked || autoPassRefused ? "dim" : "secondary")}
+      data-corner-guard-keys=""
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => void dispatchPassTurn()}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}

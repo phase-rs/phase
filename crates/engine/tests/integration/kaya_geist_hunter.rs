@@ -245,8 +245,8 @@ fn kaya_minus2_parses_to_floating_token_replacement() {
         panic!("expected AddTargetReplacement, got {:?}", def.effect);
     };
     assert_eq!(
-        *target,
-        TargetFilter::None,
+        target.filter(),
+        Some(&TargetFilter::None),
         "floating (non-object-hosted) install uses target: None"
     );
     assert_eq!(replacement.event, ReplacementEvent::CreateToken);
