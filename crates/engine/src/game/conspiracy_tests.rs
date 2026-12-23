@@ -592,7 +592,10 @@ fn face_down_conspiracy_visibility_redacted_for_opponent_revealed_for_controller
 ///
 /// A conspiracy is a printed card and carries no list of origins today, so no
 /// real board reaches this. The object is built by hand to check that this
-/// function empties both lists, as turning a permanent face down does.
+/// function empties both lists, as turning a permanent face down does. Brago's
+/// Favor prints no trigger; the one here is invented. The nearest printed card is
+/// Marchesa's Surprise Party ("During your end step, if you meet the condition,
+/// you may reveal your choice and turn this card face down").
 #[test]
 fn face_down_conspiracy_keeps_no_trigger_origins() {
     let mut state = GameState::new_two_player(42);
