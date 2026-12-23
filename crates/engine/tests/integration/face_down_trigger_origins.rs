@@ -634,12 +634,7 @@ fn trigger_kept_behind_a_dropped_one_names_its_new_slot() {
     let object = &board.state().objects[&token];
     assert_eq!(object.base_trigger_definitions.len(), 1);
     assert_eq!(object.base_trigger_definitions[0].mode, TriggerMode::Phase);
-    // The sacrifice trigger was appended behind the copied one, as number 1, and
-    // that is the origin it keeps.
-    assert_eq!(
-        printed_origins(board.state(), token),
-        [Some(("Goblin Bushwhacker".to_string(), 1))]
-    );
+    assert_eq!(printed_origins(board.state(), token), [None]);
 
     let entry = board
         .state()
@@ -658,14 +653,96 @@ fn trigger_kept_behind_a_dropped_one_names_its_new_slot() {
         )]
     );
 
+    assert_gone_at_the_end_step(board, token);
+}
+
+/// The token leaves at the end step, in this game and after a save and a load,
+/// and the load changes neither its origins nor anything on the battlefield.
+fn assert_gone_at_the_end_step(mut board: Board, token: ObjectId) {
     let mut loaded = board.reloaded();
+    assert_eq!(board.battlefield(), loaded.battlefield());
+    assert_eq!(
+        printed_origins(board.state(), token),
+        printed_origins(loaded.state(), token)
+    );
+    let others = board.state().battlefield.len() - 1;
     for game in [&mut board, &mut loaded] {
-        assert_eq!(game.count("Goblin Bushwhacker"), 2);
+        assert!(game.state().battlefield.contains(&token));
         game.runner.advance_to_end_step();
         game.settle();
         assert_eq!(game.state().phase, Phase::End);
         assert!(!game.state().battlefield.contains(&token));
-        assert_eq!(game.count("Goblin Bushwhacker"), 1);
+        assert_eq!(game.state().battlefield.len(), others);
+    }
+}
+
+/// CR 707.9a: Heat Shimmer ("Create a token that's a copy of target creature,
+/// except it has haste and "At the beginning of the end step, exile this
+/// token."") on Goblin Instigator. The copied trigger keeps its origin, and the
+/// added one is printed on no card.
+#[test]
+fn trigger_added_by_a_copy_effect_has_no_printed_origin() {
+    let (board, token) = heat_shimmer_copy("Goblin Instigator");
+    assert_eq!(
+        printed_origins(board.state(), token),
+        [Some(("Goblin Instigator".to_string(), 0)), None]
+    );
+    assert_gone_at_the_end_step(board, token);
+}
+
+/// CR 707.9a: the same with Grizzly Bears, which has no trigger. Without a list
+/// the added trigger would count as the first one printed on Grizzly Bears.
+#[test]
+fn trigger_added_to_a_copy_of_a_card_without_triggers_has_no_printed_origin() {
+    let (board, token) = heat_shimmer_copy("Grizzly Bears");
+    assert_eq!(printed_origins(board.state(), token), [None]);
+    assert_gone_at_the_end_step(board, token);
+}
+
+fn heat_shimmer_copy(creature: &str) -> (Board, ObjectId) {
+    let mut s = scenario(2);
+    let donor = s.add_real_card(P0, creature, Zone::Battlefield, db());
+    let shimmer = s.add_real_card(P0, "Heat Shimmer", Zone::Hand, db());
+    let mut board = Board::new(s, 2);
+    board.cast_at(P0, shimmer, &[(ManaType::Red, 3)], donor);
+    let token = board.token_named(creature);
+    (board, token)
+}
+
+/// CR 707.9a + CR 707.10f: Choreographed Sparks copies a creature spell, "The copy
+/// gains haste and "At the beginning of the end step, sacrifice this token."" The
+/// trigger is added to the spell and stays with the token it becomes.
+#[test]
+fn trigger_added_to_a_copied_creature_spell_has_no_printed_origin() {
+    for (creature, mana, copied) in [
+        (
+            "Goblin Instigator",
+            ManaType::Red,
+            vec![Some(("Goblin Instigator".to_string(), 0))],
+        ),
+        ("Grizzly Bears", ManaType::Green, vec![]),
+    ] {
+        let mut s = scenario(2);
+        let spell = s.add_real_card(P0, creature, Zone::Hand, db());
+        let sparks = s.add_real_card(P0, "Choreographed Sparks", Zone::Hand, db());
+        let mut board = Board::new(s, 2);
+        board.fund(P0, &[(mana, 2)]);
+        board.runner.cast(spell).commit();
+        board.fund(P0, &[(ManaType::Red, 2)]);
+        board
+            .runner
+            .cast(sparks)
+            .modes(&[1])
+            .target_object(spell)
+            .resolve();
+        board.settle();
+        let token = board.token_named(creature);
+        let origins = printed_origins(board.state(), token);
+        assert!(origins.starts_with(&copied));
+        // The card data lists the one added trigger twice.
+        let added = &origins[copied.len()..];
+        assert!(!added.is_empty() && added.iter().all(Option::is_none));
+        assert_gone_at_the_end_step(board, token);
     }
 }
 

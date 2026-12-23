@@ -3441,7 +3441,7 @@ fn apply_token_modifications(
             // as their source.
             ContinuousModification::GrantTrigger { trigger } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.push_printed_trigger((**trigger).clone());
+                    token.push_copy_exception_trigger((**trigger).clone());
                 }
             }
             // CR 707.9a: "except it has \"<activated/static ability>\"" — the
@@ -3812,7 +3812,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }
             ContinuousModification::GrantTrigger { trigger } => {
-                token.push_printed_trigger((**trigger).clone());
+                token.push_copy_exception_trigger((**trigger).clone());
             }
             ContinuousModification::GrantAbility { definition } => {
                 Arc::make_mut(&mut token.abilities).push((**definition).clone());

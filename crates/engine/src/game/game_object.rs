@@ -2645,8 +2645,9 @@ impl GameObject {
     /// stamping a real `Printed` occurrence ref for the new slot.
     ///
     /// This is the single authority for "this object gains a trigger that is
-    /// part of what it *is*" (CR 111.3 token abilities, CR 707.9a copiable
-    /// values, synthesized printed riders). It exists so callers never push a
+    /// part of what it *is*" (CR 111.3 token abilities, synthesized printed
+    /// riders). One that a copy effect adds (CR 707.9a) goes through
+    /// [`Self::push_copy_exception_trigger`]. It exists so callers never push a
     /// bare `TriggerDefinition` into the live list: that conversion stamps
     /// `TriggerDefinitionOccurrenceRef::Unmaterialized`, which
     /// [`Self::validate_trigger_definitions`] rejects from an observable state
@@ -2674,6 +2675,21 @@ impl GameObject {
             },
             definition,
         ));
+    }
+
+    /// CR 707.9a: appends one trigger that a copy effect adds to the copy
+    /// ("except it has ..."). It is one of the copy's copiable values, but no
+    /// card's printed slot, so its origin is `None`.
+    ///
+    /// A copy of a card without triggers has no origin list, and the added trigger
+    /// would count as the first one printed on that card. The list is therefore
+    /// written out.
+    pub(crate) fn push_copy_exception_trigger(&mut self, definition: TriggerDefinition) {
+        let origins = crate::game::printed_cards::base_trigger_printed_origins(self);
+        self.push_printed_trigger(definition);
+        if self.base_printed_ref.is_some() || !self.base_trigger_printed_origins.is_empty() {
+            self.base_trigger_printed_origins = origins.iter().cloned().chain([None]).collect();
+        }
     }
 
     /// Appends one trigger that is not a printed slot of any card, such as the
