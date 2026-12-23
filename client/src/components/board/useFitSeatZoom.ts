@@ -163,7 +163,7 @@ function finishedClicks(finishedBy = Infinity): (before?: number) => void {
 }
 
 /** The data attributes styles select a seat's insides by; the still copy of a seat keeps these and no other. */
-const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary|split-summary|swing-original)/;
+const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|player-cards|board-surface|zone-summary|split-summary|swing-original)/;
 
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.

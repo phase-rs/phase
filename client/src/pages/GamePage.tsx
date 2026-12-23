@@ -52,7 +52,7 @@ import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useRailDragBounds } from "../hooks/useRailDragBounds.ts";
 import { requestBarRefit } from "../components/hud/barRefit";
 import { usePlayerHudBounds } from "../hooks/usePlayerHudBounds.ts";
-import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
+import { useFittingRailNudge } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { HAND_BAND_FLOOR, useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { useHandBandFloor } from "../hooks/useHandBandFloor.ts";
 import { useUndoClearOfFan } from "../hooks/useUndoClearOfFan.ts";
@@ -2019,12 +2019,10 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // Sequenced after the flow nudge (requires it dismissed first) so the two
-  // first-run hints never stack. Same calm-moment guards as the flow nudge,
+  // Next in the first-run hint order. Same calm-moment guards as the flow nudge,
   // plus: hidden once the panel is already open (nothing left to advertise).
   const showSandboxToolsNudge =
     !dismissedSandboxToolsNudge &&
-    dismissedFlowHelpNudge &&
     !debugPanelOpen &&
     !helpSheetOpen &&
     (mode === "ai" || mode === "local") &&
@@ -2042,12 +2040,10 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // Last in the first-run hint chain (requires the sandbox nudge dismissed first)
-  // so the three hints never stack. Same calm-moment guards, plus: gated on the
+  // Last in the first-run hint order. Same calm-moment guards, plus: gated on the
   // report affordance being available and hidden once the dialog is already open.
   const showReportCardNudge =
     !dismissedReportCardNudge &&
-    dismissedSandboxToolsNudge &&
     canReportCard &&
     !cardReportDialogOpen &&
     !debugPanelOpen &&
@@ -2067,16 +2063,17 @@ function GamePageContent({
     canActForWaitingState &&
     stackLength === 0;
 
-  // A first-run hint yields only while it would push the action rail over an
-  // opponent's battlefield rows (measured), so their lands are never covered.
-  const railNudge = showFlowHelpNudge
-    ? "flow"
-    : showSandboxToolsNudge
-      ? "sandbox"
-      : showReportCardNudge
-        ? "report"
-        : null;
-  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge, effectiveMultiplayerBoardLayout);
+  // One first-run hint at a time: the first that would not push the action rail
+  // over an opponent's or the viewer's own cards (measured). One passed over is
+  // not dismissed and gets its turn later.
+  const railNudge = useFittingRailNudge(
+    [
+      showFlowHelpNudge && "flow",
+      showSandboxToolsNudge && "sandbox",
+      showReportCardNudge && "report",
+    ].filter((id): id is string => id !== false),
+    effectiveMultiplayerBoardLayout,
+  );
 
   return (
     <div
@@ -2504,9 +2501,9 @@ function GamePageContent({
           // placed from it: a wider one-time tip overhangs to the left instead.
           className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-(--corner-panel-width) [&>[data-rail-nudge]]:w-max" : "tight-rail:w-[12.5rem]"} tight-rail:gap-0.5 tight-rail:[&>*]:max-w-full`}
         >
-          {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
-          {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
-          {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
+          {railNudge === "flow" && <FlowHelpNudge />}
+          {railNudge === "sandbox" && <SandboxToolsNudge />}
+          {railNudge === "report" && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
               short desktop); only landscape phones keep this copy in the rail.
               On a short screen the strip hides itself (its steps are the status
