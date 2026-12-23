@@ -4107,9 +4107,7 @@ fn declaration_route(state: &GameState, d: &Declaration<'_>) -> bool {
     use super::ability_utils::{
         assign_targets_in_chain, declared_position_addresses, walk_announced_nodes_mut,
     };
-    use super::casting::{
-        cast_target_route, target_selection_needs_x, CastTargetRoute, TargetQuery,
-    };
+    use super::casting::{cast_target_route, CastTargetRoute, TargetQuery};
     let p = d.pending;
     let a = &p.ability;
     if super::target_occurrences::validate_target_pin_alignment(a).is_err()
@@ -4122,7 +4120,6 @@ fn declaration_route(state: &GameState, d: &Declaration<'_>) -> bool {
         return false;
     }
     let distribute = p.distribute.as_ref();
-    let needs_x = target_selection_needs_x(state, d.player, p.object_id, a, distribute);
     let flags = (p.deferred_target_selection, p.keyword_queue_before_targets);
     let Ok(route) = cast_target_route(
         state,
@@ -4130,10 +4127,7 @@ fn declaration_route(state: &GameState, d: &Declaration<'_>) -> bool {
         p.object_id,
         a,
         distribute,
-        TargetQuery::Cast {
-            needs_x,
-            cost: &p.cost,
-        },
+        TargetQuery::Cast(&p.cost),
     ) else {
         return false;
     };

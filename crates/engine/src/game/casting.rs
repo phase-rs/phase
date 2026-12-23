@@ -24363,7 +24363,7 @@ pub(super) fn keyword_spell_target_slot(
 
 /// CR 601.2b + CR 601.2c + CR 601.2d: an X-dependent target set needs
 /// the announcement, including a bounded additional cost or divided pool.
-pub(super) fn target_selection_needs_x(
+fn target_selection_needs_x(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
@@ -24380,7 +24380,7 @@ pub(super) fn target_selection_needs_x(
 }
 
 pub(super) enum TargetQuery<'a> {
-    Cast { needs_x: bool, cost: &'a ManaCost },
+    Cast(&'a ManaCost),
     Preview(&'a GameState),
 }
 
@@ -24418,8 +24418,10 @@ pub(super) fn cast_target_route(
     query: TargetQuery<'_>,
 ) -> Result<CastTargetRoute, EngineError> {
     let (target_state, preview) = match query {
-        TargetQuery::Cast { needs_x, cost } => {
-            if needs_x && casting_costs::cost_has_x(cost) {
+        TargetQuery::Cast(cost) => {
+            if casting_costs::cost_has_x(cost)
+                && target_selection_needs_x(state, player, object_id, ability, distribute)
+            {
                 return Ok(CastTargetRoute::AnnounceX);
             }
             (state, false)
@@ -24902,10 +24904,7 @@ fn continue_with_prepared(
         prepared.object_id,
         &resolved,
         prepared_distribute.as_ref(),
-        TargetQuery::Cast {
-            needs_x,
-            cost: &prepared.mana_cost,
-        },
+        TargetQuery::Cast(&prepared.mana_cost),
     )?;
     let target_constraints = || {
         prepared
