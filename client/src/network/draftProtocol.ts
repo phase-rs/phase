@@ -18,9 +18,15 @@
 import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
-import { DRAFT_KINDS } from "../adapter/draft-adapter";
+import {
+  DRAFT_KINDS,
+  hasFifoProgress,
+  isFifoPlayerView,
+  sameDraftPrompt,
+} from "../adapter/draft-adapter";
 import type {
   DraftCardInstance,
+  DraftDelta,
   DraftKind,
   DraftLogPackCardView,
   DraftLogPackGroupView,
@@ -28,9 +34,13 @@ import type {
   DraftLogView,
   DraftLogVisibility,
   DraftPlayerView,
+  DraftPlayerViewFields,
   DraftRarityGroupKind,
   DraftSourceView,
+  FifoPlayerDraftViewArm,
+  FifoPromptId,
   GrantableCommanderFiller,
+  LocalFifoSelection,
   PackDistribution,
   PickClockClassification,
   PodPolicy,
@@ -575,6 +585,24 @@ export interface DraftCommanderLaunch {
   draftSetCodes: string[] | null;
 }
 
+/**
+ * How a host answered one FIFO selection: the native correlated result's arms,
+ * less the password refusal, which has no P2P meaning. `Accepted` carries the
+ * seat's new view and core's `SelectionAccepted` delta; `ResultUnsaved` means
+ * the host could not commit the result, so nothing advanced past it.
+ */
+export type DraftFifoSelectionOutcome =
+  | {
+      type: "Accepted";
+      data: {
+        view: DraftPlayerViewFields & FifoPlayerDraftViewArm;
+        selection: Extract<DraftDelta, { type: "SelectionAccepted" }>["data"];
+        hostNowMs: number;
+      };
+    }
+  | { type: "Rejected"; data: { reason: string } }
+  | { type: "ResultUnsaved" };
+
 // ── Message Types ──────────────────────────────────────────────────────
 
 /**
@@ -582,13 +610,15 @@ export interface DraftCommanderLaunch {
  *
  * Flow:
  *   Guest → Host: `draft_join`, `draft_reconnect`, `draft_pick`, `draft_pick_with_draft_effect`, `draft_pile_decision`, `draft_submit_deck`,
- *                 `draft_request_advance`, `draft_workspace_update`, `draft_suggest_lands`, `draft_leave`
+ *                 `draft_request_advance`, `draft_workspace_update`, `draft_suggest_lands`, `draft_leave`,
+ *                 `draft_fifo_select`
  *   Host → Guest: `draft_welcome`, `draft_reconnect_ack`, `draft_reconnect_rejected`,
  *                 `draft_state_update`, `draft_pick_ack`, `draft_suggest_lands_result`, `draft_suggest_lands_rejected`, `draft_error`,
  *                 `draft_kicked`, `draft_pairing`, `draft_match_result`,
  *                 `draft_paused`, `draft_resumed`, `draft_lobby_update`,
  *                 `draft_host_left`, `draft_timer_sync`, `draft_match_start`,
- *                 `draft_commander_launch`, `draft_leave_ack`
+ *                 `draft_commander_launch`, `draft_leave_ack`,
+ *                 `draft_fifo_snapshot`, `draft_fifo_selection_result`
  */
 export type DraftP2PMessage =
   // ── Guest → Host ───────────────────────────────────────────────────
@@ -659,6 +689,16 @@ export type DraftP2PMessage =
       type: "draft_leave";
       draftProtocolVersion: typeof DRAFT_PROTOCOL_VERSION;
       draftToken: string;
+    }
+  | {
+      /**
+       * One exact FIFO selection on one prompt. It names no seat: the host
+       * takes the seat from the authenticated session, never from the frame.
+       */
+      type: "draft_fifo_select";
+      /** Correlates the host's result with this request. */
+      requestId: string;
+      selection: LocalFifoSelection;
     }
   // ── Host → Guest ───────────────────────────────────────────────────
   | {
@@ -799,6 +839,25 @@ export type DraftP2PMessage =
       type: "draft_commander_launch";
       launch: DraftCommanderLaunch;
     }
+  | {
+      /**
+       * Host → Guest: the seat's filtered FIFO player view. A view the
+       * compatibility check refuses travels unnormalized under this type, as on
+       * every other view carrier; a receiver reads it only through that check.
+       */
+      type: "draft_fifo_snapshot";
+      view: DraftPlayerViewFields & FifoPlayerDraftViewArm;
+      acceptedDeckOwner?: AcceptedDraftDeckOwner;
+      /** The host's clock when it built the view, for the view's deadlines. */
+      hostNowMs: number;
+    }
+  | {
+      /** Host → Guest: the result of one `draft_fifo_select`, bound to its request and prompt. */
+      type: "draft_fifo_selection_result";
+      requestId: string;
+      prompt_id: FifoPromptId;
+      outcome: DraftFifoSelectionOutcome;
+    }
   // ── Bo3 (Traditional Draft) Messages ────────────────────────��────────
   | {
       /** Host → Both: prompt players to sideboard between games in a Bo3 match. */
@@ -883,51 +942,85 @@ export type DraftP2PMessage =
 
 // ── Validation ─────────────────────────────────────────────────────────
 
-const VALID_DRAFT_TYPES = new Set([
-  "draft_join",
-  "draft_reconnect",
-  "draft_pick",
-  "draft_pick_with_draft_effect",
-  "draft_pile_decision",
-  "draft_submit_deck",
-  "draft_workspace_update",
-  "draft_suggest_lands",
-  "draft_leave",
-  "draft_welcome",
-  "draft_reconnect_ack",
-  "draft_reconnect_rejected",
-  "draft_leave_ack",
-  "draft_state_update",
-  "draft_deck_submit_ack",
-  "draft_pick_ack",
-  "draft_suggest_lands_result",
-  "draft_suggest_lands_rejected",
-  "draft_error",
-  "draft_kicked",
-  "draft_pairing",
-  "draft_match_result",
-  "draft_match_settlement",
-  "draft_match_settlement_ack",
-  "draft_paused",
-  "draft_resumed",
-  "draft_lobby_update",
-  "draft_host_left",
-  "draft_timer_sync",
-  "draft_request_advance",
-  "draft_match_start",
-  "draft_commander_launch",
-  "draft_bo3_sideboard_prompt",
-  "draft_bo3_between_games",
-  "draft_bo3_sideboard_submit",
-  "draft_bo3_intergame_command",
-  "draft_bo3_intergame_authorized",
-  "draft_bo3_intergame_receipt",
-  "draft_bo3_play_draw_prompt",
-  "draft_bo3_play_draw_choice",
-  "draft_bo3_game_start",
-  "draft_bo3_score_update",
-  "draft_bo3_match_complete",
-]);
+/**
+ * Which family each P2P draft message belongs to. A legacy message speaks the
+ * barrier pick-and-pass procedure (its picks, piles, pause and pick timer), a
+ * FIFO message speaks the asynchronous queue procedure, and a common message
+ * serves both. The families are disjoint and exhaustive: every message type
+ * is a key here exactly once, which the compiler checks, so a runtime can
+ * classify a decoded message before any of its effects.
+ */
+export type DraftMessageFamily = "legacy" | "common" | "fifo";
+
+export const DRAFT_MESSAGE_FAMILY = {
+  draft_join: "common",
+  draft_reconnect: "common",
+  draft_pick: "legacy",
+  draft_pick_with_draft_effect: "legacy",
+  draft_pile_decision: "legacy",
+  draft_submit_deck: "common",
+  draft_workspace_update: "common",
+  draft_suggest_lands: "common",
+  draft_leave: "common",
+  draft_fifo_select: "fifo",
+  draft_welcome: "common",
+  draft_reconnect_ack: "common",
+  draft_reconnect_rejected: "common",
+  draft_leave_ack: "common",
+  draft_state_update: "legacy",
+  draft_deck_submit_ack: "common",
+  draft_pick_ack: "legacy",
+  draft_suggest_lands_result: "common",
+  draft_suggest_lands_rejected: "common",
+  draft_error: "common",
+  draft_kicked: "common",
+  draft_pairing: "common",
+  draft_match_result: "common",
+  draft_match_settlement: "common",
+  draft_match_settlement_ack: "common",
+  draft_paused: "legacy",
+  draft_resumed: "legacy",
+  draft_lobby_update: "common",
+  draft_host_left: "common",
+  draft_timer_sync: "legacy",
+  draft_request_advance: "common",
+  draft_match_start: "common",
+  draft_commander_launch: "common",
+  draft_fifo_snapshot: "fifo",
+  draft_fifo_selection_result: "fifo",
+  draft_bo3_sideboard_prompt: "common",
+  draft_bo3_between_games: "common",
+  draft_bo3_sideboard_submit: "common",
+  draft_bo3_intergame_command: "common",
+  draft_bo3_intergame_authorized: "common",
+  draft_bo3_intergame_receipt: "common",
+  draft_bo3_play_draw_prompt: "common",
+  draft_bo3_play_draw_choice: "common",
+  draft_bo3_game_start: "common",
+  draft_bo3_score_update: "common",
+  draft_bo3_match_complete: "common",
+} as const satisfies Record<DraftP2PMessage["type"], DraftMessageFamily>;
+
+const VALID_DRAFT_TYPES: ReadonlySet<string> = new Set(Object.keys(DRAFT_MESSAGE_FAMILY));
+
+type DraftFifoMessageType = {
+  [K in keyof typeof DRAFT_MESSAGE_FAMILY]: (typeof DRAFT_MESSAGE_FAMILY)[K] extends "fifo" ? K : never
+}[keyof typeof DRAFT_MESSAGE_FAMILY];
+
+/** The FIFO family's messages, derived from the family table. */
+export type DraftFifoMessage = Extract<DraftP2PMessage, { type: DraftFifoMessageType }>;
+
+/** Whether a decoded message belongs to the FIFO family. */
+export function isDraftFifoMessage(msg: DraftP2PMessage): msg is DraftFifoMessage {
+  return DRAFT_MESSAGE_FAMILY[msg.type] === "fifo";
+}
+
+/**
+ * The refusal a runtime that does not admit FIFO gives a FIFO selection: the
+ * same text core's own refusal carries.
+ */
+// @sync-with: crates/draft-core/src/types.rs
+export const FIFO_UNSUPPORTED_BY_RUNTIME = "FIFO drafting is not supported by this runtime";
 
 const MAX_DRAFT_CARD_INSTANCE_ID_LENGTH = 256;
 const MAX_DRAFT_SUGGESTION_REASON_LENGTH = 1024;
@@ -1320,7 +1413,14 @@ function normalizeArrayField<T>(record: Record<string, unknown>, field: string):
   return value as T[];
 }
 
-function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView {
+/**
+ * The delivery flow a player view's seats are read under: core's `DraftFlow`.
+ * A legacy seat holds at most one pack; a FIFO seat holds its queue.
+ */
+// @sync-with: crates/draft-core/src/types.rs
+type DraftViewFlow = "LegacyBarrier" | "FifoAsync";
+
+function normalizeSeatPublicView(raw: unknown, position: number, flow: DraftViewFlow): SeatPublicView {
   if (typeof raw !== "object" || raw === null) {
     throw new Error("Invalid draft message: malformed public seat");
   }
@@ -1340,7 +1440,10 @@ function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView
       `Invalid draft message: seats[${position}].seat_index must equal its position`,
     );
   }
-  if (
+  if (flow === "FifoAsync") {
+    // A FIFO seat's count is its queue length, a `u8` in core's seat view.
+    requireBoundedInt(seat, "active_pack_count", "seats", 0, U8_MAX);
+  } else if (
     !Number.isInteger(seat.active_pack_count)
     || (seat.active_pack_count !== 0 && seat.active_pack_count !== 1)
   ) {
@@ -1362,13 +1465,17 @@ function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView
   if (!PICK_STATUSES.includes(seat.pick_status as SeatPublicView["pick_status"])) {
     throw new Error("Invalid draft message: pick_status must be a known status");
   }
-  return {
+  const normalized = {
     ...seat,
     seat_index: position,
     active_pack_count: seat.active_pack_count,
     drafted_card_count: seat.drafted_card_count,
     face_up_draft_cards: normalizeArrayField(seat, "face_up_draft_cards"),
   } as SeatPublicView;
+  if (flow === "FifoAsync" && !hasFifoProgress(normalized)) {
+    throw new Error("Invalid draft message: a FIFO seat must publish its progress");
+  }
+  return normalized;
 }
 
 /** v10 → v11: an old-shape entry carries no `instance_ids`. Upgrade it to the
@@ -2135,7 +2242,7 @@ function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | 
   return { visibility, seats, cards };
 }
 
-export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
+export function normalizeDraftPlayerView(raw: unknown, flow: DraftViewFlow): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
   }
@@ -2168,7 +2275,8 @@ export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   // many there are. Normalizing the stack before the seats meant the seat count
   // was simply unavailable, which is why `active_seat` could only ever be
   // checked against `u8`.
-  const seats = normalizeArrayField(view, "seats").map(normalizeSeatPublicView);
+  const seats = normalizeArrayField(view, "seats")
+    .map((seat, position) => normalizeSeatPublicView(seat, position, flow));
   // The seat count is the new authority for those references, and unlike
   // `pile_count` it carries no ceiling of its own -- `normalizeArrayField`
   // caps nothing. Keeping the `u8` bound as well means a frame publishing 400
@@ -2300,6 +2408,202 @@ export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       ? { draft_log: normalizeDraftLogView(view.draft_log, seatBound) }
       : {}),
   } as unknown as DraftPlayerView;
+}
+
+const FIFO_PLAYER_VIEW_REQUIRED = "Invalid draft message: a FIFO carrier requires a filtered FIFO player view";
+
+/**
+ * Admits a complete FIFO player view: the arm filtered for one seat, with that
+ * seat's queue, head, prompt, requirements, effects and clock. Every seat is
+ * read under the FIFO flow. A spectator view, a legacy view or an incomplete
+ * FIFO view is refused.
+ */
+export function normalizeFifoPlayerView(raw: unknown): DraftPlayerViewFields & FifoPlayerDraftViewArm {
+  if (!isPlainRecord(raw) || raw.flow !== "FifoAsync") {
+    throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  }
+  const view = normalizeDraftPlayerView(raw, "FifoAsync");
+  if (!isFifoPlayerView(view)) {
+    throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  }
+  return view;
+}
+
+/**
+ * A view a FIFO carrier holds, classified before any normalization like every
+ * other carried view. A view the compatibility check refuses passes through
+ * unnormalized, so it reaches the receiver's typed refusal instead of failing
+ * as a decode error; one it admits carries no FIFO marker, so it does not
+ * belong in a FIFO carrier and is refused.
+ */
+function requireFifoCarrierView(raw: unknown): DraftPlayerViewFields & FifoPlayerDraftViewArm {
+  if (!isPlainRecord(raw)) throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  if (!classifyDraft27Compatibility(raw).ok) {
+    return raw as unknown as DraftPlayerViewFields & FifoPlayerDraftViewArm;
+  }
+  return normalizeFifoPlayerView(raw);
+}
+
+/** A prompt identity exactly as core serializes it; the host issues every one. */
+function requireFifoPromptId(value: unknown, context: string): FifoPromptId {
+  const prompt = requireExactOwnKeyRecord(value, ["session_id", "seat", "generation"], context);
+  return {
+    session_id: requireDraftCardInstanceId(prompt.session_id, "session_id", context),
+    seat: requireBoundedInt(prompt, "seat", context, 0, U8_MAX),
+    generation: requireBoundedInt(prompt, "generation", context, 0, Number.MAX_SAFE_INTEGER),
+  };
+}
+
+/**
+ * A list of card ids a FIFO frame names. A transport bound, not a count: a
+ * head pack holds at most `u8` cards and never outgrows its original size, and
+ * core alone decides how many cards a selection takes.
+ */
+function requireFifoIdList(value: unknown, field: string, context: string): string[] {
+  if (!Array.isArray(value) || value.length > U8_MAX) {
+    throw new Error(`Invalid ${context}: ${field} must hold at most ${U8_MAX} cards`);
+  }
+  return value.map((cardId, index) => requireDraftCardInstanceId(cardId, `${field}[${index}]`, context));
+}
+
+function requireDistinctIds(lists: readonly (readonly string[])[], context: string): void {
+  const ids = lists.flat();
+  if (new Set(ids).size !== ids.length) {
+    throw new Error(`Invalid ${context}: a card may be named once`);
+  }
+}
+
+function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): DraftFifoSelectionOutcome {
+  if (!isPlainRecord(raw)) {
+    throw new Error("Invalid FIFO selection result: outcome must be a plain record");
+  }
+  switch (raw.type) {
+    case "Accepted": {
+      const context = "accepted FIFO selection";
+      const outcome = requireExactOwnKeyRecord(raw, ["type", "data"], context);
+      const data = requireExactOwnKeyRecord(outcome.data, ["view", "selection", "hostNowMs"], context);
+      const selection = requireExactOwnKeyRecord(data.selection, [
+        "prompt_id",
+        "seat",
+        "picked_card_instance_ids",
+        "burned_card_instance_ids",
+        "returned_card_instance_ids",
+        "discarded_card_instance_ids",
+      ], context);
+      const selectionPrompt = requireFifoPromptId(selection.prompt_id, context);
+      const seat = requireBoundedInt(selection, "seat", context, 0, U8_MAX);
+      // The accepted selection answers the very prompt this result is bound to.
+      if (!sameDraftPrompt(selectionPrompt, promptId) || seat !== promptId.seat) {
+        throw new Error("Invalid FIFO selection result: the accepted selection must answer its prompt");
+      }
+      const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
+      const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
+      requireDistinctIds([picked, burned], context);
+      // No rule between these two: a draft-effect card put back into the pack
+      // joins the remainder, which the discard threshold may then discard.
+      const returned = requireFifoIdList(selection.returned_card_instance_ids, "returned_card_instance_ids", context);
+      const discarded = requireFifoIdList(selection.discarded_card_instance_ids, "discarded_card_instance_ids", context);
+      return {
+        type: "Accepted",
+        data: {
+          view: requireFifoCarrierView(data.view),
+          selection: {
+            prompt_id: selectionPrompt,
+            seat,
+            picked_card_instance_ids: picked,
+            burned_card_instance_ids: burned,
+            returned_card_instance_ids: returned,
+            discarded_card_instance_ids: discarded,
+          },
+          hostNowMs: requireBoundedInt(data, "hostNowMs", context, 0, Number.MAX_SAFE_INTEGER),
+        },
+      };
+    }
+    case "Rejected": {
+      const context = "rejected FIFO selection";
+      const outcome = requireExactOwnKeyRecord(raw, ["type", "data"], context);
+      const data = requireExactOwnKeyRecord(outcome.data, ["reason"], context);
+      if (
+        typeof data.reason !== "string"
+        || data.reason.length === 0
+        || data.reason.length > MAX_DRAFT_SUGGESTION_REASON_LENGTH
+      ) {
+        throw new Error("Invalid rejected FIFO selection: reason must be a bounded string");
+      }
+      return { type: "Rejected", data: { reason: data.reason } };
+    }
+    case "ResultUnsaved": {
+      requireExactOwnKeyRecord(raw, ["type"], "unsaved FIFO selection");
+      return { type: "ResultUnsaved" };
+    }
+    default:
+      throw new Error("Invalid FIFO selection result: unknown outcome");
+  }
+}
+
+/**
+ * Bound an untrusted FIFO-family frame. The envelope is checked exactly; a
+ * carried view is classified first and never refused here for its FIFO
+ * content (`requireFifoCarrierView`). Whether a selection is legal is core's.
+ */
+function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessageType): DraftFifoMessage {
+  switch (type) {
+    case "draft_fifo_select": {
+      const context = "FIFO selection";
+      const request = requireExactOwnKeyRecord(raw, ["type", "requestId", "selection"], context);
+      // No `seat`: the host takes the seat from the authenticated session.
+      const selection = requireExactOwnKeyRecord(request.selection, [
+        "prompt_id",
+        "picked_card_instance_ids",
+        "burned_card_instance_ids",
+        "effect_card_instance_ids",
+      ], context);
+      const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
+      const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
+      const effects = requireFifoIdList(selection.effect_card_instance_ids, "effect_card_instance_ids", context);
+      // Picks and burns are disjoint, and a draft-effect card is a pool card,
+      // never a card of the head pack.
+      requireDistinctIds([picked, burned, effects], context);
+      return {
+        type: "draft_fifo_select",
+        requestId: requireDraftCardInstanceId(request.requestId, "requestId", context),
+        selection: {
+          prompt_id: requireFifoPromptId(selection.prompt_id, context),
+          picked_card_instance_ids: picked,
+          burned_card_instance_ids: burned,
+          effect_card_instance_ids: effects,
+        },
+      };
+    }
+    case "draft_fifo_snapshot": {
+      const context = "FIFO snapshot";
+      const hasOwner = Object.prototype.hasOwnProperty.call(raw, "acceptedDeckOwner");
+      const snapshot = requireExactOwnKeyRecord(
+        raw,
+        hasOwner ? ["type", "view", "acceptedDeckOwner", "hostNowMs"] : ["type", "view", "hostNowMs"],
+        context,
+      );
+      const hostNowMs = requireBoundedInt(snapshot, "hostNowMs", context, 0, Number.MAX_SAFE_INTEGER);
+      const acceptedDeckOwner = hasOwner ? validateWireAcceptedDraftDeckOwner(snapshot.acceptedDeckOwner) : undefined;
+      return {
+        type: "draft_fifo_snapshot",
+        view: requireFifoCarrierView(snapshot.view),
+        ...(acceptedDeckOwner !== undefined ? { acceptedDeckOwner } : {}),
+        hostNowMs,
+      };
+    }
+    case "draft_fifo_selection_result": {
+      const context = "FIFO selection result";
+      const result = requireExactOwnKeyRecord(raw, ["type", "requestId", "prompt_id", "outcome"], context);
+      const promptId = requireFifoPromptId(result.prompt_id, context);
+      return {
+        type: "draft_fifo_selection_result",
+        requestId: requireDraftCardInstanceId(result.requestId, "requestId", context),
+        prompt_id: promptId,
+        outcome: validateFifoSelectionOutcome(result.outcome, promptId),
+      };
+    }
+  }
 }
 
 function requireWorkspaceState(
@@ -2608,6 +2912,10 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
   if (!VALID_DRAFT_TYPES.has(msg.type)) {
     throw new Error(`Invalid draft message type: ${msg.type}`);
   }
+  const type = msg.type as DraftP2PMessage["type"];
+  if (DRAFT_MESSAGE_FAMILY[type] === "fifo") {
+    return validateFifoMessage(raw as Record<string, unknown>, type as DraftFifoMessageType);
+  }
   if (msg.type === "draft_leave" || msg.type === "draft_leave_ack") {
     const leave = raw as Record<string, unknown>;
     if (
@@ -2657,7 +2965,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
       type: "draft_deck_submit_ack",
       submissionId,
       ...(acceptedRevision !== undefined ? { acceptedRevision } : {}),
-      view: normalizeDraftPlayerView(acknowledgement.view),
+      view: normalizeDraftPlayerView(acknowledgement.view, "LegacyBarrier"),
       ...(acknowledgement.acceptedDeckOwner === undefined ? {} : {
         acceptedDeckOwner: validateWireAcceptedDraftDeckOwner(acknowledgement.acceptedDeckOwner),
       }),
@@ -2720,7 +3028,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
       ...("acceptedDeckOwner" in raw && raw.acceptedDeckOwner !== undefined
         ? { acceptedDeckOwner: validateWireAcceptedDraftDeckOwner(raw.acceptedDeckOwner) }
         : {}),
-      view: normalizeDraftPlayerView(viewMessage.view),
+      view: normalizeDraftPlayerView(viewMessage.view, "LegacyBarrier"),
       ...(workspaceState !== undefined ? { workspaceState } : {}),
     } as DraftP2PMessage;
   }
@@ -2728,7 +3036,8 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
     const lobby = raw as Record<string, unknown>;
     return {
       ...viewMessage,
-      seats: normalizeArrayField(lobby, "seats").map(normalizeSeatPublicView),
+      seats: normalizeArrayField(lobby, "seats")
+        .map((seat, position) => normalizeSeatPublicView(seat, position, "LegacyBarrier")),
     } as DraftP2PMessage;
   }
   return raw as DraftP2PMessage;

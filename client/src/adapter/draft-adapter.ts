@@ -1039,7 +1039,7 @@ function isFifoPlayerData(value: unknown): value is FifoPlayerView {
     && (value.clock === null || isFifoClock(value.clock));
 }
 
-function isFifoPlayerView(view: DraftPlayerView): view is DraftPlayerViewFields & FifoPlayerDraftViewArm {
+export function isFifoPlayerView(view: DraftPlayerView): view is DraftPlayerViewFields & FifoPlayerDraftViewArm {
   return view.flow === "FifoAsync" && isFifoPlayerData(view.fifo);
 }
 
@@ -1148,7 +1148,7 @@ export function draftSelectionPickCount(
 }
 
 /** Whether a seat publishes its FIFO progress: a record whose two fields are counts. */
-function hasFifoProgress(seat: SeatPublicView): seat is SeatPublicView & { fifo_progress: FifoProgressView } {
+export function hasFifoProgress(seat: SeatPublicView): seat is SeatPublicView & { fifo_progress: FifoProgressView } {
   return isRecord(seat.fifo_progress)
     && isCount(seat.fifo_progress.completed_steps)
     && isCount(seat.fifo_progress.round_completed_steps);

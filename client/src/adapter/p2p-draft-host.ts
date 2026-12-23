@@ -29,6 +29,8 @@ import {
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
+  FIFO_UNSUPPORTED_BY_RUNTIME,
+  isDraftFifoMessage,
 } from "../network/draftProtocol";
 import type {
   AcceptedDraftDeckOwner,
@@ -41,6 +43,7 @@ import type {
   DraftMatchLaunch,
   DraftMatchSettlement,
   DraftRoomBinding,
+  DraftFifoMessage,
   DraftP2PMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
@@ -1440,7 +1443,7 @@ export class P2PDraftHost {
   private admittedLobbyView(): DraftPlayerView {
     // Enforce the guest wire contract before any admission or publication so an
     // invalid saved lobby can never be accepted and then dropped by peers.
-    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()));
+    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()), "LegacyBarrier");
   }
 
   /**
@@ -2318,6 +2321,11 @@ export class P2PDraftHost {
     ) {
       return;
     }
+    // Classified before any effect: a FIFO message never enters the queue.
+    if (isDraftFifoMessage(msg)) {
+      this.refuseFifoGuestMessage(seat, msg, session);
+      return;
+    }
     if (msg.type !== "draft_suggest_lands") {
       this.runDetachedMutation(
         "guest message",
@@ -2345,6 +2353,32 @@ export class P2PDraftHost {
     const reservation: GuestLandSuggestionReservation = { session, requestId: msg.requestId };
     this.guestLandSuggestionReservations.set(seat, reservation);
     void this.runGuestLandSuggestion(seat, msg.requestId, reservation);
+  }
+
+  /**
+   * This host does not admit FIFO, so a FIFO selection is answered with core's
+   * refusal on the session that sent it, and nothing is applied, queued or
+   * saved. A host-to-guest FIFO message arriving from a guest changes nothing.
+   */
+  private refuseFifoGuestMessage(seat: number, msg: DraftFifoMessage, session: DraftPeerSession): void {
+    switch (msg.type) {
+      case "draft_fifo_select": {
+        // A replaced DataChannel's late frame gets no answer.
+        if (this.guestSessions.get(seat) !== session) return;
+        void session.send({
+          type: "draft_fifo_selection_result",
+          requestId: msg.requestId,
+          prompt_id: msg.selection.prompt_id,
+          outcome: { type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } },
+        }).catch(() => undefined);
+        return;
+      }
+      case "draft_fifo_snapshot":
+      case "draft_fifo_selection_result":
+        return;
+      default:
+        assertNever(msg);
+    }
   }
 
   /**

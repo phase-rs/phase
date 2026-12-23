@@ -5,13 +5,18 @@ import { DRAFT_PROTOCOL_VERSION as GENERATED_VERSION } from "../../generated/pro
 import { describe, expect, it } from "vitest";
 
 import {
+  DRAFT_MESSAGE_FAMILY,
   DRAFT_PROTOCOL_VERSION,
+  FIFO_UNSUPPORTED_BY_RUNTIME,
   deckSubmissionFingerprint,
   encodeDraftWireMessage,
   decodeDraftWireMessage,
+  isDraftFifoMessage,
+  normalizeFifoPlayerView,
   validateDraftMessage,
 } from "../draftProtocol";
-import type { DraftP2PMessage } from "../draftProtocol";
+import type { DraftMessageFamily, DraftP2PMessage } from "../draftProtocol";
+import { draftViewPrompt, draftViewSessionId } from "../../adapter/draft-adapter";
 import { MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS } from "../../components/draft/workspace/types";
 
 const validWorkspace = {
@@ -122,11 +127,35 @@ function workspaceWithPlacementCount(count: number) {
  * fixture against its serialization.
  */
 function queuedFifoView(): Record<string, unknown> {
+  return fifoFixtureView("queued_view");
+}
+
+/** draft-core's player view for a FIFO seat in Review, from the same fixture. */
+function reviewFifoView(): Record<string, unknown> {
+  return fifoFixtureView("review_view");
+}
+
+function fifoFixtureView(name: "queued_view" | "review_view"): Record<string, unknown> {
   const fixture = JSON.parse(readFileSync(resolve(
     dirname(fileURLToPath(import.meta.url)),
     "../../../../fixtures/draft-contract/fifo_legacy_admission.json",
-  ), "utf8")) as { queued_view: Record<string, unknown> };
-  return fixture.queued_view;
+  ), "utf8")) as Record<typeof name, Record<string, unknown>>;
+  return fixture[name];
+}
+
+/** The spectator arm of the queued FIFO view: public FIFO state, no seat's prompt. */
+function spectatorFifoView(): Record<string, unknown> {
+  const view = queuedFifoView();
+  return { ...view, fifo: (view.fifo as { state: unknown }).state };
+}
+
+/** The queued FIFO view with one seat's change applied. */
+function fifoViewWithSeat(position: number, change: (seat: Record<string, unknown>) => Record<string, unknown>) {
+  const view = queuedFifoView();
+  return {
+    ...view,
+    seats: (view.seats as Record<string, unknown>[]).map((seat, index) => (index === position ? change(seat) : seat)),
+  };
 }
 
 describe("draftProtocol", () => {
@@ -1680,6 +1709,270 @@ describe("draftProtocol", () => {
           ? "Invalid draft deck acknowledgement"
           : "Invalid draft message: malformed player view",
       );
+    });
+  });
+
+  describe("message families", () => {
+    const families: Record<DraftMessageFamily, readonly DraftP2PMessage["type"][]> = {
+      legacy: [
+        "draft_pick",
+        "draft_pick_with_draft_effect",
+        "draft_pile_decision",
+        "draft_pick_ack",
+        "draft_state_update",
+        "draft_timer_sync",
+        "draft_paused",
+        "draft_resumed",
+      ],
+      fifo: ["draft_fifo_select", "draft_fifo_snapshot", "draft_fifo_selection_result"],
+      common: [
+        "draft_join",
+        "draft_reconnect",
+        "draft_submit_deck",
+        "draft_workspace_update",
+        "draft_suggest_lands",
+        "draft_leave",
+        "draft_welcome",
+        "draft_reconnect_ack",
+        "draft_reconnect_rejected",
+        "draft_leave_ack",
+        "draft_deck_submit_ack",
+        "draft_suggest_lands_result",
+        "draft_suggest_lands_rejected",
+        "draft_error",
+        "draft_kicked",
+        "draft_pairing",
+        "draft_match_result",
+        "draft_match_settlement",
+        "draft_match_settlement_ack",
+        "draft_lobby_update",
+        "draft_host_left",
+        "draft_request_advance",
+        "draft_match_start",
+        "draft_commander_launch",
+        "draft_bo3_sideboard_prompt",
+        "draft_bo3_between_games",
+        "draft_bo3_sideboard_submit",
+        "draft_bo3_intergame_command",
+        "draft_bo3_intergame_authorized",
+        "draft_bo3_intergame_receipt",
+        "draft_bo3_play_draw_prompt",
+        "draft_bo3_play_draw_choice",
+        "draft_bo3_game_start",
+        "draft_bo3_score_update",
+        "draft_bo3_match_complete",
+      ],
+    };
+    const classified = (Object.keys(families) as DraftMessageFamily[])
+      .flatMap((family) => families[family].map((type) => [type, family] as const));
+
+    it.each(classified)("classifies %s as %s", (type, family) => {
+      expect(DRAFT_MESSAGE_FAMILY[type]).toBe(family);
+      // Every classified type passes the decoder's type check.
+      expect(() => validateDraftMessage({ type })).not.toThrow("Invalid draft message type");
+    });
+
+    it("keeps the barrier pick in the legacy family", () => {
+      expect(DRAFT_MESSAGE_FAMILY.draft_pick).toBe("legacy");
+    });
+
+    it("classifies every message type exactly once", () => {
+      expect(Object.keys(DRAFT_MESSAGE_FAMILY)).toHaveLength(46);
+      expect(classified.map(([type]) => type).sort()).toEqual(Object.keys(DRAFT_MESSAGE_FAMILY).sort());
+    });
+
+    it("tells a FIFO message from a legacy and a common one", () => {
+      const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+      const fifo: DraftP2PMessage[] = [
+        {
+          type: "draft_fifo_select",
+          requestId: "r-1",
+          selection: {
+            prompt_id: prompt,
+            picked_card_instance_ids: [],
+            burned_card_instance_ids: [],
+            effect_card_instance_ids: [],
+          },
+        },
+        { type: "draft_fifo_snapshot", view: queuedFifoView() as never, hostNowMs: 0 },
+        { type: "draft_fifo_selection_result", requestId: "r-1", prompt_id: prompt, outcome: { type: "ResultUnsaved" } },
+      ];
+      expect(fifo.map(isDraftFifoMessage)).toEqual([true, true, true]);
+      expect(isDraftFifoMessage({ type: "draft_pick", cardInstanceIds: ["c1"] })).toBe(false);
+      expect(isDraftFifoMessage({ type: "draft_resumed" })).toBe(false);
+      expect(isDraftFifoMessage({ type: "draft_suggest_lands", requestId: "r-1" })).toBe(false);
+    });
+  });
+
+  describe("FIFO selections", () => {
+    const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+    const selection = {
+      prompt_id: prompt,
+      picked_card_instance_ids: ["c1"],
+      burned_card_instance_ids: ["c2"],
+      effect_card_instance_ids: ["e1"],
+    };
+    const select = { type: "draft_fifo_select", requestId: "r-1", selection };
+    const withSelection = (change: Record<string, unknown>) => ({ ...select, selection: { ...selection, ...change } });
+
+    it("round-trips an exact selection", async () => {
+      expect(validateDraftMessage(select)).toEqual(select);
+      expect(await decodeDraftWireMessage(await encodeDraftWireMessage(select as DraftP2PMessage))).toEqual(select);
+    });
+
+    it("refuses a selection that names a seat", () => {
+      // Reach: the same selection without a seat decodes.
+      expect(validateDraftMessage(select)).toEqual(select);
+      expect(() => validateDraftMessage(withSelection({ seat: 2 }))).toThrow();
+    });
+
+    it("accepts empty lists, leaving the counts to the engine", () => {
+      const empty = withSelection({
+        picked_card_instance_ids: [],
+        burned_card_instance_ids: [],
+        effect_card_instance_ids: [],
+      });
+      expect(validateDraftMessage(empty)).toEqual(empty);
+    });
+
+    it.each([
+      ["a card both picked and burned", withSelection({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both picked and used for its effect", withSelection({ effect_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card picked twice", withSelection({ picked_card_instance_ids: ["c1", "c1"] }), "a card may be named once"],
+      [
+        "more picks than a pack can hold",
+        withSelection({ picked_card_instance_ids: Array.from({ length: 256 }, (_, index) => `c-${index}`) }),
+        "picked_card_instance_ids must hold at most 255 cards",
+      ],
+      ["a prompt seat beyond u8", withSelection({ prompt_id: { ...prompt, seat: 256 } }), "seat must be an integer in [0, 255]"],
+      [
+        "a prompt generation beyond a safe integer",
+        withSelection({ prompt_id: { ...prompt, generation: 2 ** 53 } }),
+        "generation must be an integer",
+      ],
+      ["a card id that is not a string", withSelection({ picked_card_instance_ids: [7] }), "must be a bounded string"],
+      ["an empty request id", { ...select, requestId: "" }, "requestId must be a bounded string"],
+      ["a missing list", { ...select, selection: { prompt_id: prompt, picked_card_instance_ids: [], burned_card_instance_ids: [] } }, "invalid fields"],
+      ["an extra top-level key", { ...select, seat: 2 }, "invalid fields"],
+    ])("refuses %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+  });
+
+  describe("FIFO view carriers", () => {
+    const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+    const acceptedSelection = {
+      prompt_id: prompt,
+      seat: 2,
+      picked_card_instance_ids: ["c1"],
+      burned_card_instance_ids: [],
+      returned_card_instance_ids: ["e1"],
+      discarded_card_instance_ids: ["e1", "c3"],
+    };
+    const snapshot = (view: unknown) => ({ type: "draft_fifo_snapshot", view, hostNowMs: 1000 });
+    const result = (outcome: unknown) => ({ type: "draft_fifo_selection_result", requestId: "r-1", prompt_id: prompt, outcome });
+    const accepted = (view: unknown, selection: unknown = acceptedSelection) =>
+      result({ type: "Accepted", data: { view, selection, hostNowMs: 1000 } });
+    const acceptedWith = (change: Record<string, unknown>) => accepted(queuedFifoView(), { ...acceptedSelection, ...change });
+    const hostileViews = {
+      "the spectator arm": spectatorFifoView,
+      "a seat holding 256 packs": () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })),
+      "a seat without its progress": () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat),
+    } as const;
+
+    it("passes draft-core's FIFO view through both carriers unnormalized", () => {
+      const view = queuedFifoView();
+      // Reach: the view carries the FIFO flow the compatibility check refuses.
+      expect(view).toMatchObject({ flow: "FifoAsync" });
+      const snapshotMessage = validateDraftMessage(snapshot(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_snapshot" }>;
+      expect(snapshotMessage.view).toBe(view);
+      const resultMessage = validateDraftMessage(accepted(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_selection_result" }>;
+      if (resultMessage.outcome.type !== "Accepted") throw new Error("Expected an accepted result");
+      expect(resultMessage.outcome.data.view).toBe(view);
+    });
+
+    it.each(Object.keys(hostileViews) as (keyof typeof hostileViews)[])(
+      "passes a FIFO view with %s through both carriers to the typed refusal",
+      (name) => {
+        const view = hostileViews[name]();
+        expect(view).toMatchObject({ flow: "FifoAsync" });
+        const snapshotMessage = validateDraftMessage(snapshot(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_snapshot" }>;
+        expect(snapshotMessage.view).toBe(view);
+        const resultMessage = validateDraftMessage(accepted(view)) as Extract<DraftP2PMessage, { type: "draft_fifo_selection_result" }>;
+        if (resultMessage.outcome.type !== "Accepted") throw new Error("Expected an accepted result");
+        expect(resultMessage.outcome.data.view).toBe(view);
+      },
+    );
+
+    it("refuses an unmarked legacy view on both carriers", () => {
+      expect(() => validateDraftMessage(snapshot(validDraftView)))
+        .toThrow("a FIFO carrier requires a filtered FIFO player view");
+      expect(() => validateDraftMessage(accepted(validDraftView)))
+        .toThrow("a FIFO carrier requires a filtered FIFO player view");
+    });
+
+    it.each([
+      ["a negative host clock", { ...snapshot(queuedFifoView()), hostNowMs: -1 }, "hostNowMs must be an integer"],
+      ["an extra top-level key", { ...snapshot(queuedFifoView()), seat: 2 }, "invalid fields"],
+      ["a view that is not a record", snapshot("FifoAsync"), "a FIFO carrier requires a filtered FIFO player view"],
+      ["a malformed deck owner", { ...snapshot(queuedFifoView()), acceptedDeckOwner: "owner" }, "Invalid accepted draft deck owner"],
+    ])("refuses a snapshot with %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+
+    it("round-trips each selection outcome", async () => {
+      const outcomes = [
+        accepted(queuedFifoView()),
+        result({ type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } }),
+        result({ type: "ResultUnsaved" }),
+      ];
+      for (const message of outcomes) {
+        expect(validateDraftMessage(message)).toEqual(message);
+        expect(await decodeDraftWireMessage(await encodeDraftWireMessage(message as DraftP2PMessage))).toEqual(message);
+      }
+    });
+
+    it("refuses an accepted selection that answers another prompt", () => {
+      // Reach: the same result answering its own prompt decodes.
+      expect(validateDraftMessage(acceptedWith({})).type).toBe("draft_fifo_selection_result");
+      expect(() => validateDraftMessage(acceptedWith({ prompt_id: { ...prompt, generation: 2 } }))).toThrow();
+    });
+
+    it.each([
+      ["a selection seat other than the prompt's", acceptedWith({ seat: 1 }), "must answer its prompt"],
+      ["a card both picked and burned", acceptedWith({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a reason of 1025 characters", result({ type: "Rejected", data: { reason: "x".repeat(1025) } }), "reason must be a bounded string"],
+      ["an empty reason", result({ type: "Rejected", data: { reason: "" } }), "reason must be a bounded string"],
+      ["an unsaved result with data", result({ type: "ResultUnsaved", data: {} }), "invalid fields"],
+      ["a rejection with a view", result({ type: "Rejected", data: { reason: "No", view: queuedFifoView() } }), "invalid fields"],
+      ["an unknown outcome", result({ type: "Applied" }), "unknown outcome"],
+      ["an outcome that is not a record", result("Rejected"), "outcome must be a plain record"],
+    ])("refuses a result with %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+  });
+
+  describe("normalizeFifoPlayerView", () => {
+    it("admits draft-core's queued player view under the FIFO seat rule", () => {
+      const normalized = normalizeFifoPlayerView(queuedFifoView());
+      expect(normalized.seats[1]!.active_pack_count).toBe(2);
+      expect(draftViewPrompt(normalized)).toEqual({ session_id: "incarnation-one", seat: 2, generation: 1 });
+    });
+
+    it("admits draft-core's Review player view", () => {
+      expect(draftViewSessionId(normalizeFifoPlayerView(reviewFifoView()))).toBe("incarnation-one");
+    });
+
+    it.each([
+      ["the spectator arm", spectatorFifoView, "a FIFO carrier requires a filtered FIFO player view"],
+      ["a seat holding 256 packs", () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })), "active_pack_count must be an integer in [0, 255]"],
+      ["a seat without its progress", () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat), "a FIFO seat must publish its progress"],
+      ["a view without its flow", () => {
+        const { flow: _flow, ...view } = queuedFifoView();
+        return view;
+      }, "a FIFO carrier requires a filtered FIFO player view"],
+    ])("refuses %s", (_case, view, error) => {
+      expect(() => normalizeFifoPlayerView(view())).toThrow(error);
     });
   });
 

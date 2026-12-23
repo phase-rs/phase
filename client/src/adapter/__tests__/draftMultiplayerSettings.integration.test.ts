@@ -13,6 +13,7 @@ import {
   type PoolInput,
 } from "../draft-adapter";
 import * as connection from "../../network/connection";
+import { FIFO_UNSUPPORTED_BY_RUNTIME } from "../../network/draftProtocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { loadDraftHostSession } from "../../services/draftPersistence";
 import { useDraftPodStore } from "../../stores/draftPodStore";
@@ -304,6 +305,32 @@ describe("multiplayer draft settings and explicit-time WASM integration", () => 
       ).rejects.toThrow("FIFO drafting is not supported by this runtime");
       expect(await adapter.exportSession()).toBe(baselineJson);
     }
+  });
+
+  it("refuses a FIFO selection on the shared runtime with the text the P2P refusal carries", () => {
+    let threw = false;
+    let thrown: unknown;
+    try {
+      // Core refuses a FIFO-only action before it reads any session.
+      draftWasm.apply_draft_action(JSON.stringify({
+        type: "Select",
+        data: {
+          seat: 0,
+          prompt_id: { session_id: "incarnation-one", seat: 0, generation: 1 },
+          picked_card_instance_ids: [],
+          burned_card_instance_ids: [],
+          effect_card_instance_ids: [],
+        },
+      }));
+    } catch (error) {
+      threw = true;
+      thrown = error;
+    }
+    // Reach: the call threw a non-empty refusal.
+    expect(threw).toBe(true);
+    const message = thrown instanceof Error ? thrown.message : String(thrown);
+    expect(message.length).toBeGreaterThan(0);
+    expect(message).toBe(FIFO_UNSUPPORTED_BY_RUNTIME);
   });
 
   it("captures, clones, persists, forwards, and recovers draftSettings across Set, Chaos, and Cube pods", async () => {

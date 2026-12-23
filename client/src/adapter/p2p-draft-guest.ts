@@ -31,12 +31,14 @@ import {
   hasExactDraftDeckIntent,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
+  isDraftFifoMessage,
   type DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
 import type {
   AcceptedDraftDeckOwner,
   DraftDeckExactIntent,
   DraftCommanderLaunch,
+  DraftFifoMessage,
   DraftMatchLaunch,
   DraftMatchSettlement,
   DraftP2PMessage,
@@ -66,6 +68,7 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
+import { assertNever } from "../utils/assertNever";
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -745,7 +748,40 @@ export class P2PDraftGuest {
     this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner, ...(confirmDeckOwner ? { confirmDeckOwner } : {}) } : {}) });
   }
 
+  /**
+   * This guest does not admit FIFO. A FIFO view reaches the typed refusal; a
+   * result without a view changes nothing, because this guest never sends a
+   * selection, so no pending command owns it.
+   */
+  private refuseFifoHostMessage(msg: DraftFifoMessage, session: DraftPeerSession): void {
+    switch (msg.type) {
+      case "draft_fifo_snapshot":
+        this.rejectIncompatibleView(msg.view, session);
+        return;
+      case "draft_fifo_selection_result":
+        switch (msg.outcome.type) {
+          case "Accepted":
+            this.rejectIncompatibleView(msg.outcome.data.view, session);
+            return;
+          case "Rejected":
+          case "ResultUnsaved":
+            return;
+          default:
+            return assertNever(msg.outcome);
+        }
+      case "draft_fifo_select":
+        return;
+      default:
+        assertNever(msg);
+    }
+  }
+
   private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
+    // Classified before any effect, the version check included.
+    if (isDraftFifoMessage(msg)) {
+      this.refuseFifoHostMessage(msg, session);
+      return;
+    }
     // Protocol version check on first-contact messages
     if (msg.type === "draft_welcome" || msg.type === "draft_reconnect_ack") {
       if (msg.draftProtocolVersion !== DRAFT_PROTOCOL_VERSION) {
