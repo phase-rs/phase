@@ -5476,23 +5476,15 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
         return Some(filter);
     }
 
-    // NOTE: deliberately NOT wiring `parse_owned_off_battlefield_subject_filter`
-    // in here as a general fallback. It's safe under
-    // `parse_spells_have_keyword`'s `CastWithKeyword` mode (casting is checked
-    // directly against the zone a card sits in, so an off-battlefield filter is
-    // meaningful there), but every OTHER caller of this function feeds a
-    // `Continuous` static whose modifications apply through the Layer system —
-    // which only iterates battlefield objects. `game/off_zone_characteristics.rs`
-    // is the sole off-battlefield continuous-effect path, and its
-    // `supports_off_zone_keyword_query` allowlist is keyword-only (`AddKeyword`
-    // and its siblings) — it has no notion of `AddSubtype`/`AddType`/etc. Folding
-    // an off-battlefield conjunct into a general filter here would let a
-    // type-changing static (e.g. Dune Chanter's "land cards you own that aren't
-    // on the battlefield are Deserts...") claim an `affected` scope the engine
-    // cannot actually realize, which is worse than leaving the line
-    // `Unimplemented` — it would silently under-deliver while looking parsed.
-    // Revisit once an off-zone characteristics path exists for non-keyword
-    // modifications.
+    // NOTE: `parse_owned_off_battlefield_subject_filter` is deliberately NOT a
+    // general fallback here. Callers of this function pair the subject with any
+    // continuous modification, and the layer pass writes only type, color and P/T
+    // changes to cards outside the battlefield, not granted abilities or keywords.
+    // Accepting the owned-card subject here would let an ability or keyword grant
+    // claim cards the engine does not write. Compound subjects with a type
+    // addition ("Lands you control and land cards you own that aren't on the
+    // battlefield are Deserts ...") are handled by
+    // `parse_compound_owned_card_type_static`, which accepts only that predicate.
 
     let (filter, rest) = parse_type_phrase_folding(trimmed);
     if rest.trim().is_empty() {
@@ -5510,26 +5502,33 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
     parse_rule_static_subject_filter(trimmed)
 }
 
-/// CR 109.4 + CR 109.5: "`<type>` cards you own that aren't on the battlefield"
-/// — an off-battlefield-scoped subject naming cards by ownership rather than
-/// control, since CR 109.4 objects that are neither on the stack nor the
-/// battlefield have no controller, so CR 109.5 falls back to reading "you"/
-/// "your" as the object's owner instead. Resolves the leading type phrase and
-/// attaches `ControllerRef::You` (read as "owned by you" off the battlefield)
-/// plus `FilterProp::InAnyZone` over every non-battlefield, non-stack zone this
-/// class of card names (hand/graveyard/exile/command — no printed card in this
-/// shape also reaches into the hidden library zone).
+/// CR 400.1: every zone other than the battlefield where a card can be. The
+/// single authority for "cards ... that aren't on the battlefield" subjects.
+pub(crate) fn off_battlefield_card_zones() -> Vec<Zone> {
+    vec![
+        Zone::Library,
+        Zone::Hand,
+        Zone::Graveyard,
+        Zone::Stack,
+        Zone::Exile,
+        Zone::Command,
+    ]
+}
+
+/// CR 109.5 + CR 702.8a: "`<type>` cards you own that aren't on the battlefield"
+/// as the subject of a casting-keyword grant (Teferi, Mage of Zhalfir: "Creature
+/// cards you own that aren't on the battlefield have flash."). Resolves the
+/// leading type phrase and attaches:
 ///
-/// Extracted from [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern
-/// 2 (Leyline of Anticipation: "Creature cards you own that aren't on the
-/// battlefield have flash.") as a standalone, fully-anchored subject parser —
-/// still used only by that caller today. `CastWithKeyword` statics are checked
-/// directly against a card's actual zone (casting inherently happens from
-/// off-battlefield zones), so this filter's off-battlefield scope is realized
-/// there; `Continuous`-mode statics are not (see the caller-side note in
-/// [`parse_continuous_subject_filter`]), so do NOT wire this into that
-/// function's general dispatch chain until an off-zone characteristics path
-/// exists for non-keyword modifications.
+/// - `ControllerRef::You`, which the cast evaluator reads as the casting player;
+/// - `FilterProp::Owned`, because the printed subject is cards you *own*: a card
+///   another player owns gets nothing, even when you may cast it;
+/// - `FilterProp::InAnyZone` over [`off_battlefield_card_zones`].
+///
+/// Used only by [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern 2.
+/// `CastWithKeyword` statics are checked when the card is cast, against the zone
+/// it is cast from. Do not wire this into [`parse_continuous_subject_filter`]; see
+/// the note there.
 ///
 /// All-consuming: the ENTIRE (trimmed, period-stripped) subject must be exactly
 /// `<type phrase>` + `"cards you own that aren't on the battlefield"`, with
@@ -5561,8 +5560,11 @@ pub(crate) fn parse_owned_off_battlefield_subject_filter(subject: &str) -> Optio
     match base_filter {
         TargetFilter::Typed(mut typed) => {
             typed = typed.controller(ControllerRef::You);
+            typed.properties.push(FilterProp::Owned {
+                controller: ControllerRef::You,
+            });
             typed.properties.push(FilterProp::InAnyZone {
-                zones: vec![Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Command],
+                zones: off_battlefield_card_zones(),
             });
             Some(TargetFilter::Typed(typed))
         }

@@ -30954,7 +30954,7 @@ fn static_each_instant_and_sorcery_spell_you_cast_has_casualty() {
 
 #[test]
 fn static_creature_cards_not_on_battlefield_have_flash() {
-    // Leyline of Anticipation variant: "Creature cards you own that aren't on the battlefield have flash."
+    // Teferi, Mage of Zhalfir: "Creature cards you own that aren't on the battlefield have flash."
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
             .unwrap();
@@ -30975,80 +30975,119 @@ fn static_creature_cards_not_on_battlefield_have_flash() {
     }
 }
 
-// CR 611.3 + CR 205.1b + CR 109.4/CR 109.5: Dune Chanter — the compound-subject
-// off-battlefield-owned land-type static. "Lands you control" (battlefield,
-// controller-scoped) and "land cards you own that aren't on the battlefield"
-// (off-battlefield, owner-scoped) are independently resolvable subject
-// conjuncts, but the PREDICATE here (CR 613.1d Layer 4 `AddSubtype`) applies
-// through the Layer system, which only iterates battlefield objects.
-// `game/off_zone_characteristics.rs` is the sole off-battlefield continuous-
-// effect path and its allowlist is keyword-only (`AddKeyword` and siblings) —
-// it has no notion of `AddSubtype`. Folding the off-battlefield conjunct into
-// `affected` here would make the static CLAIM a scope the engine cannot
-// realize, silently under-delivering while looking fully parsed — worse than
-// not claiming it at all. So this line must decline entirely rather than
-// produce a partial or over-scoped static (mirrors the established precedent
-// on Arcane Adaptation/Maskwood Nexus/Rukarumel, whose off-battlefield "same
-// is true for..." tail is left as an `Unimplemented` residual for the same
-// engine-capability reason).
-#[test]
-fn dune_chanter_compound_off_battlefield_type_change_declines_rather_than_misrepresent() {
-    let result = parse_static_line(
-        "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.",
+const DUNE_CHANTER_DESERT_LINE: &str = "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.";
+
+/// Asserts the Dune Chanter line's one static: `Or` of the battlefield lands you
+/// control and the land cards you own in every other zone, adding Desert.
+fn assert_dune_chanter_desert_static(def: &StaticDefinition) {
+    use crate::types::zones::Zone;
+
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(
+        def.modifications,
+        vec![ContinuousModification::AddSubtype {
+            subtype: "Desert".to_string(),
+        }]
     );
-    assert!(
-        result.is_none(),
-        "must decline rather than silently under-scope or over-claim the off-battlefield conjunct: {result:?}"
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Land)
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::InZone {
+                            zone: Zone::Battlefield,
+                        }])
+                ),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    },
+                    FilterProp::RepresentedByCard,
+                    FilterProp::InAnyZone {
+                        zones: vec![
+                            Zone::Library,
+                            Zone::Hand,
+                            Zone::Graveyard,
+                            Zone::Stack,
+                            Zone::Exile,
+                            Zone::Command,
+                        ],
+                    },
+                ])),
+            ],
+        })
     );
 }
 
-// Dune Chanter's full printed oracle text: the off-battlefield type-change line
-// must NOT produce any static claiming to cover it (see the test above), but
-// its sibling single-subject static ("Lands you control have '{T}: Add one
-// mana of any color.'") must still parse unchanged, and the activated mill
-// ability must still parse — proving the guard fixes in this PR are additive
-// (removing a silently-wrong parse) rather than a regression on the rest of
-// the card.
+// CR 611.3a + CR 613.1d + CR 205.1b + CR 109.5: Dune Chanter's compound subject
+// is one static with a battlefield arm scoped by controller and a card arm scoped
+// by owner. Runtime coverage: `tests/integration/dune_chanter_deserts.rs`.
 #[test]
-fn parse_dune_chanter_full_oracle_gaps_off_battlefield_line_preserves_siblings() {
+fn dune_chanter_compound_land_type_change_covers_battlefield_and_owned_cards() {
+    let def = parse_static_line(DUNE_CHANTER_DESERT_LINE)
+        .expect("the compound land-type static must parse");
+    assert_dune_chanter_desert_static(&def);
+}
+
+// Dune Chanter's full printed Oracle text: every line is supported. The Desert
+// line routes to the static parser rather than the spell-effect catch-all.
+#[test]
+fn parse_dune_chanter_full_oracle_text_is_fully_supported() {
     let oracle = "Reach\nLands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.\nLands you control have \"{T}: Add one mana of any color.\"\n{T}: Mill two cards. You gain 1 life for each land card milled this way.";
     let result = crate::parser::oracle::parse_oracle_text(
         oracle,
         "Dune Chanter",
-        &[],
+        &["reach".to_string()],
         &["Creature".to_string()],
-        &[],
+        &["Plant".to_string(), "Druid".to_string()],
     );
-    let has_wrong_desert_static = result.statics.iter().any(|def| {
-        def.modifications.iter().any(
-            |m| matches!(m, ContinuousModification::AddSubtype { subtype } if subtype == "Desert"),
-        )
-    });
+    let debug = format!("{result:#?}");
     assert!(
-        !has_wrong_desert_static,
-        "must not claim the Desert grant at all until off-battlefield type-changing effects are realizable: {:?}",
-        result.statics
+        !debug.contains("Unimplemented"),
+        "no line may be left unsupported:\n{debug}"
     );
 
-    let has_mana_grant = result.statics.iter().any(|def| {
-        matches!(def.affected, Some(TargetFilter::Typed(ref tf))
-            if tf.type_filters.contains(&TypeFilter::Land) && tf.controller == Some(ControllerRef::You))
-            && def
-                .modifications
-                .iter()
-                .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))
-    });
+    assert_eq!(result.statics.len(), 2, "{:#?}", result.statics);
+    assert_dune_chanter_desert_static(&result.statics[0]);
+    let mana_grant = &result.statics[1];
     assert!(
-        has_mana_grant,
-        "the sibling 'Lands you control have mana ability' static must still parse unchanged: {:?}",
-        result.statics
+        matches!(&mana_grant.affected, Some(TargetFilter::Typed(tf))
+            if tf.type_filters == vec![TypeFilter::Land]
+                && tf.controller == Some(ControllerRef::You)),
+        "the mana grant covers lands you control: {mana_grant:#?}"
+    );
+    assert!(
+        matches!(
+            mana_grant.modifications.as_slice(),
+            [ContinuousModification::GrantAbility { .. }]
+        ),
+        "{mana_grant:#?}"
     );
 
-    assert!(
-        !result.abilities.is_empty(),
-        "the mill activated ability must still parse: {:?}",
-        result.abilities
+    assert_eq!(result.abilities.len(), 1, "{:#?}", result.abilities);
+    assert_eq!(result.abilities[0].kind, AbilityKind::Activated);
+}
+
+// The compound grammar is all-consuming and takes only a subtype addition. The
+// verbatim line is the positive control; the two altered lines are synthetic.
+#[test]
+fn compound_owned_card_type_static_declines_other_predicates_and_subjects() {
+    assert_dune_chanter_desert_static(
+        &parse_static_line(DUNE_CHANTER_DESERT_LINE).expect("the printed line must parse"),
     );
+
+    // A trailing keyword grant: layer writes do not give keywords to cards in
+    // other zones, so the whole line must be declined, not half accepted.
+    let with_keyword = "Lands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types and have flying.";
+    assert_eq!(parse_static_line(with_keyword), None);
+
+    // Without "that aren't on the battlefield" the second subject is not this
+    // grammar's card subject.
+    let without_zone_clause =
+        "Lands you control and land cards you own are Deserts in addition to their other types.";
+    assert_eq!(parse_static_line(without_zone_clause), None);
 }
 
 // No-regression: a single-subject additive land-type line (no " and ") has
@@ -31071,32 +31110,38 @@ fn single_subject_additive_land_type_static_not_hijacked_by_compound_conjunct_br
     );
 }
 
-// No-regression: `parse_owned_off_battlefield_subject_filter` was extracted
-// from `parse_spells_have_keyword`'s Pattern 2 (Leyline of Anticipation class)
-// as a behavior-preserving refactor — the filter's controller and off-
-// battlefield zone scoping must be byte-for-byte the same after extraction,
-// not just the coarse `type_filters.contains(Creature)` the older test checks.
+// CR 109.5 + CR 702.8a: Teferi, Mage of Zhalfir's flash grant covers cards you
+// own in every zone other than the battlefield, the library (#10242) included.
+// Runtime coverage: `tests/integration/dune_chanter_deserts.rs`.
 #[test]
 fn spells_have_keyword_pattern2_owned_off_battlefield_filter_shape_preserved() {
     use crate::types::zones::Zone;
 
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
-            .expect("Leyline of Anticipation-style flash grant must still parse");
+            .expect("Teferi's flash grant must parse");
     match &def.affected {
         Some(TargetFilter::Typed(tf)) => {
             assert!(tf.type_filters.contains(&TypeFilter::Creature));
             assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(
-                tf.properties
-                    .iter()
-                    .any(|p| matches!(p, FilterProp::InAnyZone { zones }
-                    if zones.contains(&Zone::Hand)
-                        && zones.contains(&Zone::Graveyard)
-                        && zones.contains(&Zone::Exile)
-                        && zones.contains(&Zone::Command))),
-                "must carry the off-battlefield zone scope: {:?}",
-                tf.properties
+            assert_eq!(
+                tf.properties,
+                vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    },
+                    FilterProp::InAnyZone {
+                        zones: vec![
+                            Zone::Library,
+                            Zone::Hand,
+                            Zone::Graveyard,
+                            Zone::Stack,
+                            Zone::Exile,
+                            Zone::Command,
+                        ],
+                    },
+                ],
+                "must be scoped to cards you own in every off-battlefield zone"
             );
         }
         other => panic!("Expected Some(Typed filter), got {other:?}"),

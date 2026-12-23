@@ -1,0 +1,919 @@
+//! Dune Chanter: all four printed abilities, driven through the action pipeline,
+//! plus Teferi, Mage of Zhalfir's flash grant, which shares the "cards you own
+//! that aren't on the battlefield" zone list (issue #10242).
+//!
+//! CR 611.3a + CR 613.1d: the Desert grant is one continuous effect over lands
+//! you control and land cards you own in every other zone. CR 109.5: "you" is the
+//! static's current controller, so "control" and "own" can name different players.
+//!
+//! Dune Chanter, Teferi, Yuma and Ramunap Hydra are built from their full printed
+//! text, so these tests read the current parser rather than the card fixture.
+//!
+//! No row covers the stack or the command zone. A card that is a land and another
+//! type can't be cast (CR 305.9), and an Adventure land card has only its
+//! Adventure's characteristics on the stack (CR 715.3b).
+//! `same_is_true_type_statics.rs` covers those zones of the shared list.
+
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::AbilityKind;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const DUNE_CHANTER: &str = "Reach\nLands you control and land cards you own that aren't on the battlefield are Deserts in addition to their other types.\nLands you control have \"{T}: Add one mana of any color.\"\n{T}: Mill two cards. You gain 1 life for each land card milled this way.";
+const TEFERI: &str = "Flash\nCreature cards you own that aren't on the battlefield have flash.\nEach opponent can cast spells only any time they could cast a sorcery.";
+const YUMA: &str = "This spell costs {1} less to cast for each land card in your graveyard.\nWhenever Yuma enters or attacks, you may sacrifice a land. If you do, draw a card.\nWhenever a Desert card is put into your graveyard from anywhere, create a 4/2 green Plant Warrior creature token with reach.";
+const RAMUNAP_HYDRA: &str = "Reach, vigilance, trample\nThis creature gets +1/+1 as long as you control a Desert.\nThis creature gets +1/+1 as long as there is a Desert card in your graveyard.";
+
+const FOREST: &[&str] = &["Forest"];
+const DESERT_FOREST: &[&str] = &["Forest", "Desert"];
+
+// ---------------------------------------------------------------------------
+// Board setup
+// ---------------------------------------------------------------------------
+
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("the committed card fixture must load")
+}
+
+fn board() -> GameScenario {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// Builds the board in P0's draw step and passes priority into the main phase.
+/// A hand-built board has no applied continuous effects until the first accepted
+/// action, so a test whose first own action depends on one starts here.
+fn build_and_enter_main_phase(mut scenario: GameScenario) -> GameRunner {
+    scenario.at_phase(Phase::Draw);
+    let mut runner = scenario.build();
+    pass_until_priority_in(&mut runner, P0, Phase::PreCombatMain);
+    runner
+}
+
+/// Builds the board with `player` as the active player holding priority.
+fn build_with_active(scenario: GameScenario, player: PlayerId) -> GameRunner {
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = player;
+    state.priority_player = player;
+    state.waiting_for = WaitingFor::Priority { player };
+    runner
+}
+
+fn add_dune_chanter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Dune Chanter", 2, 3)
+        .with_subtypes(vec!["Plant", "Druid"])
+        .from_oracle_text_with_keywords(&["Mill", "Reach"], DUNE_CHANTER)
+        .id()
+}
+
+fn add_teferi(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Teferi, Mage of Zhalfir", 3, 4)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .as_legendary()
+        .from_oracle_text_with_keywords(&["Flash"], TEFERI)
+        .id()
+}
+
+fn add_yuma(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Yuma, Proud Protector", 6, 6)
+        .with_subtypes(vec!["Human", "Ranger"])
+        .as_legendary()
+        .from_oracle_text(YUMA)
+        .id()
+}
+
+fn add_ramunap_hydra(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Ramunap Hydra", 3, 3)
+        .with_subtypes(vec!["Snake", "Hydra"])
+        .from_oracle_text_with_keywords(&["Reach", "Trample", "Vigilance"], RAMUNAP_HYDRA)
+        .id()
+}
+
+fn add_mana(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaType]) {
+    let units = colors
+        .iter()
+        .map(|color| ManaUnit::new(*color, ObjectId(0), false, vec![]))
+        .collect();
+    scenario.with_mana_pool(player, units);
+}
+
+// ---------------------------------------------------------------------------
+// Readers
+// ---------------------------------------------------------------------------
+
+#[track_caller]
+fn assert_subtypes(runner: &GameRunner, id: ObjectId, expected: &[&str], what: &str) {
+    assert_eq!(
+        runner.state().objects[&id].card_types.subtypes,
+        expected,
+        "{what}"
+    );
+}
+
+#[track_caller]
+fn assert_zone(runner: &GameRunner, id: ObjectId, zone: Zone, what: &str) {
+    assert_eq!(runner.state().objects[&id].zone, zone, "{what}");
+}
+
+fn player(runner: &GameRunner, id: PlayerId) -> &engine::types::player::Player {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == id)
+        .expect("the player exists")
+}
+
+fn library(runner: &GameRunner, id: PlayerId) -> Vec<ObjectId> {
+    player(runner, id).library.iter().copied().collect()
+}
+
+/// Controllers of the battlefield tokens named `name`.
+fn token_controllers(runner: &GameRunner, name: &str) -> Vec<PlayerId> {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.is_token && object.name == name)
+        .map(|object| object.controller)
+        .collect()
+}
+
+fn is_tapped(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id].tapped
+}
+
+// ---------------------------------------------------------------------------
+// Drivers
+// ---------------------------------------------------------------------------
+
+#[track_caller]
+fn pass(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority must be accepted");
+}
+
+/// Passes priority until `done` holds. Panics if another prompt interrupts.
+#[track_caller]
+fn pass_until(runner: &mut GameRunner, what: &str, done: impl Fn(&GameRunner) -> bool) {
+    for _ in 0..40 {
+        if done(runner) {
+            return;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "waiting for {what}, got {:?}",
+            runner.state().waiting_for
+        );
+        pass(runner);
+    }
+    panic!(
+        "{what} was not reached; phase {:?}, waiting for {:?}",
+        runner.state().phase,
+        runner.state().waiting_for
+    );
+}
+
+#[track_caller]
+fn pass_until_priority_in(runner: &mut GameRunner, player: PlayerId, phase: Phase) {
+    pass_until(runner, "a priority window with an empty stack", |r| {
+        r.state().phase == phase
+            && r.state().stack.is_empty()
+            && matches!(r.state().waiting_for, WaitingFor::Priority { player: p } if p == player)
+    });
+}
+
+fn cast_from_current_zone(
+    runner: &mut GameRunner,
+    id: ObjectId,
+) -> Result<ActionResult, EngineError> {
+    let card_id = runner.state().objects[&id].card_id;
+    runner.act(GameAction::CastSpell {
+        object_id: id,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+}
+
+#[track_caller]
+fn assert_not_allowed(result: Result<ActionResult, EngineError>, message: &str) {
+    match result {
+        Err(EngineError::ActionNotAllowed(actual)) => assert_eq!(actual, message),
+        other => panic!("expected ActionNotAllowed({message:?}), got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn assert_invalid_action(result: Result<ActionResult, EngineError>, message: &str) {
+    match result {
+        Err(EngineError::InvalidAction(actual)) => assert_eq!(actual, message),
+        other => panic!("expected InvalidAction({message:?}), got {other:?}"),
+    }
+}
+
+/// Activates and resolves Dune Chanter's one activated ability, the mill.
+#[track_caller]
+fn activate_mill(runner: &mut GameRunner, chanter: ObjectId) {
+    let index = runner.state().objects[&chanter]
+        .abilities
+        .iter()
+        .position(|ability| ability.kind == AbilityKind::Activated)
+        .expect("Dune Chanter has an activated ability");
+    runner.activate(chanter, index).resolve();
+}
+
+/// Attacks P1 with `yuma` alone and stops at Yuma's "you may sacrifice a land".
+#[track_caller]
+fn attack_to_yuma_prompt(runner: &mut GameRunner, yuma: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(yuma, AttackTarget::Player(P1))])
+        .expect("Yuma must be able to attack");
+    pass_until(runner, "Yuma's optional sacrifice", |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        )
+    });
+}
+
+/// Accepts Yuma's sacrifice, gives up `land`, and resolves every trigger.
+#[track_caller]
+fn sacrifice_to_yuma(runner: &mut GameRunner, land: ObjectId) {
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the sacrifice must be legal");
+    let WaitingFor::EffectZoneChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the choice of a land to sacrifice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(cards.contains(&land), "the land must be offered: {cards:?}");
+    runner
+        .act(GameAction::SelectCards { cards: vec![land] })
+        .expect("sacrificing the chosen land must be legal");
+    runner.advance_until_stack_empty();
+}
+
+// ---------------------------------------------------------------------------
+// "Lands you control and land cards you own that aren't on the battlefield"
+// ---------------------------------------------------------------------------
+
+/// CR 613.1d + CR 205.1b: your lands gain Desert and keep Forest. An opponent's
+/// land and your nonland permanent are not affected.
+#[test]
+fn lands_you_control_are_deserts() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let mine = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let theirs = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+
+    pass(&mut runner);
+
+    assert_subtypes(&runner, mine, DESERT_FOREST, "the Forest you control");
+    assert_subtypes(&runner, theirs, FOREST, "the opponent's Forest");
+    assert_subtypes(&runner, bears, &["Bear"], "your nonland permanent");
+}
+
+/// CR 611.3a + CR 400.1: the effect reaches land cards you own in your hand,
+/// graveyard, exile and library, but no nonland card and no opponent's card.
+#[test]
+fn land_cards_you_own_in_every_reachable_zone_are_deserts() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let zones = [Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Library];
+    let forests = zones.map(|zone| (zone, scenario.add_real_card(P0, "Forest", zone, db())));
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db());
+    let theirs = scenario.add_real_card(P1, "Forest", Zone::Graveyard, db());
+    let mut runner = scenario.build();
+
+    pass(&mut runner);
+
+    for (zone, forest) in forests {
+        assert_zone(&runner, forest, zone, "the Forest stays in its zone");
+        assert_subtypes(&runner, forest, DESERT_FOREST, &format!("{zone:?}"));
+    }
+    assert_subtypes(&runner, bears, &["Bear"], "your nonland card");
+    assert_subtypes(&runner, theirs, FOREST, "the opponent's land card");
+}
+
+/// A land card drawn after the effect began is a Desert card in its new zone.
+#[test]
+fn a_drawn_land_card_is_still_a_desert() {
+    let mut scenario = board();
+    scenario.at_phase(Phase::End);
+    add_dune_chanter(&mut scenario, P0);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Library, db());
+    let mut runner = build_with_active(scenario, P1);
+    assert_eq!(library(&runner, P0), vec![forest, island]);
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+
+    assert_eq!(runner.state().active_player, P0);
+    assert_zone(&runner, forest, Zone::Hand, "P0 drew the Forest");
+    assert_zone(&runner, island, Zone::Library, "P0 drew one card");
+    assert_subtypes(&runner, forest, DESERT_FOREST, "the drawn Forest");
+}
+
+/// Casts Sand Scout and returns the cards its search offers, with the ids of the
+/// Forest and the Desert in the library.
+fn sand_scout_search(with_chanter: bool) -> (GameRunner, Vec<ObjectId>, ObjectId, ObjectId) {
+    let mut scenario = board();
+    if with_chanter {
+        add_dune_chanter(&mut scenario, P0);
+    }
+    let scout = scenario.add_real_card(P0, "Sand Scout", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::White, ManaType::Colorless]);
+    // "If an opponent controls more lands than you": two against none.
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Island", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db());
+    let desert = scenario.add_real_card(P0, "Desert", Zone::Library, db());
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+    let mut runner = scenario.build();
+
+    runner.cast(scout).commit();
+    pass_until(&mut runner, "Sand Scout's search", |r| {
+        matches!(r.state().waiting_for, WaitingFor::SearchChoice { .. })
+    });
+    let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+        unreachable!("pass_until stopped at the search");
+    };
+    let mut offered = cards.clone();
+    offered.sort();
+    (runner, offered, forest, desert)
+}
+
+/// CR 701.23a: a search for "a Desert card" reads the library card's types, so
+/// with Dune Chanter a Forest is found. Without it only the printed Desert is.
+#[test]
+fn a_library_search_for_a_desert_card_finds_a_forest() {
+    let (mut runner, offered, forest, desert) = sand_scout_search(true);
+    assert_eq!(offered, vec![forest, desert]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![forest],
+        })
+        .expect("the Forest is a legal find");
+    runner.advance_until_stack_empty();
+    assert_zone(&runner, forest, Zone::Battlefield, "the found Forest");
+    assert!(is_tapped(&runner, forest), "it enters tapped");
+    assert_zone(&runner, desert, Zone::Library, "the unchosen Desert");
+
+    let (_, offered, _, desert) = sand_scout_search(false);
+    assert_eq!(offered, vec![desert]);
+}
+
+/// CR 611.3a: when Dune Chanter leaves, permanents and cards in every zone stop
+/// being Deserts.
+#[test]
+fn lands_stop_being_deserts_when_dune_chanter_dies() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    let forests = [
+        Zone::Battlefield,
+        Zone::Graveyard,
+        Zone::Hand,
+        Zone::Library,
+    ]
+    .map(|zone| (zone, scenario.add_real_card(P0, "Forest", zone, db())));
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+    add_mana(
+        &mut scenario,
+        P0,
+        &[ManaType::Black, ManaType::Black, ManaType::Colorless],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(murder).target_object(chanter).commit();
+    assert_zone(&runner, murder, Zone::Stack, "Murder waits on the stack");
+    for (zone, forest) in forests {
+        assert_subtypes(&runner, forest, DESERT_FOREST, &format!("before, {zone:?}"));
+    }
+
+    runner.advance_until_stack_empty();
+    assert_zone(&runner, chanter, Zone::Graveyard, "Dune Chanter died");
+    for (zone, forest) in forests {
+        assert_zone(&runner, forest, zone, "the Forest stays in its zone");
+        assert_subtypes(&runner, forest, FOREST, &format!("after, {zone:?}"));
+    }
+}
+
+/// CR 109.5: "you" is the static ability's current controller, for both the
+/// lands you control and the land cards you own.
+#[test]
+fn deserts_follow_dune_chanters_controller() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    let mut forests = |player| {
+        [Zone::Battlefield, Zone::Graveyard]
+            .map(|zone| scenario.add_real_card(player, "Forest", zone, db()))
+    };
+    let mine = forests(P0);
+    let theirs = forests(P1);
+    let act_of_treason = scenario.add_real_card(P1, "Act of Treason", Zone::Hand, db());
+    add_mana(
+        &mut scenario,
+        P1,
+        &[ManaType::Red, ManaType::Colorless, ManaType::Colorless],
+    );
+    let mut runner = build_with_active(scenario, P1);
+
+    runner.cast(act_of_treason).target_object(chanter).commit();
+    for forest in mine {
+        assert_subtypes(&runner, forest, DESERT_FOREST, "P0's, before");
+    }
+    for forest in theirs {
+        assert_subtypes(&runner, forest, FOREST, "P1's, before");
+    }
+
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&chanter].controller, P1);
+    for forest in mine {
+        assert_subtypes(&runner, forest, FOREST, "P0's, after");
+    }
+    for forest in theirs {
+        assert_subtypes(&runner, forest, DESERT_FOREST, "P1's, after");
+    }
+}
+
+/// A land card already in the graveyard becomes a Desert card when Dune Chanter
+/// enters, not while it is still a spell.
+#[test]
+fn a_graveyard_land_becomes_a_desert_when_dune_chanter_enters() {
+    let mut scenario = board();
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Graveyard, db());
+    let chanter = scenario
+        .add_creature_to_hand(P0, "Dune Chanter", 2, 3)
+        .with_subtypes(vec!["Plant", "Druid"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .from_oracle_text_with_keywords(&["Mill", "Reach"], DUNE_CHANTER)
+        .id();
+    add_mana(
+        &mut scenario,
+        P0,
+        &[ManaType::Green, ManaType::Colorless, ManaType::Colorless],
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(chanter).commit();
+    assert_zone(&runner, chanter, Zone::Stack, "Dune Chanter is a spell");
+    assert_subtypes(&runner, forest, FOREST, "while Dune Chanter is a spell");
+
+    runner.advance_until_stack_empty();
+    assert_zone(&runner, chanter, Zone::Battlefield, "it resolved");
+    assert_subtypes(&runner, forest, DESERT_FOREST, "after it entered");
+}
+
+/// CR 109.5: a land you control but don't own is a Desert only on the
+/// battlefield. In its owner's graveyard the owner's Dune Chanter decides.
+///
+/// P1's Yuma watches that graveyard, so its trigger reports whether the card was
+/// a Desert card there. P0's Yuma never sees it (it is not P0's graveyard).
+#[test]
+fn a_stolen_land_is_a_desert_by_control_then_by_ownership() {
+    for owner_has_chanter in [false, true] {
+        let mut scenario = board();
+        add_dune_chanter(&mut scenario, P0);
+        let yuma = add_yuma(&mut scenario, P0);
+        add_yuma(&mut scenario, P1);
+        let forest = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
+        // A second land, so P0 chooses which one to sacrifice.
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+        let annex = scenario.add_real_card(P0, "Annex", Zone::Hand, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+        if owner_has_chanter {
+            add_dune_chanter(&mut scenario, P1);
+        }
+        add_mana(
+            &mut scenario,
+            P0,
+            &[
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+        );
+        let mut runner = scenario.build();
+
+        runner.cast(annex).target_object(forest).commit();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&forest].controller, P0);
+        assert_eq!(runner.state().objects[&forest].owner, P1);
+        assert_subtypes(&runner, forest, DESERT_FOREST, "controlled by P0");
+
+        attack_to_yuma_prompt(&mut runner, yuma);
+        sacrifice_to_yuma(&mut runner, forest);
+
+        assert_zone(&runner, forest, Zone::Graveyard, "the sacrificed Forest");
+        assert!(
+            player(&runner, P1).graveyard.contains(&forest),
+            "it goes to its owner's graveyard"
+        );
+        assert_zone(&runner, bears, Zone::Hand, "P0 drew for the sacrifice");
+        let (subtypes, tokens): (&[&str], Vec<PlayerId>) = if owner_has_chanter {
+            (DESERT_FOREST, vec![P1])
+        } else {
+            (FOREST, vec![])
+        };
+        assert_subtypes(&runner, forest, subtypes, "in P1's graveyard");
+        assert_eq!(token_controllers(&runner, "Plant Warrior"), tokens);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cards that read the Desert type
+// ---------------------------------------------------------------------------
+
+/// "Whenever a Desert card is put into your graveyard from anywhere": a milled
+/// Forest is one, a milled nonland card is not.
+#[test]
+fn a_milled_land_triggers_a_desert_card_watcher() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    add_yuma(&mut scenario, P0);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Library, db());
+    let mut runner = scenario.build();
+    assert_eq!(library(&runner, P0), vec![forest, bears, island]);
+
+    activate_mill(&mut runner, chanter);
+    runner.advance_until_stack_empty();
+
+    assert_zone(&runner, forest, Zone::Graveyard, "milled Forest");
+    assert_zone(&runner, bears, Zone::Graveyard, "milled Grizzly Bears");
+    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
+}
+
+/// CR 603.6c: "from anywhere" is not a leaves-the-battlefield trigger, so the
+/// card is read in the graveyard, where it is still a Desert card.
+#[test]
+fn a_sacrificed_land_triggers_a_desert_card_watcher() {
+    let board_with_yuma = || {
+        let mut scenario = board();
+        add_dune_chanter(&mut scenario, P0);
+        let yuma = add_yuma(&mut scenario, P0);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+        let mut runner = scenario.build();
+        attack_to_yuma_prompt(&mut runner, yuma);
+        (runner, forest, bears)
+    };
+
+    let (mut runner, forest, bears) = board_with_yuma();
+    sacrifice_to_yuma(&mut runner, forest);
+    assert_zone(&runner, forest, Zone::Graveyard, "the sacrificed Forest");
+    assert_zone(&runner, bears, Zone::Hand, "the card drawn for it");
+    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
+
+    let (mut runner, forest, bears) = board_with_yuma();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining must be legal");
+    runner.advance_until_stack_empty();
+    assert_zone(&runner, forest, Zone::Battlefield, "nothing sacrificed");
+    assert_zone(&runner, bears, Zone::Library, "nothing drawn");
+    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![]);
+}
+
+/// Ramunap Hydra counts a Desert you control and a Desert card in your graveyard
+/// separately, so each half of Dune Chanter's subject shows in its size.
+#[test]
+fn ramunap_hydra_sees_the_battlefield_and_the_graveyard_desert() {
+    for (with_chanter, with_graveyard_forest, size) in
+        [(true, true, 5), (true, false, 4), (false, true, 3)]
+    {
+        let mut scenario = board();
+        if with_chanter {
+            add_dune_chanter(&mut scenario, P0);
+        }
+        let hydra = add_ramunap_hydra(&mut scenario);
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        if with_graveyard_forest {
+            scenario.add_real_card(P0, "Forest", Zone::Graveyard, db());
+        }
+        let mut runner = scenario.build();
+
+        pass(&mut runner);
+
+        let object = &runner.state().objects[&hydra];
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(size), Some(size)),
+            "Dune Chanter: {with_chanter}, graveyard Forest: {with_graveyard_forest}"
+        );
+    }
+}
+
+/// "You may play Desert lands from your graveyard" covers a Forest with Dune
+/// Chanter, and the land enters as a Desert.
+#[test]
+fn hazezon_plays_a_forest_from_the_graveyard_as_a_desert() {
+    for with_chanter in [true, false] {
+        let mut scenario = board();
+        if with_chanter {
+            add_dune_chanter(&mut scenario, P0);
+        }
+        scenario.add_real_card(P0, "Hazezon, Shaper of Sand", Zone::Battlefield, db());
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Graveyard, db());
+        let mut runner = build_and_enter_main_phase(scenario);
+        let card_id = runner.state().objects[&forest].card_id;
+
+        let played = runner.act(GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        });
+
+        if with_chanter {
+            played.expect("the graveyard Forest is a Desert land");
+            runner.advance_until_stack_empty();
+            assert_zone(&runner, forest, Zone::Battlefield, "the played Forest");
+            assert_eq!(token_controllers(&runner, "Sand Warrior"), vec![P0, P0]);
+        } else {
+            assert_invalid_action(
+                played,
+                "Card not found in hand, graveyard, exile, or library with play permission",
+            );
+            assert_zone(&runner, forest, Zone::Graveyard, "the refused Forest");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The other three abilities
+// ---------------------------------------------------------------------------
+
+/// CR 701.17a + CR 701.17c: mills exactly two cards and gains 1 life for each
+/// land card among them. The milled lands are Desert cards in the graveyard.
+#[test]
+fn mill_ability_gains_life_per_land_card_milled() {
+    for (second, third, life_gained) in [
+        ("Grizzly Bears", "Island", 1),
+        ("Island", "Grizzly Bears", 2),
+    ] {
+        let mut scenario = board();
+        let chanter = add_dune_chanter(&mut scenario, P0);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db());
+        let second_card = scenario.add_real_card(P0, second, Zone::Library, db());
+        let third_card = scenario.add_real_card(P0, third, Zone::Library, db());
+        let mut runner = scenario.build();
+        assert_eq!(library(&runner, P0), vec![forest, second_card, third_card]);
+        assert_eq!(runner.life(P0), 20);
+
+        activate_mill(&mut runner, chanter);
+
+        assert!(is_tapped(&runner, chanter), "{{T}} was paid");
+        assert_zone(&runner, forest, Zone::Graveyard, "the first milled card");
+        assert_zone(&runner, second_card, Zone::Graveyard, "the second");
+        assert_eq!(library(&runner, P0), vec![third_card], "exactly two milled");
+        assert_eq!(runner.life(P0), 20 + life_gained);
+        assert_subtypes(&runner, forest, DESERT_FOREST, "the milled Forest");
+        let second_subtypes: &[&str] = if second == "Island" {
+            &["Island", "Desert"]
+        } else {
+            &["Bear"]
+        };
+        assert_subtypes(&runner, second_card, second_subtypes, second);
+    }
+}
+
+/// The mana types the engine offers for tapping `land`, with their actions.
+fn mana_offers(runner: &GameRunner, land: ObjectId) -> Vec<(ManaType, GameAction)> {
+    let (_, _, grouped) = legal_actions_full(runner.state());
+    grouped
+        .get(&land)
+        .into_iter()
+        .flatten()
+        .filter_map(|action| match action {
+            GameAction::TapLandForMana { selection, .. } => {
+                Some((selection.mana_type, action.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// "Lands you control have '{T}: Add one mana of any color.'": your Forest can
+/// make blue mana, the opponent's Forest only green.
+#[test]
+fn lands_you_control_tap_for_any_color() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let mine = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let theirs = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
+    let mut runner = build_and_enter_main_phase(scenario);
+
+    let (_, tap_for_blue) = mana_offers(&runner, mine)
+        .into_iter()
+        .find(|(mana_type, _)| *mana_type == ManaType::Blue)
+        .expect("your Forest must offer blue mana");
+    runner
+        .act(tap_for_blue)
+        .expect("tapping your Forest for blue must be legal");
+    assert!(is_tapped(&runner, mine));
+    let pool = &player(&runner, P0).mana_pool;
+    assert_eq!((pool.total(), pool.count_color(ManaType::Blue)), (1, 1));
+
+    pass(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let their_colors: Vec<ManaType> = mana_offers(&runner, theirs)
+        .into_iter()
+        .map(|(mana_type, _)| mana_type)
+        .collect();
+    assert_eq!(their_colors, vec![ManaType::Green]);
+}
+
+/// CR 702.17a + CR 702.9b: Dune Chanter's reach lets it block a flying creature.
+/// A creature without reach is refused first, in the same combat.
+#[test]
+fn dune_chanter_blocks_a_flying_creature() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let drake = scenario.add_real_card(P1, "Wind Drake", Zone::Battlefield, db());
+    let mut runner = build_with_active(scenario, P1);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(drake, AttackTarget::Player(P0))])
+        .expect("Wind Drake attacks");
+    pass_until(&mut runner, "the declaration of blockers", |r| {
+        matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { .. })
+    });
+
+    assert_invalid_action(
+        runner.declare_blockers(&[(bears, drake)]),
+        &format!("{bears:?} cannot block {drake:?} (flying, no flying/reach)"),
+    );
+    runner
+        .declare_blockers(&[(chanter, drake)])
+        .expect("Dune Chanter has reach");
+    let combat = runner.state().combat.as_ref().expect("combat is ongoing");
+    assert_eq!(combat.blocker_to_attacker.get(&chanter), Some(&vec![drake]));
+    assert_eq!(combat.blocker_to_attacker.get(&bears), None);
+}
+
+// ---------------------------------------------------------------------------
+// Teferi, Mage of Zhalfir: "Creature cards you own that aren't on the
+// battlefield have flash."
+// ---------------------------------------------------------------------------
+
+const NOT_IN_MAIN_PHASE: &str = "Sorcery-speed spells can only be cast during main phases";
+const NOT_YOUR_TURN: &str = "Sorcery-speed spells can only be cast on the caster's own turn";
+
+/// Issue #10242, CR 702.8a: the grant reaches a card you own in your library, so
+/// Future Sight can cast it on the opponent's turn.
+#[test]
+fn teferi_gives_flash_to_your_card_on_top_of_your_library() {
+    let future_sight_board = |with_teferi: bool, active| {
+        let mut scenario = board();
+        if with_teferi {
+            add_teferi(&mut scenario);
+        }
+        scenario.add_real_card(P0, "Future Sight", Zone::Battlefield, db());
+        let lands = [(); 2].map(|()| scenario.add_real_card(P0, "Forest", Zone::Battlefield, db()));
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+        (build_with_active(scenario, active), bears, lands)
+    };
+
+    let (mut runner, bears, lands) = future_sight_board(true, P1);
+    pass(&mut runner);
+    cast_from_current_zone(&mut runner, bears).expect("the library card has flash");
+    assert_zone(&runner, bears, Zone::Stack, "cast on P1's turn");
+    assert!(lands.iter().all(|land| is_tapped(&runner, *land)));
+
+    let (mut runner, bears, _) = future_sight_board(false, P1);
+    pass(&mut runner);
+    assert_not_allowed(cast_from_current_zone(&mut runner, bears), NOT_YOUR_TURN);
+    assert_zone(&runner, bears, Zone::Library, "refused without Teferi");
+
+    // Positive control: without Teferi the same board casts it at sorcery speed.
+    let (mut runner, bears, _) = future_sight_board(false, P0);
+    cast_from_current_zone(&mut runner, bears).expect("castable in your own main phase");
+    assert_zone(&runner, bears, Zone::Stack, "cast on P0's turn");
+}
+
+/// CR 109.5: a card an opponent owns gets no flash, even when you may cast it
+/// from that player's library (Xanathar, Guild Kingpin).
+#[test]
+fn teferi_gives_no_flash_to_an_opponents_library_card() {
+    let mut scenario = board();
+    scenario.at_phase(Phase::End);
+    scenario.add_real_card(P0, "Xanathar, Guild Kingpin", Zone::Battlefield, db());
+    add_teferi(&mut scenario);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    }
+    let own_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    scenario.add_real_card(P0, "Island", Zone::Library, db());
+    scenario.add_real_card(P0, "Island", Zone::Library, db());
+    let their_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db());
+    let mut runner = build_with_active(scenario, P1);
+
+    runner.advance_to_upkeep();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        runner
+            .choose_first_legal_target()
+            .expect("P1 is the only opponent");
+    }
+    pass_until_priority_in(&mut runner, P0, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P0);
+
+    assert_not_allowed(
+        cast_from_current_zone(&mut runner, their_bears),
+        NOT_IN_MAIN_PHASE,
+    );
+    assert_zone(&runner, their_bears, Zone::Library, "refused in the upkeep");
+
+    // Teferi does work in this upkeep, for P0's own card.
+    cast_from_current_zone(&mut runner, own_bears).expect("P0's own card has flash");
+    runner.advance_until_stack_empty();
+    assert_zone(&runner, own_bears, Zone::Battlefield, "P0's own card");
+
+    // Xanathar's permission is live: the same card is castable at sorcery speed.
+    pass_until_priority_in(&mut runner, P0, Phase::PreCombatMain);
+    cast_from_current_zone(&mut runner, their_bears).expect("castable in the main phase");
+    assert_zone(&runner, their_bears, Zone::Stack, "cast in the main phase");
+}
+
+/// CR 109.5: the same for a card an opponent owns in exile (Thief of Sanity).
+#[test]
+fn teferi_gives_no_flash_to_an_opponents_exiled_card() {
+    let mut scenario = board();
+    let thief = scenario.add_real_card(P0, "Thief of Sanity", Zone::Battlefield, db());
+    add_teferi(&mut scenario);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db());
+    scenario.add_real_card(P1, "Island", Zone::Library, db());
+    scenario.add_real_card(P1, "Island", Zone::Library, db());
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(thief, AttackTarget::Player(P1))])
+        .expect("Thief of Sanity attacks");
+    pass_until(&mut runner, "Thief of Sanity's look", |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::DigChoice { player: P0, .. }
+        )
+    });
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .expect("Grizzly Bears is a legal pick");
+    pass_until_priority_in(&mut runner, P0, Phase::CombatDamage);
+    assert_zone(&runner, bears, Zone::Exile, "the chosen card");
+    assert_eq!(runner.state().objects[&bears].owner, P1);
+
+    assert_not_allowed(
+        cast_from_current_zone(&mut runner, bears),
+        NOT_IN_MAIN_PHASE,
+    );
+    assert_zone(&runner, bears, Zone::Exile, "refused during combat");
+
+    // The Thief's permission is live: the same card is castable at sorcery speed.
+    pass_until_priority_in(&mut runner, P0, Phase::PostCombatMain);
+    cast_from_current_zone(&mut runner, bears).expect("castable in the main phase");
+    assert_zone(&runner, bears, Zone::Stack, "cast in the main phase");
+}

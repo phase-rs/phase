@@ -2416,17 +2416,12 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
-fn off_battlefield_card_zones() -> Vec<Zone> {
-    vec![
-        Zone::Library,
-        Zone::Hand,
-        Zone::Graveyard,
-        Zone::Exile,
-        Zone::Command,
-    ]
+/// leg).
+fn off_battlefield_nonstack_card_zones() -> Vec<Zone> {
+    off_battlefield_card_zones()
+        .into_iter()
+        .filter(|zone| *zone != Zone::Stack)
+        .collect()
 }
 
 /// CR 109.2 + CR 400.1: one Oxford leg of the multi-zone color subject class.
@@ -2445,7 +2440,7 @@ fn parse_multi_zone_color_subject_leg(input: &str) -> OracleResult<'_, TargetFil
         return Ok((
             rest,
             TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::InAnyZone {
-                zones: off_battlefield_card_zones(),
+                zones: off_battlefield_nonstack_card_zones(),
             }])),
         ));
     }
