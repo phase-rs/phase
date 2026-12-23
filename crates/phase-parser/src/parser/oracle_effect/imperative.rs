@@ -10741,8 +10741,13 @@ fn parse_prevent_effect_with_context(
         return Effect::unimplemented(PREVENT_RECIPIENT_TARGET_ROLE_GAP, text);
     }
 
-    // CR 115.1a + CR 115.10a: only a declared recipient is Single here;
-    // untargeted descriptors are classified by resolve_prevent_recipient.
+    // CR 615.1a + CR 615.2: "that <source> would deal [to <recipient>]"
+    // can constrain both sides of the same damage event.
+    let clause = TextPair::new(text, &lower);
+    let (active_source, active_tail) = parse_prevent_that_would_deal_source_filter(clause).unzip();
+
+    // CR 115.1a + CR 115.10a: declared recipients are Single. In either
+    // voice the shared recipient reader classifies untargeted descriptors.
     let mut recipient_scope = EffectScope::Single;
     let mut undeclared_recipient = false;
     let target = if let Some((filter, _)) = declared_recipient {
@@ -10778,8 +10783,15 @@ fn parse_prevent_effect_with_context(
             // Sivvi's Ruse fell through to the `Any` broadcast).
             // Strictly extends the old strip: every bare "dealt to " match is
             // also a marker match at the same position.
-            let (_, tp) = TextPair::new(text, &lower).split_at(lower.len() - r.len());
+            let (_, tp) = clause.split_at(lower.len() - r.len());
             tp
+        })
+        .or_else(|| {
+            let tail = active_tail?;
+            let (_, marker) = tag::<_, _, OracleError<'_>>(" to ")
+                .parse(tail.lower)
+                .ok()?;
+            Some(tail.split_at(marker.len()).1)
         })
         .and_then(|tp| {
             resolve_prevent_recipient_with_context(
@@ -10813,8 +10825,7 @@ fn parse_prevent_effect_with_context(
         TargetFilter::Any
     };
 
-    let damage_source_filter = parse_prevent_damage_source_filter(text, &lower)
-        .or_else(|| parse_prevent_that_would_deal_source_filter(text, &lower));
+    let damage_source_filter = parse_prevent_damage_source_filter(text, &lower).or(active_source);
 
     // CR 115.10a: a counted shield ("prevent the next N damage") whose recipient
     // phrase declares nothing and that has no source scope or inherited parent
@@ -10914,24 +10925,23 @@ fn parse_prevent_dealt_by_target_source<'a>(
     )
 }
 
-/// CR 615.2 + CR 109.4: Source-scoped prevent phrasing without a "target"
-/// keyword — "prevent all combat damage that other creatures would deal this
-/// turn" (Haze Frog). The `<source>` descriptor sits between "that " and
-/// " would deal"; route through the shared target grammar so "other"/"another"
-/// map to `FilterProp::Another`.
-fn parse_prevent_that_would_deal_source_filter(text: &str, lower: &str) -> Option<TargetFilter> {
-    let (before_would_deal, _) = split_once_on_lower(text, lower, " would deal")?;
-    let before_lower = before_would_deal.to_lowercase();
-    let (_, source_descriptor) = split_once_on_lower(before_would_deal, &before_lower, "that ")?;
+/// CR 615.2 + CR 609.7b: the descriptor between "that" and "would deal"
+/// supplies the source predicate checked when damage would happen. Only a
+/// fully parsed source exposes the remaining text for a possible recipient.
+fn parse_prevent_that_would_deal_source_filter(
+    clause: TextPair<'_>,
+) -> Option<(TargetFilter, TextPair<'_>)> {
+    let (before_would_deal, tail) = clause.split_around(" would deal")?;
+    let source_descriptor = before_would_deal.strip_after("that ")?;
     let mut ctx = ParseContext::default();
-    let (filter, rem) = parse_target_with_ctx(source_descriptor.trim(), &mut ctx);
+    let (filter, rem) = parse_target_with_ctx(source_descriptor.original.trim(), &mut ctx);
     let rem = rem.trim().trim_end_matches('.');
     if !rem.is_empty() {
         return None;
     }
     match filter {
         TargetFilter::Any | TargetFilter::Controller | TargetFilter::Player => None,
-        other => Some(other),
+        other => Some((other, tail)),
     }
 }
 
@@ -34748,6 +34758,89 @@ mod tests {
         ] {
             assert_gap(text, PREVENT_UNCONSUMED_QUANTITY_GAP);
         }
+    }
+
+    /// SHAPE: CR 113.3a + CR 615.1a — the instant creates prevention on resolution.
+    #[test]
+    fn chameleon_blur_scopes_both_source_and_recipient() {
+        let parsed = parse_card(
+            "Prevent all damage that creatures would deal to players this turn.",
+            "Chameleon Blur",
+            &["Instant"],
+            &[],
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected one spell ability, got {:?}", parsed.abilities);
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        let Effect::PreventDamage {
+            amount: PreventionAmount::All,
+            amount_dynamic: None,
+            scope: PreventionScope::AllDamage,
+            target,
+            recipient_scope,
+            damage_source_filter,
+            prevention_duration,
+        } = spell.effect.as_ref()
+        else {
+            panic!("expected prevention of all damage, got {:?}", spell.effect);
+        };
+        assert!(parsed.replacements.is_empty());
+        assert!(spell.sub_ability.is_none());
+        // CR 609.7b + CR 120.1: creatures deal the damage and players receive it.
+        assert_eq!(
+            *damage_source_filter,
+            Some(TargetFilter::Typed(TypedFilter::creature()))
+        );
+        assert_eq!(*target, TargetFilter::Player);
+        // CR 115.10a: the player population declares no target.
+        assert_eq!(*recipient_scope, EffectScope::All);
+        assert!(crate::types::ability::extract_target_filter_from_effect(&spell.effect).is_none());
+        // CR 611.2a: the stated window applies to the whole shield.
+        assert_eq!(
+            prevention_duration.as_ref().or(spell.duration.as_ref()),
+            Some(&Duration::UntilEndOfTurn)
+        );
+    }
+
+    /// SHAPE: CR 603.6a — the same active wording without a recipient on an enters trigger.
+    #[test]
+    fn haze_frog_leaves_the_damage_recipient_unrestricted() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Flash (You may cast this spell any time you could cast an instant.)\n\
+             When this creature enters, prevent all combat damage that other creatures would deal this turn.",
+            "Haze Frog",
+            &["Flash".into()],
+            &["Creature".into()],
+            &["Frog".into()],
+        );
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("expected one enters trigger, got {:?}", parsed.triggers);
+        };
+        assert_eq!(
+            trigger.mode,
+            crate::types::triggers::TriggerMode::ChangesZone
+        );
+        assert_eq!(trigger.destination, Some(Zone::Battlefield));
+        let ability = trigger.execute.as_ref().expect("enters ability");
+        // CR 615.1 + CR 609.7b: only combat damage from other creatures is covered,
+        // regardless of who or what would receive it.
+        let Effect::PreventDamage {
+            amount: PreventionAmount::All,
+            scope: PreventionScope::CombatDamage,
+            target: TargetFilter::Any,
+            damage_source_filter,
+            ..
+        } = ability.effect.as_ref()
+        else {
+            panic!("expected unrestricted recipient, got {:?}", ability.effect);
+        };
+        assert_eq!(
+            *damage_source_filter,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Another])
+            ))
+        );
     }
 
     /// CR 615.2 + CR 109.4: Haze Frog — "prevent all combat damage that other

@@ -2269,6 +2269,22 @@
       "pay": "Nachwuchs bezahlen",
       "without": "Ohne Nachwuchs fortfahren"
     },
+    "repeat": {
+      "squad": {
+        "question": "Trupp {{cost}} bezahlen?",
+        "again": "Trupp {{cost}} erneut bezahlen?",
+        "once": "Trupp einmal bezahlen",
+        "without": "Ohne Trupp fortfahren"
+      },
+      "replicate": {
+        "question": "Reproduktion {{cost}} bezahlen?",
+        "again": "Reproduktion {{cost}} erneut bezahlen?",
+        "once": "Reproduktion einmal bezahlen",
+        "without": "Ohne Reproduktion fortfahren"
+      },
+      "more": "Noch einmal bezahlen (insgesamt {{total}})",
+      "stop": "Bei {{declared}} aufhören"
+    },
     "buyback": {
       "question": "Rückkaufkosten von {{cost}} bezahlen?",
       "pay": "Rückkauf bezahlen",

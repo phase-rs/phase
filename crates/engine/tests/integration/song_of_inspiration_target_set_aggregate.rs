@@ -2757,7 +2757,7 @@ fn stage_tracked_departure_set(
         [(
             victim,
             TrackedMemberOrigin {
-                departed_from: Zone::Battlefield,
+                departed_from: Some(Zone::Battlefield),
                 departure_incarnation: incarnation,
             },
         )]
