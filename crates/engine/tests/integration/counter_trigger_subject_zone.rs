@@ -56,22 +56,29 @@ fn suspended_card_losing_a_time_counter_does_not_trigger_armorer() {
         state.waiting_for = WaitingFor::Priority { player: P0 };
     }
 
-    let mut removed = false;
+    let mut removed_zone = None;
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } => {
                 let result = runner.act(GameAction::PassPriority).expect("pass priority");
-                removed |= result.events.iter().any(|e| {
-                    matches!(e, GameEvent::CounterRemoved { object_id, .. } if *object_id == knight)
+                removed_zone = result.events.iter().find_map(|e| match e {
+                    GameEvent::CounterRemoved {
+                        object_id, zone, ..
+                    } if *object_id == knight => Some(*zone),
+                    _ => None,
                 });
             }
             other => panic!("unexpected prompt: {other:?}"),
         }
-        if removed {
+        if removed_zone.is_some() {
             break;
         }
     }
-    assert!(removed, "reach: suspend removed a time counter in exile");
+    assert!(
+        removed_zone.is_some(),
+        "reach: suspend removed a time counter in exile"
+    );
+    assert_eq!(removed_zone, Some(Some(Zone::Exile)));
     assert_eq!(runner.state().objects[&knight].zone, Zone::Exile);
     assert_eq!(counters(&runner, knight, &CounterType::Time), 2);
     assert!(
@@ -99,13 +106,24 @@ fn peat_bog_activation(depletion: u32, expected_zone: Zone) {
     }
     assert_eq!(triggers_from(&runner, armorer), 0);
 
-    runner
+    let result = runner
         .act(GameAction::ActivateAbility {
             source_id: bog,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate Peat Bog's mana ability");
+    let removed_zones: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::CounterRemoved {
+                object_id, zone, ..
+            } if *object_id == bog => Some(*zone),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed_zones, vec![Some(Zone::Battlefield)]);
 
     assert_eq!(
         counters(&runner, bog, &kind),
@@ -150,15 +168,22 @@ fn creature_exiled_with_a_blood_counter_instead_of_dying_does_not_trigger_all_wi
 
     let blood = CounterType::Generic("blood".into());
     let result = runner.act(GameAction::PassPriority).expect("pass priority");
+    let added_zone = result.events.iter().find_map(|e| match e {
+        GameEvent::CounterAdded {
+            object_id,
+            counter_type,
+            actor,
+            zone,
+            ..
+        } if *object_id == bears && *counter_type == blood && *actor == P0 => Some(*zone),
+        _ => None,
+    });
     assert!(
-        result.events.iter().any(|e| matches!(
-            e,
-            GameEvent::CounterAdded { object_id, counter_type, actor, .. }
-                if *object_id == bears && *counter_type == blood && *actor == P0
-        )),
+        added_zone.is_some(),
         "reach: Rayami exiled the Bears with a blood counter: {:?}",
         result.events
     );
+    assert_eq!(added_zone, Some(Some(Zone::Exile)));
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_eq!(counters(&runner, bears, &blood), 1);
     assert!(runner.state().lki_cache.contains_key(&bears));
@@ -193,15 +218,22 @@ fn suspending_a_card_does_not_trigger_all_will_be_one() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("suspend Lotus Bloom from hand");
+    let added_zone = result.events.iter().find_map(|e| match e {
+        GameEvent::CounterAdded {
+            object_id,
+            counter_type: CounterType::Time,
+            actor,
+            zone,
+            ..
+        } if *object_id == bloom && *actor == P0 => Some(*zone),
+        _ => None,
+    });
     assert!(
-        result.events.iter().any(|e| matches!(
-            e,
-            GameEvent::CounterAdded { object_id, counter_type: CounterType::Time, actor, .. }
-                if *object_id == bloom && *actor == P0
-        )),
+        added_zone.is_some(),
         "reach: suspend put time counters on Lotus Bloom: {:?}",
         result.events
     );
+    assert_eq!(added_zone, Some(Some(Zone::Exile)));
     assert_eq!(runner.state().objects[&bloom].zone, Zone::Exile);
     assert_eq!(counters(&runner, bloom, &CounterType::Time), 3);
     assert!(
@@ -230,15 +262,32 @@ fn spike_feeder_enters_beside(observer: &str) -> usize {
     let mut runner = sc.build();
 
     runner.cast(feeder).commit();
+    let mut events = Vec::new();
     for _ in 0..8 {
         if runner.state().objects[&feeder].zone == Zone::Battlefield {
             break;
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass so Spike Feeder resolves");
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass so Spike Feeder resolves")
+                .events,
+        );
     }
     assert_eq!(runner.state().objects[&feeder].zone, Zone::Battlefield);
+    let added_zones: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type: CounterType::Plus1Plus1,
+                zone,
+                ..
+            } if *object_id == feeder => Some(*zone),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(added_zones, vec![Some(Zone::Battlefield)]);
     assert_eq!(counters(&runner, feeder, &CounterType::Plus1Plus1), 2);
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
