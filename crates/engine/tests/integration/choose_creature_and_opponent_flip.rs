@@ -207,7 +207,8 @@ impl Gamble {
             choice: opponent.0.to_string(),
         });
         if own_thumb {
-            let WaitingFor::CoinFlipKeepChoice { player, sets } = &self.runner.state().waiting_for
+            let WaitingFor::CoinFlipKeepChoice { player, sets, .. } =
+                &self.runner.state().waiting_for
             else {
                 panic!(
                     "required Krark keep choice: {:?}",
@@ -247,7 +248,7 @@ impl Gamble {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()

@@ -188,6 +188,7 @@ fn creature_token_spec(controller: PlayerId) -> TokenSpec {
     TokenSpec {
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
         characteristics: TokenCharacteristics {
             display_name: "Zombie".to_string(),
             power: Some(2),
@@ -209,6 +210,7 @@ fn creature_token_spec(controller: PlayerId) -> TokenSpec {
         source_id: ObjectId(0),
         controller,
         attach_to: TokenHostRequest::NotRequested,
+        copied_face: None,
     }
 }
 

@@ -106,7 +106,8 @@ fn a_save_at_the_released_one_pair_prompt_loads_and_finishes() {
     let mut runner = GameRunner::from_state(state);
     let mut flips = Vec::new();
     for (coins, kept) in [([Won, Lost], 0), ([Lost, Lost], 0)] {
-        let WaitingFor::CoinFlipKeepChoice { player, sets } = &runner.state().waiting_for else {
+        let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &runner.state().waiting_for
+        else {
             panic!("expected a keep prompt: {:?}", runner.state().waiting_for);
         };
         assert_eq!(*player, P0);

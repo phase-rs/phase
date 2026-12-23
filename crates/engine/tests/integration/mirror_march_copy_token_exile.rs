@@ -307,7 +307,7 @@ fn mirror_march_copying_a_flip_doubler_doubles_each_flip_only_once() {
     let mut kept_losses = 0;
     for _ in 0..60 {
         match result.waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 let results = only_coin_set(&sets);
                 prompts += 1;
                 assert_eq!(player, P0, "the entering creature's controller flips");

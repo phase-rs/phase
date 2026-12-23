@@ -263,6 +263,7 @@ impl Run {
         let WaitingFor::CoinFlipKeepChoice {
             player: actor,
             sets,
+            ..
         } = &self.runner.state().waiting_for
         else {
             panic!(
@@ -301,7 +302,7 @@ impl Run {
             .events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -1320,6 +1321,7 @@ fn parked_optional_move(tail: ParkedMoveTail, live: bool) {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 1 },
+                call: Default::default(),
             },
             win_effect: Some(Box::new(win)),
             lose_effect: None,
@@ -1532,6 +1534,7 @@ fn replaced_optional_move_delivery(redirect: bool) {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 1 },
+                call: Default::default(),
             },
             win_effect: Some(Box::new(win)),
             lose_effect: None,
@@ -1649,6 +1652,7 @@ fn optional_move_destination_scope(producer_destination: Zone) {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 1 },
+                call: Default::default(),
             },
             win_effect: Some(Box::new(win)),
             lose_effect: None,
@@ -1905,6 +1909,7 @@ fn flip_to(branch: AbilityDefinition) -> Effect {
     Effect::FlipCoins {
         flips: CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 1 },
+            call: Default::default(),
         },
         win_effect: Some(Box::new(branch)),
         lose_effect: None,
@@ -3069,7 +3074,7 @@ fn public_coin_keep_continuation_fixture(
         P0,
     );
     effects::resolve_ability_chain(&mut state, &coin, &mut vec![], 0).unwrap();
-    let WaitingFor::CoinFlipKeepChoice { player, sets } = &state.waiting_for else {
+    let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &state.waiting_for else {
         panic!("Krark's Thumb must create the keep prompt");
     };
     assert_eq!(*player, P0);

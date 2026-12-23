@@ -52,11 +52,16 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// that removes an open explore prompt's chooser while the game continues; or
 /// an explore whose counter waits on a replacement order choice (CR 616.1) (see
 /// `EXPLORE_COMPLETION_FORMAT_VERSION`).
-/// Version 13 flips every coin of one instruction before a player keeps any
+/// Version 13 distinguishes face-only coin flips from called wins and losses
+/// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
+/// Version 14 lets an ability that came from another card use that card's
+/// spellbook and "To solve" condition (CR 707.2a). Older recordings replay with
+/// the lookup they were made with (see `CopiedCardData`).
+/// Version 16 flips every coin of one instruction before a player keeps any
 /// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
 /// flips before choosing which to ignore"), so one action answers for all of them;
 /// publishes those results together, ahead of the branches; and finishes the run
-/// after a branch that pauses. Formats 2–12 did all three one flip at a time.
+/// after a branch that pauses. Formats 2–15 did all three one flip at a time.
 /// `ReplayPlayer` rejects such a recording at the first step with a keep choice over
 /// several flips, a paused branch above flips or rewards still owed, or a trigger
 /// order chosen after a run of several flips followed a branch. Every other recording
@@ -65,7 +70,14 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.
-pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 13;
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 16;
+
+/// First format version in which a copied or granted ability brings its card's
+/// spellbook and "To solve" condition.
+pub const COPIED_CARD_DATA_FORMAT_VERSION: u32 = 14;
+
+/// First format version recorded with face-only coin-flip semantics.
+pub const FACE_ONLY_COIN_FORMAT_VERSION: u32 = 13;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;

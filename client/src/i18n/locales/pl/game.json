@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "endTurn": "Zakończ turę",
+    "passAll": "Pasuj dalej",
     "stopPassing": "Nie pasuj",
     "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
     "passing": "Pasowanie…",
@@ -894,6 +895,8 @@
     "collapsePanel": "Zwiń panel stosu",
     "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
     "allTargets": "Wszystkie cele",
+    "allTargetsIllegal": "Wszystkie cele są nielegalne",
+    "allTargetsIllegalAnnouncement": "{{name}}: wszystkie cele są nielegalne",
     "moreTargets_one": "+{{count}} więcej",
     "moreTargets_other": "+{{count}} więcej",
     "moreTargets_few": "+{{count}} więcej",
@@ -954,6 +957,8 @@
     "chooseCreatureTokenToPopulate": "Wybierz żeton stwora do populacji",
     "chooseReturnAsAuraTarget": "Wybierz permanent do zaczarowania",
     "chooseTokenHost": "Wybierz gospodarza dla żetonu",
+    "chooseBlockingAttacker": "Wybierz, którego atakującego blokuje {{name}}",
+    "chooseBlockingAttackerUnnamed": "Wybierz, którego atakującego blokuje",
     "chooseOneHighlighted": "Wybierz jedną z podświetlonych opcji",
     "chooseUpToOneHighlighted": "Wybierz maksymalnie jedną z podświetlonych opcji",
     "tapUntappedCreatures_one": "Obróć {{count}} nieobróconego stwora",
@@ -1294,6 +1299,8 @@
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
       "rematch": "Rewanż",
+      "saveLog": "Zapisz dziennik gry",
+      "saveReplay": "Zapisz powtórkę",
       "viewBoard": "Zobacz pole bitwy",
       "showResults": "Pokaż wyniki",
       "reviewBanner": "Koniec gry: przegląd pola bitwy",
@@ -2264,6 +2271,28 @@
       "question": "Zapłacić koszt potomstwa {{cost}}?",
       "pay": "Zapłać za potomstwo",
       "without": "Kontynuuj bez potomstwa"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Zapłacić koszt „drużyna” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „drużyna” {{cost}}?",
+        "once": "Zapłać koszt „drużyna” raz",
+        "without": "Kontynuuj bez płacenia kosztu „drużyna”"
+      },
+      "replicate": {
+        "question": "Zapłacić koszt „replikacja” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „replikacja” {{cost}}?",
+        "once": "Zapłać koszt „replikacja” raz",
+        "without": "Kontynuuj bez płacenia kosztu „replikacja”"
+      },
+      "more": "Zapłać jeszcze raz (łącznie {{total}})",
+      "stop": "Zakończ na {{declared}}"
+    },
+    "bargain": {
+      "question": "Negocjować to zaklęcie?",
+      "pay": "Negocjuj to zaklęcie",
+      "description": "Poświęć artefakt, urok lub żeton",
+      "without": "Kontynuuj bez negocjacji"
     },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",

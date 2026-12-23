@@ -75,7 +75,7 @@ fn resolve_stack(runner: &mut GameRunner, keep: &[&[usize]]) -> Outcome {
         let action = match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return outcome,
             WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 assert_eq!(player, P0, "the flipper ignores the other coin");
                 let keep_indices = keep[outcome.offered.len()].to_vec();
                 outcome.offered.push(coin_sets(&sets));
@@ -95,7 +95,7 @@ fn resolve_stack(runner: &mut GameRunner, keep: &[&[usize]]) -> Outcome {
         outcome
             .flips
             .extend(result.events.iter().filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             }));
     }

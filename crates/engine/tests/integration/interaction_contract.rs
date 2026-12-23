@@ -7728,6 +7728,7 @@ fn coin_keep_groups_take_one_coin_of_each_flip() {
     state.waiting_for = WaitingFor::CoinFlipKeepChoice {
         player: P0,
         sets: vec![vec![Won, Lost], vec![Won, Lost]],
+        call: None,
     };
     bind(&mut state, "coin-multi-keep");
     let view = priority_view(&state);

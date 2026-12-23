@@ -13345,6 +13345,7 @@ mod tests {
 
             state.pending_token_battlefield_entry = Some(Box::new(PendingTokenBattlefieldEntry {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 object_id: ObjectId(94),
                 name: "checkpoint token".to_string(),
                 source_id: ObjectId(95),
@@ -13816,6 +13817,7 @@ mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));
@@ -14560,6 +14562,7 @@ mod tests {
             let base = TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Insect".to_string(),
                     power: Some(1),
@@ -14581,6 +14584,7 @@ mod tests {
                 source_id: ObjectId(1),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             };
             // Bare spec passes.
             assert!(super::super::effects::token::spec_emits_only_etb_pair(

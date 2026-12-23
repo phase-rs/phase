@@ -2209,7 +2209,9 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
   const matchConfig: MatchConfig = { match_type: config.match_type };
   if (config.loop_detection !== undefined) {
     const { type } = requireObject(config.loop_detection, "room loop detection");
-    if (type !== "Off" && type !== "Interactive" && type !== "On") throw new Error("Invalid room loop detection");
+    if (type !== "Off" && type !== "Interactive" && type !== "Tournament" && type !== "On") {
+      throw new Error("Invalid room loop detection");
+    }
     matchConfig.loop_detection = { type: type === "On" ? "Interactive" : type };
   }
   const roomBinding: DraftRoomBinding = {

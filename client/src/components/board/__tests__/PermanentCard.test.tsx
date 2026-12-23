@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -34,11 +35,12 @@ import {
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AttachmentFan } from "../AttachmentFan.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
+import { GameBoard } from "../GameBoard.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
-  dispatchActionWithOutcome: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
   reportActionError: vi.fn(),
 }));
@@ -51,34 +53,29 @@ vi.mock("../../../components/animation/cardVfx/cardAnchors.ts", async () => {
   };
 });
 
-const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false }));
+const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false, realCardImage: false }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({
     src: imageMock.src, isLoading: imageMock.isLoading, isRotated: false, isFlip: false, advanceFailedSource: vi.fn(),
   }),
   useCardBackImage: () => ({ src: "/card-back.png", isLoading: false, advanceFailedSource: vi.fn() }),
 }));
-vi.mock("../../card/CardImage.tsx", () => ({
-  CardImage: ({
-    cardName,
-    faceDown,
-    oracleText,
-    tokenFilters,
-  }: {
-    cardName: string;
-    faceDown?: boolean;
-    oracleText?: string;
-    tokenFilters?: { subtypes?: string[] };
-  }) => (
-    <div
-      aria-label={faceDown ? "Face-down card" : cardName}
-      data-face-down={faceDown ? "true" : "false"}
-      data-oracle-text={oracleText ?? ""}
-      data-token-subtypes={tokenFilters?.subtypes?.join(",") ?? ""}
-      style={{ height: "var(--card-h)", width: "var(--card-w)" }}
-    />
-  ),
-}));
+vi.mock("../../card/CardImage.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../card/CardImage.tsx")>();
+  return {
+    CardImage: (props: React.ComponentProps<typeof actual.CardImage>) => imageMock.realCardImage ? (
+      <actual.CardImage {...props} />
+    ) : (
+      <div
+        aria-label={props.faceDown ? "Face-down card" : props.cardName}
+        data-face-down={props.faceDown ? "true" : "false"}
+        data-oracle-text={props.oracleText ?? ""}
+        data-token-subtypes={props.tokenFilters?.subtypes?.join(",") ?? ""}
+        style={{ height: "var(--card-h)", width: "var(--card-w)" }}
+      />
+    ),
+  };
+});
 
 
 vi.mock("../KeywordStrip.tsx", async (importOriginal) => {
@@ -95,6 +92,26 @@ vi.mock("../KeywordStrip.tsx", async (importOriginal) => {
     ),
   };
 });
+
+// GameBoard render dependencies for the board-path test below; none of these are
+// exercised by the direct PermanentCard/AttachmentFan tests in this file.
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useLocalizedCardName: (name: string | null) => name,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
+vi.mock("../OpponentSeatHeader.tsx", () => ({ OpponentSeatHeader: () => null }));
+vi.mock("../ArchenemyPanel.tsx", () => ({ ArchenemyPanel: () => null }));
+vi.mock("../CombatLine.tsx", () => ({ CombatLine: () => null }));
+vi.mock("../PlanechasePanel.tsx", () => ({ PlanechasePanel: () => null }));
+vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
+  DraggableWidget: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+vi.mock("../../hand/OpponentHand.tsx", () => ({ OpponentHand: () => null }));
+vi.mock("../../zone/ExilePile.tsx", () => ({ ExilePile: () => null }));
+vi.mock("../../zone/GraveyardPile.tsx", () => ({ GraveyardPile: () => null }));
+vi.mock("../../zone/LibraryPile.tsx", () => ({ LibraryPile: () => null }));
 
 function makeObject(overrides: Partial<GameObject> = {}): GameObject {
 
@@ -192,6 +209,32 @@ function renderPermanent(
       <PermanentCard objectId={1} />
     </BoardInteractionContext.Provider>,
   );
+}
+
+/**
+ * The board path's EntryBlockingAttackerChoice fixture: attacker 1 is in the
+ * prompt's valid_attackers list; permanent 4 is not.
+ */
+function entryBlockingAttackerState(): { gameState: GameState; waitingFor: WaitingFor } {
+  const offered = makeObject({ id: 1, card_id: 101, name: "Soldier" });
+  const unoffered = makeObject({
+    id: 4,
+    card_id: 104,
+    name: "Thopter",
+    color: ["Blue"],
+    base_color: ["Blue"],
+  });
+  const waitingFor: WaitingFor = {
+    type: "EntryBlockingAttackerChoice",
+    data: { player: 0, object_id: 42, valid_attackers: [1] },
+  };
+  const gameState: GameState = {
+    ...makeState(),
+    objects: buildObjectMap(offered, unoffered),
+    battlefield: [1, 4],
+    waiting_for: waitingFor,
+  };
+  return { gameState, waitingFor };
 }
 
 /**
@@ -356,6 +399,7 @@ describe("PermanentCard", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   it("badges a face-up card-art token copy as a token", () => {
@@ -991,6 +1035,14 @@ describe("PermanentCard", () => {
       Object.defineProperty(document, "elementFromPoint", { value: vi.fn(under), configurable: true });
     }
 
+    /** A real mouse moving onto `target`: the browser sends the crossing, then the move, at a new screen point. */
+    let screenX = 0;
+    function mouseOnto(target: Element, init: { clientX?: number; clientY?: number } = {}) {
+      const event = { pointerId: 1, pointerType: "mouse", screenX: (screenX += 1), screenY: 300, ...init };
+      fireEvent.pointerOver(target, event);
+      fireEvent.pointerMove(target, { ...event, buttons: 0 });
+    }
+
     let elsewhere: HTMLElement;
 
     beforeEach(() => {
@@ -1011,10 +1063,10 @@ describe("PermanentCard", () => {
       const { container } = renderPermanent();
       const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
 
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(host.firstElementChild ?? host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
+      mouseOnto(host.firstElementChild ?? host);
+      mouseOnto(elsewhere);
+      mouseOnto(host);
 
       expect(touches()).toEqual([[touchAction], [touchAction]]);
     });
@@ -1034,9 +1086,13 @@ describe("PermanentCard", () => {
       const { container } = renderPermanent();
       const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
 
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
-      fireEvent.pointerOut(host, { pointerId: 1, pointerType: "mouse", relatedTarget: null });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      // It comes back at the very point it left from.
+      const point = { pointerId: 1, pointerType: "mouse", screenX: 200, screenY: 300 };
+      fireEvent.pointerOver(host, point);
+      fireEvent.pointerMove(host, point);
+      fireEvent.pointerOut(host, { ...point, relatedTarget: null });
+      fireEvent.pointerOver(host, point);
+      fireEvent.pointerMove(host, point);
 
       expect(touches()).toEqual([[touchAction], [touchAction]]);
     });
@@ -1074,10 +1130,10 @@ describe("PermanentCard", () => {
 
       // A hovering mouse (zero buttons) sliding onto the card also touches.
       under = elsewhere;
-      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse" });
+      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse", screenX: 500 });
       expect(touches()).toHaveLength(3);
       under = host;
-      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse" });
+      fireEvent.pointerMove(document, { pointerId: 6, buttons: 0, pointerType: "mouse", screenX: 200 });
       expect(touches()).toHaveLength(4);
     });
 
@@ -1090,9 +1146,9 @@ describe("PermanentCard", () => {
       expect(host.contains(attachment)).toBe(true);
 
       // An uncaptured pointer crossing onto the attachment's edge, then the host.
-      fireEvent.pointerOver(attachment.firstElementChild ?? attachment, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(attachment.firstElementChild ?? attachment);
       expect(touches()).toEqual([]);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction]]);
 
       // A captured pointer hit-tested onto the attachment's edge, then the host.
@@ -1134,15 +1190,15 @@ describe("PermanentCard", () => {
       expect(host.contains(button)).toBe(true);
 
       // Route 1: an uncaptured pointer crossing onto the collapsed button, then the host face.
-      fireEvent.pointerOver(button, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(button);
       expect(touches()).toEqual([]);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction]]);
 
       // Moving back to the control sends zero new touches; re-entering the host face touches again.
-      fireEvent.pointerOver(button, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(button);
       expect(touches()).toHaveLength(1);
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([[touchAction], [touchAction]]);
 
       // Route 2: a captured pointer hit-tested onto the collapsed button, then the host face.
@@ -1247,44 +1303,44 @@ describe("PermanentCard", () => {
       // re-entering host face sends a new touch.
       //
       // One pointer entry onto the badge overhang: outboard point lies outside the fractional face
-      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY });
+      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY });
       expect(touches()).toEqual([]);
 
       // Zero-button move while still outboard sends zero touches
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY, buttons: 0 });
       expect(touches()).toEqual([]);
 
       // Zero-button move crossing onto the rotated card face (first inboard contact)
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toEqual([[touchAction]]);
 
       // Moving to host face (center at 200, 250) preserves the touch
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
-      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, buttons: 0 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 });
+      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // Moving back to badge inboard preserves the touch
-      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY });
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerOver(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // An outboard excursion over the same badge clears the touch
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: outboardX, clientY: outboardY, screenX: outboardX, screenY: outboardY, buttons: 0 });
       expect(touches()).toHaveLength(1);
 
       // Moving back inboard sends a new touch
-      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, buttons: 0 });
+      fireEvent.pointerMove(badge, { pointerId: 1, pointerType: "mouse", clientX: inboardX, clientY: inboardY, screenX: inboardX, screenY: inboardY, buttons: 0 });
       expect(touches()).toEqual([[touchAction], [touchAction]]);
 
       // Moving away to elsewhere ends the touch
       const elsewhere = document.createElement("div");
       document.body.appendChild(elsewhere);
-      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500 });
-      fireEvent.pointerMove(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, buttons: 0 });
+      fireEvent.pointerOver(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500 });
+      fireEvent.pointerMove(elsewhere, { pointerId: 1, pointerType: "mouse", clientX: 500, clientY: 500, screenX: 500, screenY: 500, buttons: 0 });
       expect(touches()).toHaveLength(2);
 
       // Re-entering host face is a new touch
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250, screenX: 200, screenY: 250 });
       expect(touches()).toEqual([[touchAction], [touchAction], [touchAction]]);
       elsewhere.remove();
 
@@ -1371,11 +1427,11 @@ describe("PermanentCard", () => {
 
       // Point at (149, 226) = center + (−51, −24) — 1px outside upright face.
       // With 0° this is outside; with 90° it would be inside.
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 149, clientY: 226 });
+      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse", clientX: 149, clientY: 226, screenX: 149, screenY: 226 });
       expect(touches()).toEqual([]);
 
       // Moving 1px inboard to (150, 226) = center + (−50, −24) — inside upright face.
-      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 150, clientY: 226, buttons: 0 });
+      fireEvent.pointerMove(host, { pointerId: 1, pointerType: "mouse", clientX: 150, clientY: 226, screenX: 150, screenY: 226, buttons: 0 });
       expect(touches()).toEqual([[touchAction]]);
     });
 
@@ -1405,7 +1461,7 @@ describe("PermanentCard", () => {
         toJSON: () => {},
       };
       vi.spyOn(attachment, "getBoundingClientRect").mockReturnValue(attachmentRect as DOMRect);
-      fireEvent.pointerOver(attachment, { pointerId: 1, pointerType: "mouse", clientX: 200, clientY: 250 });
+      mouseOnto(attachment, { clientX: 200, clientY: 250 });
       expect(touches()).toEqual([[touchOf(2)]]);
     });
 
@@ -1416,25 +1472,19 @@ describe("PermanentCard", () => {
       expect(host.hasAttribute("data-un-touch-object-id")).toBe(false);
       stubElementFromPoint(() => host);
       fireEvent.pointerMove(document, { pointerId: 5, buttons: 1, pointerType: "touch" });
-      fireEvent.pointerOver(host, { pointerId: 1, pointerType: "mouse" });
+      mouseOnto(host);
       expect(touches()).toEqual([]);
     });
 
     it("reports nothing for an object the engine does not list or a player who did not opt in", () => {
       setUnActions([0], [2]);
       const first = renderPermanent();
-      fireEvent.pointerOver(first.container.querySelector('[data-object-id="1"]') as HTMLElement, {
-        pointerId: 1,
-        pointerType: "mouse",
-      });
+      mouseOnto(first.container.querySelector('[data-object-id="1"]') as HTMLElement);
       first.unmount();
 
       setUnActions([1], [1]);
       const second = renderPermanent();
-      fireEvent.pointerOver(second.container.querySelector('[data-object-id="1"]') as HTMLElement, {
-        pointerId: 1,
-        pointerType: "mouse",
-      });
+      mouseOnto(second.container.querySelector('[data-object-id="1"]') as HTMLElement);
 
       expect(touches()).toEqual([]);
     });
@@ -2334,6 +2384,26 @@ describe("PermanentCard", () => {
     expect(queryByLabelText("Exiled Two")).not.toBeNull();
   });
 
+  it.each([
+    ["a permanent", '[data-permanent-card="1"]', "Test Creature"],
+    ["an exile ghost", '[data-exile-ghost="10"]', "Exiled One"],
+  ])("shows the name tile of %s on the full-card board while its art loads", (_surface, selector, name) => {
+    const gameState = makeState();
+    gameState.objects[1].name = "Test Creature";
+    gameState.objects[10] = makeObject({ id: 10, card_id: 1000, zone: "Exile", name: "Exiled One" });
+    gameState.exile = [10];
+    gameState.derived = { linked_exile_ids: { "1": [10] } };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    Object.assign(imageMock, { src: null, isLoading: true, realCardImage: true });
+    try {
+      const { container } = renderPermanent();
+      const surface = within(container.querySelector<HTMLElement>(selector)!);
+      expect(surface.getByRole("img", { name })).toHaveTextContent(name);
+    } finally {
+      Object.assign(imageMock, { src: "/test.png", isLoading: false, realCardImage: false });
+    }
+  });
+
   it("restores host preview when moving from an attachment back to its host", () => {
     const { container } = renderPermanent();
     const host = container.querySelector('[data-object-id="1"]') as HTMLElement;
@@ -2476,6 +2546,57 @@ describe("PermanentCard", () => {
       type: "ChooseTarget",
       data: { target: { Object: 2 } },
     });
+  });
+
+  // Fails if GameBoard.tsx:182 stops adding getWaitingForObjectChoiceIds(waitingFor) (gameStateView.ts:427's valid_attackers) to validTargetObjectIds.
+  it("highlights and dispatches ChooseTarget for an attacker in an entry-blocking attacker choice's valid_attackers", () => {
+    // CR 509.4: the engine offers the live attackers; the board click returns
+    // the existing ChooseTarget object pick, not a declare-blockers action.
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
+
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="1"] [data-card-affordance-highlight="true"]'),
+    ).toHaveClass("ring-lime-300");
+
+    fireEvent.click(container.querySelector('[data-object-id="1"]') as HTMLElement);
+
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Object: 1 } },
+    });
+  });
+
+  // Fails if GameBoard.tsx:182 adds any battlefield permanent beyond gameStateView.ts:427's valid_attackers list to validTargetObjectIds.
+  it("neither highlights nor dispatches ChooseTarget for a permanent outside the entry-blocking attacker choice's valid_attackers", () => {
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const { gameState, waitingFor } = entryBlockingAttackerState();
+    useGameStore.setState({ gameState, waitingFor });
+
+    const { container } = render(
+      <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />,
+    );
+
+    expect(
+      container.querySelector('[data-object-id="4"] [data-card-affordance-highlight="true"]'),
+    ).toBeNull();
+
+    fireEvent.click(container.querySelector('[data-object-id="4"]') as HTMLElement);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
   });
 
   it("dispatches a target click even when a stale combat mode lingers during target selection", () => {

@@ -2992,6 +2992,47 @@ fn untap_each_during_each_other_untap_step_prop_room_and_ivorytusk() {
     }
 }
 
+/// The "untap all" subject may be a union of types (Prophet of Kruphix) or of
+/// colors (Murkfiend Liege). The static's subject is then that union, with every
+/// member controlled by "you".
+#[test]
+fn untap_union_subject_during_each_other_untap_step_prophet_and_murkfiend() {
+    let yours = |filter: TypedFilter| TargetFilter::Typed(filter.controller(ControllerRef::You));
+    let colored =
+        |color| yours(TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]));
+    for (printed, filters) in [
+        (
+            "Untap all creatures and lands you control during each other player's untap step.",
+            vec![yours(TypedFilter::creature()), yours(TypedFilter::land())],
+        ),
+        (
+            "Untap all green and/or blue creatures you control during each other player's untap step.",
+            vec![colored(ManaColor::Green), colored(ManaColor::Blue)],
+        ),
+    ] {
+        let affected = Some(TargetFilter::Or { filters });
+        for line in [printed.to_string(), printed.replace('\'', "\u{2019}")] {
+            let def = parse_static_line(&line).unwrap_or_else(|| panic!("static def for {line:?}"));
+            assert_eq!(
+                def.mode,
+                StaticMode::UntapsDuringEachOtherPlayersUntapStep,
+                "{line}"
+            );
+            assert_eq!(def.affected, affected, "{line}");
+            assert_eq!(def.condition, None, "{line}");
+        }
+    }
+
+    // No printed card has this line (nearest: Horizon Boughs, "All permanents
+    // untap during each player's untap step."). The same union, not yours.
+    let theirs = "Untap all creatures and lands your opponents control during each other player's untap step.";
+    assert!(
+        parse_static_line(theirs)
+            .is_none_or(|def| def.mode != StaticMode::UntapsDuringEachOtherPlayersUntapStep),
+        "{theirs}"
+    );
+}
+
 /// CR 502.3 + CR 611.3a: Quest for Renewal — the inverted "As long as
 /// <condition>, untap all creatures you control during each other player's
 /// untap step" static. The comma-split rewrite formerly fell through to an
@@ -3054,6 +3095,8 @@ fn untap_step_owner_scope_is_typed_per_possessive() {
         "Untap all permanents you control during each opponent's untap step.",
         "Untap all permanents you control during each opponent\u{2019}s untap step.",
         "Untap each creature you control during each opponent's untap step.",
+        // No printed card pairs a union with this owner (nearest: I Know All, I See All).
+        "Untap all creatures and lands you control during each opponent's untap step.",
         "Untap this artifact during each opponent's untap step.",
     ] {
         let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
@@ -17120,6 +17163,71 @@ fn continuous_mods_grant_keyword_and_cant_be_blocked() {
     );
 }
 
+#[test]
+fn disciple_of_kangee_grants_flying_and_sets_blue_on_one_target() {
+    // SHAPE. CR 113.10 + CR 105.3: grant the ability and replace all previous colors.
+    let expected = [
+        ContinuousModification::AddKeyword {
+            keyword: Keyword::Flying,
+        },
+        ContinuousModification::SetColor {
+            colors: vec![ManaColor::Blue],
+        },
+    ];
+    assert_eq!(
+        parse_continuous_modifications("gains flying and becomes blue"),
+        expected
+    );
+
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "{U}, {T}: Target creature gains flying and becomes blue until end of turn.",
+        "Disciple of Kangee",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Wizard".into()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability, got {:?}", parsed.abilities);
+    };
+    // CR 115.1c + CR 611.2a: both changes share the activated ability's target and duration.
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    let Effect::GenericEffect {
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        target: Some(TargetFilter::Typed(target)),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!(
+            "expected a targeted temporary grant, got {:?}",
+            ability.effect
+        );
+    };
+    assert_eq!(target, &TypedFilter::creature());
+    let [grant] = static_abilities.as_slice() else {
+        panic!("expected one grant, got {static_abilities:?}");
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(grant.modifications, expected);
+    assert!(ability.multi_target.is_none());
+    assert!(ability.sub_ability.is_none());
+}
+
+#[test]
+fn grant_followed_by_additive_type_change_does_not_replace_colors() {
+    // SHAPE. CR 105.3 + CR 205.1b: Phantasmal Form retains prior colors and types.
+    let mods = parse_continuous_modifications(
+        "gain flying, and become blue Illusions in addition to their other colors and types",
+    );
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Flying
+    }));
+    assert!(!mods
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::SetColor { .. })));
+}
+
 /// CR 509.1b + CR 613.4b: Atomic Microsizer — evasion restriction and base P/T
 /// set must parse from one compound predicate.
 #[test]
@@ -29358,7 +29466,7 @@ fn static_players_may_spend_mana_as_any_color() {
 
 #[test]
 fn static_you_may_spend_mana_as_any_color_still_parses() {
-    // Regression: the controller "You may" form still parses to the same shape.
+    // Regression: the controller "You may" form still parses to the same mode.
     let def = parse_static_line("You may spend mana as though it were mana of any color.").unwrap();
     assert_eq!(
         def.mode,
@@ -29369,6 +29477,8 @@ fn static_you_may_spend_mana_as_any_color_still_parses() {
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
+    // CR 109.5: "you" is the source's controller, not every player.
+    assert_eq!(def.affected, Some(TargetFilter::Controller));
 }
 
 // --- Group B: Generic activated ability cost reduction ---

@@ -277,8 +277,8 @@ describe("AiOpponentConfig — bracket filter", () => {
     const user = userEvent.setup();
     render(<AiOpponentConfig selectedFormat="Commander" opponentCount={1} />);
 
-    await user.click(screen.getByRole("button", { name: "2 Core" }));
-    await user.click(screen.getByRole("button", { name: "4 Optimized" }));
+    await user.click(screen.getByRole("button", { name: "2 Battlecruiser" }));
+    await user.click(screen.getByRole("button", { name: "4 High-Power" }));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^Deck$/i })).toHaveTextContent(/Random \(2\)/);
@@ -290,7 +290,7 @@ describe("AiOpponentConfig — bracket filter", () => {
     render(<AiOpponentConfig selectedFormat="Commander" opponentCount={1} />);
 
     // No bracket-5 candidate in the pool — the filter matches nothing.
-    await user.click(screen.getByRole("button", { name: "5 cEDH" }));
+    await user.click(screen.getByRole("button", { name: "5 Unlimited" }));
 
     await waitFor(() => {
       expect(
@@ -303,7 +303,7 @@ describe("AiOpponentConfig — bracket filter", () => {
     const user = userEvent.setup();
     render(<AiOpponentConfig selectedFormat="Commander" opponentCount={1} />);
 
-    await user.click(screen.getByRole("button", { name: "2 Core" }));
+    await user.click(screen.getByRole("button", { name: "2 Battlecruiser" }));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^Deck$/i })).toHaveTextContent(/Random \(1\)/);
@@ -337,7 +337,7 @@ describe("AiOpponentConfig — bracket filter", () => {
     });
     render(<AiOpponentConfig selectedFormat="Commander" opponentCount={1} />);
 
-    await user.click(screen.getByRole("button", { name: "2 Core" }));
+    await user.click(screen.getByRole("button", { name: "2 Battlecruiser" }));
 
     // Only Untagged is selected, but bracket 2 keeps only Bracket2: the seat
     // falls back to the 1-deck bracket pool, and both the tree and the banner

@@ -79,6 +79,7 @@ import {
   type DraftRoomLeaveReference,
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
+  DraftDeckNotSubmittedError,
   draftPodScreen,
   intergamePromptKey,
   isDraftPodWorkspacePhase,
@@ -93,6 +94,7 @@ import {
   isDraftPodSessionHeld,
   isHostedPodRecoveryFailureCurrent,
   isHostedPodRecoveryInFlight,
+  hostedPodRouteIdentity,
   LOBBY_HOST_NAME_MAX_CHARS,
   LOBBY_LABEL_MAX_CHARS,
   LOBBY_LISTING_MAX_SEATS,
@@ -1590,7 +1592,9 @@ function PodDeckBuilder({
     submission.then(() => {
       if (mode.kind === "betweenRounds") mode.onSubmitted();
       pending.resolve();
-    }, pending.reject);
+    }, (error: unknown) => {
+      pending.reject(error instanceof DraftDeckNotSubmittedError ? new Error(t("limitedDeck.submitFailed")) : error);
+    });
   };
   const handleCancelSubmit = () => takePendingSubmission()?.resolve();
 
@@ -1945,6 +1949,11 @@ function DraftPodPageContent() {
   // The URL names no server: a native setup has authority only when this
   // navigation's history state names the setup the pod store admitted.
   const routeSetupToken = entryMode === "native" ? nativeDraftSetupRouteToken(location.state) : null;
+  // The pod a hosted entry was opened from, when its navigation names one.
+  const shownHostedPod = useMemo(
+    () => (entryMode === "host" ? hostedPodRouteIdentity(location.state) : null),
+    [entryMode, location.state],
+  );
   const nativeSetup = useDraftPodStore((s) =>
     routeSetupToken !== null && s.nativeSetup?.token === routeSetupToken ? s.nativeSetup : null,
   );
@@ -2116,8 +2125,16 @@ function DraftPodPageContent() {
           entry: entryMode,
           routeToken,
           signal: controller.signal,
+          shownPod: shownHostedPod ?? undefined,
         });
         if (generation.current !== routeToken) return;
+        // The entry opened nothing: the stored locator no longer leads to the
+        // pod it was opened from, or this tab is installing another pod. The
+        // landing page reads the locator again and shows where it leads now.
+        if (outcome === "moved") {
+          navigate("/draft", { replace: true });
+          return;
+        }
         if (entryMode === "host" || outcome === "resumed" || outcome === "superseded") return;
 
         if (outcome === "absent" || outcome === "terminal" || outcome === "invalid") {
@@ -2148,7 +2165,7 @@ function DraftPodPageContent() {
       retryController.current = null;
       if (generation.current === routeToken) generation.current++;
     };
-  }, [destinationVisit, entryMode, guestCapabilityId, joinedVisit, location.key, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
+  }, [destinationVisit, entryMode, guestCapabilityId, joinedVisit, location.key, location.pathname, location.search, navigate, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure, shownHostedPod]);
 
   const retryGuestRecovery = useCallback(() => {
     retryController.current?.abort();
@@ -2178,8 +2195,11 @@ function DraftPodPageContent() {
       routeToken,
       signal: controller.signal,
       expectedFailure: failure,
+      shownPod: shownHostedPod ?? undefined,
+    }).then((outcome) => {
+      if (outcome === "moved" && entryGeneration.current === routeToken) navigate("/draft", { replace: true });
     });
-  }, [resumeHostedPod]);
+  }, [navigate, resumeHostedPod, shownHostedPod]);
 
   useEffect(() => {
     // A resumed pod's kind comes from its persisted session, which is the higher

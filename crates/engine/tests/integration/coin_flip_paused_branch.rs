@@ -343,6 +343,7 @@ fn resolve_asking_run(
 fn every_branch_of_a_counted_run_asks_before_the_rest_of_the_spell() {
     let flips = CoinFlipRun::Exactly {
         count: QuantityExpr::Fixed { value: 3 },
+        call: Default::default(),
     };
     let (drive, gained, drawn, spell) = resolve_asking_run(flips, may_gain(1), false, &[W, L, W]);
     let pause = |life| Pause {
@@ -382,6 +383,7 @@ fn the_rewards_of_an_until_loss_run_follow_its_paused_lose_branch() {
 fn asking_branches_after_a_keep_choice_run_before_the_rest_of_the_spell() {
     let counted = CoinFlipRun::Exactly {
         count: QuantityExpr::Fixed { value: 3 },
+        call: Default::default(),
     };
     let pause = |prompt, flips, life| Pause {
         prompt,
@@ -430,6 +432,7 @@ fn asking_branches_after_a_keep_choice_run_before_the_rest_of_the_spell() {
 fn a_run_inside_a_branch_finishes_before_the_next_branch() {
     let two = || CoinFlipRun::Exactly {
         count: QuantityExpr::Fixed { value: 2 },
+        call: Default::default(),
     };
     let inner = AbilityDefinition::new(
         AbilityKind::Spell,
@@ -470,6 +473,7 @@ fn a_run_past_the_batch_cap_asks_once_per_batch() {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: count },
+                    call: Default::default(),
                 },
                 win_effect: None,
                 lose_effect: None,

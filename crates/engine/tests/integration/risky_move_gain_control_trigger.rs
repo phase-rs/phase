@@ -324,7 +324,7 @@ impl Board {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()
@@ -371,7 +371,8 @@ impl Board {
             choice: opponent.0.to_string(),
         });
         if keep_prompt {
-            let WaitingFor::CoinFlipKeepChoice { player, sets } = &self.state().waiting_for else {
+            let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &self.state().waiting_for
+            else {
                 panic!("required Krark keep choice: {:?}", self.state().waiting_for);
             };
             assert_eq!(

@@ -478,6 +478,15 @@
       "coreVisuals": "Verso da carta e símbolos de mana",
       "nativeEngine": "Motor nativo"
     },
+    "nativeEngineFailures": {
+      "download": "O download não foi concluído. Verifique sua conexão e prepare novamente.",
+      "manifest": "Nenhum servidor foi encontrado para esta versão ou não foi possível ler suas informações.",
+      "verification": "Não foi possível verificar os arquivos do servidor, e eles não foram usados.",
+      "storage": "Não foi possível salvar os arquivos. Verifique o espaço livre e as permissões.",
+      "spawn": "Não foi possível iniciar o servidor local.",
+      "health": "O servidor local não respondeu ou outra versão dele ainda está em execução. Reinicie o aplicativo e prepare novamente.",
+      "other": "Não foi possível preparar o motor nativo."
+    },
     "capabilityStates": {
       "ready": "Pronto",
       "not-ready": "Não pronto",

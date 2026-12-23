@@ -41,6 +41,16 @@ function renderedOverflow(button: HTMLElement, label: HTMLElement): FitOverflow 
   return { x, y };
 }
 
+/** The label's whole width on one line: an offer's label may shrink in its row (min-width 0), so for the reading it is laid out at its own size, then handed back. */
+function oneLineWidth(label: HTMLElement): number {
+  const saved = label.getAttribute("style");
+  label.style.cssText += ";white-space:nowrap;max-width:none;width:max-content;min-width:max-content;flex:none";
+  const { width } = label.getBoundingClientRect();
+  if (saved === null) label.removeAttribute("style");
+  else label.setAttribute("style", saved);
+  return width;
+}
+
 /**
  * Fits one corner button's label to its slot at the panel's row heights. A label that fits on one line keeps the
  * panel's own size. One that does not is drawn smaller, to the size at which it fits, but never under
@@ -60,28 +70,31 @@ function fitLabel(button: HTMLElement, panelWidth: number): FitOverflow {
   // Fractional widths: a whole-pixel scrollWidth reads a label a fraction too wide as fitting, and it then wraps.
   const px = (value: string) => Number.parseFloat(value) || 0;
   // Rects carry the corner's zoom; the computed padding and border do not, so they are scaled to match.
-  const outer = button.getBoundingClientRect().width;
+  const drawn = () => button.getBoundingClientRect().width;
+  const outer = drawn();
   // The used width (border box, unzoomed, fractional) against the drawn one.
   const used = style.boxSizing === "border-box" ? px(style.width) : px(style.width) + px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth);
   const zoom = used > 0 ? outer / used : 1;
-  const room = outer - zoom * (px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth));
-  // The label's whole width on one line: an offer's label may shrink in its row (min-width 0), so for the reading it
-  // is laid out at its own size, then handed back.
-  const saved = label.getAttribute("style");
-  label.style.cssText += ";white-space:nowrap;max-width:none;width:max-content;min-width:max-content;flex:none";
-  const need = label.getBoundingClientRect().width;
-  if (saved === null) label.removeAttribute("style");
-  else label.setAttribute("style", saved);
+  const edges = zoom * (px(style.paddingLeft) + px(style.paddingRight) + px(style.borderLeftWidth) + px(style.borderRightWidth));
+  const room = outer - edges;
+  const need = oneLineWidth(label);
   button.dataset.cornerFit = fitKey(button, panelWidth);
   delete button.dataset.cornerFitPx;
   delete button.dataset.cornerFitWrap;
   if (!(base > 0) || room <= 0 || need <= room + 0.01) return FITS;
   const fitting = (base * room) / need;
-  // Quarter pixels, rounded down, so the label is never drawn a hair too wide for its slot.
-  const size = Math.max(CORNER_LABEL_FLOOR_PX, Math.floor(fitting * 4) / 4);
+  // Quarter pixels, rounded down. Text does not scale evenly with its size, so each size is read back, and one that is
+  // still a hair too wide for its slot goes a quarter pixel further.
+  let size = Math.max(CORNER_LABEL_FLOOR_PX, Math.floor(fitting * 4) / 4);
   button.style.fontSize = `${size}px`;
+  let fits = oneLineWidth(label) <= drawn() - edges + 0.01;
+  while (!fits && size > CORNER_LABEL_FLOOR_PX) {
+    size = Math.max(CORNER_LABEL_FLOOR_PX, size - 0.25);
+    button.style.fontSize = `${size}px`;
+    fits = oneLineWidth(label) <= drawn() - edges + 0.01;
+  }
   button.dataset.cornerFitPx = String(size);
-  if (fitting >= CORNER_LABEL_FLOOR_PX) return FITS;
+  if (fits) return FITS;
   button.style.lineHeight = WRAPPED_LINE_HEIGHT;
   button.dataset.cornerFitWrap = "";
   return renderedOverflow(button, label);

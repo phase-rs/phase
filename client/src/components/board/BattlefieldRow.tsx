@@ -14,7 +14,7 @@ import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
-import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { KEEP_TAP_SIZE, REGROUP_RESERVE_PX } from "./useFitSeatZoom.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   getGroupRenderMode,
@@ -466,9 +466,9 @@ export function BattlefieldRow({
     // False while the floor holds the cards above what the band's width or height allows.
     let exact = false;
     for (let rows = 1; rows <= 4; rows++) {
-      // One pixel is left over: a band measured at a fraction of a pixel rounds its cards' faces up, and four wrapped lines that
+      // Wrapped lines leave one pixel over: a band measured at a fraction of a pixel rounds its cards' faces up, and four wrapped lines that
       // fill it exactly then paint their first line a pixel above it.
-      const chFit = ch - 1;
+      const chFit = rows > 1 ? ch - 1 : ch;
       const cardHFromHeight = Math.min(
         (chFit - (rows - 1) * rowGap) / (rows * tallestCardScale + lineSpillPerHeight + (anyTapped ? 2 * rows * blockPerHeight * tiltedCardScale : 0)),
         chFit / (tallestCardScale * rows + lineSpillPerHeight + (rows - 1) * facingTilts * spillPerHeight * tiltedCardScale),
@@ -875,9 +875,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
       const gap = splitOverview && scale > 1 && cell.parentElement
         ? Number.parseFloat(getComputedStyle(cell.parentElement).rowGap) || 0
         : 0;
-      // On touch the regroup control owns a separate 44px header and a row gap.
-      // Reserve it before fitting faces, rather than covering one with the control.
-      const controls = hasRegroup && matchMedia("(pointer: coarse)").matches ? 56 : 0;
+      // Reserve the regroup control's room before fitting faces, rather than covering one with the control.
+      const controls = hasRegroup && matchMedia("(pointer: coarse)").matches ? REGROUP_RESERVE_PX : 0;
       const baseHeight = Math.max(0, (cell.clientHeight - px(css.paddingTop) - px(css.paddingBottom)) * zoom - controls);
       const height = Math.max(0, (cell.clientHeight - px(css.paddingTop) - px(css.paddingBottom) + gap) * zoom - controls);
       const besideRail = cell.closest("[data-rail-padded]") !== null;
@@ -997,6 +996,8 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   const lineSpill = lineSpillPerHeight > 0 ? tapSpillCss(faceVar, tapAngle, tallestCardScale) : undefined;
   // The seat fitting takes its size back when a group is expanded or regrouped (useFitSeatZoom).
   const expandedCount = opened || undefined;
+  // On every layout, so that it changes with the control alone and never with the layout a zoom being tried picks.
+  const regroupMark = hasRegroup || undefined;
   if (ordinary) {
     // A quarter turn sweeps above and below its line: the row takes that room while something is tapped, as on main.
     const tapped = entries.filter(entry => entry.group.ids.some(id => heldTapIds.includes(id)));
@@ -1013,7 +1014,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
       "--card-w": `${ordinary.height * FULL_CARD_AR}px`, "--card-h": `${ordinary.height}px`,
       ...(ordinary.scrolls ? { maxHeight: height, overflowY: "auto" } : {}),
     };
-    return <TapRoomContext.Provider value={ordinary.tapRoom}>{ruler}<div ref={rowRef} data-rail-targets={ordinary.railTargets ? "" : undefined} data-expanded-groups={expandedCount} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
+    return <TapRoomContext.Provider value={ordinary.tapRoom}>{ruler}<div ref={rowRef} data-rail-targets={ordinary.railTargets ? "" : undefined} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
       className={`relative flex w-full min-w-0 flex-wrap ${ordinary.scrolls ? "content-start" : "content-end"} items-end justify-center gap-x-2 gap-y-3 ${className ?? ""}`} style={size}>
       {regroup}
       {withTurnedNeighbours(entries.map(entry => <div key={entry.group.ids[0]} data-row-unit={entry.group.ids[0]} className={`flex items-end ${entry.renderMode === "expanded" ? "min-w-0 max-w-full" : "shrink-0"}`}>{display(entry)}</div>))}
@@ -1021,7 +1022,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   }
 
   if (lane && !fit && scrollFallback) {
-    return <>{ruler}<div ref={rowRef} data-pile-layout="scroll" className="h-full w-full min-w-0">{scrollFallback}</div></>;
+    return <>{ruler}<div ref={rowRef} data-regroup={regroupMark} data-pile-layout="scroll" className="h-full w-full min-w-0">{scrollFallback}</div></>;
   }
 
   if (lane && !fit) {
@@ -1040,7 +1041,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     const stacked = beside < MIN_FITTED_FACE_PX && faceIn(lane.width, height - (regroup ? 2 : 1) * (44 + 8)) > beside;
     const buttonOnly = isPhone && !stacked && beside < MIN_FITTED_FACE_PX;
     const controlMaxWidth = `max(50%, ${Math.ceil(pileButtonPx / (lane.zoom || 1))}px)`;
-    return <>{ruler}<div ref={rowRef} data-expanded-groups={expandedCount} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
+    return <>{ruler}<div ref={rowRef} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
       data-pile-layout={buttonOnly ? "button" : stacked ? "stacked" : "beside"}
       className={`relative flex w-full min-w-0 items-center gap-2 ${stacked || buttonOnly ? "flex-col justify-center" : ""}`}
       style={{ height }}>
@@ -1097,7 +1098,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     }),
   } as React.CSSProperties;
   const ends = fit?.ends ?? [entries.length];
-  return <>{ruler}<div ref={rowRef} data-expanded-groups={expandedCount} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined} className={`relative flex w-full min-w-0 flex-col gap-3 ${className ?? ""}`} style={style}>
+  return <>{ruler}<div ref={rowRef} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined} className={`relative flex w-full min-w-0 flex-col gap-3 ${className ?? ""}`} style={style}>
     {regroup}
     {withTurnedNeighbours(ends.map((end, line) => {
       const start = ends[line - 1] ?? 0;

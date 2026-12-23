@@ -102,7 +102,7 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Pass Priority" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "End turn" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pass All" }));
     expect(dispatchAction).toHaveBeenCalledWith({
       type: "SetAutoPass",
       data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },

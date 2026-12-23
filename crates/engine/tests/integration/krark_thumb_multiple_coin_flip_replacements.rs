@@ -107,6 +107,7 @@ fn factor_coin_flip_replacement(factor: i32) -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Multiply {
                         factor,
                         inner: Box::new(QuantityExpr::Ref {
@@ -131,6 +132,7 @@ fn offset_coin_flip_replacement() -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Offset {
                         inner: Box::new(QuantityExpr::Ref {
                             qty: QuantityRef::EventContextAmount,
@@ -207,7 +209,7 @@ fn pause_at_keep(runner: &mut GameRunner) -> (Vec<bool>, Vec<GameEvent>) {
     let mut events = Vec::new();
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 let results = only_coin_set(&sets);
                 assert!(
@@ -259,7 +261,7 @@ fn drive_coin_flips(
     };
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::CoinFlipKeepChoice { player, sets } => {
+            WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 drive.keep_prompts += 1;
                 let mut keep_indices = Vec::new();
@@ -308,7 +310,7 @@ fn coin_flips_by(events: &[GameEvent], player: PlayerId) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } if *player_id == player => Some(*won),
+            GameEvent::CoinFlipped { player_id, won, .. } if *player_id == player => Some(*won),
             _ => None,
         })
         .collect()

@@ -172,7 +172,7 @@ impl Game {
 
     /// Answer one keep prompt that offers a mixed pair for each flip in `won`.
     fn keep_each(&mut self, won: &[bool], kind: PendingCoinFlipKind, chosen: &[PlayerId]) {
-        let WaitingFor::CoinFlipKeepChoice { player, sets } = &self.runner.state().waiting_for
+        let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &self.runner.state().waiting_for
         else {
             panic!(
                 "required Krark prompt: {:?}",
@@ -218,7 +218,7 @@ impl Game {
             .events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -444,6 +444,7 @@ fn multi_flip(until_lose: bool, thumb: bool) {
             flips:
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    ..
                 },
             win_effect: Some(branch),
             lose_effect: None,
@@ -731,7 +732,7 @@ fn thumb_incoming_references_restore_without_repinning_and_reject_missing_pins()
                     .events
                     .iter()
                     .filter_map(|event| match event {
-                        GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                        GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                         _ => None,
                     })
                     .collect();

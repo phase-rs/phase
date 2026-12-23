@@ -76,6 +76,7 @@ fn parses_krark_coin_flip_replacement() {
             flips:
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Multiply { factor, .. },
+                    ..
                 },
             ..
         } => assert_eq!(*factor, 2, "Krark doubles the flip count"),
@@ -356,7 +357,7 @@ fn single_flip_suspends_for_keep_choice_with_no_coin_flipped() {
     let result = cast_and_resolve(&mut runner, spell);
 
     match &result.waiting_for {
-        WaitingFor::CoinFlipKeepChoice { player, sets } => {
+        WaitingFor::CoinFlipKeepChoice { player, sets, .. } => {
             assert_eq!(*player, P0);
             assert_eq!(
                 only_coin_set(sets).len(),
@@ -387,7 +388,7 @@ fn keeping_a_flip_emits_exactly_one_coin_flipped_and_returns_to_priority() {
     let result = cast_and_resolve(&mut runner, spell);
 
     let (player, results) = match result.waiting_for {
-        WaitingFor::CoinFlipKeepChoice { player, sets } => (player, only_coin_set(&sets)),
+        WaitingFor::CoinFlipKeepChoice { player, sets, .. } => (player, only_coin_set(&sets)),
         other => panic!("expected CoinFlipKeepChoice, got {other:?}"),
     };
 
@@ -461,6 +462,7 @@ fn flip_coins_three_with_krark_asks_once_for_all_three_pairs() {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 3 },
+                call: Default::default(),
             },
             win_effect: None,
             lose_effect: None,
@@ -747,7 +749,7 @@ fn opponents_thumb_does_not_double_an_until_loss_run() {
         let flips: Vec<(PlayerId, bool)> = events
             .iter()
             .filter_map(|e| match e {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();
@@ -907,6 +909,7 @@ fn every_kept_completion_reports_resolved_once() {
         Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: QuantityExpr::Fixed { value: 3 },
+                call: Default::default(),
             },
             win_effect: None,
             lose_effect: None,
@@ -1298,6 +1301,7 @@ fn legacy_v7_flip_n_save_is_refused_current_completes() {
     let effect = Effect::FlipCoins {
         flips: CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 3 },
+            call: Default::default(),
         },
         win_effect: None,
         lose_effect: None,
