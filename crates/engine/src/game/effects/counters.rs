@@ -3046,13 +3046,17 @@ pub(super) fn resolve_defined_or_targets(
         .iter()
         .any(|t| matches!(t, TargetRef::Object(_)));
 
-    // True only for a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
-    // injects a bookkeeping `TargetRef::Player(chooser)` into `ability.targets`.
-    // This is the signature that distinguishes a branch lifted under a `SelfRef`
-    // parent (which surfaces no object target slot) from a chain element whose
-    // optional object target slot was offered and skipped (whose `targets` is
-    // truly empty). See the `ParentTarget` arm below.
+    // The signature of a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
+    // stamps the chooser as `scoped_player` and injects a bookkeeping
+    // `TargetRef::Player(chooser)` into `ability.targets`. It distinguishes a
+    // branch lifted under a `SelfRef` parent (which surfaces no object target
+    // slot) from a chain element whose object target was skipped or became
+    // illegal. Any player that element still lists was targeted by the chain
+    // ("target opponent gains control of ..."). See the `ParentTarget` arm below.
     let has_choice_bookkeeping_player = ability
+        .scoped_player
+        .is_some_and(|chooser| ability.targets.contains(&TargetRef::Player(chooser)));
+    let has_player_target = ability
         .targets
         .iter()
         .any(|t| matches!(t, TargetRef::Player(_)));
@@ -3099,9 +3103,14 @@ pub(super) fn resolve_defined_or_targets(
     // the no-op return below is correct — the source must not gain counters.
     if matches!(target_spec, Some(TargetFilter::ParentTarget))
         && !has_object_target
-        && has_choice_bookkeeping_player
+        && has_player_target
     {
-        return ability.self_ref_binding(state).into_iter().collect();
+        if has_choice_bookkeeping_player {
+            return ability.self_ref_binding(state).into_iter().collect();
+        }
+        // CR 608.2b + CR 115.6: the object "it" names became illegal or was never chosen, so
+        // this instruction does nothing. It never falls back to the source.
+        return Vec::new();
     }
 
     // CR 508.1 + CR 603.2c + CR 608.2c (issue #5949): A batched attack trigger's

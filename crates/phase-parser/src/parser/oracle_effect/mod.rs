@@ -33843,9 +33843,9 @@ fn clause_announces_player(effect: &Effect) -> bool {
 }
 
 /// CR 608.2c: Variant of `has_typed_target` that accepts compound filter
-/// shapes (`And` / `Or` wrapping a `Typed`). Effect-kind whitelist mirrors
-/// `has_typed_target` exactly — only the filter-shape recognition is
-/// widened. Used by the chain walk so a `ChangeZone` whose target is
+/// shapes (`And` / `Or` wrapping a `Typed`). Takes every effect kind
+/// `has_typed_target` takes, plus `GiveControl`, `Regenerate`, `SetLifeTotal`
+/// and `TurnFaceUp`. Used by the chain walk so a `ChangeZone` whose target is
 /// `And[Typed(Creature), ExiledBySource]` (Emperor of Bones) counts as
 /// introducing the moved card as the anaphor referent.
 ///
@@ -33866,6 +33866,9 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         }
         | Effect::Bounce { target, .. }
         | Effect::GainControl { target, .. }
+        // CR 608.2c: in "target opponent gains control of <target>. ... it ...", "it" is the
+        // object given away.
+        | Effect::GiveControl { target, .. }
         | Effect::Attach { target, .. }
         | Effect::UnattachAll { target, .. }
         | Effect::ChangeZone { target, .. }
@@ -34024,9 +34027,9 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
             }
         }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
-        // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
-        // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
-        // filter as a typed-referent introducer (Emperor of Bones'
+        // `has_typed_target_widened` takes every effect kind `has_typed_target`
+        // takes and a few more, and also accepts a compound (`And` / `Or` over
+        // `Typed`) filter as a typed-referent introducer (Emperor of Bones'
         // `And[Typed(Creature), ExiledBySource]`). The narrower
         // `has_typed_target` is still used at its other call sites
         // (immediate-prior-clause anaphor rewrite) because they depend on

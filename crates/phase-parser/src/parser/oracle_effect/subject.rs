@@ -337,11 +337,12 @@ pub(super) fn try_parse_subject_predicate_ast(
     // CR 701.15a: "it's goaded [duration]" / "it is goaded [duration]" — copula +
     // past-participle state assignment. The contraction "it's" fuses subject +
     // copula and cannot be split by `find_predicate_start`, so intercept the
-    // pattern early and lower it to `Effect::Goad` with the pronoun-resolved
-    // target; the plural "they're goaded <duration>" lowers to the `Goaded`
-    // graft over the anaphor's population. Covers Jon Irenicus, Vislor
-    // Turlough, Dack Fayden, Helping Hand, and any future card that sets the
-    // goaded state via copula rather than the imperative "goad it".
+    // pattern early. With a stated duration, "it" naming the chain's object
+    // (Jon Irenicus) and the plural "they" (Dack Fayden, Helping Hand) lower to
+    // the `Goaded` graft over the anaphor; any other "it" lowers to
+    // `Effect::Goad` with the pronoun-resolved target (Vislor Turlough). Covers
+    // any future card that sets the goaded state via copula rather than the
+    // imperative "goad it".
     if let Some(clause) = try_parse_copula_goaded_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
@@ -6598,8 +6599,9 @@ fn build_pt_choice_clause(
 }
 
 /// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
-/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
+/// keyword-driven arms: Suspend; in-addition-to-types; Licid attachable
+/// subtypes; and quoted-trigger grants, and quoted statics another object gains
+/// (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6791,20 +6793,30 @@ fn build_continuous_clause(
     // CR 611.2a: a pure quoted-trigger grant stating no duration ("it gains
     // 'When this creature enters, ...'" — Bloodrage Alpha's boon body) lasts
     // until end of game. Mirrors the GrantReplacement promotion's mixed-def
-    // line in `effect.rs`: any non-trigger modification keeps the parsed
+    // line in `effect.rs`: any other modification keeps the parsed
     // duration. The `stated_clause_duration` guard keeps single-clause leading
     // durations load-bearing — they still overwrite via `with_clause_duration`,
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
     // and the flag preserves the emblem/perpetual-fallback shapes
     // byte-identically until their follow-up lands.
+    //
+    // CR 611.2a covers a quoted static another object gains too (Jon Irenicus). "It has ..."
+    // on a created token is the token's own text (CR 111.3), so only "gain" qualifies.
+    // A self-grant keeps its unset duration: the Saga pass reads it
+    // (`oracle_saga.rs::promote_duration_free_grants`).
+    let is_gained_by_another = !matches!(affected, TargetFilter::SelfRef)
+        && tag::<_, _, OracleError<'_>>("gain ")
+            .parse(normalized.as_str())
+            .is_ok();
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
         && !modifications.is_empty()
-        && modifications
-            .iter()
-            .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))
-    {
+        && modifications.iter().all(|m| {
+            matches!(m, ContinuousModification::GrantTrigger { .. })
+                || (is_gained_by_another
+                    && matches!(m, ContinuousModification::GrantStaticAbility { .. }))
+        }) {
         Some(Duration::Permanent)
     } else {
         duration
@@ -9350,6 +9362,21 @@ fn goaded_designation_installer(affected: TargetFilter) -> StaticDefinition {
         .description("goaded".to_string())
 }
 
+/// CR 701.15a + CR 611.2a: a goad with a stated duration lasts that long, not until the
+/// goader's next turn, so it is installed as the designation instead of `Effect::Goad`.
+fn goaded_for_stated_duration(
+    affected: TargetFilter,
+    duration: Duration,
+) -> (Effect, Option<Duration>) {
+    let effect = Effect::GenericEffect {
+        static_abilities: vec![goaded_designation_installer(affected)],
+        duration: Some(duration.clone()),
+        target: None,
+        end_cost: None,
+    };
+    (effect, Some(duration))
+}
+
 /// The negation that opens a restriction predicate ("can't" / "cannot").
 fn restriction_negation(input: &str) -> OracleResult<'_, &str> {
     alt((tag("can't "), tag("cannot "))).parse(input)
@@ -9384,7 +9411,9 @@ fn parse_restriction_predicate_list(input: &str) -> OracleResult<'_, Vec<&str>> 
 /// state-setting clauses. The contraction "it's" fuses the subject pronoun with
 /// the copula "is", so `find_predicate_start` cannot split subject from predicate.
 /// This helper catches the pattern early and lowers it to `Effect::Goad` with the
-/// pronoun-resolved target and an optional trailing duration.
+/// pronoun-resolved target and an optional trailing duration. When "it" is the
+/// chain's object (`ParentTarget`) and a duration is stated, it lowers to the
+/// `Goaded` graft for that duration instead.
 ///
 /// The plural copula ("they're goaded <duration>" / "they are goaded
 /// <duration>") is the same state assignment over every member of the anaphor's
@@ -9452,18 +9481,26 @@ fn try_parse_copula_goaded_clause(
         }
         Some(d)
     };
+    // The clause shell usually peels the stated duration into the context first.
+    let stated_duration = inline_duration
+        .clone()
+        .or_else(|| ctx.stated_clause_duration.clone());
     let (effect, duration) = match number {
-        AnaphorNumber::Singular => (
-            Effect::Goad {
-                target: resolve_it_pronoun(ctx),
-            },
-            inline_duration,
-        ),
+        AnaphorNumber::Singular => {
+            let target = resolve_it_pronoun(ctx);
+            match stated_duration {
+                // CR 608.2c: like the plural arm, only the chain's object anaphor.
+                Some(duration) if matches!(target, TargetFilter::ParentTarget) => {
+                    goaded_for_stated_duration(target, duration)
+                }
+                Some(_) | None => (Effect::Goad { target }, inline_duration),
+            }
+        }
         AnaphorNumber::Plural => {
             // CR 701.15a: a plural copula with no stated duration has no printed
             // card; decline (honest red) rather than guess the default-duration
             // lowering.
-            let duration = inline_duration.or_else(|| ctx.stated_clause_duration.clone())?;
+            let duration = stated_duration?;
             let application =
                 parse_subject_application_for("they", ctx, AnaphorConsumer::AffectedObject)?;
             let affected = static_affected_for_application(&application);
@@ -9477,15 +9514,7 @@ fn try_parse_copula_goaded_clause(
             // population, goaded by the ability's controller, for the stated
             // duration (CR 101.1: the card's duration overrides the CR 701.15a
             // default).
-            (
-                Effect::GenericEffect {
-                    static_abilities: vec![goaded_designation_installer(affected)],
-                    duration: Some(duration.clone()),
-                    target: None,
-                    end_cost: None,
-                },
-                Some(duration),
-            )
+            goaded_for_stated_duration(affected, duration)
         }
     };
     Some(ParsedEffectClause {
@@ -15383,7 +15412,8 @@ mod tests {
 
     #[test]
     fn copula_goaded_permanent_duration() {
-        // Jon Irenicus: "it's goaded for the rest of the game"
+        // "It" is the source here (no chain object in context), so the clause
+        // keeps `Effect::Goad` and carries the stated duration.
         let mut ctx = ParseContext::default();
         let clause =
             try_parse_copula_goaded_clause("it's goaded for the rest of the game", &mut ctx)
@@ -15714,9 +15744,9 @@ mod tests {
         }
     }
 
-    /// The singular copula without a restriction tail keeps its lowering
-    /// (asserted unchanged, not asserted correct at runtime: the resolver
-    /// ignores the stated duration, a pre-existing defect).
+    /// The singular copula without a restriction tail keeps its lowering when
+    /// "it" is the source (asserted unchanged, not asserted correct at runtime:
+    /// the resolver ignores the stated duration, a pre-existing defect).
     #[test]
     fn copula_goaded_singular_without_a_restriction_tail_keeps_its_lowering() {
         let mut ctx = ParseContext::default();
