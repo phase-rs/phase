@@ -8012,12 +8012,10 @@ mod router_registry_tests {
     ///
     /// The obvious gate — require the segment before "cycling" to name a subtype —
     /// would REGRESS Sojourner's Enforcermite, whose printed line is
-    /// "Affinitycycling {2}" (search for a card *with affinity*). Typecycling's
-    /// parameter is any searchable card characteristic, not a type: the live corpus
-    /// carries forest/island/mountain/plains/swamp (land types), halfling/sliver/wizard
-    /// (creature types) AND affinity (a KEYWORD), plus the two type combinations
-    /// "basic land" (a supertype on a card type) and "artifact land" (two card
-    /// types). No lexical rule separates "re"
+    /// "Affinitycycling {2}" (search for a card *with affinity*). The candidate
+    /// recognizer keeps this exceptional printed spelling. CR 702.29e defines the
+    /// normal parameter as a card type, subtype, supertype, or combination thereof,
+    /// which includes "basic land" and "artifact land". No lexical rule separates "re"
     /// from "affinity" without a vocabulary that admits keywords, and "recycling"
     /// has ZERO corpus lines (grep over 41,270 unique Oracle lines).
     ///
