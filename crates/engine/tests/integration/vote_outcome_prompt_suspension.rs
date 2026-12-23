@@ -1115,11 +1115,19 @@ fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control
         }
         other => panic!("expected first Expropriate money prompt, got {other:?}"),
     }
-    runner
+    let mut selection_events = runner
         .act(GameAction::SelectCards {
             cards: vec![p1_perm],
         })
-        .expect("P0 selects P1's permanent");
+        .expect("P0 selects P1's permanent")
+        .events;
+
+    // CR 608.2c: "Exile Expropriate." follows every ballot, so the spell is still on the stack here.
+    assert_eq!(
+        runner.state().objects[&expropriate].zone,
+        Zone::Stack,
+        "Expropriate is not exiled before the last ballot"
+    );
 
     // Second money ballot (P2): P0 is prompted immediately for P2's permanent, still no priority.
     match &runner.state().waiting_for {
@@ -1145,11 +1153,14 @@ fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control
         }
         other => panic!("expected second Expropriate money prompt, got {other:?}"),
     }
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![p2_perm],
-        })
-        .expect("P0 selects P2's permanent");
+    selection_events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![p2_perm],
+            })
+            .expect("P0 selects P2's permanent")
+            .events,
+    );
 
     let state = runner.state();
     assert_eq!(
@@ -1160,11 +1171,59 @@ fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control
         state.objects[&p2_perm].controller, P0,
         "P0 gained control of P2's permanent"
     );
+    assert_eq!(state.extra_turns.len(), 1, "one time vote, one extra turn");
     assert_eq!(
         state.objects[&expropriate].zone,
         Zone::Exile,
         "Expropriate exiles itself as it resolves"
     );
+    let exile_moves = selection_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. } if *object_id == expropriate
+            )
+        })
+        .count();
+    assert_eq!(exile_moves, 1, "CR 608.2c: Expropriate is exiled once");
+    assert_no_object_on_stack(&runner);
+    assert_resolved_and_turn_advances(&mut runner, P0);
+}
+
+/// CR 608.2c + CR 500.7: three time votes take three extra turns, then "Exile
+/// Expropriate." still runs even though no money vote was cast, so the spell
+/// never reaches the graveyard (CR 608.2n).
+#[test]
+fn expropriate_all_time_votes_take_three_extra_turns_and_exile_it() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let expropriate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Expropriate", false, EXPROPRIATE)
+        .id();
+    stock_seats(&mut scenario, &[P0, P1, P2], 0);
+    let mut runner = scenario.build();
+
+    let tally_events = cast_and_vote(
+        &mut runner,
+        expropriate,
+        &[(P0, "time"), (P1, "time"), (P2, "time")],
+    );
+    assert_vote_resolved(&tally_events, "time", 3);
+
+    let state = runner.state();
+    assert_eq!(
+        state.extra_turns.len(),
+        3,
+        "each time vote takes an extra turn"
+    );
+    assert!(state.extra_turns.iter().all(|turn| turn.player == P0));
+    assert_eq!(
+        state.objects[&expropriate].zone,
+        Zone::Exile,
+        "Expropriate exiles itself after the vote"
+    );
+    assert!(!graveyard(&runner, P0).contains(&expropriate));
     assert_no_object_on_stack(&runner);
     assert_resolved_and_turn_advances(&mut runner, P0);
 }
