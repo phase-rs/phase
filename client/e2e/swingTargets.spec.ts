@@ -16,7 +16,7 @@ const contract = (name: string) =>
   JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8")) as Record<string, unknown>;
 const native = (contract("state_update.json") as { data: { state: Record<string, unknown> & { players: Record<string, unknown>[] } } }).data.state;
 const objectDefaults = contract("game_object.json");
-const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] as string[] };
 const database = {
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
@@ -30,6 +30,14 @@ const database = {
     card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Frog", "Spirit"] },
     power: { type: "Fixed", value: 9 }, toughness: { type: "Fixed", value: 3 },
     loyalty: null, defense: null, oracle_text: null, ...noAbilities,
+  },
+  // https://api.scryfall.com/cards/named?exact=Fencing%20Ace
+  "fencing ace": {
+    name: "Fencing Ace", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Soldier"] },
+    power: { type: "Fixed", value: 1 }, toughness: { type: "Fixed", value: 1 },
+    loyalty: null, defense: null, ...noAbilities, keywords: ["DoubleStrike"],
+    oracle_text: "Double strike (This creature deals both first-strike and regular combat damage.)",
   },
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
@@ -48,17 +56,17 @@ function object(id: number, owner: number, key: keyof typeof database, overrides
     name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power, base_power: power, toughness, base_toughness: toughness,
     loyalty: null, base_loyalty: null, color: [], base_color: [],
-    keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    keywords: card.keywords, base_keywords: card.keywords, abilities: [], base_abilities: [],
     trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
     replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
   };
 }
 
-function board(seats: number, creatures: number, attacking: number, defending: number) {
+function board(seats: number, creatures: number, attacking: number, defending: number, attacker: keyof typeof database = "yargle, glutton of urborg") {
   const all = Array.from({ length: seats }, (_, id) => id);
   const objects = all.flatMap((seat) => [
     // The attacker hits hardest: the heaviest strike draws back the furthest. Counters keep every Bear its own card.
-    ...Array.from({ length: creatures }, (_, index) => object(attackerOf(seat) + index, seat, index === 0 ? "yargle, glutton of urborg" : "grizzly bears", {
+    ...Array.from({ length: creatures }, (_, index) => object(attackerOf(seat) + index, seat, index === 0 ? attacker : "grizzly bears", {
       counters: index > 0 ? { charge: index } : {}, tapped: seat === attacking && index === 0,
     })),
     ...Array.from({ length: 4 }, (_, index) => object(180 + seat * 100 + index, seat, "forest")),
@@ -106,18 +114,26 @@ async function load(page: Page, layout: "focused" | "split", log: "open" | "clos
 
 interface Box { left: number; top: number; right: number; bottom: number }
 interface Frame extends Box { x: number; y: number; out: number }
+/** One frame: whether a card swings in it, and how strong the strongest attack arrow is. */
+interface ArrowFrame { swings: boolean; arrow: number }
 
 /** Records the card that swings, frame by frame: its middle, and how much of its width or height is off the window. */
 async function followSwing(page: Page) {
   await page.evaluate(() => {
     const path: Frame[] = [];
-    (window as unknown as { swing: Frame[] }).swing = path;
+    const arrows: ArrowFrame[] = [];
+    Object.assign(window, { swing: path, arrowsSeen: arrows });
     const started = performance.now();
     const look = () => {
       // Either form marks the moving surface: an in-place card and a lifted copy both carry data-slamming.
       const moving = document.querySelector<HTMLElement>("[data-slamming]");
 
+      const strengths = Array.from(document.querySelectorAll("[data-arrow-key*='->']"), (arrow) => {
+        const { opacity, visibility } = getComputedStyle(arrow);
+        return visibility === "visible" ? Number(opacity) : 0;
+      });
       const box = moving?.getBoundingClientRect();
+      arrows.push({ swings: Boolean(box?.width), arrow: Math.max(0, ...strengths) });
       if (box?.width) {
         const parts = [box, ...Array.from(moving!.querySelectorAll("svg"), (part) => part.getBoundingClientRect()).filter((part) => part.width > 0)];
         path.push({
@@ -142,6 +158,8 @@ function readSwing(path: Frame[]) {
   const way = path.slice(0, path.indexOf(contact) + 1);
   return { contact, frames: way.length, out: Math.max(...way.map((frame) => frame.out)) };
 }
+
+const arrowsSeen = (page: Page) => page.evaluate(() => (window as unknown as { arrowsSeen: ArrowFrame[] }).arrowsSeen);
 
 /** The plate the attack arrow stops at, and the life total inside it. Clipped like the arrow's live anchors. */
 const arrowTarget = (page: Page, seat: number) => page.evaluate((seat) => {
@@ -348,6 +366,13 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
         expect(tips, "a 2-seat game draws no player attack arrow").toHaveLength(0);
       } else {
         expect(tips.length, "a multiplayer player attack draws an arrow").toBeGreaterThan(0);
+        const seen = await arrowsSeen(page);
+        expect(seen[0].arrow, "the arrow shows until the damage").toBe(1);
+        // It fades as the card strikes, is gone before the card is back, and doesn't return after the last damage.
+        const swinging = seen.flatMap((frame, index) => (frame.swings ? [index] : []));
+        const struck = seen.slice(swinging[swing.frames - 1]);
+        expect(struck.filter((frame, index) => index > 0 && frame.arrow > struck[index - 1].arrow), "frames in which the arrow comes back").toEqual([]);
+        expect(seen.slice(swinging[swinging.length - 1]).filter(({ arrow }) => arrow > 0), "frames with an arrow after the swing").toEqual([]);
         expect(target, "the attacked seat's HUD plate shows").not.toBeNull();
         const plate = target!.plate;
         const lifeBox = target!.life;
@@ -373,3 +398,29 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
     });
   }
 }
+
+// Red proof: noteStrike in ArrowStage.ts, which hides the arrows while damage shows.
+test("an attack arrow makes way for both hits of a double striker and shows while the game waits between them", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, "split", "closed", board(4, 8, 0, 3, "fencing ace"));
+  const arrow = page.locator("[data-arrow-key*='->']");
+  const life = page.locator('[data-life-total="3"]').first();
+  await expect(arrow).toHaveCSS("opacity", "1");
+  await page.waitForTimeout(2500);
+  /** How often a card has swung, whether an arrow showed as the last one came back, and whether one shows now. */
+  const story = async () => {
+    const seen = await arrowsSeen(page);
+    const ends = seen.flatMap((frame, index) => (frame.swings && seen[index + 1]?.swings === false ? [frame] : []));
+    return { swings: ends.length, arrowAsTheyEnd: ends.map((frame) => frame.arrow > 0), arrowNow: seen[seen.length - 1]?.arrow };
+  };
+  await followSwing(page);
+  await page.keyboard.press("Space");
+  // First-strike damage, then every player gets priority: the attack goes on, and so does its arrow.
+  await expect.poll(story).toEqual({ swings: 1, arrowAsTheyEnd: [false], arrowNow: 1 });
+  await expect(life).toHaveText("19");
+  await page.keyboard.press("Space");
+  await expect(life).toHaveText("18");
+  await expect.poll(story).toEqual({ swings: 2, arrowAsTheyEnd: [false, false], arrowNow: 0 });
+  await page.waitForTimeout(1500);
+  expect(await story(), "it stays away once all damage is dealt").toEqual({ swings: 2, arrowAsTheyEnd: [false, false], arrowNow: 0 });
+});

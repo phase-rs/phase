@@ -349,8 +349,30 @@ async function followArrows(page: Page) {
       );
     };
     const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
-      .find((element) => element.getBoundingClientRect().width > 0 && !element.closest("[data-seat-hold]"));
-    const cardOf = (id: string) => visible(`[data-permanent-card="${id}"]`) ?? visible(`[data-grouped-ids~="${id}"]`);
+      .find((element) => element.getBoundingClientRect().width > 0 && !element.closest("[data-seat-hold], [data-seat-held]"));
+    // A seat that finds its size is laid out unseen under a still picture of itself. The picture keeps no ids: they are
+    // noted when it is taken, while both are alike.
+    const pictures = new Map<Element, Map<string, HTMLElement>>();
+    new MutationObserver((records) => {
+      for (const picture of records.flatMap(({ addedNodes }) => Array.from(addedNodes))) {
+        if (!(picture instanceof HTMLElement) || !picture.matches("[data-seat-hold]")) continue;
+        const [copies, lives] = [picture.firstElementChild, picture.parentElement?.querySelector(":scope > [data-seat-held]")]
+          .map((root) => Array.from(root?.querySelectorAll<HTMLElement>("*") ?? []));
+        const surfaces = new Map<string, HTMLElement>();
+        lives.forEach((live, i) => {
+          const plate = live.dataset.playerHud && `p${live.dataset.playerHud}`;
+          for (const id of [live.dataset.permanentCard, ...(live.dataset.groupedIds?.split(" ") ?? []), plate]) {
+            if (id && !surfaces.has(id)) surfaces.set(id, copies[i]);
+          }
+        });
+        pictures.set(picture, surfaces);
+      }
+    }).observe(document.body, { subtree: true, childList: true });
+    const pictureOf = (id: string) => {
+      for (const [picture, surfaces] of pictures) if (picture.isConnected && surfaces.has(id)) return surfaces.get(id);
+    };
+    (window as unknown as { __pictureOf: typeof pictureOf }).__pictureOf = pictureOf;
+    const cardOf = (id: string) => pictureOf(id) ?? visible(`[data-permanent-card="${id}"]`) ?? visible(`[data-grouped-ids~="${id}"]`);
     const measure = () => {
       const present = new Set<string>();
       for (const arrow of Array.from(document.querySelectorAll<SVGGElement>("[data-arrow-key]"))) {
@@ -359,7 +381,7 @@ async function followArrows(page: Page) {
         const head = arrow.querySelector<SVGPathElement>("[data-arrow-head]")?.getScreenCTM();
         const [from, to] = key.split(/->|:/);
         const source = cardOf(from);
-        const target = to.startsWith("p") ? visible(`[data-player-hud="${to.slice(1)}"]`) : cardOf(to.replace("o", ""));
+        const target = to.startsWith("p") ? pictureOf(to) ?? visible(`[data-player-hud="${to.slice(1)}"]`) : cardOf(to.replace("o", ""));
         if (!line?.getAttribute("d") || !head || !source || !target) continue;
         if ([line, arrow.querySelector("[data-arrow-head]")!].some((part) => getComputedStyle(part).visibility !== "visible")) continue;
         present.add(key);
@@ -450,6 +472,132 @@ for (const seats of [2, 3, 4] as const) {
     await settle(page);
     // Eight attacks on this player go without saying in a two-player game.
     await expectSteadyArrows(page, seats === 2 ? 3 : 11);
+  });
+}
+
+/** The names and power boxes on the table that lines don't turn see-through over, wholly or in part. Each is found by
+ *  what it says, and only the part of it that shows has to be kept clear. */
+const uncleared = (page: Page) => page.evaluate(() => {
+  const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+  const canvas = document.createElement("canvas").getContext("2d")!;
+  const says = (node: Element | null) => node?.textContent?.trim() ?? "";
+  const labels = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
+    const parts = Array.from(card.querySelectorAll<HTMLElement>("*"));
+    // A name bar comes first on its card. The full cards here have no picture, so their name is a heading on them.
+    const name = parts.find((part) => /^(Grizzly Bears|Forest)$/.test(says(part)) && part.childElementCount === 0);
+    // The box around the numbers, not a layer inside it.
+    const power = parts.find((part) => /^\d+\/\d+$/.test(says(part)));
+    return [name, power].flatMap((part) => (part ? [{ label: part, card: card.getAttribute("data-permanent-card") }] : []));
+  });
+  const all = labels.flatMap(({ label, card }) => {
+    let { left, top, right, bottom } = label.getBoundingClientRect();
+    for (let node = label.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY === "visible") continue;
+      const frame = node.getBoundingClientRect();
+      [left, top, right, bottom] = [Math.max(left, frame.left), Math.max(top, frame.top), Math.min(right, frame.right), Math.min(bottom, frame.bottom)];
+    }
+    // Half a pixel for rounding.
+    [left, top, right, bottom] = [Math.max(left, 0) + 0.5, Math.max(top, 0) + 0.5, Math.min(right, innerWidth) - 0.5, Math.min(bottom, innerHeight) - 0.5];
+    if (right <= left || bottom <= top) return [];
+    const points = [0, 0.25, 0.5, 0.75, 1].flatMap((u) => [0, 0.5, 1].map((v) => [left + u * (right - left), top + v * (bottom - top)]));
+    return [{ card, says: label.textContent, box: [left, top, right, bottom].map(Math.round), clear: points.every(([x, y]) => canvas.isPointInPath(outline, x, y)) }];
+  });
+  return { count: all.length, uncleared: all.filter(({ clear }) => !clear), mine: all.filter(({ card }) => card === "100") };
+});
+
+// Red proof: readLabels in ArrowStage.ts, with shares of the card's own box in place of the real name and power box.
+for (const display of ["art_crop", "full_card"] as const) {
+  test(`${display}: lines are see-through over the whole name and power box, on narrow cards and on cards scrolled halfway out`, async ({ page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    await load(page, 4, "block", false, display);
+    await expect(page.locator(arrowTone.attack).first()).toBeVisible();
+    const mine = await box(card(page, 100));
+    expect(mine.width, "premise: a narrow card").toBeLessThan(65);
+    const whole = await uncleared(page);
+    expect(whole.uncleared).toEqual([]);
+    expect(whole.mine.map(({ says }) => says)).toEqual(["Grizzly Bears", "2/2"]);
+    const power = whole.mine[1].box;
+
+    // The viewer's row as a crowded one scrolls, until only `rest` px of the first card's power box show at its top.
+    const scrollTo = (rest: number) => card(page, 100).evaluate((element, { bottom, rest }) => {
+      const row = element.closest<HTMLElement>("[data-battlefield-row]")!;
+      row.scrollTop = 0;
+      const { height, top } = element.getBoundingClientRect();
+      Object.assign(row.style, { overflowY: "auto", height: `${height}px`, maxHeight: `${height}px`, paddingBottom: "300px", boxSizing: "border-box", alignContent: "flex-start" });
+      const shift = element.getBoundingClientRect().top - top;
+      row.scrollTop = bottom + shift - row.getBoundingClientRect().top - rest;
+      return row.scrollTop;
+    }, { bottom: power[3], rest });
+    // Halfway through the power box, then only what sticks out below the card.
+    for (const rest of display === "art_crop" ? [7, 2] : [7]) {
+      expect(await scrollTo(rest), "premise: the row scrolls").toBeGreaterThan(5);
+      await settle(page);
+      const cut = await uncleared(page);
+      expect(cut.mine.map(({ says }) => says), `the first card's power box still shows, ${rest}px of it`).toEqual(["2/2"]);
+      expect(cut.mine[0].box[3] - cut.mine[0].box[1], "and only in part").toBeLessThan(power[3] - power[1]);
+      expect(cut.uncleared).toEqual([]);
+    }
+  });
+}
+
+// Red proof: surfacesOf in ArrowStage.ts naming what lies unseen: the first line then starts or ends there, and
+// expectSteadyArrows, which measures the picture too, says so.
+for (const [end, seat, width, height] of [["source", 1, 1440, 900], ["target", 0, 812, 375]] as const) {
+  test(`an attack declared while its ${end}'s seat is behind a still picture keeps to what the picture shows`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 4, "priority", false, "art_crop", true, 4, (state) => {
+      // The opponent on seat 1 attacks by itself once the viewer lets the beginning of combat pass; nobody can block.
+      const table = state as unknown as { objects: Record<string, { controller: number; tapped: boolean }> };
+      for (const permanent of Object.values(table.objects)) permanent.tapped = permanent.controller !== 1;
+      Object.assign(state, { active_player: 1, phase: "BeginCombat", priority_passes: [1, 2, 3], priority_pass_count: 3 });
+    });
+    await expect(page.locator(arrowTone.attack)).toHaveCount(0);
+    // A shrunk seat tries its full size again behind its still picture, as when a pile is opened. It waits there for its
+    // cards to rest; those frames are kept back until the attack is on screen.
+    await page.evaluate((id) => {
+      const seat = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      const real = window.requestAnimationFrame.bind(window);
+      const waiting: FrameRequestCallback[] = [];
+      window.requestAnimationFrame = (frame) => {
+        if (!seat.querySelector(":scope > [data-seat-hold]") || !String(frame).includes("[data-permanent-card]")) return real(frame);
+        waiting.push(frame);
+        return 0;
+      };
+      (window as unknown as { goOn: () => void }).goOn = () => {
+        window.requestAnimationFrame = real;
+        for (const frame of waiting) real(frame);
+      };
+    }, `player-area-${seat}`);
+    await followArrows(page);
+    await page.getByTestId(`player-area-${seat}`).locator(":scope > [data-tap-through], :scope > .flex-col").first().evaluate((content: HTMLElement) => {
+      content.style.zoom = "0.5";
+      content.setAttribute("data-expanded-groups", "opened");
+    });
+    const cover = page.locator(`[data-testid="player-area-${seat}"] > [data-seat-hold]`);
+    await expect(cover).toHaveCount(1);
+    await page.keyboard.press("Space");
+    await expect(page.locator(arrowTone.attack)).not.toHaveCount(0);
+    // Long enough for every arrow to come out and be followed for a while.
+    await page.waitForFunction(() => {
+      const lives = Object.values((window as unknown as { __arrows: Record<string, ArrowLife> }).__arrows);
+      return lives.length > 0 && lives.every(({ frames, last }) => frames > 30 && last === 1);
+    });
+    await expect(cover).toHaveCount(1);
+    const keys = await page.locator(arrowTone.attack).evaluateAll((all) => all.map((arrow) => (arrow as SVGGElement).dataset.arrowKey!));
+    // What shows and what lies unseen under it, for the end in the covered seat.
+    const apart = await page.evaluate(({ keys, end }) => keys.map((key) => {
+      const id = key.split("->")[end === "source" ? 0 : 1];
+      const shown = (window as unknown as { __pictureOf: (id: string) => HTMLElement | undefined }).__pictureOf(id)!.getBoundingClientRect();
+      const live = document.querySelector(`[data-seat-held] ${end === "source" ? `[data-permanent-card="${id}"]` : `[data-player-hud="${id.slice(1)}"]`}`)!
+        .getBoundingClientRect();
+      return Math.hypot(live.x - shown.x, live.y - shown.y);
+    }), { keys, end });
+    expect(Math.min(...apart), "premise: it lies elsewhere under its picture").toBeGreaterThan(10);
+    await expectSteadyArrows(page, keys.length);
+    await page.evaluate(() => (window as unknown as { goOn: () => void }).goOn());
+    await expect(cover).toHaveCount(0);
+    await settle(page);
+    await expectSteadyArrows(page, keys.length);
   });
 }
 
