@@ -1521,6 +1521,11 @@ export const PermanentCard = memo(function PermanentCard({
             )}
           </div>
 
+          {/* Where the card's image prints the name: arrows keep clear of it. */}
+          {!renderCardBack && (
+            <div data-card-label="name" aria-hidden className="pointer-events-none absolute left-[2%] top-[1%] h-[11.5%] w-[70%]" />
+          )}
+
           {/* P/T box for creatures */}
           {ptDisplay && (
             <PTBox

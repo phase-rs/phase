@@ -13,7 +13,7 @@ export interface Box extends Point {
   readonly turn: number;
 }
 
-/** A name, power box or pile count, and the objects whose card carries it. */
+/** A name, power box, loyalty badge or pile count, and the objects whose card carries it. */
 export interface Label extends Box {
   readonly ids: readonly string[];
 }
@@ -49,10 +49,6 @@ const CROSSING_SAMPLES = 10;
 const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
 
-/** Where the name and the power box sit on a card, as shares of its size. */
-const NAME = { left: 0.02, top: 0.01, right: 0.72, bottom: 0.125 };
-const POWER = { left: 0.8, top: 0.87, right: 1.03, bottom: 1.05 };
-
 export function boxOf(rect: LiveRect): Box {
   return {
     x: rect.left + rect.width / 2,
@@ -86,25 +82,6 @@ export function reachToward(box: Box, point: Point): number {
     box.width / 2 / Math.max(Math.abs(x) / length, 1e-6),
     box.height / 2 / Math.max(Math.abs(y) / length, 1e-6),
   );
-}
-
-function part(card: Box, { left, top, right, bottom }: typeof NAME, ids: readonly string[]): Label {
-  const x = ((left + right) / 2 - 0.5) * card.width;
-  const y = ((top + bottom) / 2 - 0.5) * card.height;
-  const cos = Math.cos(card.turn);
-  const sin = Math.sin(card.turn);
-  return {
-    ids,
-    x: card.x + x * cos - y * sin,
-    y: card.y + x * sin + y * cos,
-    width: (right - left) * card.width,
-    height: (bottom - top) * card.height,
-    turn: card.turn,
-  };
-}
-
-export function cardLabels(card: Box, ids: readonly string[]): Label[] {
-  return [part(card, NAME, ids), part(card, POWER, ids)];
 }
 
 /** The outline of a label as an SVG path. */

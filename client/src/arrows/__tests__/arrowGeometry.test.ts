@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  boxOf, cardLabels, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
+  boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
   tailPoint, type Box, type Label,
 } from "../arrowGeometry.ts";
 
@@ -125,7 +125,7 @@ describe("chooseBow", () => {
   it("goes round another card's name, but not round its own", () => {
     const free = chooseBow(from, tip, [], [], []);
     const middle = pointOn(curveOf(from, tip, free), 0.5);
-    const labels = cardLabels(card(middle.x + 20, middle.y + 50), ["7"]);
+    const labels = [{ x: middle.x, y: middle.y, width: 110, height: 14, turn: 0, ids: ["7"] }];
     expect(crossed(free, labels)).not.toHaveLength(0);
     expect(crossed(chooseBow(from, tip, labels, ["9"], []), labels)).toHaveLength(0);
     expect(chooseBow(from, tip, labels, ["7"], [])).toBe(free);

@@ -9,6 +9,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
+import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
 
 const HILL_GIANT = 100;
@@ -92,6 +93,45 @@ describe("ArrowLayer", () => {
     for (let count = 0; count < 80 && frames.size > 0; count++) frame();
     expect(frames.size, "the layer sleeps once nothing moves").toBe(0);
   }
+
+  /** Covers the seat these cards are in with its still picture, as `useFitSeatZoom` does.
+   *  The picture stays; the cards are laid out under it. */
+  function cover(...cards: HTMLElement[]) {
+    const seat = document.createElement("div");
+    const content = seat.appendChild(document.createElement("div"));
+    content.append(...cards);
+    const picture = document.createElement("div");
+    picture.setAttribute("data-seat-hold", "");
+    const copy = content.cloneNode(true) as HTMLElement;
+    picture.append(copy);
+    markPictured(copy, content);
+    const copies = copy.querySelectorAll<HTMLElement>("*");
+    content.querySelectorAll<HTMLElement>("*").forEach((live, i) => {
+      markPictured(copies[i], live);
+      for (const name of Object.keys(copies[i].dataset)) delete copies[i].dataset[name];
+      if (boxes.has(live)) boxes.set(copies[i], boxes.get(live)!);
+    });
+    seat.append(picture);
+    content.setAttribute("data-seat-held", "");
+    document.body.append(seat);
+    boxes.set(seat, new DOMRect());
+    return {
+      content,
+      /** A press on the picture gives the seat back its layout; the picture stays until the press is done. */
+      press() { content.removeAttribute("data-seat-held"); },
+      uncover() {
+        picture.remove();
+        content.removeAttribute("data-seat-held");
+      },
+    };
+  }
+
+  /** The outlines of what lines turn see-through over. */
+  const cleared = () => (document.querySelectorAll("mask path")[1].getAttribute("d") ?? "").split("Z").filter(Boolean).map((path) => {
+    const at = path.match(/-?[\d.]+/g)!.map(Number);
+    const [xs, ys] = [at.filter((_, i) => i % 2 === 0), at.filter((_, i) => i % 2 === 1)];
+    return { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  });
 
   /** Lets the page tell the layer that something moved. */
   const moved = () => act(() => { window.dispatchEvent(new Event("resize")); });
@@ -245,15 +285,13 @@ describe("ArrowLayer", () => {
     const { jace } = twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     settle();
-    const seat = document.createElement("div");
-    seat.setAttribute("data-seat-held", "");
-    document.body.append(seat);
-    seat.append(jace);
+    const seen = boxes.get(jace)!;
+    const { uncover } = cover(jace);
+    boxes.set(jace, new DOMRect(1000, 400, 80, 60));
     show(game({ [HILL_GIANT]: ON_JACE }));
     settle();
-    // It ends where Jace last showed, or on his controller's plate.
-    expect(tip("100->o50").x).toBeGreaterThan(500);
-    seat.removeAttribute("data-seat-held");
+    expect(inside(tip("100->o50"), seen), "it ends on the Jace that shows").toBe(true);
+    uncover();
     moved();
     settle();
     expect(inside(tip("100->o50"), boxes.get(jace)!)).toBe(true);
@@ -633,44 +671,141 @@ describe("ArrowLayer", () => {
     show(game({ [HILL_GIANT]: ON_JACE }));
     settle();
     const seen = start("100->o50");
-    const seat = document.createElement("div");
-    seat.setAttribute("data-seat-held", "");
-    giant.replaceWith(seat);
-    seat.append(giant);
+    const { content, uncover } = cover(giant);
     boxes.set(giant, new DOMRect(400, 700, 320, 240));
     moved();
     frame();
     expect(start("100->o50")).toEqual(seen);
     giant.remove();
     const again = place("objectId", HILL_GIANT, 430, 700);
-    seat.append(again);
+    content.append(again);
     moved();
     frame();
     expect(start("100->o50"), "the row was built anew").toEqual(seen);
-    seat.removeAttribute("data-seat-held");
+    uncover();
     moved();
     frame();
     expect(inside(start("100->o50"), boxes.get(again)!)).toBe(true);
-    seat.remove();
+  });
+
+  it("starts on the card that shows when an attack is declared under a still picture, and stays there", async () => {
+    const { giant } = twoAttackers();
+    place("playerHud", 0, 900, 700);
+    const shown = boxes.get(giant)!;
+    const { uncover } = cover(giant);
+    boxes.set(giant, new DOMRect(900, 300, 320, 240));
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    frame();
+    expect(inside(start("100->o50"), shown), "the first line drawn starts on the card shown").toBe(true);
+    settle();
+    const seen = start("100->o50");
+    expect(inside(seen, shown)).toBe(true);
+    boxes.set(giant, shown);
+    uncover();
+    await act(async () => {});
+    expect(start("100->o50")).toEqual(seen);
+    settle();
+    expect(start("100->o50")).toEqual(seen);
+  });
+
+  it("stays on the card that shows from a press on the still picture until that is gone", async () => {
+    const { giant } = twoAttackers();
+    const shown = boxes.get(giant)!;
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    const { press, uncover } = cover(giant);
+    // The row is still on its way back.
+    boxes.set(giant, new DOMRect(900, 300, 160, 120));
+    press();
+    await act(async () => {});
+    moved();
+    settle();
+    expect(inside(start("100->o50"), shown)).toBe(true);
+    uncover();
+    await act(async () => {});
+    expect(inside(start("100->o50"), boxes.get(giant)!), "no frame passes in between").toBe(true);
+    settle();
+  });
+
+  it("waits for a creature that came under a still picture rather than start at its player's plate", () => {
+    const { giant, angel } = twoAttackers();
+    place("playerHud", 0, 900, 700);
+    giant.remove();
+    const { content, uncover } = cover(angel);
+    content.append(giant);
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    expect(strength("100->o50")).toBe(0);
+    uncover();
+    moved();
+    settle();
+    expect(strength("100->o50")).toBe(1);
+    expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(true);
   });
 
   it("is on its card before the next frame when the still picture comes away", async () => {
     const { giant } = twoAttackers();
     show(game({ [HILL_GIANT]: ON_JACE }));
     settle();
-    const seat = document.createElement("div");
-    seat.setAttribute("data-seat-held", "");
-    giant.replaceWith(seat);
-    seat.append(giant);
+    const { uncover } = cover(giant);
     boxes.set(giant, new DOMRect(1000, 700, 160, 120));
     moved();
     settle();
     expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(false);
-    seat.removeAttribute("data-seat-held");
+    uncover();
     await act(async () => {});
     expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(true);
     settle();
-    seat.remove();
+  });
+
+  describe("keeps clear", () => {
+    function label(card: HTMLElement, box: DOMRect) {
+      const element = card.appendChild(document.createElement("span"));
+      element.dataset.cardLabel = "";
+      boxes.set(element, box);
+      return box;
+    }
+    const isClear = (box: { left: number; right: number; top: number; bottom: number }) => cleared().some((outline) =>
+      outline.left <= box.left && outline.right >= box.right && outline.top <= box.top && outline.bottom >= box.bottom);
+
+    it("of the whole power box of a narrow card, also in a still picture", () => {
+      const { giant, angel } = twoAttackers();
+      boxes.set(angel, new DOMRect(500, 500, 60, 45));
+      const power = label(angel, new DOMRect(536, 531, 27, 17));
+      show(game({ [HILL_GIANT]: ON_JACE }));
+      settle();
+      expect(isClear(power)).toBe(true);
+      const { uncover } = cover(giant, angel);
+      boxes.set(angel.querySelector("span")!, new DOMRect(10, 10, 27, 17));
+      moved();
+      settle();
+      expect(isClear(power)).toBe(true);
+      expect(isClear(new DOMRect(10, 10, 27, 17)), "where the card lies unseen").toBe(false);
+      uncover();
+    });
+
+    it("of what shows of a card scrolled halfway out of its row, and of nothing else", () => {
+      const { angel } = twoAttackers();
+      const row = document.createElement("div");
+      row.style.overflowY = "auto";
+      boxes.set(row, new DOMRect(400, 560, 400, 300));
+      document.body.append(row);
+      row.append(angel);
+      label(angel, new DOMRect(505, 505, 90, 14));
+      const name = [...angel.children][0];
+      const power = label(angel, new DOMRect(630, 600, 33, 24));
+      show(game({ [HILL_GIANT]: ON_JACE }));
+      settle();
+      expect(isClear(power)).toBe(true);
+      expect(cleared(), "the name is scrolled away").toHaveLength(1);
+      // Only the overhang of the power box is left of the card.
+      boxes.set(angel, new DOMRect(500, 437, 160, 120));
+      boxes.set(name, new DOMRect(505, 442, 90, 14));
+      boxes.set(angel.children[1], new DOMRect(630, 537, 33, 24));
+      moved();
+      settle();
+      expect(cleared()).toEqual([{ left: 630, right: 663, top: 560, bottom: 561 }]);
+    });
   });
 
   it("doesn't follow a creature that left combat to where it went", () => {

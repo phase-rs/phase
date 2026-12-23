@@ -1,6 +1,8 @@
+import { closestPictured, coveredSeats, findPictured, picturedData, type CoveredSeat } from "../components/board/seatActivation.ts";
 import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
 import {
   cardsInMotion,
+  outlined,
   shownRect,
   watchBoardMotion,
   type AnchorSelectors,
@@ -8,7 +10,6 @@ import {
 } from "../hooks/useLiveElementRects.ts";
 import {
   boxOf,
-  cardLabels,
   cardTipPoint,
   chooseBow,
   cornersBetween,
@@ -29,6 +30,7 @@ import {
 import { ArrowDrawing, arrowSize } from "./arrowLook.ts";
 import type { ArrowRelation } from "./arrowRelations.ts";
 import type { PlayerId } from "../adapter/types.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 const DRAW_MS = 260;
 const FADE_MS = 150;
@@ -238,7 +240,7 @@ export class ArrowStage {
     this.stillFrames = 0;
     if (!this.stopWatching) {
       this.stopWatching = watchBoardMotion({ wake: this.wake, wakeAnimated: this.wake, wakeSettled: this.wake });
-      this.seats?.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-seat-held"] });
+      this.watchSeats();
     }
     if (this.frame === 0) this.frame = requestAnimationFrame(this.tick);
   };
@@ -249,7 +251,16 @@ export class ArrowStage {
   private readonly sized = new Set<Element>();
   /** A seat's still picture can come away after this frame's `tick`: its cards then show
    *  elsewhere at once, and nothing need have changed size. */
-  private readonly seats = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => this.catchUp());
+  private readonly seats = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+    this.watchSeats();
+    this.catchUp();
+  });
+
+  private watchSeats(): void {
+    this.seats?.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-seat-held"] });
+    // After a press the seat is given back first, and its picture goes later.
+    for (const { picture } of coveredSeats()) if (picture.parentElement) this.seats?.observe(picture.parentElement, { childList: true });
+  }
 
   private watchSizes(): void {
     const wanted = new Set<Element>([document.documentElement, document.body]);
@@ -282,7 +293,7 @@ export class ArrowStage {
   private catchUp(): void {
     if (!this.input || this.arrows.size === 0) return;
     if (this.showsSomething(this.input)) {
-      const seen: Seen = new Map();
+      const seen = glance();
       if (!this.findEnds(seen, this.drawnAt)) return;
       this.draw(this.input, seen, this.drawnAt, 0);
     }
@@ -314,7 +325,7 @@ export class ArrowStage {
 
     this.drawnAt = now;
     // All reading first, then all writing, so the page is laid out once.
-    const seen: Seen = new Map();
+    const seen = glance();
     this.findEnds(seen, now);
     const busy = this.draw(input, seen, now, elapsed);
     this.watchSizes();
@@ -326,7 +337,6 @@ export class ArrowStage {
   /** Finds both ends of every arrow. True when one is on another surface or has moved. */
   private findEnds(seen: Seen, now: number): boolean {
     let changed = false;
-    const matches = new Map<string, NodeListOf<Element>>();
     for (const arrow of this.arrows.values()) {
       // What it found belongs to the target it no longer has.
       if (arrow.turned) arrow.to.found = null;
@@ -336,7 +346,7 @@ export class ArrowStage {
       ] as const) {
         const { found, missing } = end;
         if (arrow.leaving) follow(end, seen);
-        else look(end, selectors, seat, matches, seen);
+        else look(end, selectors, seat, seen);
         if (end.missing !== missing || movedFrom(found, end.found)) changed = true;
       }
       // Nothing shows its new target: it doesn't go on pointing at the old one.
@@ -544,29 +554,59 @@ export class ArrowStage {
   }
 }
 
-type Seen = Map<Element, LiveRect | null>;
+/** A card, plate or label on the page, and what the player sees of it: itself, or its
+ *  part of the still picture that covers its seat. */
+interface Surface {
+  readonly element: Element;
+  readonly shown: Element;
+}
 
-/** Where each surface was when it last showed. */
-const lastShown = new WeakMap<Element, LiveRect>();
+/** What one frame has read from the page, so nothing is read twice. */
+interface Seen {
+  readonly rects: Map<Element, LiveRect | null>;
+  readonly surfaces: Map<string, { readonly showing: readonly Surface[]; readonly arriving: boolean }>;
+  /** Seats that find their size: a still picture covers each, and the cards underneath are
+   *  laid out unseen. */
+  readonly covered: readonly CoveredSeat[];
+}
 
-/** While a seat finds its size, a still picture covers it and the cards underneath are
- *  laid out invisibly. What the player sees is where they were before. */
-const isHeld = (element: Element) => element.closest("[data-seat-held]") !== null;
+const glance = (): Seen => ({ rects: new Map(), surfaces: new Map(), covered: coveredSeats() });
 
-/** Where `element` shows, read once per frame. */
-function rectOf(element: Element, seen: Seen): LiveRect | null {
-  let rect = seen.get(element);
+const isCovered = (element: Element, { covered }: Seen) => covered.some(({ content }) => content.contains(element));
+
+/** Everything on screen that `selector` names. `arriving` when all there is lies under a
+ *  picture taken before it came. */
+function surfacesOf(selector: string, seen: Seen): { readonly showing: readonly Surface[]; readonly arriving: boolean } {
+  let surfaces = seen.surfaces.get(selector);
+  if (!surfaces) {
+    const live = Array.from(document.querySelectorAll(selector));
+    const showing = live.filter((element) => !isCovered(element, seen)).map((element) => ({ element, shown: element }));
+    for (const seat of seen.covered) showing.push(...findPictured(seat, selector).map(({ copy, live: element }) => ({ element, shown: copy })));
+    surfaces = { showing, arriving: showing.length === 0 && live.length > 0 };
+    seen.surfaces.set(selector, surfaces);
+  }
+  return surfaces;
+}
+
+/** Where `shown` is on screen, read once per frame. */
+function rectOf(shown: Element, seen: Seen): LiveRect | null {
+  let rect = seen.rects.get(shown);
   if (rect === undefined) {
-    if (isHeld(element)) {
-      rect = lastShown.get(element) ?? null;
-    } else {
-      rect = shownRect(element);
-      if (rect) lastShown.set(element, rect);
-    }
-    seen.set(element, rect);
+    rect = shownRect(shown, picturedData(shown) ? picturedRect : undefined);
+    seen.rects.set(shown, rect);
   }
   return rect;
 }
+
+/** The box of a card in a still picture, held to its row's edge as the live card's is. */
+function picturedRect(copy: Element): LiveRect {
+  const whole = copy.getBoundingClientRect();
+  const rect = visibleRect(copy, whole, closestPictured);
+  const { left, top, width, height } = rect;
+  return sameBox(rect, whole) ? outlined(copy, { left, top, width, height }) : { left, top, width, height };
+}
+
+const sameBox = (a: DOMRect, b: DOMRect) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 
 function movedFrom(before: FoundEnd | null, now: FoundEnd | null): boolean {
   if (!before || !now) return before !== now;
@@ -576,41 +616,40 @@ function movedFrom(before: FoundEnd | null, now: FoundEnd | null): boolean {
 }
 
 /** Finds the first surface that shows, in the order the selectors name them. */
-function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, matches: Map<string, NodeListOf<Element>>, seen: Seen): void {
+function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, seen: Seen): void {
+  let arriving = false;
   for (const selector of selectors) {
-    let elements = matches.get(selector);
-    if (!elements) {
-      elements = document.querySelectorAll(selector);
-      matches.set(selector, elements);
-    }
-    for (const element of Array.from(elements)) {
-      if (end.found && element !== end.found.element && isHeld(element)) {
-        // Built anew under the still picture, which goes on showing the old one.
-        end.missing = false;
-        return;
-      }
-      const rect = rectOf(element, seen);
+    const plate = selector.includes("[data-player-hud=");
+    // A card on its way is no reason to point at its player.
+    if (plate && arriving) break;
+    const surfaces = surfacesOf(selector, seen);
+    arriving ||= surfaces.arriving;
+    for (const { element, shown } of surfaces.showing) {
+      const rect = rectOf(shown, seen);
       if (!rect) continue;
-      const plate = element.hasAttribute("data-player-hud");
-      end.found = { element, rect, plate, aim: plate ? aimOf(element, rect, seat) : rect.left + rect.width / 2 };
+      end.found = { element, rect, plate, aim: plate ? aimOf(shown, rect, seat, seen) : rect.left + rect.width / 2 };
       end.missing = false;
       return;
     }
   }
-  end.missing = true;
+  // Until the picture that doesn't have it yet comes away, an arrow stays where it was.
+  end.missing = !(arriving && end.found);
 }
 
 /** A leaving arrow stays with the surfaces it had. Its card may show up in another zone,
  *  and the arrow has no business there. */
 function follow(end: End, seen: Seen): void {
-  if (!end.found?.element.isConnected) return;
+  if (!end.found?.element.isConnected || isCovered(end.found.element, seen)) return;
   const rect = rectOf(end.found.element, seen);
   if (rect) end.found = { ...end.found, rect };
 }
 
 /** Where on a plate to point: its life total, or its middle. */
-function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined): number {
-  const life = seat === undefined ? null : plate.querySelector(`[data-life-total="${seat}"]`)?.getBoundingClientRect();
+function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined, seen: Seen): number {
+  const selector = `[data-life-total="${seat}"]`;
+  const life = seat === undefined
+    ? undefined
+    : surfacesOf(selector, seen).showing.find(({ shown }) => plate.contains(shown))?.shown.getBoundingClientRect();
   return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
 }
 
@@ -632,17 +671,65 @@ function glide(end: End, point: Point, surface: Box, scale: number, now: number,
   return true;
 }
 
+const PERMANENT = "data-permanent-card";
+
+/** The data attribute an element has, or had when the still picture it belongs to was taken. */
+const dataOf = (shown: Element, name: string) => picturedData(shown)?.get(name) ?? shown.getAttribute(name);
+
+/** What the labels on one card have in common. */
+interface LabelledCard {
+  readonly ids: readonly string[];
+  readonly angleDeg: number;
+  /** All of it shows, so none of its labels has to be held to the edge of a row. When none of
+   *  it does, its power box can still stick out. */
+  readonly whole: boolean;
+}
+
+function readCard(card: Element, seen: Seen): LabelledCard {
+  const rect = rectOf(card, seen);
+  const { width, height } = card.getBoundingClientRect();
+  return {
+    ids: [dataOf(card, PERMANENT) ?? "", ...(dataOf(card, "data-grouped-ids")?.split(/\s+/) ?? [])],
+    angleDeg: rect?.outline?.angleDeg ?? 0,
+    whole: rect !== null && rect.width === width && rect.height === height,
+  };
+}
+
 function readLabels(seen: Seen): Label[] {
   const labels: Label[] = [];
-  for (const card of Array.from(document.querySelectorAll("[data-permanent-card]"))) {
-    const rect = rectOf(card, seen);
-    if (!rect || rect.height === 0) continue;
-    const ids = [card.getAttribute("data-permanent-card") ?? "", ...(card.getAttribute("data-grouped-ids")?.split(/\s+/) ?? [])];
-    labels.push(...cardLabels(boxOf(rect), ids));
-  }
-  for (const count of Array.from(document.querySelectorAll("[data-pile-count], [data-pile-count-overhang]"))) {
-    const rect = rectOf(count, seen);
+  for (const { shown } of surfacesOf("[data-pile-count], [data-pile-count-overhang]", seen).showing) {
+    const rect = rectOf(shown, seen);
     if (rect) labels.push({ ...boxOf(rect), ids: [] });
   }
+  const cards = new Map<Element, LabelledCard>();
+  for (const { shown } of surfacesOf("[data-card-label], [data-loyalty-badge='total']", seen).showing) {
+    const element = picturedData(shown) ? closestPictured(shown, `[${PERMANENT}]`) : shown.closest(`[${PERMANENT}]`);
+    if (!element) continue;
+    let card = cards.get(element);
+    if (!card) cards.set(element, card = readCard(element, seen));
+    const rect = card.whole ? turnedRect(shown, card.angleDeg) : shownRect(shown, partRect);
+    if (rect && rect.width > 0 && rect.height > 0) labels.push({ ...boxOf(rect), ids: card.ids });
+  }
   return labels;
+}
+
+/** The part of a label that its row shows. */
+function partRect(part: Element): LiveRect {
+  const { left, top, width, height } = visibleRect(part, undefined, picturedData(part) ? closestPictured : undefined);
+  return { left, top, width, height };
+}
+
+/** The box of something on a card that lies turned by `angleDeg`. Working out the turn of
+ *  each part by itself would read the styles of everything around it, every frame. */
+function turnedRect(part: Element, angleDeg: number): LiveRect {
+  const { left, top, width, height } = part.getBoundingClientRect();
+  const bounds = { left, top, width, height };
+  if (angleDeg === 0 || !(part instanceof HTMLElement)) return bounds;
+  const cos = Math.abs(Math.cos(angleDeg * Math.PI / 180));
+  const sin = Math.abs(Math.sin(angleDeg * Math.PI / 180));
+  const across = part.offsetWidth * cos + part.offsetHeight * sin;
+  if (across === 0) return bounds;
+  // The seat's zoom scales what is drawn, not the size it was laid out at.
+  const zoom = width / across;
+  return { ...bounds, outline: { width: part.offsetWidth * zoom, height: part.offsetHeight * zoom, angleDeg } };
 }
