@@ -49,7 +49,7 @@ export function CombatLine() {
   }, [showIgnition, igniteControls]);
 
   return (
-    <div className="pointer-events-none relative z-0 flex shrink-0 items-center justify-center px-8 py-1">
+    <div data-ambient-motion="" className="pointer-events-none relative z-0 flex shrink-0 items-center justify-center px-8 py-1">
       {/* Main line */}
       <motion.div
         className="w-full"

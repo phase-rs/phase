@@ -22,6 +22,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::card_type::CoreType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{
     GameEvent, ManaAbilityTriggerState, ManaTapState, TriggeredAbilityOrigin,
 };
@@ -2925,7 +2926,7 @@ fn cause_axis_events(
     const AXES: [TriggerCause; 2] = [
         TriggerCause::CreatureAttacking,
         TriggerCause::EntersBattlefield {
-            core_types: Vec::new(),
+            entrant_filter: TargetFilter::Any,
             entrant: crate::types::statics::CausingObject::Any,
         },
     ];
@@ -3021,6 +3022,18 @@ impl FiringGroup {
                 _ => None,
             })
             .sum();
+        // One event can name one permanent: keep the incarnation all members name.
+        let mut incarnations = group.events.iter().map(|event| match event {
+            GameEvent::CounterRemoved {
+                battlefield_incarnation,
+                ..
+            } => *battlefield_incarnation.get(),
+            _ => None,
+        });
+        let agreed = incarnations
+            .next()
+            .flatten()
+            .filter(|first| incarnations.all(|other| other == Some(*first)));
         if let Some(GameEvent::CounterRemoved {
             object_id,
             counter_type,
@@ -3033,6 +3046,7 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
         group
@@ -6289,11 +6303,13 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6301,12 +6317,14 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
             })
@@ -20523,14 +20541,24 @@ fn doubler_applies(
     // control" includes the doubler (Veyran's own Magecraft, Wulfgar's melee),
     // while "another Wizard you control" excludes it through the `Another`
     // property, and "~ or an Equipment attached to it" names it (Cloud).
-    // CR 603.2d: Check the cause predicate against the spawning event.
-    if !trigger_cause_matches(
-        state,
-        &doubler.cause,
-        trigger.trigger_event.as_ref(),
-        doubler.controller(),
-        doubler.source_id(),
-    ) {
+    // CR 603.2c + CR 603.2d: one firing can have several causes (Satoru's
+    // "one or more creatures enter"). The doubler applies once when any of
+    // them, or the spawning event, satisfies its cause.
+    let cause_matches = |event: Option<&GameEvent>| {
+        trigger_cause_matches(
+            state,
+            &doubler.cause,
+            event,
+            doubler.controller(),
+            doubler.source_id(),
+        )
+    };
+    if !cause_matches(trigger.trigger_event.as_ref())
+        && !trigger_context
+            .causes
+            .iter()
+            .any(|cause| cause_matches(Some(cause)))
+    {
         return false;
     }
     // CR 603.2d: If the doubler specifies an affected filter (e.g. "creature you
@@ -20658,11 +20686,10 @@ pub fn trigger_cause_can_match_control_change(cause: &TriggerCause) -> bool {
 /// - `TriggerCause::Any` matches any event (even absent events — some state
 ///   triggers carry `trigger_event = None`, and unrestricted doublers should
 ///   still cover them).
-/// - `TriggerCause::EntersBattlefield { core_types }` matches `ZoneChanged`
-///   events moving to the battlefield whose object's core types intersect
-///   the predicate's `core_types`. An empty `core_types` list means "any
-///   permanent" (reserved for hypothetical cards that don't narrow by type).
-///   `entrant: OtherThanDoubler` rejects the doubler's own entering.
+/// - `TriggerCause::EntersBattlefield` matches `ZoneChanged` events moving to
+///   the battlefield whose entrant matches `entrant_filter`, with "you" the
+///   doubler's controller. `entrant: OtherThanDoubler` rejects the doubler's
+///   own entering.
 /// - `TriggerCause::CreatureAttacking` matches `AttackersDeclared` events.
 ///   CR 508.1a: every object declared as an attacker must be a creature,
 ///   so no further type check is required.
@@ -20683,7 +20710,7 @@ pub(super) fn trigger_cause_matches(
     match cause {
         TriggerCause::Any => true,
         TriggerCause::EntersBattlefield {
-            core_types,
+            entrant_filter,
             entrant,
         } => {
             let Some(GameEvent::ZoneChanged {
@@ -20700,21 +20727,20 @@ pub(super) fn trigger_cause_matches(
             if *entrant == CausingObject::OtherThanDoubler && *object_id == doubler_id {
                 return false;
             }
-            if core_types.is_empty() {
-                return true;
-            }
-            // CR 603.6a: The entering permanent's core types must include at
-            // least one of the predicate's listed types. Panharmonicon uses
-            // `[Artifact, Creature]` — either type qualifies.
-            // Use the live object's post-layer core_types if available (e.g., after
-            // Ashaya's layer effect adds the Land type). Fall back to the record's
-            // pre-layer types if the object is not in state.objects.
-            let core_types_to_check = if let Some(obj) = state.objects.get(object_id) {
-                &obj.card_types.core_types
-            } else {
-                &record.core_types
-            };
-            core_types_to_check.iter().any(|ct| core_types.contains(ct))
+            // CR 603.6a + CR 603.10: the entrant as it existed immediately
+            // after entering — continuous effects applied (Ashaya adding the
+            // Land type, a Changeling's creature types), its controller the
+            // one it arrived under — read by the filter authority.
+            super::filter::matches_target_filter_on_entry_observation(
+                state,
+                record,
+                None,
+                entrant_filter,
+                &super::filter::FilterContext::from_source_with_controller(
+                    doubler_id,
+                    doubler_controller,
+                ),
+            )
         }
         TriggerCause::CreatureAttacking => {
             matches!(event, Some(GameEvent::AttackersDeclared { .. }))
@@ -28862,7 +28888,9 @@ pub mod tests {
                 AutoInertBoard::Observer => {
                     let observer = TriggerDefinition::new(TriggerMode::AbilityTriggered {
                         cause: TriggerCause::EntersBattlefield {
-                            core_types: Vec::new(),
+                            entrant_filter: crate::types::ability::TargetFilter::Typed(
+                                crate::types::ability::TypedFilter::permanent(),
+                            ),
                             entrant: crate::types::statics::CausingObject::Any,
                         },
                         source: crate::types::triggers::CausedAbilitySource::Any,
@@ -29135,6 +29163,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -29210,6 +29239,7 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -30151,11 +30181,15 @@ pub mod tests {
         for cause in [
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: CausingObject::Any,
             },
             TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: CausingObject::OtherThanDoubler,
             },
             TriggerCause::CreatureAttacking,
@@ -30194,6 +30228,73 @@ pub mod tests {
                 "{cause:?}"
             );
         }
+    }
+
+    /// CR 603.2d + CR 109.5 + CR 110.2a: once the entering object is gone from
+    /// `objects`, an entering cause reads the controller the entrant arrived
+    /// under from its zone-change record, not the controller it left with.
+    /// Traveling Chocobo: "If a land or Bird you control entering the
+    /// battlefield causes a triggered ability of a permanent you control to
+    /// trigger, that ability triggers an additional time." Reanimate: "Put
+    /// target creature card from a graveyard onto the battlefield under your
+    /// control."
+    #[test]
+    fn entering_cause_reads_a_departed_entrants_arrival_controller() {
+        use crate::types::ability::{ControllerRef, TypeFilter, TypedFilter};
+        use crate::types::card_type::CoreType;
+        let state = setup();
+        let chocobo_cause = TriggerCause::EntersBattlefield {
+            entrant_filter: TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::AnyOf(vec![
+                    TypeFilter::Land,
+                    TypeFilter::Subtype("Bird".to_string()),
+                ]))
+                .controller(ControllerRef::You),
+            ),
+            entrant: CausingObject::Any,
+        };
+        let departed_bird = |departed_under: PlayerId, arrived_under: PlayerId| {
+            let mut record = ZoneChangeRecord {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bird".to_string()],
+                owner: departed_under,
+                controller: departed_under,
+                ..ZoneChangeRecord::test_minimal(
+                    ObjectId(900),
+                    Some(Zone::Graveyard),
+                    Zone::Battlefield,
+                )
+            };
+            record.arrival.owner = departed_under;
+            record.arrival.controller = arrived_under;
+            GameEvent::ZoneChanged {
+                object_id: ObjectId(900),
+                from: Some(Zone::Graveyard),
+                to: Zone::Battlefield,
+                record: Box::new(record),
+            }
+        };
+        assert!(!state.objects.contains_key(&ObjectId(900)));
+        assert!(
+            trigger_cause_matches(
+                &state,
+                &chocobo_cause,
+                Some(&departed_bird(PlayerId(1), PlayerId(0))),
+                PlayerId(0),
+                ObjectId(2),
+            ),
+            "an opponent's Bird that arrived under the doubler controller's control"
+        );
+        assert!(
+            !trigger_cause_matches(
+                &state,
+                &chocobo_cause,
+                Some(&departed_bird(PlayerId(0), PlayerId(1))),
+                PlayerId(0),
+                ObjectId(2),
+            ),
+            "the doubler controller's Bird that arrived under an opponent's control"
+        );
     }
 
     #[test]
@@ -47993,6 +48094,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -48000,6 +48102,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                battlefield_incarnation: Default::default(),
             },
         ];
 
@@ -60500,6 +60603,7 @@ pub mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         (state, events)
     }
@@ -69406,18 +69510,11 @@ pub mod tests {
             // from the initial board, and the member itself is still in its
             // origin zone at the later consultation pause (approvals precede
             // delivery).
-            match carrier {
-                LogicalZoneProductionCarrier::ChangeZone => assert_eq!(
-                    state.objects[&early].zone,
-                    Zone::Graveyard,
-                    "{carrier:?} staged approvals precede delivery: the graveyard member supplies the immediately-before occurrence while still in its origin zone"
-                ),
-                LogicalZoneProductionCarrier::BatchDelivery => assert_eq!(
-                    state.objects[&early].zone,
-                    Zone::Battlefield,
-                    "{carrier:?} sequential delivery moves the early member before the later pause"
-                ),
-            }
+            assert_eq!(
+                state.objects[&early].zone,
+                Zone::Graveyard,
+                "{carrier:?} staged approvals precede delivery: the graveyard member supplies the immediately-before occurrence while still in its origin zone"
+            );
             assert!(
                 matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
                 "{carrier:?} positive reach guard: two material Moved redirects surface the CR 616.1 production prompt"
@@ -74234,5 +74331,189 @@ mod legacy_object_tap_tally_restore_tests {
             TapTallyObservability::of(&state, None),
             TapTallyObservability::Unread
         );
+    }
+}
+
+/// CR 400.7: which permanent a counter event names is display data. The two places that rebuild a
+/// counter event keep it, and no rules identity reads it. `DisplayOnly` values always compare
+/// equal, so events are built from JSON and their numbers read back from it.
+#[cfg(test)]
+mod counter_recipient_incarnation_tests {
+    use super::*;
+    use crate::analysis::repetition_delta::position_eq;
+    use crate::types::display_only::rules_projection;
+    use crate::types::game_state::{loop_states_equal, ZoneChangeRecord};
+    use crate::types::zones::Zone;
+
+    const KINDS: [&str; 2] = ["CounterAdded", "CounterRemoved"];
+
+    fn counter_event(kind: &str, count: u32, lead: Option<usize>, stamp: Option<u64>) -> GameEvent {
+        let mut json = serde_json::json!({
+            "type": kind,
+            "data": { "object_id": 9, "counter_type": "P1P1", "count": count },
+        });
+        if let Some(lead) = lead {
+            json["data"]["instruction_lead"] = serde_json::json!(lead);
+        }
+        if let Some(stamp) = stamp {
+            json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+        }
+        serde_json::from_value(json).expect("a counter event")
+    }
+
+    fn data(event: &GameEvent) -> serde_json::Value {
+        serde_json::to_value(event).expect("an event serializes")["data"].take()
+    }
+
+    fn stamp(event: &GameEvent) -> Option<u64> {
+        data(event)
+            .get("battlefield_incarnation")
+            .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
+    }
+
+    /// CR 603.2c: simultaneous removals from one permanent are one event for a "whenever one or more
+    /// counters are removed" trigger. That event keeps the number only if every removal names the
+    /// same permanent.
+    #[test]
+    fn a_summed_removal_keeps_only_an_agreed_number() {
+        let state = GameState::new_two_player(42);
+        for (first, second, agreed) in [
+            (Some(4), Some(4), Some(4)),
+            (Some(0), Some(0), Some(0)),
+            (Some(4), Some(6), None),
+            (Some(4), None, None),
+            (None, Some(4), None),
+            (None, None, None),
+        ] {
+            let members = vec![
+                (0, counter_event("CounterRemoved", 2, None, first)),
+                (1, counter_event("CounterRemoved", 3, None, second)),
+            ];
+            let group = FiringGroup::fold_counter_removed(&state, members);
+            let [summed] = group.events.as_slice() else {
+                panic!("one summed removal, got {:?}", group.events);
+            };
+            assert_eq!(data(summed)["object_id"], 9);
+            assert_eq!(data(summed)["count"], 5);
+            assert_eq!(stamp(summed), agreed, "{first:?} with {second:?}");
+        }
+    }
+
+    /// The admission filter drops the synthetic extra-turn accounting event.
+    /// Rebasing changes the kept counter event's instruction lead from 1 to 0 and preserves its stamp.
+    #[test]
+    fn a_rebased_counter_event_keeps_its_number() {
+        let state = GameState::new_two_player(42);
+        let observer = DepartureWindowObserver {
+            departure: ObservedDeparture {
+                before_count: 2,
+                presence_start: 0,
+                instruction_start: 2,
+                record: ZoneChangeRecord::test_minimal(
+                    ObjectId(50),
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ),
+            },
+            admission: DepartureAdmission::AnyEvent,
+        };
+        for kind in KINDS {
+            let events = [
+                GameEvent::ExtraTurnCreated {
+                    player_id: PlayerId(0),
+                    anchor: PlayerId(0),
+                },
+                counter_event(kind, 2, Some(1), Some(4)),
+            ];
+            assert_eq!(data(&events[1])["instruction_lead"], 1);
+            let visible = observer.visible_batch(&state, &events);
+            let [kept] = visible.as_slice() else {
+                panic!("the observer sees only the counter event, got {visible:?}");
+            };
+            assert_eq!(serde_json::to_value(kept).unwrap()["type"], kind);
+            assert_eq!(data(kept)["count"], 2);
+            assert_eq!(data(kept)["instruction_lead"], 0, "the lead was rebased");
+            assert_eq!(stamp(kept), Some(4), "{kind}");
+        }
+    }
+
+    fn state_storing(event: &GameEvent) -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.stack.push_back(StackEntry {
+            id: ObjectId(600),
+            source_id: ObjectId(9),
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(9),
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(9),
+                    PlayerId(0),
+                )),
+                condition: None,
+                trigger_event: Some(event.clone()),
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+    }
+
+    /// CR 104.4b: a repeated position is the same position although its stored counter event names
+    /// a later permanent, and a claimed event is recognized whichever number it carries. The count
+    /// is a rules value, so it separates each of them.
+    #[test]
+    fn no_rules_identity_reads_the_number() {
+        for kind in KINDS {
+            let first = counter_event(kind, 1, None, Some(4));
+            let later = counter_event(kind, 1, None, Some(6));
+            let bare = counter_event(kind, 1, None, None);
+            let more = counter_event(kind, 2, None, Some(4));
+            assert_eq!((stamp(&first), stamp(&later)), (Some(4), Some(6)));
+
+            let [first_state, later_state, more_state] = [&first, &later, &more].map(state_storing);
+            assert!(loop_states_equal(&first_state, &first_state.clone()));
+            assert!(loop_states_equal(&first_state, &later_state), "{kind}");
+            assert!(!loop_states_equal(&first_state, &more_state));
+            assert!(
+                position_eq(&first_state.stack[0], &later_state.stack[0]),
+                "{kind}"
+            );
+            assert!(!position_eq(&first_state.stack[0], &more_state.stack[0]));
+
+            let events = [first.clone(), later.clone()];
+            assert_eq!(trigger_event_occurrence(&events, 1), 1, "{kind}");
+            assert_eq!(
+                trigger_event_occurrence(&[first.clone(), more.clone()], 1),
+                0
+            );
+
+            let claim = |event: &GameEvent| ConsumedTriggerEventOccurrence {
+                event: event.clone(),
+                occurrence: 0,
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            };
+            let unclaimed = |event: &GameEvent| {
+                filter_consumed_trigger_events_from(
+                    std::slice::from_ref(event),
+                    0,
+                    TriggerCollectionRequester::Ordinary,
+                    &[claim(&bare)],
+                )
+                .len()
+            };
+            assert_eq!(unclaimed(&first), 0, "{kind}: the claim matches");
+            assert_eq!(unclaimed(&more), 1);
+
+            let projected = |event: &GameEvent| rules_projection(event).expect("a projection");
+            assert_eq!(projected(&first), projected(&later), "{kind}");
+            assert_eq!(projected(&first), projected(&bare), "{kind}");
+            assert_ne!(projected(&first), projected(&more));
+        }
     }
 }

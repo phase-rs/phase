@@ -884,7 +884,8 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
             // one must be handled here or the build breaks — it cannot silently fabricate.
             TargetSelectionConstraint::DifferentTargetPlayers
             | TargetSelectionConstraint::ObjectControllers { relation: _ }
-            | TargetSelectionConstraint::SameZoneOwner { .. } => {}
+            | TargetSelectionConstraint::SameZoneOwner { .. }
+            | TargetSelectionConstraint::DistinctCardTypes { categories: _ } => {}
         }
     }
     def.sub_ability
@@ -9175,19 +9176,20 @@ fn parse_source_suspected_intervening_if(input: &str) -> OracleResult<'_, Trigge
     Ok((rest, condition))
 }
 
-/// CR 603.4 + CR 601.2: Parse "if you didn't cast it from your hand/exile" or
-/// "if you didn't cast it from your graveyard" — negated zone-specific cast
-/// provenance intervening-if (Chainer, Nightmare Adept; Phage the Untouchable;
-/// Epochrasite). Nom combinator consumed by `scan_preceded` in
-/// `extract_if_condition`.
+/// CR 603.4 + CR 601.2: Parse "if you didn't cast it/him/her/them from your
+/// hand/exile" or "if you didn't cast it/him/her/them from your graveyard" —
+/// negated zone-specific cast provenance intervening-if (Chainer, Nightmare
+/// Adept; Phage the Untouchable; Epochrasite). Nom combinator consumed by
+/// `scan_preceded` in `extract_if_condition`.
 fn parse_negated_cast_from_zone_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
     // Accept both the ASCII (`didn't`) and curly (`didn’t`, U+2019) apostrophe —
     // Scryfall/Oracle text uses the curly form for some printings.
-    let (rest, _) = alt((
-        tag("if you didn't cast it from "),
-        tag("if you didn’t cast it from "),
-    ))
-    .parse(input)?;
+    let (rest, _) = (
+        alt((tag("if you didn't cast "), tag("if you didn’t cast "))),
+        nom_primitives::parse_object_recipient_pronoun,
+        tag(" from "),
+    )
+        .parse(input)?;
     let (rest, zone) = alt((
         value(Zone::Hand, tag("your hand")),
         value(Zone::Graveyard, tag("your graveyard")),
@@ -9223,11 +9225,17 @@ fn scoped_you_cast_from_zone(zone: Zone) -> TriggerCondition {
     }
 }
 
-/// CR 603.4 + CR 601.2: Parse "if you cast it from your hand/exile" or
-/// "if you cast it from your graveyard" — positive zone-specific cast
-/// provenance intervening-if (Myojin cycle enters-with-counter gate).
+/// CR 603.4 + CR 601.2: Parse "if you cast it/him/her/them from your
+/// hand/exile" or "if you cast it/him/her/them from your graveyard" — positive
+/// zone-specific cast provenance intervening-if (Myojin cycle enters-with-counter
+/// gate).
 fn parse_cast_from_zone_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
-    let (rest, _) = tag("if you cast it from ").parse(input)?;
+    let (rest, _) = (
+        tag("if you cast "),
+        nom_primitives::parse_object_recipient_pronoun,
+        tag(" from "),
+    )
+        .parse(input)?;
     let (rest, zone) = alt((
         value(Zone::Hand, tag("your hand")),
         value(Zone::Graveyard, tag("your graveyard")),
@@ -9237,20 +9245,47 @@ fn parse_cast_from_zone_intervening_if(input: &str) -> OracleResult<'_, TriggerC
     Ok((rest, scoped_you_cast_from_zone(zone)))
 }
 
-/// CR 603.4 + CR 601.2: Parse "if you cast it/them [from <zone>] and
-/// <game-state condition>" as a cast-provenance AND a second conjunct. The
-/// game-state side is delegated to `parse_inner_condition` and bridged through
-/// `static_condition_to_trigger_condition`, keeping all quantity/filter grammar
-/// in its shared authority. A zoned cast uses the same caster/owner scoping as
-/// the simple "if you cast it from <zone>" handler; the unzoned form preserves
-/// the established bare `WasCast` representation used by Ran and Shaw.
+/// CR 109.5 + CR 603.4 + CR 601.2: Parse zoneless "if you cast it/him/her/them"
+/// — intervening-if cast provenance check (Uldaros Theorix; Annie Flash, the
+/// Veteran; Discover ETBs). Rejects zone-specific tails (" from ...") which
+/// belong to `parse_cast_from_zone_intervening_if`.
+fn parse_was_cast_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, _) = (
+        tag("if you cast "),
+        nom_primitives::parse_object_recipient_pronoun,
+        not(tag(" from")),
+    )
+        .parse(input)?;
+    // CR 109.5 + CR 603.4 + CR 601.2: "if you cast it/him/her/them" scopes the
+    // caster to the trigger's controller ("you"); a player who gained control of
+    // the spell (e.g., Aethersnatch) did not cast it.
+    Ok((
+        rest,
+        TriggerCondition::WasCast {
+            zone: None,
+            controller: Some(ControllerRef::You),
+            owner: None,
+        },
+    ))
+}
+
+/// CR 109.5 + CR 603.4 + CR 601.2: Parse "if you cast it/him/her/them
+/// [from <zone>] and <game-state condition>" as a cast-provenance AND a second
+/// conjunct. The game-state side is delegated to `parse_inner_condition` and
+/// bridged through `static_condition_to_trigger_condition`, keeping all
+/// quantity/filter grammar in its shared authority. Both zoned and unzoned
+/// active-voice forms scope the caster to `ControllerRef::You` per CR 109.5
+/// ("you" on the trigger refers to the trigger's controller).
 ///
 /// This must be registered before the simple positive zoned and bare cast
 /// scanners: either scanner would otherwise consume only the cast prefix and
 /// silently discard the trailing conjunct.
 fn parse_cast_and_condition_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
-    let (rest, _) = tag("if ").parse(input)?;
-    let (rest, _) = alt((tag("you cast them"), tag("you cast it"))).parse(rest)?;
+    let (rest, _) = (
+        tag("if you cast "),
+        nom_primitives::parse_object_recipient_pronoun,
+    )
+        .parse(input)?;
     let (rest, zone) = opt(preceded(
         tag(" from "),
         alt((
@@ -9267,10 +9302,12 @@ fn parse_cast_and_condition_intervening_if(input: &str) -> OracleResult<'_, Trig
     let (rest, sc) =
         parse_inner_condition(rest).or_else(|_| parse_there_are_battlefield_count_clause(rest))?;
     let cond_b = static_condition_to_trigger_condition(&sc).ok_or_else(|| oracle_err(input))?;
+    // CR 109.5 + CR 603.4 + CR 601.2: Active-voice "if you cast ..." always
+    // scopes the caster axis to `ControllerRef::You`.
     let cond_a = zone.map_or(
         TriggerCondition::WasCast {
             zone: None,
-            controller: None,
+            controller: Some(ControllerRef::You),
             owner: None,
         },
         scoped_you_cast_from_zone,
@@ -9671,20 +9708,13 @@ fn extract_if_condition_with_card_name(
         return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
     }
 
-    // CR 701.57a: "if you cast it" — zoneless cast check (Discover ETBs).
-    // Guard: must not be followed by " from" (zone-specific variant).
-    if let Some(pos) = tp.find("if you cast it") {
-        let after = &lower[pos + "if you cast it".len()..];
-        if !after.starts_with(" from") {
-            return IfExtraction::hoisted(
-                strip_condition_clause(text, pos, "if you cast it".len()),
-                TriggerCondition::WasCast {
-                    zone: None,
-                    controller: None,
-                    owner: None,
-                },
-            );
-        }
+    // CR 603.4 + CR 601.2: "if you cast it/him/her/them" — zoneless cast check
+    // (Uldaros Theorix; Annie Flash, the Veteran; Discover ETBs).
+    // `parse_was_cast_intervening_if` guards against " from" (zone-specific).
+    if let Some((before, condition, rest)) = scan_preceded(&lower, parse_was_cast_intervening_if) {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
     }
 
     // CR 603.4 + CR 601.2 + CR 603.2c: disjunctive

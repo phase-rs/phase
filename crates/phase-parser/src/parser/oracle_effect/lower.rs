@@ -67,6 +67,7 @@ use crate::types::ability::{
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
+use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use crate::types::identifiers::TrackedSetId;
@@ -6722,16 +6723,11 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
         // the `flipper` (which player flips); the following branch-only flips are
         // stubs with the default `Controller` flipper, so preserve the bare flip's
         // flipper rather than the stubs'.
-        let bare_single_flipper = match &*defs[i].effect {
-            Effect::FlipCoins {
-                flips,
-                win_effect: None,
-                lose_effect: None,
-                flipper,
-            } if flips.is_single_flip() => Some(flipper.clone()),
-            _ => None,
-        };
-        if let Some(flipper) = bare_single_flipper {
+        let bare_single_flip = matches!(&*defs[i].effect,
+            Effect::FlipCoins { flips, win_effect: None, lose_effect: None, .. }
+                if flips.is_single_flip()
+        );
+        if bare_single_flip {
             let mut win = None;
             let mut lose = None;
             let mut j = i + 1;
@@ -6765,12 +6761,15 @@ pub(super) fn consolidate_die_and_coin_defs(defs: &mut Vec<AbilityDefinition>, _
                     }
                     _ => None,
                 };
-                *defs[i].effect = Effect::FlipCoins {
-                    flips: CoinFlipRun::single(),
-                    win_effect: win,
-                    lose_effect: lose,
-                    flipper,
-                };
+                if let Effect::FlipCoins {
+                    win_effect,
+                    lose_effect,
+                    ..
+                } = &mut *defs[i].effect
+                {
+                    *win_effect = win;
+                    *lose_effect = lose;
+                }
                 defs.drain(i + 1..j);
                 if let Some(head) = head {
                     let mut flip = std::mem::replace(&mut defs[i], head);
@@ -10900,6 +10899,129 @@ pub(super) fn strip_total_target_phrase(text: &str) -> Option<String> {
     Some(format!("{before} {after}").trim().to_string())
 }
 
+fn parse_of_each_card_type_phrase(input: &str) -> OracleResult<'_, ()> {
+    value((), tag("of each card type")).parse(input)
+}
+
+fn scan_distinct_card_types_target_phrase(lower: &str) -> Option<(&str, &str)> {
+    let (before, (), rest) = nom_primitives::scan_preceded(lower, parse_of_each_card_type_phrase)?;
+    // CR 115.1 + CR 601.2c: Gate on an explicit "target " prefix so untargeted
+    // resolution-time choices ("exile up to one card of each card type" —
+    // Grime Gorger) are not misclassified as target-selection constraints.
+    if !nom_primitives::scan_contains(before, "target ") {
+        return None;
+    }
+    Some((before, rest))
+}
+
+fn has_up_to_one_target_prefix(before: &str) -> bool {
+    nom_primitives::scan_preceded(before, |i| {
+        value((), (tag("up to one "), tag("target "))).parse(i)
+    })
+    .is_some()
+}
+
+fn filter_excludes_land(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(
+            |f| matches!(f, TypeFilter::Non(inner) if matches!(inner.as_ref(), TypeFilter::Land)),
+        ),
+        TargetFilter::And { filters } => filters.iter().any(filter_excludes_land),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_excludes_land)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+/// CR 115.1 + CR 205.2a + CR 300.1 + CR 601.2c: Parse a targeted
+/// "of each card type" constraint (e.g. Uldaros Theorix's "up to one target
+/// nonland card of each card type"). Delegates to the single-authority
+/// `all_core_type_categories()` and drops `CoreType::Land` when the target
+/// filter excludes lands.
+pub(super) fn parse_distinct_card_types_target_constraint(
+    text: &str,
+    filter: Option<&TargetFilter>,
+) -> Option<(Vec<CoreType>, bool)> {
+    let lower = text.to_ascii_lowercase();
+    let (before, _) = scan_distinct_card_types_target_phrase(&lower)?;
+    let mut categories = super::all_core_type_categories();
+    if filter.is_some_and(filter_excludes_land) {
+        categories.retain(|category| *category != CoreType::Land);
+    }
+    let up_to_one_per_type = has_up_to_one_target_prefix(before);
+    Some((categories, up_to_one_per_type))
+}
+
+/// Strip an interior `"of each card type"` phrase from a targeted clause before
+/// `parse_target`, mirroring `strip_total_target_phrase`.
+pub(super) fn strip_distinct_card_types_target_phrase(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (before, rest) = scan_distinct_card_types_target_phrase(&lower)?;
+    let before = text[..before.len()].trim_end();
+    let after = text[lower.len() - rest.len()..].trim_start();
+    Some(format!("{before} {after}").trim().to_string())
+}
+
 /// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
 /// assembly reads it from the clause text into TargetSelectionConstraint, so the
 /// TargetOnly fallback must not report it as unconsumed.
@@ -10910,6 +11032,7 @@ pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
         value((), tag(CONTROLLED_BY_SAME_PLAYER)),
         value((), preceded(tag(" "), tag(SAME_ZONE_OWNER_GRAVEYARD))),
         value((), preceded(tag(" "), total_target_bound)),
+        value((), preceded(tag(" "), parse_of_each_card_type_phrase)),
     ))
     .parse(lower.as_str());
     matches!(constraint, Ok((rest, ())) if super::imperative::terminal_punctuation_only(rest))

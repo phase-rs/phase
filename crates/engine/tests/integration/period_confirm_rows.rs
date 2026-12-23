@@ -3994,15 +3994,31 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
     assert_eq!(six.players[3].life, 1);
     assert_eq!(six.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(eliminations(events), [P1, P2]);
-    let logged = resolve_log_entries(events, &offered, six)
-        .iter()
-        .filter(|entry| {
-            entry.segments.iter().any(
-                |segment| matches!(segment, LogSegment::Text(text) if text == " is eliminated"),
-            )
-        })
-        .count();
-    assert_eq!(logged, 2);
+    let loss_text = " loses the game: life total at 0 or less";
+    let logged = resolve_log_entries(events, &offered, six);
+    let loss_seats = |entries: &[engine::types::log::GameLogEntry]| {
+        let mut seats = entries
+            .iter()
+            .filter_map(|entry| match entry.segments.as_slice() {
+                [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
+                    if text == loss_text =>
+                {
+                    Some(*player_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        seats.sort_unstable();
+        seats
+    };
+    assert_eq!(loss_seats(&logged), [P1, P2]);
+    assert_eq!(loss_seats(&result.log_entries), [P1, P2]);
+    assert!(result.log_entries.iter().all(|entry| {
+        !entry
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, LogSegment::Text(text) if text == " is eliminated"))
+    }));
     assert_eq!(markers(events), [(P0, 1), (P0, 6)]);
     let sixth = events
         .iter()
@@ -4042,9 +4058,9 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
             .map(|(index, entry)| (index, entry.segments.last().cloned()))
             .collect::<Vec<_>>()
     };
-    let eliminated_lines = line(" is eliminated");
+    let loss_lines = line(loss_text);
     let marker_lines = line(" repeats the loop — repetition ");
-    assert_eq!(eliminated_lines.len(), 2);
+    assert_eq!(loss_lines.len(), 2);
     assert_eq!(
         marker_lines
             .iter()
@@ -4052,7 +4068,7 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
             .collect::<Vec<_>>(),
         [Some(LogSegment::Number(1)), Some(LogSegment::Number(6))]
     );
-    assert!(eliminated_lines
+    assert!(loss_lines
         .iter()
         .all(|(index, _)| *index < marker_lines[1].0));
 

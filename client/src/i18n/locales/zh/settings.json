@@ -246,6 +246,15 @@
       "preconCatalog": "生成的预组套牌",
       "scryfallSearch": "卡牌搜索数据"
     },
+    "nativeEngineFailures": {
+      "download": "下载未完成。请检查网络连接，然后重新准备。",
+      "manifest": "未找到适用于此版本的服务器，或无法读取其信息。",
+      "verification": "无法校验服务器文件，因此未使用这些文件。",
+      "storage": "无法保存文件。请检查可用磁盘空间和权限。",
+      "spawn": "无法启动本地服务器。",
+      "health": "本地服务器没有响应，或其他版本仍在运行。请重启应用，然后重新准备。",
+      "other": "无法准备原生引擎。"
+    },
     "capabilityStates": {
       "not-applicable": "不适用",
       "not-installed": "未安装",
