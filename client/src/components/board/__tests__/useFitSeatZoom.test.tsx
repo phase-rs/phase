@@ -409,6 +409,44 @@ describe("useFitSeatZoom", () => {
       expect(Number(content.style.zoom)).toBeLessThan(0.927);
     });
 
+    describe("beside a regroup control on touch", () => {
+      beforeEach(() => {
+        vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+      });
+      afterEach(() => vi.unstubAllGlobals());
+      const fitted = async (lands: number, intoRow?: number) => {
+        const { getByTestId } = render(<FoldedSeat lands={lands} intoRow={intoRow} />);
+        const content = getByTestId("content");
+        content.querySelector("[data-pile-layout]")!.setAttribute("data-regroup", "true");
+        await pass(5000);
+        return content;
+      };
+
+      it("takes the largest zoom that leaves the card its 24px, and its size back once the control goes", async () => {
+        const content = await fitted(190);
+        // 200 - 190 * zoom - 56 >= 24 up to 0.6315.
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.62);
+        expect(Number(content.style.zoom)).toBeLessThan(0.632);
+        content.querySelector("[data-pile-layout]")!.removeAttribute("data-regroup");
+        await pass(5000);
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.91);
+        expect(Number(content.style.zoom)).toBeLessThan(0.927);
+      });
+
+      it("fits the other rows when the control leaves the card no height at any zoom", async () => {
+        // 200 - 460 * 0.35 leaves 39px, less than the control's 56px: the lands alone fit up to 200 / 460.
+        const content = await fitted(460);
+        expect(Number(content.style.zoom)).toBeGreaterThan(0.425);
+        expect(Number(content.style.zoom)).toBeLessThan(0.4365);
+      });
+
+      it("judges the card at the size the control leaves it", async () => {
+        // The card gets 44 of the row's 100px and ends at 72px; at the 60px it would have without the control, it would reach the land at 75px.
+        const content = await fitted(100, 65);
+        expect(content.style.zoom).toBe("");
+      });
+    });
+
     it("fits the other rows when even the smallest zoom leaves the folded row too little room", async () => {
       // 200 - 520 * 0.35 leaves 18px; the lands alone fit up to 200 / 520.
       const { getByTestId } = render(<FoldedSeat lands={520} />);

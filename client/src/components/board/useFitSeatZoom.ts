@@ -22,10 +22,16 @@ const ROW_OVERLAP_PX = 0.25;
 const TILT_SHRINK_FLOOR = 0.85;
 /** The least room a row that is folded to one front card may be left with. */
 const FOLDED_ROW_PX = 24;
+/** What a row keeps free on touch for its regroup control: a 44px header and a row gap. */
+export const REGROUP_RESERVE_PX = 56;
 
 /** The rows folded to one front card. A row that scrolls instead holds its cards at their own size. */
 const foldedRows = (content: HTMLElement) =>
   Array.from(content.querySelectorAll<HTMLElement>('[data-pile-layout]:not([data-pile-layout="scroll"])')).filter((row) => row.parentElement);
+
+/** The part of a folded row's height that its regroup control takes, as FittedCreatures reserves it (BattlefieldRow). */
+const regroupReserve = (row: HTMLElement) =>
+  row.hasAttribute("data-regroup") && matchMedia("(pointer: coarse)").matches ? REGROUP_RESERVE_PX : 0;
 
 /**
  * Gives every folded row the height it will have at the zoom being tried, as FittedCreatures measures it (BattlefieldRow). It keeps the
@@ -41,7 +47,7 @@ function resizeFoldedRows(content: HTMLElement): () => void {
     for (let node: Element | null = cell; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
     // Above 1080p a row of the split view also spends the gap to the next one.
     const gap = screenScale() > 1 && cell.parentElement && cell.closest("[data-split-seats]") ? parseFloat(getComputedStyle(cell.parentElement).rowGap) || 0 : 0;
-    return Math.max(0, (cell.clientHeight - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0) + gap) * zoom);
+    return Math.max(0, (cell.clientHeight - (parseFloat(css.paddingTop) || 0) - (parseFloat(css.paddingBottom) || 0) + gap) * zoom - regroupReserve(row));
   });
   // A row that already has its height is left alone: the board's style observers need not hear of a look that changes nothing.
   const outdated = rows.map(({ row, before }, i) => ({ row, before, height: heights[i] })).filter(({ before, height }) => !(Math.abs(parseFloat(before) - height) < 0.1));
@@ -51,7 +57,7 @@ function resizeFoldedRows(content: HTMLElement): () => void {
 
 /** Whether every folded row has room for its front card. One that shows its button alone has no card to make room for. */
 const foldedRowsHaveRoom = (content: HTMLElement) =>
-  foldedRows(content).every((row) => !row.querySelector("[data-permanent-card]") || row.parentElement!.getBoundingClientRect().height >= FOLDED_ROW_PX);
+  foldedRows(content).every((row) => !row.querySelector("[data-permanent-card]") || row.parentElement!.getBoundingClientRect().height - regroupReserve(row) >= FOLDED_ROW_PX);
 
 /** Whether every card's place in the layout is inside its row and the seat, and no place in one row lies over one of another. A
  *  tilt, an attacker's slide and a card still travelling are left out (index.css, data-seat-fit-probe): they move or grow with
@@ -614,7 +620,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           continue;
         }
         const now = (record.target as Element).getAttribute(record.attributeName!);
-        const regrouped = record.attributeName === "data-expanded-groups" && now !== record.oldValue;
+        const regrouped = (record.attributeName === "data-expanded-groups" || record.attributeName === "data-regroup") && now !== record.oldValue;
         const fanClosed = record.attributeName === "data-fan-reserve" && Number(now ?? 0) < Number(record.oldValue ?? 0);
         if (regrouped || fanClosed) kind = "relax";
         else kind ??= "tighten";
@@ -623,7 +629,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     });
     changed.observe(content, {
       childList: true, subtree: true, attributeOldValue: true,
-      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups"],
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-regroup"],
     });
 
     let pane = "";
