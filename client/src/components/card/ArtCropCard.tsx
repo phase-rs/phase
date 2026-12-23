@@ -189,6 +189,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
                 the name in place. The shortest phone bars (about 8px) still lose the
                 accents to the card frame's own clip. */}
             <span
+              data-card-label="name"
               className={`font-extrabold tracking-tight leading-none truncate mt-[calc(1px-0.3em)] pt-[0.3em] pb-[0.25em] -mb-[0.25em] ${lightText ? 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]' : isToken ? 'text-[#1a1a1a] drop-shadow-[0_1px_1px_rgba(255,255,255,0.6)]' : 'text-[#111] drop-shadow-[0_1px_0_rgba(255,255,255,0.5)]'}`}
               style={headerTextStyle}
             >
@@ -284,7 +285,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 6. P/T BOX */}
       {ptDisplay && (
-        <div data-permanent-pt="" className="permanent-pt-anchor absolute -right-[3px] z-20" style={{ bottom: -ART_CROP_PT_OVERHANG }}>
+        <div data-card-label="power" data-permanent-pt="" className="permanent-pt-anchor absolute -right-[3px] z-20" style={{ bottom: -ART_CROP_PT_OVERHANG }}>
           <div
             className="rounded-[6px] bg-gradient-to-b from-[#e2e4e6] to-[#888c91] shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),inset_0_-1px_1px_rgba(0,0,0,0.5),0_2px_4px_rgba(0,0,0,0.8)] border border-black/80"
             style={ptOuterStyle}

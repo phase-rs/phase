@@ -1013,6 +1013,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(OPTION_HASH_SET),
         ),
         (
+            "src/types/game_state.rs",
+            "DetachedStagedEntry",
+            None,
+            "pre_entry_battlefield",
+            "Option<HashSet>",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
             "src/game/effects/choose_one_of.rs",
             "PromptRequest",
             None,

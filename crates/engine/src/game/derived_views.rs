@@ -44,6 +44,7 @@ use crate::game::game_object::{
     ObjectIncarnationRefExt,
 };
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
+use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
@@ -2675,6 +2676,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing_classification",
                 "damage_delivery_owner",
                 "revealed_cards_by_player",
+                "copied_face",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
@@ -3747,8 +3749,9 @@ fn permanent_status_rows(
 
     // CR 716.2b + CR 719.3b: levels and solved status can outlast the
     // visible Class or Case. Hidden components use the same gate as redaction.
+    // CR 707.2a: a copy of a Case has the copied condition, not its own.
     let visible_face = !object.face_down && object.component_face_down != Some(true);
-    if let Some(case) = &object.case_state {
+    if let Some(case) = effective_case_state(object) {
         if case.is_solved && (visible_face || object.public_case_solved()) {
             rows.push(Solved);
         } else if !case.is_solved && visible_face {

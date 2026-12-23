@@ -5300,7 +5300,7 @@ pub(crate) fn parse_self_possessive(input: &str) -> OracleResult<'_, ()> {
 /// loyalty its number of loyalty counters, represented by `CountersOn` rather
 /// than a new characteristic reference. See `parse_self_possessive` for the
 /// gendered-pronoun rationale.
-fn parse_self_characteristic_ref(input: &str) -> OracleResult<'_, QuantityRef> {
+pub(crate) fn parse_self_characteristic_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = parse_self_possessive(input)?;
     alt((
         value(

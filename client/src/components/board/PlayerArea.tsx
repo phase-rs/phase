@@ -696,6 +696,7 @@ export function PlayerArea({
         onReorder={setFlexMiddleRowOrder}
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-player-cards={isOwnArea ? "" : undefined}
       >
         {middleOrder.map((key) => (
           <MiddleRowCell
@@ -719,6 +720,8 @@ export function PlayerArea({
         style={commandReserve && commandReserve.w > 0 ? { paddingRight: commandReserve.w + 8 } : undefined}
         data-debug-label="Middle Row"
         data-tap-through={mode === "full" ? "" : undefined}
+        // The viewer's own middle row is protected by its cards; the HUD is a sibling.
+        data-player-cards={isOwnArea ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
         data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
@@ -867,7 +870,7 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined}>
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
@@ -879,7 +882,7 @@ export function PlayerArea({
               {hudBand}
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
-              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
                 <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}

@@ -284,7 +284,13 @@
   flex: 1 0 auto;
 }
 
-/* Alone on its row it takes the whole width; the cap is only there to leave a neighbour its room. */
+/* Alone on its row it is as wide as the row and no wider, so it keeps its size when its words change; a long
+   translation wraps on a 320px phone. */
+.corner-action-turn:only-child {
+  flex-shrink: 1;
+}
+
+/* The cap is only there to leave a neighbour its room. */
 .corner-action-turn:not(:only-child) {
   max-width: 65%;
 }
@@ -1719,8 +1725,8 @@ button.permanent-count-badge:hover {
 }
 
 /* Game-over screen on a screen too short for it (a phone on its side, 320px
-   tall): a smaller title and tighter spacing, so the title, the results and all
-   three buttons stay on screen. The buttons keep their size. Taller screens keep
+   tall): a smaller title and tighter spacing, so the title, the results and
+   most buttons stay on screen; the rest scrolls. The buttons keep their size. Taller screens keep
    the usual spacing. */
 @media (pointer: coarse) and (max-height: 340px) {
   .game-over-title {
@@ -3032,17 +3038,6 @@ button.permanent-count-badge:hover {
 /* Drag feedback never changes the play decision or blocks a click target. */
 [data-play-drag-over]:not([data-play-surface]) {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
-}
-
-/* Directional emphasis only; the assignment remains visible without motion. */
-@keyframes combat-arrow-flow {
-  to { stroke-dashoffset: -48; }
-}
-.combat-arrow-flow {
-  animation: combat-arrow-flow 900ms linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .combat-arrow-flow { animation: none; }
 }
 
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */

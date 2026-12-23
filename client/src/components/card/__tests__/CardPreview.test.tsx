@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -15,7 +16,7 @@ import { PermanentStatuses } from "../../board/PermanentStatuses.tsx";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
-const previewArt = vi.hoisted(() => ({ rotated: false }));
+const previewArt = vi.hoisted(() => ({ rotated: false, rotatedOracleId: null as string | null }));
 const motionPreference = vi.hoisted(() => ({ reduced: false }));
 vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<typeof import("framer-motion")>(),
@@ -26,7 +27,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
     src: `${options?.oracleId ?? cardName}.png`,
     isLoading: false,
-    isRotated: previewArt.rotated,
+    isRotated: previewArt.rotated || (options?.oracleId != null && options.oracleId === previewArt.rotatedOracleId),
     isFlip: false,
   })),
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
@@ -63,6 +64,7 @@ afterEach(() => {
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
   previewArt.rotated = false;
+  previewArt.rotatedOracleId = null;
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
   useGameStore.setState({
@@ -512,6 +514,257 @@ describe("CardPreview chosen attributes", () => {
       "w-[clamp(190px,18vw,300px)]",
     );
     source.remove();
+  });
+
+  it("glides the mouse's zoom to the next hand card at full size, from where it was", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({
+      id, zone: "Hand", name: `Card ${id}`, printed_ref: { oracle_id: `oracle-${id}`, face_name: `Card ${id}` },
+    }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      // jsdom has no pointer: these stand under it.
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    // Where the zoom is painted: its own place plus the transform's shift.
+    const painted = () => Number.parseFloat(zoom().style.left)
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    // Every frame as it is painted, from the one that paints the change.
+    const seen: { x: number; transform: string }[] = [];
+    const sample = () => { seen.push({ x: painted(), transform: zoom().style.transform }); };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const from = painted();
+      const layer = zoom();
+
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      // Its place changes in the render and the transform a frame later: at rest only once both have.
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(3);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+
+      expect(painted()).toBeCloseTo(from + 150, 0);
+      expect(zoom()).toBe(layer);
+      // It starts where it was, not at the next card, and never goes back to the small card.
+      expect(seen[0].x).toBeCloseTo(from, 0);
+      expect(seen.filter(({ transform }) => transform.includes("scale"))).toEqual([]);
+
+      // On to a third card and back in the very frame that starts the glide.
+      const start = seen.length;
+      const turnedAt: string[] = [];
+      const back = () => {
+        act(() => rerender(preview(1)));
+        turnedAt.push(zoom().style.left);
+      };
+      act(() => rerender(preview(0)));
+      const left = zoom().style.left;
+      frame.postRender(back);
+      // Not inside `act`: that would hold the turn back until the wait is over.
+      await waitFor(() => {
+        expect(turnedAt).toHaveLength(1);
+        expect(seen.length).toBeGreaterThan(start + 10);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+      expect(turnedAt[0], "the turn back came in that frame").not.toBe(left);
+      const steps = seen.slice(start).map(({ x }, i) => Math.abs(x - seen[start + i - 1].x));
+      expect(Math.max(...steps), "no frame shows it at another card's place").toBeLessThan(75);
+      // It turned back: it rests at the second card and shows that one.
+      expect(painted()).toBeCloseTo(from + 150, 0);
+      expect(zoom().querySelector('[alt="Card 202"]')).not.toBeNull();
+      expect(zoom().querySelector('[alt="Card 201"]')).toBeNull();
+    } finally {
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each(["from an upright card to a sideways one", "from a sideways card to an upright one"] as const)("keeps the middle of the mouse's zoom where it was in the first frame %s", async (way) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
+      id: Number(id), zone: "Hand", name: String(name), printed_ref: { oracle_id: `oracle-${id}`, face_name: String(name) },
+    }));
+    if (way === "from a sideways card to an upright one") cards.reverse();
+    previewArt.rotatedOracleId = "oracle-212";
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 213 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      // jsdom has no pointer: these stand under it.
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    const middle = () => Number.parseFloat(zoom().style.left) + width() / 2
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    const seen: number[] = [];
+    const sample = () => { seen.push(middle()); };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const from = middle();
+      const before = width();
+      expect(from).toBeCloseTo(760, 0);
+
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(3);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+      expect(middle()).toBeCloseTo(910, 0);
+      expect(Math.abs(width() - before), "one face is much wider").toBeGreaterThan(50);
+      expect(seen[0]).toBeCloseTo(from, 0);
+    } finally {
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each([
+    ["sideways", 1], ["sideways", 4], ["sideways", 10], ["upright", 1], ["upright", 4], ["upright", 10],
+  ] as const)("does not jump when a card at the edge of the screen turns out %s after frame %s of the glide there", async (way, frames) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
+      id: Number(id), zone: "Hand", name: String(name), printed_ref: { oracle_id: `oracle-${id}`, face_name: String(name) },
+    }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 213 }),
+      spellCosts: {},
+    });
+    // The second card is so far left that its zoom stops at the margin, upright or sideways.
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(index === 0 ? 700 : 20, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    // Before its art turns, the second card lies the other way.
+    const artOf = { sideways: "oracle-212", upright: null };
+    previewArt.rotatedOracleId = artOf[way === "sideways" ? "upright" : "sideways"];
+    const preview = (index: number, late = false) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} faceIndex={late ? 0 : undefined} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    const middle = () => Number.parseFloat(zoom().style.left) + width() / 2
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
+    const seen: { x: number; width: number; time: number }[] = [];
+    let turn = () => {};
+    const sample = () => {
+      seen.push({ x: middle(), width: width(), time: frameData.timestamp });
+      // The test's own clock, so a slow machine doesn't end the glide early. The art turns right
+      // behind a painted frame, and the next one is painted at the same time: the glide adds
+      // nothing to the difference between the two.
+      if (seen.length === frames) turn();
+      else frameData.timestamp += 1000 / 60;
+    };
+    try {
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      turn = () => {
+        previewArt.rotatedOracleId = artOf[way];
+        act(() => rerender(preview(1, true)));
+      };
+      MotionGlobalConfig.useManualTiming = true;
+      rerender(preview(1));
+      frame.postRender(sample, true);
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(frames + 1);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
+
+      const [before, after] = seen.slice(frames - 1);
+      expect(after.time, "both frames are painted at the same time of the glide").toBe(before.time);
+      expect(Math.abs(after.width - before.width) / 2, "the face changes its shape between them").toBeGreaterThan(50);
+      expect(after.x, "the middle stays where it was").toBeCloseTo(before.x, 0);
+      expect(before.x - middle(), "the zoom was still on its way").toBeGreaterThan(50);
+      expect(zoom().style.left).toBe("16px");
+    } finally {
+      MotionGlobalConfig.useManualTiming = false;
+      cancelFrame(sample);
+      for (const source of sources) source.remove();
+    }
+  });
+
+  it.each([
+    ["is about to put its own zoom back on its place", 20],
+    ["is still moving its own zoom", 700],
+  ])("puts the mouse's zoom at its own card when a finger's hold %s", async (_, heldLeft) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 900 });
+    const cards = [221, 222].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 223 }),
+      spellCosts: {},
+    });
+    const sources = cards.map((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(index === 0 ? heldLeft : 1000, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+      return source;
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const zoom = () => document.querySelector<HTMLElement>("[data-card-preview]")!;
+    const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
+    try {
+      act(() => useUiStore.setState({ touchHoldObjectId: 221 }));
+      const { rerender } = render(preview(0));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      const heldAt = zoom().style.left;
+
+      // The window gets lower and the finger lifts over a resting mouse, all before the next frame.
+      act(() => {
+        Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 800 });
+        window.dispatchEvent(new Event("resize"));
+      });
+      act(() => {
+        useUiStore.setState({ touchHoldObjectId: null });
+        rerender(preview(1));
+      });
+      // Long enough for the hold's last write to land, then until the zoom rests.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+
+      expect(zoom().style.left).not.toBe(heldAt);
+      expect(Number.parseFloat(zoom().style.left) + width() / 2).toBeCloseTo(1060, 0);
+    } finally {
+      act(() => useUiStore.setState({ touchHoldObjectId: null }));
+      for (const source of sources) source.remove();
+    }
   });
 
   it("reuses one preview layer during rapid hand scrubbing", async () => {

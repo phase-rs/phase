@@ -266,6 +266,20 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
         }));
+    // The compressed P0 snapshot predates the lexical pre-entry facts of a
+    // detached staged batch (`detached_staged_entry`): copied from the owner's
+    // `population_devour_snapshot` and `pre_choice_player_life`, installed and
+    // restored within one synchronous scheduler consultation, recheck or
+    // delivery run, never serialized and never persisted.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "detached_staged_entry",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::zone_pipeline::with_detached_staged_entry",
+            "derivability": "A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

@@ -376,12 +376,14 @@ export function PopoverMenu({
       {(open || closing) &&
         createPortal(
           <div
+            key={open ? "open" : "closing"}
             ref={menuRef}
             data-popover-menu=""
             data-state={open ? "open" : "closing"}
             // The fade-out shows a fresh copy of the menu: it takes no focus, no pointer and no accessibility tree entry (a
             // selected item's focus-on-mount would otherwise pull the keyboard back into a menu that is closing, and into nothing
-            // when the copy leaves).
+            // when the copy leaves). Reopening during the fade swaps the key back, so the open copy's focus-on-mount runs again
+            // as on a first open instead of reusing the inert copy's already-mounted items.
             inert={!open}
             aria-hidden={open ? undefined : true}
             role={variant}

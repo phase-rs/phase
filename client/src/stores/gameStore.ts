@@ -35,6 +35,7 @@ import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { announcedSince, arrivedNow } from "../animation/announcedEvents";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
+import { audioManager } from "../audio/AudioManager";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
@@ -727,6 +728,21 @@ export function bindLocalGame(
     || !adapter.mutateLocal || isAuthorityRemote(current.gameMode)) return undefined;
   localBinding = createLocalGameBinding(claim, position, current, trusted);
   return localBinding;
+}
+
+/** The events whose sound an answer keeps: what it cast, made or played. */
+const ANSWER_CUES: ReadonlySet<GameEvent["type"]> = new Set(["SpellCast", "TokenCreated", "LandPlayed"]);
+
+/**
+ * The sounds of an answer given through `dispatch`, which runs no animation: one
+ * of each kind. A caller checks that no other presenter on this seat gets the
+ * same events.
+ */
+function playAnsweredCues(events: GameEvent[]): void {
+  if (typeof document !== "undefined" && document.hidden) return;
+  for (const type of new Set(events.map((event) => event.type))) {
+    if (ANSWER_CUES.has(type)) audioManager.playSfx(type);
+  }
 }
 
 function createLocalGameBinding(
@@ -2367,11 +2383,17 @@ export const useGameStore = create<GameStore>()(
           throw rejection;
         }
         if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return [];
+        // The sound follows the answer's own board, published by this read or a
+        // retry. A refused board, or a later one that covers it, makes none.
+        const { events } = receipt.outcome.result;
+        watchLocalMutationPublication(binding, receipt, () => isLocalGameBindingCurrent(binding), (exact) => {
+          if (exact) playAnsweredCues(events);
+        });
         if (receipt.pair?.kind === "read") {
           const turn = await captureLocalMutation(binding, receipt);
           if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
         } else retryLocalMutationRead(binding, receipt);
-        return receipt.outcome.result.events;
+        return events;
       }
 
       // Save current state for undo. Three conditions must hold:
@@ -2468,7 +2490,10 @@ export const useGameStore = create<GameStore>()(
       // modal answers through here without `runAction`. Show the batch's rolls
       // and scry once its board is committed; `result.events` is also what
       // `runAction` presents, so the board's own dispatch still shows it once.
-      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
+      if (accepted && !result.stale) {
+        presentBatchOnce(result.events, result.events);
+        if (!adapter.presentsOwnReplies) playAnsweredCues(result.events);
+      }
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

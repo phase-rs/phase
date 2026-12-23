@@ -2,7 +2,7 @@
 //!
 //! In v0.148.0 a Class level ability marked whatever had its source's id by then, also a card that
 //! had left and come back face down through Scroll of Fate. A card face down in a merged permanent
-//! came back to its owner's hand without its name. Format 13 changes both (CR 400.7, CR 708.9), so an
+//! came back to its owner's hand without its name. Format 15 changes both (CR 400.7, CR 708.9), so an
 //! older recording has to keep the rules it was made with (`CardIdentityRules`). An ordinary Class
 //! and an ordinary Case are the control.
 //!
@@ -115,7 +115,7 @@ fn released_recordings_end_as_they_were_played() {
     ] {
         let [before, after] = last_two(recording, 12);
         assert_eq!(after, end, "{name}");
-        let [before_today, after_today] = last_two(recording, 13);
+        let [before_today, after_today] = last_two(recording, 15);
         assert_eq!(
             before_today, before,
             "{name}: the same up to the last action"
@@ -135,7 +135,7 @@ fn released_recordings_end_as_they_were_played() {
 
 #[test]
 fn a_released_recording_of_an_ordinary_class_and_case_is_the_same_under_both_rules() {
-    for version in [12, 13] {
+    for version in [12, 15] {
         assert_eq!(last_two(ORDINARY, version)[1], ORDINARY_END, "{version}");
     }
 }
