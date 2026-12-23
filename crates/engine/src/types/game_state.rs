@@ -41352,6 +41352,12 @@ declare_game_state! {
     // N-player support
     #[serde(default)]
     pub seat_order: Vec<PlayerId>,
+    /// Star (Pentagram) deck colour per seat: the wheel-seating input recorded
+    /// at load time (WUBRG-first, `None` for a fully colourless deck). Empty
+    /// means unknown — a pre-Star save or a seat that submitted no deck — and
+    /// the start-of-game reorder treats it as a fail-open no-op.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub star_seat_colors: BTreeMap<PlayerId, Option<ManaColor>>,
     #[serde(default = "FormatConfig::standard")]
     pub format_config: FormatConfig,
     /// CR 801.2c: the per-observer in-range player sets, determined as each
@@ -54952,6 +54958,7 @@ impl GameState {
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
+            star_seat_colors: BTreeMap::new(),
             fixed_team_seed_remainder: config.fixed_team_seed_remainder(),
             format_config: config,
             range_snapshot: None,
@@ -59918,6 +59925,7 @@ impl GameState {
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
+            star_seat_colors: _,
             format_config: _,
             range_snapshot: _,
             fixed_team_seed_remainder: _,
@@ -61446,6 +61454,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
+        star_seat_colors: _,
         format_config: _,
         // COMPARED (`impl PartialEq for GameState` conjunct): the CR 801.2c
         // turn-begin range snapshot is latched rules state, not an
@@ -62244,6 +62253,7 @@ impl PartialEq for GameState {
             && self.current_combat_attacker_restriction_source
                 == other.current_combat_attacker_restriction_source
             && self.seat_order == other.seat_order
+            && self.star_seat_colors == other.star_seat_colors
             && self.format_config == other.format_config
             && self.range_snapshot == other.range_snapshot
             && self.fixed_team_seed_remainder == other.fixed_team_seed_remainder

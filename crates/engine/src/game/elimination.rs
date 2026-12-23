@@ -5273,6 +5273,19 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 events,
             );
         }
+    } else if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        // Star (Pentagram) narrowing of CR 104.2a: a player wins as soon as
+        // all of their enemies have left, no matter who removed them or how —
+        // checked first inside the final else per the charter. The game ends
+        // with winners (possibly several at once) or with nobody left (a
+        // draw); otherwise it continues — and MUST NOT fall through to the
+        // 0-or-1 rule below (unreachable for Star at 5–6 seats, where
+        // living==1 always has a Star winner; degenerate rings continue
+        // winnerless by design, D-P2-1).
+        let winners = super::star::star_winners_from_living(state);
+        if !winners.is_empty() || living.is_empty() {
+            end_game(state, winners.first().copied(), events);
+        }
     } else {
         // Non-team: game over when 0 or 1 living players
         if living.len() <= 1 {
@@ -5333,6 +5346,12 @@ pub fn game_winners(state: &GameState) -> Vec<PlayerId> {
     else {
         return Vec::new();
     };
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        // Recomputed from the living set: `end_game` eliminates nobody, so
+        // allies are still living at GameOver and the recompute is exact —
+        // including simultaneous co-winners the single-seat record cannot name.
+        return super::star::star_winners_from_living(state);
+    }
     super::topology::winning_side(state, winner)
 }
 
@@ -10354,5 +10373,165 @@ mod r4b_staged_elimination_tests {
             "the departed owner's objects leave the game"
         );
         assert_eq!(state.objects[&b].zone, Zone::Exile);
+    }
+}
+
+#[cfg(test)]
+mod star_win_loss_tests {
+    use super::*;
+    use crate::types::format::FormatConfig;
+
+    fn setup_star() -> GameState {
+        let mut state = GameState::new(FormatConfig::star(), 5, 42);
+        state.turn_number = 1;
+        state
+    }
+
+    fn star_seat(n: u8) -> PlayerId {
+        PlayerId(n)
+    }
+
+    /// Row 7d-unit: a "you win" effect eliminates ALL living opponents — in
+    /// Star every other seat is an opponent, so allies fall too (C-P2-5) —
+    /// and the Star arm confirms the winner. Funnel body untouched.
+    #[test]
+    fn star_win_by_effect_eliminates_allies_and_wins() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        win_by_effect(&mut state, star_seat(0), &mut events);
+
+        for seat in 1..5 {
+            assert!(
+                state.players[seat as usize].is_eliminated,
+                "seat {seat} (ally or enemy) loses to the effect win"
+            );
+        }
+        assert!(!state.players[0].is_eliminated);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+    }
+
+    /// Row 7d-unit: an "opponent loses" effect removing the last living enemy
+    /// wins through the Star arm; allies stay living.
+    #[test]
+    fn star_lose_by_effect_on_last_enemy_wins() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        // Seat 0's enemies on the 0..4 ring are seats 2 and 3: the first falls
+        // through the simultaneous funnel while the game goes on.
+        eliminate_players_simultaneously(
+            &mut state,
+            &[star_seat(2)],
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "one living enemy left: the game continues"
+        );
+
+        lose_by_effect(&mut state, &[star_seat(3)], &mut events);
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+        for seat in [1u8, 4] {
+            assert!(
+                !state.players[seat as usize].is_eliminated,
+                "ally seat {seat} stays living"
+            );
+        }
+    }
+
+    /// Row 7d-unit: a settled batch removing the last enemies together wins
+    /// (CR 704.3 shape through `settle_event_outcomes`).
+    #[test]
+    fn star_settled_batch_win() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![star_seat(2), star_seat(3)],
+                winners: vec![],
+            },
+            &mut events,
+        );
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+    }
+
+    /// Row 7d-unit CR 104.3f: a winner who also loses in the same event loses
+    /// instead of winning — no win, and the game goes on.
+    #[test]
+    fn star_settled_winner_also_loses_is_no_win() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![star_seat(0)],
+                winners: vec![star_seat(0)],
+            },
+            &mut events,
+        );
+
+        assert!(state.players[0].is_eliminated);
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "the 104.3f loser wins nothing and nobody else's enemies all left: {:?}",
+            state.waiting_for
+        );
+        assert!(game_winners(&state).is_empty());
+    }
+
+    /// Row 7d-unit hostile: an effect win naming an already-departed seat
+    /// still eliminates that seat's living opponents (untouched settlement
+    /// semantics) — here everybody else, so the table draws with nobody left.
+    #[test]
+    fn star_settled_win_by_departed_seat_draws() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        eliminate_players_simultaneously(
+            &mut state,
+            &[star_seat(0)],
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: seat 0's departure alone ends nothing"
+        );
+
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![],
+                winners: vec![star_seat(0)],
+            },
+            &mut events,
+        );
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: None },
+            "every living opponent of the departed winner loses: a 0-left draw"
+        );
+        assert!(game_winners(&state).is_empty());
     }
 }

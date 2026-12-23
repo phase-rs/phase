@@ -316,6 +316,22 @@ pub fn opponents_unlimited(state: &GameState, player: PlayerId) -> Vec<PlayerId>
         .collect()
 }
 
+/// The seats `player`'s tactical decisions weigh as targets: in Star the
+/// living enemies (positional enemies filtered by liveness, in seat order) —
+/// allies are attackable but never the win condition — and `opponents()`
+/// everywhere else. `pub` because phase-ai is a separate crate; ZERO in-phase
+/// consumers (P3 consumes; P2 must not).
+pub fn tactical_targets(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        super::star::star_enemies(state, player)
+            .into_iter()
+            .filter(|&enemy| is_alive(state, enemy))
+            .collect()
+    } else {
+        opponents(state, player)
+    }
+}
+
 /// CR 115.10a: the opponents of `player` that may be CHOSEN — [`opponents`] narrowed by
 /// [`player_exists_for_choice`].
 ///

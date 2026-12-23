@@ -25739,6 +25739,7 @@ fn build_contest_rounds(
 /// are not about it use `start_game_winner_plays_first`.
 pub fn start_game(state: &mut GameState) -> ActionResult {
     let before = state.clone();
+    super::star::order_star_seats_by_deck_color(state);
     if state.seat_order.is_empty() {
         return start_game_with_starting_player(state, PlayerId(0));
     }
@@ -25852,6 +25853,7 @@ pub fn start_game_with_starting_player(
     let before = state.clone();
     let mut events = Vec::new();
     state.outside_game_cards_brought_in.clear();
+    super::star::order_star_seats_by_deck_color(state);
     // CR 904.6: default Archenemy forces the archenemy to take the first turn,
     // overriding any passed starter. Horde reuses the OneVsMany topology but the
     // survivors go first, so it must honor the passed starting player (a survivor)
@@ -25931,6 +25933,7 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
     let before = state.clone();
     let mut events = Vec::new();
     state.outside_game_cards_brought_in.clear();
+    super::star::order_star_seats_by_deck_color(state);
     let starting_player = super::topology::archenemy(state).unwrap_or(PlayerId(0));
 
     events.push(GameEvent::GameStarted);
