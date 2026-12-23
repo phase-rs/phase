@@ -19,10 +19,10 @@ use serde_json::Value;
 const OWNER: PlayerId = PlayerId(0);
 const FOE: PlayerId = PlayerId(1);
 
-/// Four seats, and every event from the first main phase of the turn after Flamewar was cast:
-/// Flamewar's intel counters on two cards exiled face down, Battlegrowth on a Bears that Cloudshift blinked, Fate Transfer moving that counter to
-/// another Bears, and Unexpected Fangs on a manifested card, with All Will Be One's trigger for
-/// both of its counters still on the stack.
+/// Four seats, and every event of the later turn on which Flamewar may attack, from its first
+/// main phase on: intel counters on two cards exiled face down, Battlegrowth on a Bears that
+/// Cloudshift blinked, Fate Transfer moving that counter to another Bears, and Unexpected Fangs on
+/// a manifested card, with All Will Be One's trigger for both of its counters still on the stack.
 pub struct Board {
     pub state: GameState,
     pub events: Vec<GameEvent>,
