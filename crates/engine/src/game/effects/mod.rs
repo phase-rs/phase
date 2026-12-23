@@ -67134,7 +67134,10 @@ mod tests {
     /// introduces no population, so it does not take "those creatures"/"they"
     /// away from the head. (a) is Motivated Pony's order and (b) its reverse; (c) and
     /// (d) are the controls: a real later producer still competes, both as the next node
-    /// and below an in-place reader.
+    /// and below an in-place reader. No printed card has the shapes of (b), (c) or (d).
+    /// The nearest are Motivated Pony ("untap those creatures and they get an additional
+    /// +2/+2 until end of turn") for (b), and Outlaws' Fury ("Creatures you control get
+    /// +2/+0 until end of turn. ... exile the top card of your library.") for (c) and (d).
     #[test]
     fn in_place_readers_do_not_compete_for_the_anaphor() {
         let state = GameState::new_two_player(7);

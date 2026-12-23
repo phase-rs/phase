@@ -20200,7 +20200,11 @@ mod tests {
     /// subject-predicate parser. A P/T `they [each] get ...` conjunct splits only
     /// as a complete predicate (Motivated Pony: "... and they get an additional
     /// +2/+2 until end of turn"); one that carries a rider (unless / for each /
-    /// where X) stays unsplit, because the split would drop the rider.
+    /// where X) stays unsplit, because the split would drop the rider. No printed card
+    /// joins "they each get" or a pump with a rider by "and"; the nearest are the separate
+    /// sentences of Synchronized Strike ("They each get +2/+2 until end of turn.") and
+    /// Rhystic Shield ("They get an additional +0/+2 until end of turn unless any player
+    /// pays {2}.").
     #[test]
     fn bare_and_clause_starts_on_they_anaphoric_continuous_subject() {
         assert!(starts_bare_and_clause(
