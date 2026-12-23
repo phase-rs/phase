@@ -19,6 +19,20 @@ export function pressIdentity(control: Element) {
 
 export type PressIdentity = ReturnType<typeof pressIdentity>;
 
+/**
+ * Names a control by what stays the same when its card is built anew: which object it is, which stay on the battlefield, which
+ * group, and which control of that card. `undefined` when the card does not say all of that.
+ */
+export function rebuiltControlKey(control: Element): string | undefined {
+  const { object, id, incarnation, group, occurrences } = pressIdentity(control);
+  if (!object || id === undefined || incarnation === undefined || (group !== undefined && occurrences === undefined)) return undefined;
+  const isCard = control === object;
+  return JSON.stringify([
+    id, incarnation, group, occurrences, isCard, control.tagName, control.getAttribute("role"),
+    isCard ? null : control.getAttribute("aria-label") ?? control.textContent,
+  ]);
+}
+
 // A fresh projection replaces both objects even for Show AI Hand. The digest
 // identifies prompt content, while the window and slot IDs distinguish
 // successive decisions with identical content (including priority window 0).
@@ -179,16 +193,21 @@ export function isPressCancel(event: Event): boolean {
   return pressCancels.has(event);
 }
 
-const replayedFrom = new WeakMap<Event, Event>();
+const replayedFrom = new WeakMap<Event, { original: Event; madeAt: number }>();
 
-/** Marks an event a seat replays from its still picture: it says what `original` did then, not now. */
-export function markSeatReplay(event: Event, original: Event): void {
-  replayedFrom.set(event, original);
+/** Marks an event a seat replays from its still picture: it says what `original` did at `madeAt` (`performance.now()`), not now. */
+export function markSeatReplay(event: Event, original: Event, madeAt = performance.now()): void {
+  replayedFrom.set(event, { original, madeAt });
 }
 
 /** The event on a seat's still picture that this one replays, if it is a replay. */
 export function seatReplayOf(event: Event): Event | undefined {
-  return replayedFrom.get(event);
+  return replayedFrom.get(event)?.original;
+}
+
+/** When a seat's picture handled this event, on the clock of `performance.now()`, or now for a live event. A seat can deliver one late. */
+export function madeAt(event: Event): number {
+  return replayedFrom.get(event)?.madeAt ?? performance.now();
 }
 
 const pictured = new WeakMap<Element, { readonly live: Element; readonly data: ReadonlyMap<string, string> }>();
