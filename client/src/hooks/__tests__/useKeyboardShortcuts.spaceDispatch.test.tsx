@@ -403,15 +403,15 @@ describe("keys while a dialog's answer is in flight", () => {
     selected.mockRestore();
   });
 
-  it("leaves a focused button elsewhere its own Enter", () => {
+  // Enter presses a button on keydown, Space on keyup.
+  it.each([["Enter", "Enter"], [" ", "Space"]])("leaves a focused button elsewhere its own %j", (key, code) => {
     const prompt = buildPriorityWaitingFor();
     seedGame("ai", prompt);
     const { getByRole } = render(<><KeyboardHarness /><button type="button">Menu</button></>);
     act(() => useUiStore.setState({ answeredPrompt: prompt }));
 
-    const notCancelled = fireEvent.keyDown(getByRole("button"), { key: "Enter", code: "Enter" });
-
-    expect(notCancelled).toBe(true);
+    expect(fireEvent.keyDown(getByRole("button"), { key, code })).toBe(true);
+    expect(fireEvent.keyUp(getByRole("button"), { key, code })).toBe(true);
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 

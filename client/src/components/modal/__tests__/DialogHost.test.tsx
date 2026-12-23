@@ -569,9 +569,9 @@ describe("DialogHost around an answered prompt", () => {
     act(() => option.focus());
     act(() => useUiStore.setState({ answeredPrompt: asked }));
     act(() => option.blur());
-    act(() => setWaitingFor(priority));
     expect(document.activeElement).not.toBe(option);
 
+    // Undone before the next board lands, so the dialog never unmounts.
     act(() => setWaitingFor({ ...asked }));
     expect(document.activeElement).toBe(option);
 

@@ -856,6 +856,7 @@ describe("a dialog prompt's answer while it animates", () => {
 
     const pending = dispatchAction(answer, 0);
     await flushDispatchContinuations();
+    expect(director.play).toHaveBeenCalled();
     expect(useUiStore.getState().answeredPrompt).toBeNull();
 
     play.resolve();
