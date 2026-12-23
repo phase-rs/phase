@@ -28,12 +28,14 @@
 
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{ContinuousModification, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1198,9 +1200,14 @@ fn expropriate_money_votes_prompt_successively_without_priority_and_gain_control
 fn expropriate_all_time_votes_take_three_extra_turns_and_exile_it() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let expropriate = scenario
-        .add_spell_to_hand_from_oracle(P0, "Expropriate", false, EXPROPRIATE)
-        .id();
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let expropriate = scenario.add_real_card(P0, "Expropriate", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..9)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
     stock_seats(&mut scenario, &[P0, P1, P2], 0);
     let mut runner = scenario.build();
 
