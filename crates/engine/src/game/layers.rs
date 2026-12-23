@@ -6182,6 +6182,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget

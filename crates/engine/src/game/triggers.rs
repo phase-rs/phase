@@ -20668,6 +20668,7 @@ fn latched_property_kind(
             chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
         }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -23361,6 +23362,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // counterpart of `TargetFilter::HasChosenName`.
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }

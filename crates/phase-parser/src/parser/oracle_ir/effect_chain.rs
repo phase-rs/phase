@@ -1084,6 +1084,18 @@ pub(crate) struct ClauseIr {
     /// chooser injected — a fail-closed, match-NOTHING filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) printed_color_choice: Option<ChoiceType>,
+    /// CR 702.158b + CR 608.2c: this clause's text printed its own sector choice
+    /// ("in the sector of your choice"), captured from `ParseContext` after this
+    /// chunk was parsed. Declared per-clause provenance — assembly gates the
+    /// injected `Effect::Choose(Sector)` on THIS, never on a shape scan of the
+    /// lowered tree ("antecedents are named, never searched").
+    ///
+    /// Propagated by `absorb_clause` like every other intrinsic field: dropping it
+    /// there is compile-silent (the `ClauseDraft` default supplies `None`) and
+    /// would leave a nested-chain clause with `IsChosenSector` stamped and no
+    /// chooser injected — a fail-closed, match-NOTHING filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) printed_sector_choice: Option<ChoiceType>,
     /// CR 608.2c: the group a later clause's `TargetFilter::DeclaredPlayer` names
     /// this clause by; lowered onto its node's `declares_chosen_group`. Set by the
     /// chunk loop after the clause is pushed, and propagated by `absorb_clause`.
@@ -1242,6 +1254,7 @@ impl ClauseIr {
             optional_player_actor,
             declared_target_choice_timing,
             printed_color_choice,
+            printed_sector_choice,
             declared_player_group,
             chosen_color_grant,
             placement,
@@ -1285,6 +1298,7 @@ impl ClauseIr {
         *optional_player_actor = None;
         *declared_target_choice_timing = None;
         *printed_color_choice = None;
+        *printed_sector_choice = None;
         *declared_player_group = None;
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
@@ -1477,6 +1491,7 @@ impl ClauseIrBuilder {
             optional_player_actor: None,
             declared_target_choice_timing: None,
             printed_color_choice: None,
+            printed_sector_choice: None,
             declared_player_group: None,
             placement: ClausePlacement::Sibling,
             head_window: None,
@@ -1573,6 +1588,7 @@ impl ClauseIrBuilder {
         .optional_player_actor(c.optional_player_actor)
         .declared_target_choice_timing(c.declared_target_choice_timing)
         .printed_color_choice(c.printed_color_choice)
+        .printed_sector_choice(c.printed_sector_choice)
         .declared_player_group(c.declared_player_group)
         .head_window(c.head_window)
         .push();
@@ -1679,6 +1695,7 @@ struct ClauseDraftFields<'a> {
     optional_player_actor: Option<TargetFilter>,
     declared_target_choice_timing: Option<TargetChoiceTiming>,
     printed_color_choice: Option<ChoiceType>,
+    printed_sector_choice: Option<ChoiceType>,
     declared_player_group: Option<ChosenGroupId>,
     placement: ClausePlacement,
     head_window: Option<Duration>,
@@ -1884,6 +1901,22 @@ impl ClauseDraft<'_> {
     /// filter with no `Effect::Unimplemented` and no parse warning.
     pub(crate) fn printed_color_choice(mut self, v: Option<ChoiceType>) -> Self {
         self.0.printed_color_choice = v;
+        self
+    }
+    /// CR 702.158b + CR 608.2c: declare that THIS clause's text printed its own
+    /// sector choice ("… in the sector of your choice").
+    ///
+    /// The only writer is the chain chunk loop, lifting
+    /// `ParseContext::pending_printed_sector_choice` immediately after the chunk
+    /// parses. Setting it here is what licenses `assemble_effect_chain` to
+    /// inject the matching `Effect::Choose(Sector)`; the injector reads THIS
+    /// declared provenance and never a shape scan of the lowered tree, so a
+    /// clause that stamped `FilterProp::IsChosenSector` and a clause that gets a
+    /// chooser are the same clause by construction. Leaving it `None` on a
+    /// clause that did stamp the filter yields a fail-closed, match-NOTHING
+    /// filter with no `Effect::Unimplemented` and no parse warning.
+    pub(crate) fn printed_sector_choice(mut self, v: Option<ChoiceType>) -> Self {
+        self.printed_sector_choice = v;
         self
     }
     pub(crate) fn declared_player_group(mut self, v: Option<ChosenGroupId>) -> Self {
@@ -2266,6 +2299,7 @@ impl ClauseDraftFields<'_> {
             optional_player_actor: self.optional_player_actor,
             declared_target_choice_timing: self.declared_target_choice_timing,
             printed_color_choice: self.printed_color_choice,
+            printed_sector_choice: self.printed_sector_choice,
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
                 &self.source_text,
             ),

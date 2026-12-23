@@ -1414,6 +1414,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -17666,6 +17667,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::IsChosenCreatureType { .. }
                 | FilterProp::MostPrevalentCreatureTypeIn { .. }
                 | FilterProp::IsChosenColor { .. }
+                | FilterProp::IsChosenSector
                 | FilterProp::IsChosenCardType
                 | FilterProp::MatchesLastChosenCardPredicate
                 | FilterProp::HasSingleTarget
@@ -45048,6 +45050,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -48460,6 +48463,7 @@ fn cant_cast_filter_matches_for(
                 crate::game::filter::spell_has_chosen_name(spell_obj, fused, n)
             }
             ChosenAttribute::Color(_)
+            | ChosenAttribute::Sector(_)
             | ChosenAttribute::CreatureType(_)
             | ChosenAttribute::BasicLandType(_)
             | ChosenAttribute::CardType(_)

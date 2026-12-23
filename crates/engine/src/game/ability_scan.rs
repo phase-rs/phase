@@ -3521,6 +3521,7 @@ fn scan_choice_type(choice: &ChoiceType, mode: ScanMode) -> Axes<'_> {
         }
         ChoiceType::CreatureType { options: _ }
         | ChoiceType::Color { excluded: _ }
+        | ChoiceType::Sector
         | ChoiceType::OddOrEven
         | ChoiceType::BasicLandType
         | ChoiceType::CardType { options: _ }
@@ -7095,6 +7096,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
         | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source | crate::types::ability::ChosenColorBy::SourceLinked }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget

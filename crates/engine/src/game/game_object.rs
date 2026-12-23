@@ -5808,6 +5808,25 @@ impl GameObject {
         })
     }
 
+    /// CR 608.2d + CR 702.158d: "the current answer" — the most recently
+    /// chosen sector designation. Newest (last match), the `.rev()` idiom
+    /// `chosen_card_name` already uses. Each resolution announces its own
+    /// answer, so a re-activated persisting chooser reads its latest choice.
+    /// Neither `game/filter.rs` `IsChosenSector` arm calls this: the object-path
+    /// arm inlines the same `.rev()` scan because its `source` is a
+    /// `SourceContext` carrying its own `chosen_attributes`, not a
+    /// `GameObject`, and the spell-path arm is constant-`false` because a
+    /// `SpellCastRecord` carries no sector to compare. This stays the B4-blessed
+    /// live-object reader for P4 runtime consumers; unit-pinned here in P3.
+    /// Unlike color, there is no linked oldest-match twin: no 607.2d consumer
+    /// reads sectors.
+    pub fn current_chosen_sector(&self) -> Option<Sector> {
+        self.chosen_attributes.iter().rev().find_map(|a| match a {
+            ChosenAttribute::Sector(s) => Some(*s),
+            _ => None,
+        })
+    }
+
     /// CR 106.1b: Look up the mana type(s) noted by a past `Effect::NoteManaSpent`
     /// resolution on this permanent's own ability ("this artifact's last noted
     /// type" — Jeweled Amulet). Read by `ManaProduction::NotedType`.

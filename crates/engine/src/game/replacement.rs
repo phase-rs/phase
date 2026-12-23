@@ -17827,7 +17827,8 @@ pub(super) fn current_self_enter_replacement_modifiers(
                     | ChosenAttribute::Counter(_)
                     | ChosenAttribute::Direction(_)
                     | ChosenAttribute::CopiableSnapshot(_)
-                    | ChosenAttribute::NotedManaSpent(_) => None,
+                    | ChosenAttribute::NotedManaSpent(_)
+                    | ChosenAttribute::Sector(_) => None,
                 })
         }) {
             *enter_with_choices = Some(Box::new(crate::types::proposed_event::EntryChoices(vec![

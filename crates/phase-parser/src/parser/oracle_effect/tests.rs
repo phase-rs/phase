@@ -89481,6 +89481,9 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        // A sector prop is not a colour prop, and it boxes no nested filter,
+        // so `false` is its answer in THIS (colour) walker, not a default.
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -89741,7 +89744,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
 /// distinction matters enough to spell out. `FilterProp::IsChosenColor` is
 /// stamped by the printed-qualifier arm inside the GENERAL type-phrase parser
 /// (`parser/oracle_target.rs` `parse_type_phrase_folding_with_ctx`), gated only on
-/// `ChosenColorQualifierScope::ChainBound` — which `oracle_effect/mod.rs` sets
+/// `PrintedChoiceQualifierScope::ChainBound` — which `oracle_effect/mod.rs` sets
 /// for EVERY chunk of EVERY chain. So the grammar does not forbid the prop from
 /// landing in a sibling mass-effect object filter: `ChangeZoneAll`, `PumpAll`,
 /// `GainControlAll`, `PutCounterAll`, `CounterAll` and `GoadAll` all carry an
@@ -90404,7 +90407,7 @@ fn chosen_color_pairing_violation(def: &AbilityDefinition) -> bool {
 /// never be stamped into a lowered tree that has no `Effect::Choose(Color)` to
 /// bind it.
 ///
-/// This is the runnable half of `ChosenColorQualifierScope`'s clone-inheritance
+/// This is the runnable half of `PrintedChoiceQualifierScope`'s clone-inheritance
 /// rule. The hazard it detects is not hypothetical in shape: a throwaway
 /// `ParseContext` clone inherits `ChainBound`, stamps the filter, and then drops
 /// the `pending_printed_color_choice` that would have injected the chooser —
@@ -90561,10 +90564,10 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
 /// multi-carrier arm uses.
 #[test]
 fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
-    fn sole_color_carrier() -> Vec<PrintedColorCarrier> {
-        vec![PrintedColorCarrier {
+    fn sole_color_carrier() -> Vec<PrintedChoiceCarrier> {
+        vec![PrintedChoiceCarrier {
             choice: ChoiceType::color(),
-            scope: PrintedColorCarrierScope::SoleClause,
+            scope: PrintedChoiceCarrierScope::SoleClause,
         }]
     }
     fn chooser_head(choice_type: ChoiceType) -> AbilityDefinition {
@@ -90737,6 +90740,1344 @@ fn two_printed_color_choices_in_one_chain_are_refused_not_collapsed() {
     assert!(
         tree_has_is_chosen_color(&single),
         "one carrier still stamps its filter: {single:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Printed sector-choice object-filter qualifier (CR 702.158b) — SHAPE tests.
+// ---------------------------------------------------------------------------
+
+/// True when THIS node is a sector chooser — the
+/// `Effect::Choose { ChoiceType::Sector, .. }` whose `persist` write is the only
+/// thing `FilterProp::IsChosenSector`'s fail-closed read can bind against
+/// (CR 702.158b + CR 702.158d). Deliberately node-local: the tests below
+/// distinguish "the wrap is at the chain HEAD" from "a chooser exists somewhere
+/// in the tree", and only [`collect_defs`] supplies the second.
+fn is_sector_choice(def: &AbilityDefinition) -> bool {
+    matches!(
+        &*def.effect,
+        Effect::Choose {
+            choice_type: ChoiceType::Sector,
+            ..
+        }
+    )
+}
+
+/// Structural (never string-scanning) check for `FilterProp::IsChosenSector`.
+///
+/// EXHAUSTIVE by construction over the whole OBJECT-FILTER type closure — the
+/// sector twin of [`filter_has_chosen_color`], same three-enum closure
+/// (`TargetFilter` / `FilterProp` / `PlayerFilter`, mutually recursive, no
+/// `_ => false` fallback). A new variant that nests another filter in ANY of
+/// the three is therefore a COMPILE ERROR rather than a silent hole in the
+/// sector `V-PAIR` pairing invariant below.
+///
+/// STATED BOUNDARY, carried from the colour twin: the walk descends every
+/// nested FILTER field, and deliberately does NOT descend the QUANTITY
+/// sub-expressions two of these variants also carry
+/// (`PlayerFilter::ControlsCount.count`, `PlayerFilter::PlayerAttribute.attr` /
+/// `.value`), even though a `QuantityExpr` / `QuantityRef` can itself embed a
+/// `TargetFilter` (`QuantityRef::ObjectCount { filter }`). Those are COUNT
+/// expressions, not the filter of the objects an effect AFFECTS, and the
+/// affected-object filter is `V-PAIR`'s whole subject. The leaf variants in
+/// this function's final arm carry no nested filter at all, so `false` is their
+/// answer, not a default.
+fn filter_has_chosen_sector(f: &TargetFilter) -> bool {
+    match f {
+        TargetFilter::Typed(tf) => tf.properties.iter().any(prop_has_chosen_sector),
+        TargetFilter::Not { filter } => filter_has_chosen_sector(filter),
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+            filters.iter().any(filter_has_chosen_sector)
+        }
+        TargetFilter::TrackedSetFiltered { filter, .. } => filter_has_chosen_sector(filter),
+        TargetFilter::ChosenDamageSource { filter } => {
+            filter.as_deref().is_some_and(filter_has_chosen_sector)
+        }
+        TargetFilter::PlayerMatching { player } => player_filter_has_chosen_sector(player),
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        // Per-member owner anchor: carries no nested filter, so `false` like
+        // the other leaf variants above.
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+/// Structural check for `FilterProp::IsChosenSector` at the PROPERTY level —
+/// both the base case (the prop itself) and every filter a prop can box. The
+/// sector twin of [`prop_has_chosen_color`]: same nesting arms (`Targets`,
+/// `TargetsOnly`, `DistinctFrom`, `DifferentNameFrom`, `SharesQuality`,
+/// `CanEnchant`, `AttachedTo`-Host, `ControllerMatches`, `AnyOf` / `Not`), so
+/// a stamped prop sitting arbitrarily deep is still seen. The leaf variants in
+/// the final arm carry no nested filter at all.
+fn prop_has_chosen_sector(p: &FilterProp) -> bool {
+    match p {
+        // THE BASE CASE.
+        FilterProp::IsChosenSector => true,
+        // Nested `FilterProp` — the property-level combinators.
+        FilterProp::AnyOf { props } => props.iter().any(prop_has_chosen_sector),
+        FilterProp::Not { prop } => prop_has_chosen_sector(prop),
+        // Nested `TargetFilter`.
+        FilterProp::CanEnchant { target } => filter_has_chosen_sector(target),
+        FilterProp::DifferentNameFrom { filter } => filter_has_chosen_sector(filter),
+        FilterProp::DistinctFrom { reference } => filter_has_chosen_sector(reference),
+        FilterProp::SharesQuality { reference, .. } => {
+            reference.as_deref().is_some_and(filter_has_chosen_sector)
+        }
+        FilterProp::TargetsOnly { filter } => filter_has_chosen_sector(filter),
+        FilterProp::Targets { filter } => filter_has_chosen_sector(filter),
+        // CR 701.3a: the filter-matched host axis boxes a whole `TargetFilter`,
+        // so a stamped prop can sit inside it.
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host { filter },
+        } => filter_has_chosen_sector(filter),
+        // Nested `PlayerFilter`.
+        FilterProp::ControllerMatches { player } => player_filter_has_chosen_sector(player),
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::Counters { .. }
+        | FilterProp::Cmc { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo {
+            to: crate::types::ability::AttachmentReferent::Source,
+        }
+        | FilterProp::AttachedTo {
+            to: crate::types::ability::AttachmentReferent::Recipient,
+        }
+        | FilterProp::AttachedTo {
+            to: crate::types::ability::AttachmentReferent::Player { .. },
+        }
+        | FilterProp::AttachedTo {
+            to: crate::types::ability::AttachmentReferent::DeclaredTarget { .. },
+        }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::HasColor { .. }
+        | FilterProp::PtComparison { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::HasSupertype { .. }
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        // A colour prop is not a sector prop, and it boxes no nested filter,
+        // so `false` is its answer in THIS (sector) walker, not a default.
+        | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::NotColor { .. }
+        | FilterProp::NotSupertype { .. }
+        | FilterProp::Suspected
+        | FilterProp::Prepared
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::Other { .. } => false,
+    }
+}
+
+/// Structural check for `FilterProp::IsChosenSector` reached through a
+/// `PlayerFilter` — the third node of the object-filter closure. The sector
+/// twin of [`player_filter_has_chosen_color`]: `OpponentDealtDamage` boxes a
+/// source `TargetFilter` (CR 120.9), `ControlsCount` and `TrackedSetPossessor`
+/// each carry one outright, and `AllExcept`, `OpponentExcept` and `AnyOf`
+/// recurse into `PlayerFilter` itself. Every other variant carries no nested
+/// filter. The `..` on `ControlsCount` is the quantity-field boundary
+/// [`filter_has_chosen_sector`] states.
+fn player_filter_has_chosen_sector(pf: &PlayerFilter) -> bool {
+    match pf {
+        PlayerFilter::OpponentDealtDamage { source, .. } => {
+            source.as_deref().is_some_and(filter_has_chosen_sector)
+        }
+        PlayerFilter::AllExcept { exclude, .. } => player_filter_has_chosen_sector(exclude),
+        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_has_chosen_sector),
+        PlayerFilter::ControlsCount { filter, .. } => filter_has_chosen_sector(filter),
+        PlayerFilter::TrackedSetPossessor { filter, .. } => filter_has_chosen_sector(filter),
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::DefendingPlayer
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::PlayerAttribute { .. }
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::GrantingObjectCaster => false,
+    }
+}
+
+/// Structural (never string-scanning) check for `FilterProp::IsChosenSector`
+/// in an effect's object filter. The sector twin of
+/// [`effect_filter_has_chosen_color`]: same mass-effect base cases, PLUS
+/// `PutCounterAll` — the colour twin answers `false` there because no colour
+/// text reaches it, but sector's −1 ("Put a +1/+1 counter on each creature in
+/// the sector of your choice.") lowers to `PutCounterAll` with the stamped
+/// filter, so the sector walker must descend into it or `V-PAIR` goes blind on
+/// a live root.
+///
+/// What the exhaustiveness buys is carried from the colour twin: every variant
+/// is a written-down decision rather than a wildcard, and a variant added
+/// after this is a compile error until someone makes that decision too.
+fn effect_filter_has_chosen_sector(effect: &Effect) -> bool {
+    match effect {
+        Effect::BounceAll { target, .. }
+        | Effect::DestroyAll { target, .. }
+        | Effect::DamageAll { target, .. } => filter_has_chosen_sector(target),
+        Effect::PutCounterAll { target, .. } => filter_has_chosen_sector(target),
+        Effect::PreventDamage {
+            damage_source_filter,
+            ..
+        } => damage_source_filter
+            .as_ref()
+            .is_some_and(filter_has_chosen_sector),
+        Effect::SetSchemeInMotion { target } => filter_has_chosen_sector(target),
+        Effect::SetTapState { .. }
+        | Effect::RemoveCounter { .. }
+        | Effect::Sacrifice { .. }
+        | Effect::DiscardCard { .. }
+        | Effect::Mill { .. }
+        | Effect::Scry { .. }
+        | Effect::PumpAll { .. }
+        | Effect::DamageEachPlayer { .. }
+        | Effect::ChangeZone { .. }
+        | Effect::ChangeZoneAll { .. }
+        | Effect::Dig { .. }
+        | Effect::GainControl { .. }
+        | Effect::GainControlAll { .. }
+        | Effect::ControlNextTurn { .. }
+        | Effect::Attach { .. }
+        | Effect::UnattachAll { .. }
+        | Effect::Surveil { .. }
+        | Effect::Fight { .. }
+        | Effect::Bounce { .. }
+        | Effect::Explore
+        | Effect::ExploreAll { .. }
+        | Effect::Investigate
+        | Effect::Tribute { .. }
+        | Effect::TimeTravel
+        | Effect::BecomeMonarch { .. }
+        | Effect::NoOp
+        | Effect::Proliferate
+        | Effect::ProliferateTarget { .. }
+        | Effect::Populate
+        | Effect::Clash
+        | Effect::Behold { .. }
+        | Effect::EndTheTurn
+        | Effect::EndCombatPhase
+        | Effect::Vote { .. }
+        | Effect::SeparateIntoPiles { .. }
+        | Effect::ExileTopCardContest { .. }
+        | Effect::SwitchPT { .. }
+        | Effect::CopySpell { .. }
+        | Effect::EpicCopy { .. }
+        | Effect::CastCopyOfCard { .. }
+        | Effect::CopyTokenOf { .. }
+        | Effect::CreateTokenCopyFromPool { .. }
+        | Effect::Myriad
+        | Effect::Encore
+        | Effect::CombineHost { .. }
+        | Effect::ChooseAugmentAndCombineWithHost { .. }
+        | Effect::Meld { .. }
+        | Effect::ExileHaunting { .. }
+        | Effect::HideawayConceal { .. }
+        | Effect::CopyTokenBlockingAttacker { .. }
+        | Effect::BecomeCopy { .. }
+        | Effect::ChoosePermanent { .. }
+        | Effect::GainActivatedAbilitiesOfTarget { .. }
+        | Effect::ChooseCard { .. }
+        | Effect::PutCounter { .. }
+        | Effect::ChooseCounterKind { .. }
+        | Effect::PutChosenCounter { .. }
+        | Effect::MultiplyCounter { .. }
+        | Effect::ChooseCounterAdjustment { .. }
+        | Effect::DoublePT { .. }
+        | Effect::DoublePTAll { .. }
+        | Effect::MoveCounters { .. }
+        | Effect::ReproduceEventCounters { .. }
+        | Effect::Animate { .. }
+        | Effect::ReturnAsAura { .. }
+        | Effect::RegisterBending { .. }
+        | Effect::GenericEffect { .. }
+        | Effect::Cleanup { .. }
+        | Effect::Mana { .. }
+        | Effect::Discard { .. }
+        | Effect::Shuffle { .. }
+        | Effect::Transform { .. }
+        | Effect::FlipPermanent { .. }
+        | Effect::SearchLibrary { .. }
+        | Effect::SearchOutsideGame { .. }
+        | Effect::OpenBoosterPack { .. }
+        | Effect::RevealHand { .. }
+        | Effect::RevealFromHand { .. }
+        | Effect::Reveal { .. }
+        | Effect::RevealChosenNumbers { .. }
+        | Effect::RevealTop { .. }
+        | Effect::ExileTop { .. }
+        | Effect::ExileFaceDownPile { .. }
+        | Effect::TargetOnly { .. }
+        | Effect::Choose { .. }
+        | Effect::OpponentGuess { .. }
+        | Effect::SwapChosenLabels { .. }
+        | Effect::ChooseDamageSource { .. }
+        | Effect::Suspect { .. }
+        | Effect::Unsuspect { .. }
+        | Effect::Connive { .. }
+        | Effect::PhaseOut { .. }
+        | Effect::PhaseIn { .. }
+        | Effect::ForceBlock { .. }
+        | Effect::ForceAttack { .. }
+        | Effect::SolveCase
+        | Effect::BecomePrepared { .. }
+        | Effect::BecomeUnprepared { .. }
+        | Effect::BecomeSaddled { .. }
+        | Effect::SetClassLevel { .. }
+        | Effect::CreateDelayedTrigger { .. }
+        | Effect::CreateBoon { .. }
+        | Effect::AddTargetReplacement { .. }
+        | Effect::AddRestriction { .. }
+        | Effect::ReduceNextSpellCost { .. }
+        | Effect::GrantNextSpellAbility { .. }
+        | Effect::AddPendingETBCounters { .. }
+        | Effect::AddPendingEntersModifications { .. }
+        | Effect::CreateEmblem { .. }
+        | Effect::PayCost { .. }
+        | Effect::CastFromZone { .. }
+        | Effect::FreeCastFromZones { .. }
+        | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
+        | Effect::CreateDamageReplacement { .. }
+        | Effect::CreateDrawReplacement { .. }
+        | Effect::CreatePlaneswalkReplacement { .. }
+        | Effect::LoseTheGame { .. }
+        | Effect::WinTheGame { .. }
+        | Effect::RollDie { .. }
+        | Effect::FlipCoins { .. }
+        | Effect::RingTemptsYou
+        | Effect::VentureIntoDungeon
+        | Effect::VentureInto { .. }
+        | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
+        | Effect::ArrangePlanarDeckTop { .. }
+        | Effect::Planeswalk
+        | Effect::AbandonScheme
+        | Effect::ChaosEnsues
+        | Effect::ReverseTurnOrder
+        | Effect::RedistributeLifeTotals
+        | Effect::OpenAttractions { .. }
+        | Effect::RollToVisitAttractions
+        | Effect::AssembleContraptions { .. }
+        | Effect::AssembleContraptionsFromRollDifference
+        | Effect::CrankContraptions { .. }
+        | Effect::ReassembleContraption { .. }
+        | Effect::AssembleContraptionOnSprocket { .. }
+        | Effect::ReassembleContraptionOnSprocket { .. }
+        | Effect::PutSticker { .. }
+        | Effect::ApplySticker { .. }
+        | Effect::ProcessRadCounters
+        | Effect::GrantCastingPermission { .. }
+        | Effect::ChooseFromZone { .. }
+        | Effect::RememberCard { .. }
+        | Effect::NoteManaSpent
+        | Effect::NoteNumber { .. }
+        | Effect::ForEachCategory { .. }
+        | Effect::ChooseObjectsIntoTrackedSet { .. }
+        | Effect::ChooseAndSacrificeRest { .. }
+        | Effect::EachPlayerCopyChosen { .. }
+        | Effect::Exploit { .. }
+        | Effect::GainEnergy { .. }
+        | Effect::GivePlayerCounter { .. }
+        | Effect::LoseAllPlayerCounters { .. }
+        | Effect::ExileFromTopUntil { .. }
+        | Effect::RevealUntil { .. }
+        | Effect::Discover { .. }
+        | Effect::PhysicalContest { .. }
+        | Effect::Heist { .. }
+        | Effect::HeistExile
+        | Effect::Cascade
+        | Effect::Ripple { .. }
+        | Effect::MiracleCast { .. }
+        | Effect::MadnessCast { .. }
+        | Effect::PutAtLibraryPosition { .. }
+        | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
+        | Effect::PutOnTopOrBottom { .. }
+        | Effect::GiftDelivery { .. }
+        | Effect::Goad { .. }
+        | Effect::GoadAll { .. }
+        | Effect::Detain { .. }
+        | Effect::SetRoomDoorLock { .. }
+        | Effect::ExchangeControl { .. }
+        | Effect::ChangeTargets { .. }
+        | Effect::Manifest { .. }
+        | Effect::ManifestDread
+        | Effect::Cloak { .. }
+        | Effect::TurnFaceUp { .. }
+        | Effect::TurnFaceDown { .. }
+        | Effect::ExtraTurn { .. }
+        | Effect::GrantExtraLoyaltyActivations { .. }
+        | Effect::SkipNextTurn { .. }
+        | Effect::SkipNextStep { .. }
+        | Effect::AdditionalPhase { .. }
+        | Effect::Double { .. }
+        | Effect::ModifyAnnouncedX { .. }
+        | Effect::RuntimeHandled { .. }
+        | Effect::Incubate { .. }
+        | Effect::Amass { .. }
+        | Effect::EmpowerJace { .. }
+        | Effect::Monstrosity { .. }
+        | Effect::Specialize
+        | Effect::Renown { .. }
+        | Effect::Bolster { .. }
+        | Effect::Adapt { .. }
+        | Effect::Learn
+        | Effect::Forage
+        | Effect::CompletePlayerAction { .. }
+        | Effect::Harness
+        | Effect::CollectEvidence { .. }
+        | Effect::Endure { .. }
+        | Effect::BlightEffect { .. }
+        | Effect::Seek { .. }
+        | Effect::SetLifeTotal { .. }
+        | Effect::ExchangeLifeWithStat { .. }
+        | Effect::ExchangeLifeTotals { .. }
+        | Effect::SetDayNight { .. }
+        | Effect::GiveControl { .. }
+        | Effect::RemoveFromCombat { .. }
+        | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
+        | Effect::Conjure { .. }
+        | Effect::CreateCardCopyByName { .. }
+        | Effect::ApplyPerpetual { .. }
+        | Effect::Intensify { .. }
+        | Effect::DraftFromSpellbook { .. }
+        | Effect::ChooseOneOf { .. }
+        | Effect::HordePlayCard { .. }
+        | Effect::StartYourEngines { .. }
+        | Effect::ChangeSpeed { .. }
+        | Effect::DealDamage { .. }
+        | Effect::ApplyPostReplacementDamage { .. }
+        | Effect::ResumeDamageBatch { .. }
+        | Effect::EachDealsDamageEqualToPower { .. }
+        | Effect::EachSourceDealsDamage { .. }
+        | Effect::Draw { .. }
+        | Effect::Pump { .. }
+        | Effect::PairWith { .. }
+        | Effect::Destroy { .. }
+        | Effect::Regenerate { .. }
+        | Effect::RemoveAllDamage { .. }
+        | Effect::Counter { .. }
+        | Effect::CounterAll { .. }
+        | Effect::Token { .. }
+        | Effect::GainLife { .. }
+        | Effect::LoseLife { .. }
+        | Effect::Unimplemented { .. } => false,
+    }
+}
+
+/// True when ANY node of `def`'s lowered tree stamps
+/// `FilterProp::IsChosenSector`.
+///
+/// This is the POSITIVE REACH-GUARD the negative assertions below depend on: it
+/// proves the printed qualifier was actually consumed by the parser, so an
+/// assertion like "no second sector prompt was raised" cannot pass merely
+/// because the qualifier was never recognized in the first place.
+fn tree_has_is_chosen_sector(def: &AbilityDefinition) -> bool {
+    let mut nodes = Vec::new();
+    collect_defs(def, &mut nodes);
+    nodes
+        .into_iter()
+        .any(|d| effect_filter_has_chosen_sector(&d.effect))
+}
+
+/// THE INVARIANT, as a walker: a lowered tree that stamps
+/// `FilterProp::IsChosenSector` must also contain an `Effect::Choose` of
+/// `ChoiceType::Sector` — the chooser whose `persist` write is the only thing
+/// `IsChosenSector`'s fail-closed `is_some_and` read can ever match against
+/// (`game/filter.rs`). A stamp with no chooser is a silent match-NOTHING filter:
+/// no `Effect::Unimplemented`, no parse warning, coverage still green.
+fn chosen_sector_pairing_violation(def: &AbilityDefinition) -> bool {
+    let mut nodes = Vec::new();
+    collect_defs(def, &mut nodes);
+    nodes
+        .iter()
+        .any(|d| effect_filter_has_chosen_sector(&d.effect))
+        && !nodes.iter().any(|d| is_sector_choice(d))
+}
+
+/// V-SOLE (SHAPE) — CR 702.158b + CR 608.2c. A sole-clause chain printing
+/// "in the sector of your choice" wraps in an injected `Choose(Sector)`.
+///
+/// TEXT-THROUGH: `parse_effect_chain[_ir]` on TEXT, exercising
+/// detector→takes→ClauseIr→assembly→injector end to end. The −5 line is
+/// VERBATIM (real card); the enchantments twin is synthetic — nearest printed
+/// = Space Beleren −5 (no printed multi-shape sector chain exists) — proving
+/// the route is not creature-specific.
+#[test]
+fn sole_sector_carrier_gets_a_sector_chooser_at_the_head() {
+    for text in [
+        // Space Beleren −5, verbatim.
+        "Destroy all creatures in the sector of your choice.",
+        // Synthetic twin: same head shape, different object type.
+        "Destroy all enchantments in the sector of your choice.",
+    ] {
+        // IR reach-guard (T-CHUNK): the detector fired, the chunk-loop take
+        // lifted the pending choice, and the clause carries DECLARED sector
+        // provenance — so the wrap below is provenance-driven, not shape-found.
+        let ir = parse_effect_chain_ir(text, AbilityKind::Spell, &mut ParseContext::default());
+        assert_eq!(
+            ir.clauses.len(),
+            1,
+            "the fixture must be a single clause: {ir:#?}"
+        );
+        assert!(
+            matches!(
+                ir.clauses[0].printed_sector_choice,
+                Some(ChoiceType::Sector)
+            ),
+            "the sole clause must declare sector provenance: {ir:#?}"
+        );
+        assert!(
+            effect_filter_has_chosen_sector(&ir.clauses[0].parsed.effect),
+            "the sole clause must stamp IsChosenSector: {:?}",
+            ir.clauses[0].parsed.effect
+        );
+
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        // THE HEAD: Choose{Sector, persist:true, You, Chosen}, matched as a
+        // full literal — every load-bearing slot pinned, not just the variant.
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::Choose {
+                    chooser: crate::types::ability::ControllerRef::You,
+                    choice_type: ChoiceType::Sector,
+                    persist: true,
+                    selection: crate::types::ability::TargetSelectionMode::Chosen,
+                }
+            ),
+            "the head must be the injected sector chooser: {:?}",
+            def.effect
+        );
+        // THE DISPLACED EFFECT rides beneath the chooser with the stamped
+        // mass filter — semantic accessors, not string scans.
+        let sub = def.sub_ability.as_deref().unwrap_or_else(|| {
+            panic!("the displaced effect must ride beneath the chooser: {def:#?}")
+        });
+        match &*sub.effect {
+            Effect::DestroyAll { target, .. } => assert!(
+                filter_has_chosen_sector(target),
+                "the displaced mass filter must stamp IsChosenSector: {target:?}"
+            ),
+            other => panic!("the displaced effect must be the DestroyAll: {other:?}"),
+        }
+        let mut nodes = Vec::new();
+        collect_defs(&def, &mut nodes);
+        assert_eq!(
+            nodes.iter().filter(|d| is_unimplemented_def(d)).count(),
+            0,
+            "the sole-clause carrier has no refusal: {def:#?}"
+        );
+        // Cross-route pin: the sector wrap must not stamp the colour prop.
+        assert!(
+            !tree_has_is_chosen_color(&def),
+            "no colour stamp on a sector chain: {def:#?}"
+        );
+    }
+}
+
+/// V-ORDER (SHAPE) — CR 608.2c. A chain whose printed sector qualifier sits in
+/// a LATER clause is REFUSED, not silently reordered.
+///
+/// TEXT-THROUGH twins of the colour suite via `parse_effect_chain[_ir]`.
+/// Nearest printed = Space Beleren −5 for every synthetic text here (no
+/// printed multi-clause/refusal-shape sector chain exists). The wrap can only
+/// land on the chain HEAD, so wrapping a later clause's declared choice would
+/// raise the prompt earlier than printed. Follow-up **F6** moves the wrap to
+/// the carrying clause's own node; when it lands, both non-sole scopes become
+/// wrappable and this test flips DELIBERATELY.
+#[test]
+fn later_clause_printed_sector_choice_is_refused_not_reordered() {
+    const TEXT: &str = "Draw a card. Destroy all creatures in the sector of your choice.";
+
+    let ir = parse_effect_chain_ir(TEXT, AbilityKind::Spell, &mut ParseContext::default());
+    // REACH-GUARD (a): the refusal below is driven by SCOPE, not by a parse
+    // failure — exactly one surviving carrier, and it is a LATER clause.
+    let surviving: Vec<_> = ir
+        .clauses
+        .iter()
+        .filter(|clause| !matches!(clause.parsed.effect, Effect::Unimplemented { .. }))
+        .collect();
+    let carrier_index = surviving
+        .iter()
+        .position(|c| matches!(c.printed_sector_choice, Some(ChoiceType::Sector)))
+        .expect("a surviving clause must carry the printed sector provenance");
+    assert_eq!(
+        carrier_index, 1,
+        "the carrier must be a LATER surviving clause: {ir:#?}"
+    );
+    assert_eq!(
+        surviving
+            .iter()
+            .filter(|c| matches!(c.printed_sector_choice, Some(ChoiceType::Sector)))
+            .count(),
+        1,
+        "exactly one carrier, so the multi-carrier arm is not the one under test: {ir:#?}"
+    );
+    // REACH-GUARD (b): that clause really does stamp the prop, so the refusal is
+    // removing a filter that WOULD have needed a chooser.
+    assert!(
+        effect_filter_has_chosen_sector(&surviving[carrier_index].parsed.effect),
+        "the carrying clause must stamp IsChosenSector: {:?}",
+        surviving[carrier_index].parsed.effect
+    );
+
+    let def = parse_effect_chain(TEXT, AbilityKind::Spell);
+    let mut nodes = Vec::new();
+    collect_defs(&def, &mut nodes);
+    // THE ASSERTIONS THAT FLIP if the scope axis is reverted.
+    assert_eq!(
+        unimplemented_name(&def),
+        Some("later_clause_printed_sector_choice"),
+        "a later-clause carrier must be refused by its own named arm: {def:#?}"
+    );
+    assert!(
+        def.effect
+            .unimplemented_description()
+            .is_some_and(|d| d.contains("in the sector of your choice")),
+        "the refusal must carry the carrying clause's fragment: {def:#?}"
+    );
+    assert_eq!(
+        nodes.iter().filter(|d| is_sector_choice(d)).count(),
+        0,
+        "no chooser may be injected for a shape the parser refused: {def:#?}"
+    );
+    assert!(
+        !tree_has_is_chosen_sector(&def),
+        "a refused chain must carry no orphaned IsChosenSector: {def:#?}"
+    );
+
+    // SECOND SIBLING: a head-carrier-of-many refuses through a DISTINCT arm, so
+    // the two non-sole scopes are real separate branches rather than one.
+    let head_of_many = parse_effect_chain(
+        "Destroy all creatures in the sector of your choice. Draw a card.",
+        AbilityKind::Spell,
+    );
+    assert_eq!(
+        unimplemented_name(&head_of_many),
+        Some("printed_sector_choice_not_sole_clause"),
+        "clause 0 of many must refuse under its OWN name: {head_of_many:#?}"
+    );
+
+    // NO activated sibling: the colour suite's "`Choose a color.` + carrier"
+    // case has no sector twin because no "Choose a sector." grammar exists —
+    // the injector is the sole `Choose(Sector)` producer in P3.
+
+    // POSITIVE TWIN, same test: the sole-clause form still wraps, so the
+    // refusals above are driven by SCOPE and are not the injector silently
+    // refusing everything.
+    let sole = parse_effect_chain(
+        "Destroy all creatures in the sector of your choice.",
+        AbilityKind::Spell,
+    );
+    let mut sole_nodes = Vec::new();
+    collect_defs(&sole, &mut sole_nodes);
+    assert!(
+        is_sector_choice(&sole),
+        "the sole-clause carrier still gets its chooser at the head: {sole:#?}"
+    );
+    assert!(
+        tree_has_is_chosen_sector(&sole),
+        "the sole-clause carrier still stamps its filter: {sole:#?}"
+    );
+    assert_eq!(
+        sole_nodes
+            .iter()
+            .filter(|d| is_unimplemented_def(d))
+            .count(),
+        0,
+        "the sole-clause carrier has no refusal: {sole:#?}"
+    );
+
+    // NEGATIVE CONTROL: a multi-clause chain with NO printed qualifier is
+    // untouched — the scope arms only ever fire on a declared sector carrier.
+    let no_qualifier =
+        parse_effect_chain("Draw a card. Destroy all creatures.", AbilityKind::Spell);
+    let mut no_qual_nodes = Vec::new();
+    collect_defs(&no_qualifier, &mut no_qual_nodes);
+    assert_eq!(
+        no_qual_nodes
+            .iter()
+            .filter(|d| is_unimplemented_def(d))
+            .count(),
+        0,
+        "a chain with no printed qualifier must not be refused: {no_qualifier:#?}"
+    );
+    assert_eq!(
+        no_qual_nodes.iter().filter(|d| is_sector_choice(d)).count(),
+        0,
+        "a chain with no printed qualifier must raise no chooser: {no_qualifier:#?}"
+    );
+    assert!(
+        !tree_has_is_chosen_sector(&no_qualifier),
+        "a chain with no printed qualifier must stamp nothing: {no_qualifier:#?}"
+    );
+}
+
+/// V-MULTI (SHAPE) — CR 607.2d + CR 608.2c. TWO clauses in ONE chain that each
+/// print "in the sector of your choice" print TWO INDEPENDENT choices, each
+/// linked to its own filter.
+///
+/// One injected chooser writes ONE `ChosenAttribute::Sector`, so binding both
+/// stamped filters to a single wrap would silently discard the second printed
+/// choice — no `Effect::Unimplemented`, no parse warning, coverage still green.
+/// The parser cannot model the shape until follow-up **F6** wraps each carrying
+/// clause at its own node, so `inject_printed_sector_choice_filter` REFUSES the
+/// chain instead of collapsing it.
+///
+/// Unreachable from card text — the S3f census (2026-12-23, MTGJSON
+/// 5.3.0+20261124) finds the printed form on 1 face with no ability line
+/// printing it twice — so the fixture is synthetic TEXT (nearest printed =
+/// Space Beleren −5). It exists because "unreachable today" is not a fix: this
+/// is the test that fails if the provenance selection in `assembly.rs` ever
+/// regresses to a first-wins `find_map`.
+#[test]
+fn two_printed_sector_choices_in_one_chain_are_refused_not_collapsed() {
+    const TEXT: &str = "Destroy all creatures in the sector of your choice. Destroy all \
+                        enchantments in the sector of your choice.";
+
+    let ir = parse_effect_chain_ir(TEXT, AbilityKind::Spell, &mut ParseContext::default());
+    // REACH-GUARD (a): the fixture really does reach the multi-carrier arm —
+    // TWO clauses survive the `Unimplemented` filter AND declare the printed
+    // provenance. Without this the refusal below could just as well be an
+    // ordinary parse failure of the second sentence.
+    let carriers: Vec<_> = ir
+        .clauses
+        .iter()
+        .filter(|clause| !matches!(clause.parsed.effect, Effect::Unimplemented { .. }))
+        .filter(|clause| matches!(clause.printed_sector_choice, Some(ChoiceType::Sector)))
+        .collect();
+    assert_eq!(
+        carriers.len(),
+        2,
+        "the fixture must produce TWO surviving printed-sector carriers: {ir:#?}"
+    );
+    // REACH-GUARD (b): each carrier stamped `IsChosenSector` into its OWN filter,
+    // so both really are filters that would need a chooser of their own.
+    for carrier in &carriers {
+        assert!(
+            effect_filter_has_chosen_sector(&carrier.parsed.effect),
+            "each carrying clause must stamp IsChosenSector: {:?}",
+            carrier.parsed.effect
+        );
+    }
+
+    let def = parse_effect_chain(TEXT, AbilityKind::Spell);
+    let mut nodes = Vec::new();
+    collect_defs(&def, &mut nodes);
+    // THE ASSERTION THAT FLIPS if the selection regresses to first-wins: the
+    // chain is an honest refusal, not a shared chooser over two filters.
+    assert_eq!(
+        unimplemented_name(&def),
+        Some("multiple_printed_sector_choices"),
+        "a chain printing TWO sector choices must be refused, not collapsed: {def:#?}"
+    );
+    assert_eq!(
+        nodes.iter().filter(|d| is_sector_choice(d)).count(),
+        0,
+        "no chooser may be injected for a shape the parser refused: {def:#?}"
+    );
+    // The refusal must not leave a stamped-but-unbindable filter behind either —
+    // that is exactly the fail-closed match-NOTHING state `V-PAIR` detects.
+    assert!(
+        !tree_has_is_chosen_sector(&def),
+        "a refused chain must carry no orphaned IsChosenSector: {def:#?}"
+    );
+
+    // POSITIVE TWIN, same test: with ONE carrier the injector still wraps, so
+    // the refusal above is driven by ARITY and is not the injector silently
+    // doing nothing on this text shape.
+    let single = parse_effect_chain(
+        "Destroy all creatures in the sector of your choice.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        is_sector_choice(&single),
+        "one carrier still gets its chooser: {single:#?}"
+    );
+    assert!(
+        tree_has_is_chosen_sector(&single),
+        "one carrier still stamps its filter: {single:#?}"
+    );
+}
+
+/// V-DOUBLE (SHAPE) — CR 702.158d + CR 607.2d. A sole-clause carrier whose chain
+/// head is ALREADY an `Effect::Choose(Sector)` is REFUSED, not silently skipped.
+///
+/// Wrapping would raise TWO sector prompts for ONE printed choice, so one of
+/// the two answers is spurious whichever end of `chosen_attributes` a reader
+/// takes. Skipping is no better: it binds the stamped
+/// `FilterProp::IsChosenSector` to a chooser that is not this qualifier's own.
+///
+/// Driven by a DIRECT call rather than card text: the ONLY case requiring
+/// synthetic defs — the injector is the sole `Choose(Sector)` producer in P3
+/// (no "Choose a sector." grammar exists), so no text form can reach a
+/// sector chooser already standing at the head.
+#[test]
+fn printed_sector_choice_over_an_existing_sector_chooser_is_refused() {
+    fn sole_sector_carrier() -> Vec<PrintedChoiceCarrier> {
+        vec![PrintedChoiceCarrier {
+            choice: ChoiceType::sector(),
+            scope: PrintedChoiceCarrierScope::SoleClause,
+        }]
+    }
+    fn chooser_head(choice_type: ChoiceType) -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Choose {
+                chooser: crate::types::ability::ControllerRef::You,
+                choice_type,
+                persist: false,
+                selection: crate::types::ability::TargetSelectionMode::Chosen,
+            },
+        )
+    }
+
+    // THE NEGATIVE: a sector chooser already at the head refuses under its own
+    // named arm.
+    let mut over_chooser = chooser_head(ChoiceType::sector());
+    inject_printed_sector_choice_filter(
+        &mut over_chooser,
+        &sole_sector_carrier(),
+        "in the sector of your choice",
+    );
+    assert_eq!(
+        unimplemented_name(&over_chooser),
+        Some("printed_sector_choice_over_existing_sector_chooser"),
+        "a chooser already at the head must be refused: {over_chooser:#?}"
+    );
+    assert!(
+        over_chooser.sub_ability.is_none(),
+        "the refusal replaces the chain rather than wrapping it: {over_chooser:#?}"
+    );
+
+    // POSITIVE TWIN, same test: an identical call with a NON-chooser head still
+    // wraps, so the arm above is a real branch and not the injector doing
+    // nothing on a hand-built def.
+    let mut plain = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        },
+    );
+    inject_printed_sector_choice_filter(
+        &mut plain,
+        &sole_sector_carrier(),
+        "in the sector of your choice",
+    );
+    assert!(
+        is_sector_choice(&plain),
+        "a non-chooser head must still be wrapped: {plain:#?}"
+    );
+    assert!(
+        plain
+            .sub_ability
+            .as_deref()
+            .is_some_and(|sub| matches!(&*sub.effect, Effect::Draw { .. })),
+        "the displaced effect must ride beneath the injected chooser: {plain:#?}"
+    );
+
+    // SIBLING: the guard is SECTOR-scoped. A head that is a chooser of some
+    // other value — here a COLOUR chooser, proving the per-route scoping —
+    // is wrapped normally.
+    let mut over_color = chooser_head(ChoiceType::color());
+    inject_printed_sector_choice_filter(
+        &mut over_color,
+        &sole_sector_carrier(),
+        "in the sector of your choice",
+    );
+    assert!(
+        is_sector_choice(&over_color),
+        "a non-SECTOR chooser head must still be wrapped: {over_color:#?}"
+    );
+
+    // NEGATIVE CONTROL: with no declared sector carrier the call is a no-op even
+    // over the same chooser head — the refusal is driven by the carrier, not by
+    // the head alone.
+    let mut untouched = chooser_head(ChoiceType::sector());
+    inject_printed_sector_choice_filter(&mut untouched, &[], "");
+    assert!(
+        is_sector_choice(&untouched) && untouched.sub_ability.is_none(),
+        "an empty carrier slice must leave the def untouched: {untouched:#?}"
+    );
+}
+
+/// V-UNIMPL (SHAPE) — CR 608.2c. A refused HEAD plus a carrying LATER clause
+/// still gets the carrying clause's printed sector choice: the injector's
+/// `Unimplemented` guard selects on the CARRYING clause (via `assembly.rs`'s
+/// surviving-clause filter), so a refused head does not suppress it.
+///
+/// The head stays an honest single `Unimplemented`, displaced one level down by
+/// the injected wrap. TEXT-THROUGH via `parse_effect_chain[_ir]`; nearest
+/// printed = Space Beleren −5 (no printed refused-head-plus-carrier sector
+/// chain exists).
+#[test]
+fn a_refused_head_still_gets_the_carrying_clauses_printed_sector_choice() {
+    const TEXT: &str = "Lose life equal to the total mana value of those cards. Destroy all \
+                        creatures in the sector of your choice.";
+
+    let ir = parse_effect_chain_ir(TEXT, AbilityKind::Spell, &mut ParseContext::default());
+
+    // RG (b): the IR proves the head != carrier branch is the one taken — a
+    // LATER clause declared the printed provenance, so `printed` reached the
+    // injector as `Some(Sector)`.
+    let carrier_index = ir
+        .clauses
+        .iter()
+        .position(|c| matches!(c.printed_sector_choice, Some(ChoiceType::Sector)))
+        .expect("a later clause must carry the printed sector provenance");
+    assert!(
+        carrier_index > 0,
+        "the carrier must be a LATER clause than the refused head, got index 0"
+    );
+    let carrier = &ir.clauses[carrier_index];
+    // RG (c): that clause's own filter really does carry IsChosenSector, and the
+    // clause itself is NOT what the parser refused — so it survives the
+    // `Unimplemented` filter that `assembly.rs` applies to the provenance scan.
+    assert!(
+        effect_filter_has_chosen_sector(&carrier.parsed.effect),
+        "the carrying clause's filter must stamp IsChosenSector: {:?}",
+        carrier.parsed.effect
+    );
+    assert!(
+        !matches!(carrier.parsed.effect, Effect::Unimplemented { .. }),
+        "the CARRYING clause must be one the parser accepted: {:?}",
+        carrier.parsed.effect
+    );
+
+    let def = parse_effect_chain(TEXT, AbilityKind::Spell);
+    let mut nodes = Vec::new();
+    collect_defs(&def, &mut nodes);
+    // RG (a): exactly one honest refusal, and it is still the refused head
+    // clause — now displaced one level down by the injected wrap.
+    assert_eq!(
+        nodes.iter().filter(|d| is_unimplemented_def(d)).count(),
+        1,
+        "the refused clause must stay an honest single Unimplemented: {def:#?}"
+    );
+    // THE POSITIVE, and the assertion that flips if this change is reverted:
+    // the chooser is supplied for the clause that printed it, so the carrier's
+    // stamped filter has something to bind against.
+    assert_eq!(
+        nodes.iter().filter(|d| is_sector_choice(d)).count(),
+        1,
+        "the carrying clause's printed choice must be supplied: {def:#?}"
+    );
+    assert!(
+        tree_has_is_chosen_sector(&def),
+        "the mass destroy filter must stamp IsChosenSector: {def:#?}"
+    );
+    // SHAPE, per the still-open F6 chain-head limitation: the wrap lands on the
+    // chain HEAD, so the refused clause rides directly beneath the chooser.
+    assert!(
+        is_sector_choice(&def),
+        "the wrap is at the chain HEAD (F6): {:?}",
+        def.effect
+    );
+    assert!(
+        def.sub_ability.as_deref().is_some_and(is_unimplemented_def),
+        "the refused head is displaced directly under the chooser: {def:#?}"
+    );
+
+    // POSITIVE TWIN, same test: the single-clause card DOES get its chooser.
+    let minus_five = parse_effect_chain(
+        "Destroy all creatures in the sector of your choice.",
+        AbilityKind::Spell,
+    );
+    let mut minus_five_nodes = Vec::new();
+    collect_defs(&minus_five, &mut minus_five_nodes);
+    assert_eq!(
+        minus_five_nodes
+            .iter()
+            .filter(|d| is_sector_choice(d))
+            .count(),
+        1,
+        "Space Beleren −5 gets exactly one chooser"
+    );
+    assert_eq!(
+        minus_five_nodes
+            .iter()
+            .filter(|d| is_unimplemented_def(d))
+            .count(),
+        0,
+        "Space Beleren −5 has no refusal"
+    );
+}
+
+/// Space Beleren — VERBATIM Oracle text (MTGJSON 5.3.0+20261124, re-confirmed
+/// by the S3f census scan on 2026-12-23). The printed minus is U+2212 (written
+/// as an escape so the source stays ASCII-greppable).
+const SPACE_BELEREN_TEXT: &str = "Space sculptor (Space Beleren divides the battlefield into alpha, \
+     beta, and gamma sectors. If a creature isn't assigned to a sector, its controller assigns \
+     it to one. Opponents assign first.)\n[+1]: Creatures in each sector can be blocked this \
+     turn only by creatures in the same sector.\n[\u{2212}1]: Put a +1/+1 counter on each creature \
+     in the sector of your choice.\n[\u{2212}5]: Destroy all creatures in the sector of your choice.";
+
+/// Live parse of the census face, shared by V-PAIR and EMIT-ONE.
+fn parse_space_beleren() -> crate::parser::oracle::ParsedAbilities {
+    parse_oracle_text(
+        SPACE_BELEREN_TEXT,
+        "Space Beleren",
+        &["Space sculptor".to_string()],
+        &["Planeswalker".to_string()],
+        &["Jace".to_string()],
+    )
+}
+
+/// V-PAIR (DETECTOR) — CR 702.158b + CR 607.2d. `FilterProp::IsChosenSector`
+/// may never be stamped into a lowered tree that has no `Effect::Choose(Sector)`
+/// to bind it.
+///
+/// The sector twin of `chosen_color_filter_is_always_paired_with_a_color_chooser`:
+/// the runnable half of `PrintedChoiceQualifierScope`'s clone-inheritance rule
+/// for the sector route. A test that can only pass is not a detector, so this
+/// has BOTH halves: a POSITIVE REACH-GUARD over the live −5 AND −1 (each tree
+/// genuinely stamps the prop AND genuinely carries a chooser — proving the
+/// walker reaches and recognizes the production shape) plus a NEGATIVE, on a
+/// deliberately unpaired tree built by stripping the injected chooser off −5's
+/// REAL chain output, which the detector must flag.
+#[test]
+fn chosen_sector_filter_is_always_paired_with_a_sector_chooser() {
+    let beleren = parse_space_beleren();
+
+    // THE INVARIANT, per root — one entry per independent lowered tree, so a
+    // stamp in one root paired only by an unrelated chooser in another reads
+    // as a violation, not as a pass.
+    for (idx, root) in card_ability_roots(&beleren).into_iter().enumerate() {
+        assert!(
+            !chosen_sector_pairing_violation(root),
+            "Space Beleren root {idx}: IsChosenSector stamped with no Effect::Choose(Sector) in \
+             the same tree — a fail-closed match-NOTHING filter: {root:#?}"
+        );
+    }
+
+    // POSITIVE REACH-GUARDS: −5 and −1 each genuinely stamp AND genuinely carry
+    // exactly one chooser with zero refusals, so the loop above is not
+    // vacuously true. (−1's inclusion pins the counter-mass verdict: EMITS.)
+    for (label, amount) in [("minus-5", -5), ("minus-1", -1)] {
+        let roots = card_ability_roots(&beleren);
+        let root = roots
+            .into_iter()
+            .find(|r| r.cost == Some(AbilityCost::Loyalty { amount }))
+            .unwrap_or_else(|| panic!("Space Beleren has no Loyalty({amount}) root"));
+        assert!(
+            tree_has_is_chosen_sector(root),
+            "{label}: no tree stamps IsChosenSector — the invariant loop above would be vacuous"
+        );
+        let mut nodes = Vec::new();
+        collect_defs(root, &mut nodes);
+        assert_eq!(
+            nodes.iter().filter(|d| is_sector_choice(d)).count(),
+            1,
+            "{label}: exactly one sector chooser must bind the stamped filter"
+        );
+        assert_eq!(
+            nodes.iter().filter(|d| is_unimplemented_def(d)).count(),
+            0,
+            "{label}: no clause may lower to Unimplemented"
+        );
+    }
+
+    // +1 VACUITY GUARD: +1 stamps nothing (its universe/exception phrases have
+    // no P3 route), so the invariant holds vacuously there — pinned as vacuous
+    // for the RIGHT reason: an honest Unimplemented, not a silent miss.
+    let roots = card_ability_roots(&beleren);
+    let plus_one = roots
+        .into_iter()
+        .find(|r| r.cost == Some(AbilityCost::Loyalty { amount: 1 }))
+        .expect("Space Beleren has no Loyalty(1) root");
+    assert!(
+        !tree_has_is_chosen_sector(plus_one),
+        "+1 must stamp no sector prop: {plus_one:#?}"
+    );
+    let mut plus_nodes = Vec::new();
+    collect_defs(plus_one, &mut plus_nodes);
+    assert!(
+        plus_nodes.iter().any(|d| is_unimplemented_def(d)),
+        "+1 must stay honestly red (P5 cause): {plus_one:#?}"
+    );
+    assert_eq!(
+        plus_nodes.iter().filter(|d| is_sector_choice(d)).count(),
+        0,
+        "+1 must raise no sector chooser: {plus_one:#?}"
+    );
+
+    // THE NEGATIVE: strip the injected chooser off −5's REAL chain output
+    // and the detector must flag the result. Without this half the assertions
+    // above could all pass on a walker that recognizes nothing.
+    let paired = parse_effect_chain(
+        "Destroy all creatures in the sector of your choice.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        is_sector_choice(&paired),
+        "reach-guard: the injected chooser must be the chain head: {:?}",
+        paired.effect
+    );
+    assert!(
+        !chosen_sector_pairing_violation(&paired),
+        "the real, paired tree must NOT be flagged: {paired:#?}"
+    );
+    let unpaired = *paired
+        .sub_ability
+        .clone()
+        .expect("the injected chooser displaces the destroy into sub_ability");
+    assert!(
+        tree_has_is_chosen_sector(&unpaired),
+        "reach-guard: the stripped tree still stamps IsChosenSector: {unpaired:#?}"
+    );
+    assert!(
+        chosen_sector_pairing_violation(&unpaired),
+        "a tree stamping IsChosenSector with no chooser MUST be flagged: {unpaired:#?}"
+    );
+}
+
+/// EMIT-ONE — T-EMIT-ONE. Exactly ONE face prints "in the sector of your
+/// choice" (Space Beleren), and this face EMITS through the live route.
+///
+/// ENUMERATION (S3f census, re-measured 2026-12-23 against MTGJSON
+/// 5.3.0+20261124): the scan finds 1 face (Space Beleren, 2 occurrences on 2
+/// separate loyalty lines — separate chains, one occurrence each). Re-measure
+/// rather than trusting this list: a future card printing the phrase is
+/// invisible here by design (no full-export load per
+/// `scripts/check-test-card-data-load.sh`).
+///
+/// STOP arms: ZERO emitting faces (route broken — the −5 assertions fail) or
+/// +1 PARSING (P5 scope — the +1-red assertion fails). Face-granularity keeps
+/// this pin stable under either −1 verdict; the observed −1 verdict (EMITS —
+/// the counter-mass route lowers) is pinned below as observed truth.
+#[test]
+fn exactly_one_face_prints_the_sector_choice_qualifier() {
+    let beleren = parse_space_beleren();
+    let roots = card_ability_roots(&beleren);
+
+    // The census face EMITS: −5 fully lowered — injected chooser head,
+    // stamped mass filter, zero gaps.
+    let minus_five = roots
+        .iter()
+        .find(|r| r.cost == Some(AbilityCost::Loyalty { amount: -5 }))
+        .expect("Space Beleren has no Loyalty(-5) root");
+    assert!(
+        matches!(
+            &*minus_five.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Sector,
+                persist: true,
+                ..
+            }
+        ),
+        "the -5 head must be the injected persisted sector chooser: {:?}",
+        minus_five.effect
+    );
+    assert!(
+        tree_has_is_chosen_sector(minus_five),
+        "the -5 tree must stamp IsChosenSector: {minus_five:#?}"
+    );
+    let mut minus_five_nodes = Vec::new();
+    collect_defs(minus_five, &mut minus_five_nodes);
+    assert_eq!(
+        minus_five_nodes
+            .iter()
+            .filter(|d| is_unimplemented_def(d))
+            .count(),
+        0,
+        "the -5 tree must have zero gaps: {minus_five:#?}"
+    );
+
+    // −1 VERDICT (addenda item 9 input): EMITS. The counter-mass EACH route
+    // lowers — `PutCounterAll` carrier plus the sole-clause wrap — so P4 needs
+    // no counter-mass body work.
+    let minus_one = roots
+        .iter()
+        .find(|r| r.cost == Some(AbilityCost::Loyalty { amount: -1 }))
+        .expect("Space Beleren has no Loyalty(-1) root");
+    assert!(
+        is_sector_choice(minus_one),
+        "the -1 head must be the injected sector chooser: {:?}",
+        minus_one.effect
+    );
+    let minus_one_sub = minus_one.sub_ability.as_deref().unwrap_or_else(|| {
+        panic!("the -1 displaced effect must ride beneath the chooser: {minus_one:#?}")
+    });
+    match &*minus_one_sub.effect {
+        Effect::PutCounterAll { target, .. } => assert!(
+            filter_has_chosen_sector(target),
+            "the -1 mass-counter filter must stamp IsChosenSector: {target:?}"
+        ),
+        other => panic!("the -1 displaced effect must be the PutCounterAll: {other:?}"),
+    }
+    let mut minus_one_nodes = Vec::new();
+    collect_defs(minus_one, &mut minus_one_nodes);
+    assert_eq!(
+        minus_one_nodes
+            .iter()
+            .filter(|d| is_unimplemented_def(d))
+            .count(),
+        0,
+        "the -1 tree must have zero gaps: {minus_one:#?}"
+    );
+
+    // +1 stays red via its P5 cause (universe/exception phrases, no route) —
+    // card-level coverage stays red, and a +1 that parsed would be P5 scope.
+    let plus_one = roots
+        .iter()
+        .find(|r| r.cost == Some(AbilityCost::Loyalty { amount: 1 }))
+        .expect("Space Beleren has no Loyalty(1) root");
+    let mut plus_nodes = Vec::new();
+    collect_defs(plus_one, &mut plus_nodes);
+    assert!(
+        plus_nodes.iter().any(|d| is_unimplemented_def(d)),
+        "+1 must stay honestly red (P5 cause): {plus_one:#?}"
+    );
+    assert!(
+        !tree_has_is_chosen_sector(plus_one),
+        "+1 must stamp no sector prop: {plus_one:#?}"
     );
 }
 

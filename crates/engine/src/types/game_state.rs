@@ -58777,7 +58777,8 @@ impl GameState {
                     | ChosenAttribute::Counter(_)
                     | ChosenAttribute::Direction(_)
                     | ChosenAttribute::CopiableSnapshot(_)
-                    | ChosenAttribute::NotedManaSpent(_) => {}
+                    | ChosenAttribute::NotedManaSpent(_)
+                    | ChosenAttribute::Sector(_) => {}
                 }
             }
         }

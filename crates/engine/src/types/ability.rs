@@ -24,6 +24,7 @@ use super::mana::{ManaColor, ManaCost, ManaType};
 use super::phase::Phase;
 use super::player::PlayerId;
 use super::proposed_event::{AppliedReplacementKey, ReplacementId};
+use super::sector::Sector;
 use super::zones::Zone;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::object_data::DisplayIdentity;
@@ -155,6 +156,12 @@ pub enum ChosenAttribute {
     /// type. Replace-on-rechoose: `Effect::NoteManaSpent` removes any prior
     /// `NotedManaSpent` before pushing.
     NotedManaSpent(Vec<ManaType>),
+    /// CR 702.158b + CR 702.158d: Records the sector designation chosen from
+    /// a `ChoiceType::Sector` prompt (Space Beleren "in the sector of your
+    /// choice"). Read by the `IsChosenSector` SourceContext arm (live object
+    /// via its LKI snapshot, departed source via the latched LKI cache) and,
+    /// for P4 runtime consumers, by `GameObject::current_chosen_sector`.
+    Sector(Sector),
 }
 
 impl ChosenAttribute {
@@ -178,7 +185,8 @@ impl ChosenAttribute {
             | Self::Counter(_)
             | Self::Direction(_)
             | Self::CopiableSnapshot(_)
-            | Self::NotedManaSpent(_) => None,
+            | Self::NotedManaSpent(_)
+            | Self::Sector(_) => None,
         }
     }
 
@@ -259,6 +267,8 @@ impl ChosenAttribute {
             Self::NotedManaSpent(_) => ChoiceType::Labeled {
                 options: Vec::new(),
             },
+            // CR 702.158d: the unit sector prompt has no bounded form.
+            Self::Sector(_) => ChoiceType::sector(),
         }
     }
 
@@ -283,6 +293,9 @@ impl ChosenAttribute {
             // CR 608.2d + CR 122.1: Persist the chosen counter kind so a later
             // `Effect::PutChosenCounter` can read it.
             ChoiceValue::Counter(counter_type) => Some(Self::Counter(counter_type)),
+            // CR 702.158d: Persist the chosen sector so a later
+            // `IsChosenSector` filter can read it.
+            ChoiceValue::Sector(sector) => Some(Self::Sector(sector)),
             ChoiceValue::CardPredicate(_) => None,
             ChoiceValue::LandType(_) => None,
         }
@@ -8235,6 +8248,25 @@ mod tests {
             serde_json::to_value(&decoded).expect("the equip payload encodes"),
             pinned,
             "the pinned shape round-trips"
+        );
+    }
+
+    /// CR 702.158d: a `ChoiceType::Sector` prompt answer persists as
+    /// `ChosenAttribute::Sector` for later `IsChosenSector` resolution;
+    /// anything outside the three designations fails closed to `None`.
+    #[test]
+    fn chosen_attribute_from_choice_persists_sector_answers() {
+        assert_eq!(
+            ChosenAttribute::from_choice(ChoiceType::sector(), "Alpha"),
+            Some(ChosenAttribute::Sector(Sector::Alpha))
+        );
+        assert_eq!(
+            ChosenAttribute::from_choice(ChoiceType::sector(), "beta"),
+            Some(ChosenAttribute::Sector(Sector::Beta))
+        );
+        assert_eq!(
+            ChosenAttribute::from_choice(ChoiceType::sector(), "Delta"),
+            None
         );
     }
 

@@ -2033,7 +2033,8 @@ fn chosen_number(runner: &GameRunner, id: ObjectId) -> Option<u32> {
             | ChosenAttribute::Counter(_)
             | ChosenAttribute::Direction(_)
             | ChosenAttribute::CopiableSnapshot(_)
-            | ChosenAttribute::NotedManaSpent(_) => None,
+            | ChosenAttribute::NotedManaSpent(_)
+            | ChosenAttribute::Sector(_) => None,
         })
 }
 

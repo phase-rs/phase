@@ -31,6 +31,7 @@ use super::mana::{
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::replacements::ReplacementEvent;
+use super::sector::Sector;
 use super::statics::{
     ActivationExemption, CastFrequency, CostModifyMode, GraveyardPermissionPool,
     PermissionCastLimit, StaticMode,
@@ -1574,6 +1575,11 @@ pub enum ChoiceType {
     CounterKind {
         options: Vec<CounterType>,
     },
+    /// CR 702.158b + CR 702.158d: "choose a sector" — pick one of the three
+    /// sector designations (alpha, beta, gamma, in printed order). Unit
+    /// variant: no printed card restricts the domain, so there is no
+    /// excluded/options payload.
+    Sector,
 }
 
 /// A predicate option that can be chosen or guessed for a card revealed during
@@ -1634,6 +1640,11 @@ impl ChoiceType {
 
     pub fn color_excluding(excluded: Vec<ManaColor>) -> Self {
         Self::Color { excluded }
+    }
+
+    /// CR 702.158d: unrestricted sector choice (all three designations offered).
+    pub fn sector() -> Self {
+        Self::Sector
     }
 
     pub fn card_type() -> Self {
@@ -2057,6 +2068,7 @@ impl Serialize for ChoiceType {
                 variant.serialize_field("options", options)?;
                 variant.end()
             }
+            Self::Sector => serializer.serialize_unit_variant("ChoiceType", 17, "Sector"),
         }
     }
 }
@@ -2157,6 +2169,7 @@ impl<'de> Deserialize<'de> for ChoiceType {
                 "TwoColors" => Ok(Self::TwoColors),
                 "Word" => Ok(Self::Word),
                 "Artist" => Ok(Self::Artist),
+                "Sector" => Ok(Self::Sector),
                 other => Err(de::Error::unknown_variant(
                     other,
                     &[
@@ -2172,6 +2185,7 @@ impl<'de> Deserialize<'de> for ChoiceType {
                         "TwoColors",
                         "Word",
                         "Artist",
+                        "Sector",
                     ],
                 )),
             },
@@ -3499,6 +3513,10 @@ pub enum ChoiceValue {
     /// `ChoiceType::CounterKind` option list (The Caves of Androzani). Retained
     /// only for the current resolution for later `PutChosenCounter` resolution.
     Counter(CounterType),
+    /// CR 702.158d: typed sector choice from a `ChoiceType::Sector` prompt
+    /// (Space Beleren). Persisted into the source's `chosen_attributes` as
+    /// `ChosenAttribute::Sector` for later `IsChosenSector` resolution.
+    Sector(Sector),
 }
 
 impl ChoiceValue {
@@ -3563,6 +3581,9 @@ impl ChoiceValue {
                     .cloned()
                     .map(Self::Counter)
             }
+            // CR 702.158d: sector names are case-insensitive; anything outside
+            // the three designations fails closed to `None`.
+            ChoiceType::Sector => value.parse::<Sector>().ok().map(Self::Sector),
         }
     }
 }
@@ -8594,6 +8615,12 @@ pub enum FilterProp {
         #[serde(default, skip_serializing_if = "ChosenColorBy::is_source")]
         chosen_by: ChosenColorBy,
     },
+    /// CR 702.158b + CR 702.158d: Matches objects whose sector designation is
+    /// the source object's chosen sector. Used for "in the sector of your
+    /// choice" patterns (Space Beleren). Reads `ChosenAttribute::Sector`
+    /// from the source (live object or LKI snapshot). Unit variant: a single
+    /// Source-axis consumer, so no `chosen_by` axis.
+    IsChosenSector,
     /// Matches objects whose core type includes the source object's chosen card type.
     /// Used for "spells of the chosen type" patterns (Archon of Valor's Reach).
     /// Reads `ChosenAttribute::CardType` from the source permanent.
@@ -8993,6 +9020,7 @@ impl FilterProp {
     pub const CHOSEN_COLOR: Self = Self::IsChosenColor {
         chosen_by: ChosenColorBy::Source,
     };
+    pub const CHOSEN_SECTOR: Self = Self::IsChosenSector;
     pub const CHOSEN_CREATURE_TYPE: Self = Self::IsChosenCreatureType {
         chosen_by: ChosenCreatureTypeBy::Source,
     };
@@ -9092,6 +9120,7 @@ impl FilterProp {
             | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -10394,6 +10423,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10666,6 +10696,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10976,6 +11007,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -11663,6 +11695,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -14537,6 +14570,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -33242,6 +33276,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -33494,6 +33529,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -56182,6 +56218,37 @@ mod tests {
     }
 
     #[test]
+    fn choice_type_sector_serializes_as_legacy_unit() {
+        // F3 pin: the hand-rolled Serialize must emit the bare "Sector" string
+        // for the unit variant, and the `Unit(String)` Deserialize arm must
+        // read it back. The wildcard `other => Err` end of that match means
+        // the compiler cannot force the entry — this test is the pin.
+        let json = serde_json::to_string(&ChoiceType::sector()).unwrap();
+        assert_eq!(json, "\"Sector\"");
+
+        let round_tripped: ChoiceType = serde_json::from_str(&json).unwrap();
+        assert_eq!(round_tripped, ChoiceType::sector());
+    }
+
+    #[test]
+    fn choice_value_from_choice_parses_sector_case_insensitively() {
+        // CR 702.158d: sector names are case-insensitive; anything outside
+        // the three designations fails closed to `None`.
+        assert_eq!(
+            ChoiceValue::from_choice(&ChoiceType::sector(), "Alpha"),
+            Some(ChoiceValue::Sector(Sector::Alpha))
+        );
+        assert_eq!(
+            ChoiceValue::from_choice(&ChoiceType::sector(), "beta"),
+            Some(ChoiceValue::Sector(Sector::Beta))
+        );
+        assert_eq!(
+            ChoiceValue::from_choice(&ChoiceType::sector(), "Delta"),
+            None
+        );
+    }
+
+    #[test]
     fn choice_type_player_distinct_from_prior_serde_round_trips() {
         // Gluntch, the Bestower's ordinal-cued "choose a second/third player"
         // must serialize to the struct form carrying the non-default
@@ -63620,6 +63687,7 @@ mod chosen_quality_serde_tests {
         for (tag, expected) in [
             ("IsChosenColor", FilterProp::CHOSEN_COLOR),
             ("IsChosenCreatureType", FilterProp::CHOSEN_CREATURE_TYPE),
+            ("IsChosenSector", FilterProp::CHOSEN_SECTOR),
         ] {
             let legacy = serde_json::json!({ "type": tag });
             assert_eq!(

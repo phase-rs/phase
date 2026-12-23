@@ -230,9 +230,9 @@ use crate::parser::oracle_ir::context::{
     ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
-    BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
-    HeadWindowProbe, ParseContext, PriorZoneChoicePartition, SpellAnaphorBinding, TokenPtFollowup,
-    TriggerConditionScope,
+    BareCardAggregateBinding, DeclaredSlotEntry, DeclaredSlotRegistry, HeadWindowProbe,
+    ParseContext, PrintedChoiceQualifierScope, PriorZoneChoicePartition, SpellAnaphorBinding,
+    TokenPtFollowup, TriggerConditionScope,
 };
 use crate::parser::oracle_ir::effect_chain::{
     AbilityIr, AbilityRootTransform, AbilityShellIr, AbsorbKind, ClauseDisposition, ClauseId,
@@ -1915,6 +1915,7 @@ fn classify_population_walk_step(
         || clause.reads_return_result.is_some()
         || clause.token_creation_result.is_some()
         || clause.printed_color_choice.is_some()
+        || clause.printed_sector_choice.is_some()
         || clause.chosen_color_grant.is_some()
         || clause.target_chooser.is_some()
         || !clause.target_selection_mode.is_chosen()
@@ -7440,7 +7441,7 @@ fn try_parse_inline_delayed_trigger(
     let condition_referent = (!declared_death && scan_tracked_set_reference(condition_text))
         .then_some(crate::types::identifiers::TrackedSetId(0));
 
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed `inner` is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed `inner` is
     // kept, `inner_ctx` is dropped.
     let mut inner_ctx = ctx.clone_throwaway();
     // CR 603.7 + CR 608.2k: delayed body, no announced parent target.
@@ -11178,7 +11179,7 @@ fn try_parse_choose_one_of_inline(
     let mut left_lowered;
     let right_lowered;
     if scoped_choice_player {
-        // Throwaway (`ChosenColorQualifierScope` rule 1) — only `diagnostics`
+        // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only `diagnostics`
         // is copied back, never `*ctx = branch_ctx`.
         let mut branch_ctx = ctx.clone_throwaway();
         branch_ctx.relative_player_scope = Some(ControllerRef::ScopedPlayer);
@@ -12808,7 +12809,7 @@ fn try_parse_for_each_target_copy_token(
     // Map the lowercase offset back onto the original-case `text` (ASCII Oracle
     // text keeps byte offsets aligned).
     let target_start = lower.len() - after_count.len();
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed `target` is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed `target` is
     // kept, `target_ctx` is dropped.
     let mut target_ctx = ctx.clone_throwaway();
     let (target, target_rem) = parse_target_with_ctx(&text[target_start..], &mut target_ctx);
@@ -13092,7 +13093,7 @@ fn parse_for_each_object_copy_parts(
         if let Some(source_filter) =
             parse_for_each_object_filter_clause_with_context(clause, &candidate_ctx)
         {
-            // Throwaway (`ChosenColorQualifierScope` rule 1) — only
+            // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only
             // `candidate_ctx` is merged back (`*ctx = candidate_ctx` below);
             // `body_ctx` itself never is.
             let mut body_ctx = candidate_ctx.clone_throwaway();
@@ -24934,7 +24935,7 @@ fn for_each_quantity_context(
     numeric: Option<&NumericImperativeAst>,
     ctx: &ParseContext,
 ) -> ParseContext {
-    // Both are throwaways (`ChosenColorQualifierScope` rule 1) — the caller
+    // Both are throwaways (`PrintedChoiceQualifierScope` rule 1) — the caller
     // reads `quantity_ctx` only through a shared `&ParseContext` and never
     // merges either back.
     let mut quantity_ctx = ctx.clone_throwaway();
@@ -27618,7 +27619,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
             ..Default::default()
         }
     } else {
-        // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed
+        // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed
         // `sub_clause` is kept, `continuation_ctx` is dropped. (The `if` arm is
         // already `Unbound` by construction, so both arms agree.)
         ctx.clone_throwaway()
@@ -28184,7 +28185,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
     // direct-clause fixup in `lower_imperative_clause` never runs for the compound
     // return. Re-derive from the same building block that produced the effect.
     // Both re-derivations run against THROWAWAY contexts
-    // (`ChosenColorQualifierScope` rule 1) — only the recovered `multi` bound
+    // (`PrintedChoiceQualifierScope` rule 1) — only the recovered `multi` bound
     // is kept, the derived contexts are dropped.
     let primary_multi_target = match &primary_effect {
         Effect::PutCounter { .. } => {
@@ -31064,7 +31065,7 @@ fn try_parse_compound_subject_each(
 
     // Parse the body once. Re-using `parse_effect_chain_with_context`
     // composes the existing body parser surface (Token, Draw, etc.).
-    // Throwaway (`ChosenColorQualifierScope` rule 1) — the parsed body is
+    // Throwaway (`PrintedChoiceQualifierScope` rule 1) — the parsed body is
     // kept, `body_ctx` is dropped.
     let mut body_ctx = ctx.clone_throwaway();
     let lowered_body = parse_nested_effect_chain_with_damage_context_and_provenance(
@@ -52384,9 +52385,50 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
     def.sub_ability = Some(Box::new(displaced_ability));
 }
 
-/// CR 608.2c: how the clause that PRINTED "of the color of your choice" sits
-/// relative to its chain, which decides whether the chain HEAD — the only node
-/// `inject_printed_color_choice_filter` can wrap — is that clause's own node.
+/// CR 702.158b + CR 608.2c: SINGLE AUTHORITY for the sector-choice wrap — the
+/// sector twin of `wrap_in_color_choice` (mirrored, not generalized: the two
+/// `persist: true` rationales differ, so sharing the literal would merge two
+/// unrelated justifications).
+///
+/// Moves `def`'s current effect under a freshly injected sector choice. Any
+/// existing `sub_ability` chain rides along beneath the displaced effect so
+/// downstream effects still resolve after it.
+///
+/// CR 608.2c LIMITATION — unreached here, not inherited: like its colour twin
+/// this moves ONLY `effect` and any prior `sub_ability`, stranding a DECORATED
+/// head's `condition` / `optional` / `optional_for` / `duration` on the chooser
+/// (see that function's LIMITATION paragraph — the Mother-of-Runes reference).
+/// The sector seam never reaches the harmful shape: −1/−5 heads carry no
+/// condition, no `optional`, and no `duration` at all (SHAPE-pinned in P4).
+fn wrap_in_sector_choice(def: &mut AbilityDefinition) {
+    let displaced_effect = std::mem::replace(
+        &mut def.effect,
+        Box::new(Effect::Choose {
+            chooser: crate::types::ability::ControllerRef::You,
+            choice_type: ChoiceType::sector(),
+            // CR 702.158d + CR 608.2d: `persist: true` so the choice resolver
+            // carries exact source authority into `WaitingFor::NamedChoice`;
+            // answering it then routes through `bind_named_choice`, which
+            // ALWAYS writes `ChosenAttribute::Sector` into the context LKI
+            // (covering a departed source, e.g. Space Beleren dying to pay
+            // for its own −5) and additionally writes the exact object when
+            // live (feeding the live `IsChosenSector` arm). With
+            // `persist: false` neither write happens, so the filter's
+            // fail-closed `is_some_and` read matches NOTHING.
+            persist: true,
+            selection: crate::types::ability::TargetSelectionMode::Chosen,
+        }),
+    );
+    let prior_sub = def.sub_ability.take();
+    let mut displaced_ability = AbilityDefinition::new(AbilityKind::Spell, *displaced_effect);
+    displaced_ability.sub_ability = prior_sub;
+    def.sub_ability = Some(Box::new(displaced_ability));
+}
+
+/// CR 608.2c: how the clause that PRINTED a choice qualifier ("of the color of
+/// your choice" / "in the sector of your choice") sits relative to its chain,
+/// which decides whether the chain HEAD — the only node the printed-choice
+/// injectors can wrap — is that clause's own node.
 ///
 /// Derived from the DECLARED per-clause provenance in `assembly.rs`, never from a
 /// scan of the lowered tree, and deliberately NOT from the clause's index. An
@@ -52400,10 +52442,11 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
 /// **F6** wraps at the carrying clause's own node, at which point the other two
 /// variants become wrappable rather than refusable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PrintedColorCarrierScope {
+pub(crate) enum PrintedChoiceCarrierScope {
     /// The carrier is the chain's ONLY surviving clause, so head == carrier by
-    /// construction. Every card in the printed slice today (Wash Out, Root
-    /// Greevil, Prismatic Strands) lands here.
+    /// construction. Every card in either printed slice today (colour: Wash
+    /// Out, Root Greevil, Prismatic Strands; sector: Space Beleren −5) lands
+    /// here.
     SoleClause,
     /// The carrier is the FIRST of several surviving clauses. Head-node identity
     /// is not established under the folds above, so this refuses rather than
@@ -52414,11 +52457,11 @@ pub(crate) enum PrintedColorCarrierScope {
     LaterClause,
 }
 
-/// One clause that printed the colour qualifier, with its chain scope.
+/// One clause that printed a choice qualifier, with its chain scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrintedColorCarrier {
+pub(crate) struct PrintedChoiceCarrier {
     pub(crate) choice: ChoiceType,
-    pub(crate) scope: PrintedColorCarrierScope,
+    pub(crate) scope: PrintedChoiceCarrierScope,
 }
 
 /// CR 105.4 + CR 608.2c: supply the colour choice a clause PRINTED for its own
@@ -52501,7 +52544,7 @@ pub(crate) struct PrintedColorCarrier {
 ///     Refuse instead of either: `printed_color_choice_over_existing_color_chooser`.
 ///   * **exactly one, `ChainHeadOfMany`** — the carrier is clause 0 of several,
 ///     so the head node's ORIGIN clause is not established (see
-///     `PrintedColorCarrierScope`'s doc for the folds that falsify an index
+///     `PrintedChoiceCarrierScope`'s doc for the folds that falsify an index
 ///     rule). Refuse rather than wrap a node a fold may have re-sourced:
 ///     `printed_color_choice_not_sole_clause`.
 ///   * **exactly one, `LaterClause`** — CR 608.2c: the wrap can only land on the
@@ -52548,7 +52591,7 @@ pub(crate) struct PrintedColorCarrier {
 ///
 /// CR 608.2c: the wrap is applied to the CHAIN HEAD, which is why non-sole
 /// carriers are REFUSED rather than silently reordered — see the scope arms
-/// above and `PrintedColorCarrierScope`. Every card at THIS seam is a
+/// above and `PrintedChoiceCarrierScope`. Every card at THIS seam is a
 /// single-clause carrier, so head == carrier for all of them.
 /// The same head-vs-clause seam has a second consequence at the node level:
 /// `wrap_in_color_choice` moves only `effect` and the prior `sub_ability`, so a
@@ -52576,7 +52619,7 @@ pub(crate) struct PrintedColorCarrier {
 /// skip, for the reason on that arm above.
 pub(crate) fn inject_printed_color_choice_filter(
     def: &mut AbilityDefinition,
-    carriers: &[PrintedColorCarrier],
+    carriers: &[PrintedChoiceCarrier],
     fragment: &str,
 ) {
     // Arity is over COLOUR carriers only. A declared provenance that is not a
@@ -52608,17 +52651,17 @@ pub(crate) fn inject_printed_color_choice_filter(
         (Some(carrier), None) => match carrier.scope {
             // CR 608.2c: the prompt would be raised before clauses printed ahead
             // of it.
-            PrintedColorCarrierScope::LaterClause => {
+            PrintedChoiceCarrierScope::LaterClause => {
                 refuse_printed_color_choice(def, "later_clause_printed_color_choice", fragment)
             }
             // The carrier is clause 0 of many, so the head node's ORIGIN clause
-            // is not established (see `PrintedColorCarrierScope`). Refuse rather
+            // is not established (see `PrintedChoiceCarrierScope`). Refuse rather
             // than wrap a node a fold may have re-sourced.
-            PrintedColorCarrierScope::ChainHeadOfMany => {
+            PrintedChoiceCarrierScope::ChainHeadOfMany => {
                 refuse_printed_color_choice(def, "printed_color_choice_not_sole_clause", fragment)
             }
             // CR 105.4 + CR 607.2d: a colour chooser already stands at the head.
-            PrintedColorCarrierScope::SoleClause
+            PrintedChoiceCarrierScope::SoleClause
                 if matches!(
                     &*def.effect,
                     Effect::Choose {
@@ -52634,7 +52677,7 @@ pub(crate) fn inject_printed_color_choice_filter(
                 )
             }
             // THE LIVE CASE: Wash Out, Root Greevil, Prismatic Strands.
-            PrintedColorCarrierScope::SoleClause => wrap_in_color_choice(def),
+            PrintedChoiceCarrierScope::SoleClause => wrap_in_color_choice(def),
         },
     }
 }
@@ -52644,6 +52687,223 @@ pub(crate) fn inject_printed_color_choice_filter(
 /// `oracle_cost.rs` attaches the activation cost, so a refused activated ability
 /// keeps its printed cost.
 fn refuse_printed_color_choice(def: &mut AbilityDefinition, name: &str, fragment: &str) {
+    let kind = def.kind;
+    *def = AbilityDefinition::new(kind, Effect::unimplemented(name, fragment));
+}
+
+/// CR 702.158b + CR 608.2c: supply the sector choice a clause PRINTED for its
+/// own object filter ("Destroy all creatures in the sector of your choice." —
+/// Space Beleren −5; "Put a +1/+1 counter on each creature in the sector of
+/// your choice." — Space Beleren −1). Gated on DECLARED per-clause provenance
+/// (`ClauseIr.printed_sector_choice`), never on a scan of the lowered tree.
+///
+/// CLASS SCOPE, measured rather than asserted. The printed form
+/// ("… in the sector of your choice") appears on exactly 1 card face:
+///   * **Space Beleren** — the object-filter seam this function serves. The
+///     phrase occurs TWICE, but across two SEPARATE loyalty abilities (−1 and
+///     −5) — two chains, one occurrence each, each sole-clause. −5 takes the
+///     wrap arm; −1 per the counter-mass verdict (executor probe, addenda
+///     item 9 as P4 input).
+///   * Space Beleren's **+1** ("Creatures in each sector can be blocked this
+///     turn only by creatures in the same sector.") prints neither this
+///     qualifier nor anything this route recognizes: "in each sector" is the
+///     P5 universe tag and "in the same sector" the P5 exception comparison.
+///     Card-level coverage stays red via +1 (P5 cause), which is why the
+///     EMIT-ONE pin below is face-granular rather than card-green.
+///
+/// CENSUS PROVENANCE — a measurement carrying a DATE, not an invariant. No
+/// correctness argument rests on it any more: a chain that prints the qualifier
+/// more than once is REFUSED rather than collapsed (see the ARITY CONTRACT
+/// below), so the census records only which arm today's pool takes.
+/// RE-MEASURED **2026-12-23** against MTGJSON **5.3.0+20261124** (the same
+/// export version the `space-beleren` class record was cut from; the tracked
+/// vintage sidecar `crates/phase-ast/data/mtgjson-vintage` reads 2026-12-20).
+/// Re-measure rather than trusting the constant:
+///
+/// ```text
+/// jq -r '.data | to_entries[] | .value[]
+///        | select((.text // "") | test("in the sector of your choice"))
+///        | (.faceName // .name)' data/mtgjson/AtomicCards.json | sort -u
+/// ```
+///
+/// Reading that output: exactly one face (Space Beleren). Swap the projection
+/// for `[match("in the sector of your choice";"g")] | length` per face to see
+/// the raw counts (2), then split by ability line (the two loyalty lines are
+/// separate chains) before concluding anything about chains.
+///
+/// Nothing FAILS if a future set prints a second face. EMIT-ONE
+/// (`exactly_one_face_prints_the_sector_choice_qualifier`) pins the current
+/// face by LITERAL Oracle text (enumerated from this census) plus a live parse
+/// of Space Beleren's Oracle text, so a new card is invisible to it. The
+/// alternative — a drift guard over the full card export — is deliberately NOT
+/// built: it would require a test that loads the full export, which
+/// `scripts/check-test-card-data-load.sh` forbids for newly added test code.
+/// Hence the census is documented with a date rather than pinned by a test.
+///
+/// ARITY-AND-SCOPE CONTRACT — `carriers` is EVERY surviving carrier in the
+/// chain, in printed order, never just the first one found, and each carries the
+/// scope its clause occupied. This function is the SINGLE authority on both
+/// axes: callers pass what the chain declared and never pre-filter, so the empty
+/// case is decided here too.
+///
+/// The arity is counted over SECTOR carriers, not over carriers in general. A
+/// declared provenance that is not a `ChoiceType::Sector` is not this injector's
+/// job (the body's opening comment says why it cannot arise today), and must
+/// therefore neither trigger a wrap nor — this is the asymmetry the count
+/// closes — push a chain into the refusal arm when no sector chooser is needed
+/// at all. The six arms, exhaustively:
+///
+///   * **no sector carrier** — nothing declared a sector provenance (an empty
+///     slice, or a slice of non-sector provenances only): no-op.
+///   * **exactly one, `SoleClause`, head is not already a sector chooser** — the
+///     live case (Space Beleren −5; −1 iff the counter-mass route lowers): wrap.
+///   * **exactly one, `SoleClause`, head IS already an `Effect::Choose(Sector)`**
+///     — CR 702.158d + CR 607.2d. Wrapping would raise TWO prompts for ONE
+///     printed choice, so one answer is spurious whichever end a reader takes;
+///     SKIPPING would bind the stamped `FilterProp::IsChosenSector` to a chooser
+///     that is not this qualifier's own — its answer belongs to a different
+///     printed choice, silently merging two choices into one binding. Refuse
+///     instead of either:
+///     `printed_sector_choice_over_existing_sector_chooser`. Unreachable from
+///     card text in P3: this injector is the SOLE `Choose(Sector)` producer (no
+///     "Choose a sector." grammar exists), so no chain can both declare a
+///     sector carrier and already stand under a sector chooser.
+///   * **exactly one, `ChainHeadOfMany`** — the carrier is clause 0 of several,
+///     so the head node's ORIGIN clause is not established (see
+///     `PrintedChoiceCarrierScope`'s doc for the folds that falsify an index
+///     rule). Refuse rather than wrap a node a fold may have re-sourced:
+///     `printed_sector_choice_not_sole_clause`.
+///   * **exactly one, `LaterClause`** — CR 608.2c: the wrap can only land on the
+///     chain head, so the prompt would be raised before clauses printed ahead of
+///     it. Refuse rather than silently reorder: `later_clause_printed_sector_choice`.
+///     Follow-up **F6** makes both non-sole scopes wrappable by moving the wrap
+///     onto the carrying clause's own node.
+///   * **two or more** — CR 607.1c + CR 607.2d: linkage is per printed
+///     occurrence, and CR 607.1c is the half that covers TWO occurrences inside
+///     ONE ability, which is the shape this arm sees; CR 607.2d is the "choose a
+///     [value]" / "the chosen [value]" linkage itself. Each printed "in the
+///     sector of your choice" is its OWN choice, linked to its own filter. One
+///     injected chooser writes ONE `ChosenAttribute::Sector`, so a single wrap
+///     would bind BOTH stamped filters to that one answer and silently discard
+///     the second — with no `Effect::Unimplemented` and no parse warning. The
+///     refusal is about the PARSER emitting one chooser for two printed
+///     choices; it does not depend on which end of the attribute list a reader
+///     takes (both `game/filter.rs` readers take the newest, via
+///     `current_chosen_sector()` and a `.rev()` scan). The parser cannot model
+///     that shape until follow-up **F6** gives each carrying clause its own wrap
+///     at its own node, so the chain is REFUSED here: the definition becomes
+///     `Effect::unimplemented("multiple_printed_sector_choices", …)`, the single
+///     authority for "the parser could not handle this". Coverage goes red for
+///     the card and the misparse backlog picks it up, instead of a
+///     wrong-but-green resolution. Refusing the CHAIN rather than the carrying
+///     CLAUSE is forced by the same head-vs-clause seam F6 closes: by the time
+///     the lowered tree reaches this injector it can no longer be addressed per
+///     clause (see the LIMITATION below).
+///
+/// The multi-carrier arm is unreachable from card text today — the census above
+/// is what says so — so it is pinned by synthetic two-qualifier text in
+/// `two_printed_sector_choices_in_one_chain_are_refused_not_collapsed` (no
+/// printed multi-carrier sector chain exists; nearest printed = Space Beleren
+/// −5).
+///
+/// CR 608.2c: the wrap is applied to the CHAIN HEAD, which is why non-sole
+/// carriers are REFUSED rather than silently reordered — see the scope arms
+/// above and `PrintedChoiceCarrierScope`. Every card at THIS seam is a
+/// single-clause carrier, so head == carrier for all of them.
+/// The same head-vs-clause seam has a second consequence at the node level:
+/// `wrap_in_sector_choice` moves only `effect` and the prior `sub_ability`, so a
+/// DECORATED head would strand `condition` / `optional` / `optional_for` /
+/// `duration` on the chooser — see that function's own doc for why it is
+/// unreached here (the −1/−5 heads are bare) rather than inherited.
+///
+/// Skipped when the parser REFUSED the clause that would have declared the
+/// provenance: a clause the parser refused must not raise a prompt for
+/// semantics it did not model. That guard's subject is the CARRYING clause, and
+/// it is therefore applied at the provenance SELECTION in `assembly.rs`, which
+/// filters `ir.clauses` to clauses whose own `parsed.effect` is not
+/// `Effect::Unimplemented`. Selecting there rather than testing the chain HEAD
+/// here keeps the guard's subject and the provenance's subject the same clause
+/// on a head == carrier chain and a head != carrier chain alike. Testing the
+/// head instead would suppress the chooser for a LATER clause that DID stamp
+/// `FilterProp::IsChosenSector`, leaving a fail-closed match-NOTHING filter
+/// (`game/filter.rs` reads it with `is_some_and`) carrying no
+/// `Effect::Unimplemented` and no parse warning. Pinned by the sector V-UNIMPL
+/// twin.
+///
+/// Refused when the head effect is ALREADY an `Effect::Choose(Sector)` — for
+/// the reason on that arm above. There is no sector keyword-grant injector to
+/// agree with (unlike the colour seam's `inject_chosen_color_choice_grant`);
+/// the object-filter seam is the only sector seam.
+pub(crate) fn inject_printed_sector_choice_filter(
+    def: &mut AbilityDefinition,
+    carriers: &[PrintedChoiceCarrier],
+    fragment: &str,
+) {
+    // Arity is over SECTOR carriers only. A declared provenance that is not a
+    // `ChoiceType::Sector` cannot arise today — `oracle_target.rs` stamps
+    // `ChoiceType::sector()` and nothing else — and modelling some other printed
+    // choice is not this injector's job. Counting it would make two non-sector
+    // qualifiers refuse a chain that needs no chooser at all, so it is filtered
+    // out here rather than being allowed to reach the refusal arm below.
+    //
+    // Two carriers is all the arity that has to be distinguished, so the count
+    // is taken lazily off the iterator rather than materialized.
+    let mut sector_carriers = carriers
+        .iter()
+        .filter(|carrier| matches!(carrier.choice, ChoiceType::Sector));
+    match (sector_carriers.next(), sector_carriers.next()) {
+        // No clause declared a SECTOR provenance. Covers the empty slice (no
+        // clause declared any provenance at all — this function, not its caller,
+        // owns that decision) and a slice of non-sector provenances alike.
+        (None, _) => {}
+        // CR 607.1c + CR 607.2d: two or more printed sector choices in one
+        // chain. Refuse honestly instead of collapsing them onto one chooser —
+        // see the ARITY-AND-SCOPE CONTRACT on this function.
+        (Some(_), Some(_)) => {
+            refuse_printed_sector_choice(def, "multiple_printed_sector_choices", fragment)
+        }
+        // Exactly one sector carrier: the scope decides, exhaustively, so a
+        // future scope variant is a compile error rather than a silent
+        // fall-through.
+        (Some(carrier), None) => match carrier.scope {
+            // CR 608.2c: the prompt would be raised before clauses printed ahead
+            // of it.
+            PrintedChoiceCarrierScope::LaterClause => {
+                refuse_printed_sector_choice(def, "later_clause_printed_sector_choice", fragment)
+            }
+            // The carrier is clause 0 of many, so the head node's ORIGIN clause
+            // is not established (see `PrintedChoiceCarrierScope`). Refuse rather
+            // than wrap a node a fold may have re-sourced.
+            PrintedChoiceCarrierScope::ChainHeadOfMany => {
+                refuse_printed_sector_choice(def, "printed_sector_choice_not_sole_clause", fragment)
+            }
+            // CR 702.158d + CR 607.2d: a sector chooser already stands at the head.
+            PrintedChoiceCarrierScope::SoleClause
+                if matches!(
+                    &*def.effect,
+                    Effect::Choose {
+                        choice_type: ChoiceType::Sector,
+                        ..
+                    }
+                ) =>
+            {
+                refuse_printed_sector_choice(
+                    def,
+                    "printed_sector_choice_over_existing_sector_chooser",
+                    fragment,
+                )
+            }
+            // THE LIVE CASE: Space Beleren −5 (−1 too iff its body lowers).
+            PrintedChoiceCarrierScope::SoleClause => wrap_in_sector_choice(def),
+        },
+    }
+}
+
+/// Replace a chain with the single "the parser could not handle this" authority,
+/// preserving the ability kind. Runs inside `assemble_effect_chain`, i.e. before
+/// `oracle_cost.rs` attaches the activation cost, so a refused activated ability
+/// keeps its printed cost.
+fn refuse_printed_sector_choice(def: &mut AbilityDefinition, name: &str, fragment: &str) {
     let kind = def.kind;
     *def = AbilityDefinition::new(kind, Effect::unimplemented(name, fragment));
 }
@@ -61455,7 +61715,7 @@ fn parse_effect_chain_ir_body(
             // choice. NOTE: `ParseContext` is `Clone` — a context derived from this one
             // inherits `ChainBound`. That is correct for derived contexts merged back with
             // `*ctx = ..`; a throwaway derived context must reset the field to `Unbound`.
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             // CR 303.4 + CR 702.103: propagate the enclosing card's typed host
             // self-reference so a `"that creature"` copy-token anaphor in any
             // chunk of an Aura/bestow card remaps to the enchanted host.
@@ -62006,7 +62266,7 @@ fn parse_effect_chain_ir_body(
                         // accepted branch parses `body` a second time below.
                         //
                         // Named consequence of that second parse: `clone_throwaway`
-                        // resets `chosen_color_qualifier` to `Unbound` (so a
+                        // resets `printed_choice_qualifier` to `Unbound` (so a
                         // `ChainBound` qualifier does not reach the probe), and
                         // everything the probe itself accumulates — diagnostics,
                         // `chosen_player_count`, any `pending_printed_color_choice`
@@ -62242,6 +62502,7 @@ fn parse_effect_chain_ir_body(
                 .optional_player_actor(leading_optional_player_actor.clone())
                 .declared_target_choice_timing(chunk_ctx.declared_target_choice_timing.take())
                 .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                .printed_sector_choice(chunk_ctx.pending_printed_sector_choice.take())
                 .push();
             continue;
         }
@@ -63637,6 +63898,7 @@ fn parse_effect_chain_ir_body(
                 // too, but that predates this change and is left as-is rather
                 // than folded into an unrelated fix.)
                 .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                .printed_sector_choice(chunk_ctx.pending_printed_sector_choice.take())
                 .head_window(head_window.clone())
                 .push();
             continue;
@@ -63706,6 +63968,7 @@ fn parse_effect_chain_ir_body(
                     // clause is a real chunk parse, so its declared provenance
                     // must be threaded rather than defaulted to `None`.
                     .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                    .printed_sector_choice(chunk_ctx.pending_printed_sector_choice.take())
                     .head_window(head_window.clone())
                     .push();
                 continue;
@@ -64853,6 +65116,7 @@ fn parse_effect_chain_ir_body(
                             chunk_ctx.declared_target_choice_timing.take(),
                         )
                         .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                        .printed_sector_choice(chunk_ctx.pending_printed_sector_choice.take())
                         .head_window(head_window.clone())
                         .push();
                 }
@@ -65091,6 +65355,7 @@ fn parse_effect_chain_ir_body(
                         .or(accepting_player_resolution_timing),
                 )
                 .printed_color_choice(chunk_ctx.pending_printed_color_choice.take())
+                .printed_sector_choice(chunk_ctx.pending_printed_sector_choice.take())
                 .head_window(head_window.clone())
                 .declared_player_group(clause_declared_group)
                 .push();

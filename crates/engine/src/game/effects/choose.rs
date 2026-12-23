@@ -187,6 +187,8 @@ pub fn resolve(
                         (ChoiceType::CreatureType { .. }, ChosenAttribute::CreatureType(name)) => {
                             Some(name.clone())
                         }
+                        // NOTE: no Sector arm — a sector choice is not a
+                        // table-quality choice, so no prior answer echoes here.
                         _ => None,
                     }
                 })?;
@@ -480,6 +482,10 @@ pub(crate) fn bind_named_choice(
         .as_deref()
         .filter(|source| source.is_exact_object_and_resolution())
         .cloned();
+    // NOTE: no sector twin — no persist-channel consumer reads sectors;
+    // grant-latching reads color only (effect.rs Protection/HexproofFrom arms).
+    let persisting_color_answer =
+        exact_object_source.is_some() && matches!(choice_type, ChoiceType::Color { .. });
     if let Some(pid) = persist_player.filter(|_| matches!(choice_type, ChoiceType::Labeled { .. }))
     {
         // CR 607.2d / CR 607.2m (by analogy): per-player anchor. Unlike an
@@ -545,6 +551,8 @@ pub(crate) fn bind_named_choice(
                 // creature type, card type, color, etc.) can gate
                 // source-dependent continuous or rule effects. Layer evaluation
                 // may have run before the choice was made — re-run.
+                // NOTE: no Sector arm — a sector choice gates no static, so
+                // layers never re-run for it.
                 if matches!(
                     choice_type,
                     ChoiceType::CardName { .. }
@@ -861,6 +869,8 @@ pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&Ch
     };
     let consumer = ability.sub_ability.as_deref()?;
     let target = crate::types::ability::mass_all_target_filter(&consumer.effect)?;
+    // NOTE: no (Sector, IsChosenSector) pair — sector has no by-axis, so it
+    // can never be a per-player quality shape.
     crate::types::ability::filter_contains_filter_prop(target, &|property| {
         matches!(
             (choice_type, property),
@@ -906,7 +916,10 @@ pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option
                 | ChosenAttribute::Counter(_)
                 | ChosenAttribute::Direction(_)
                 | ChosenAttribute::CopiableSnapshot(_)
-                | ChosenAttribute::NotedManaSpent(_) => true,
+                | ChosenAttribute::NotedManaSpent(_)
+                // A sector choice is never per-player quality, so a
+                // quality-clear always keeps it.
+                | ChosenAttribute::Sector(_) => true,
             });
     }
 }
@@ -918,6 +931,7 @@ pub(crate) fn record_player_quality_choice(
     choice_type: &ChoiceType,
     answer: &str,
 ) {
+    // NOTE: no Sector arm — sector choices are never per-player quality.
     if !matches!(
         choice_type,
         ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }
@@ -1133,6 +1147,8 @@ const FALLBACK_CREATURE_TYPES: &[&str] = &[
 const ODD_OR_EVEN: &[&str] = &["Odd", "Even"];
 
 const BASIC_LAND_TYPES: &[&str] = &["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/// CR 702.158b: the three sector designations, in printed order.
+const SECTOR_DESIGNATIONS: &[&str] = &["Alpha", "Beta", "Gamma"];
 
 /// CR 205.3i: All land subtypes. Derived from `is_land_subtype()` in `types/card_type.rs`.
 const LAND_TYPES: &[&str] = &[
@@ -1232,6 +1248,8 @@ pub(crate) fn compute_options(
             .filter(|color| !excluded.contains(color))
             .map(|color| color_name(*color).to_string())
             .collect(),
+        // CR 702.158b: a sector choice is one of the three designations.
+        ChoiceType::Sector => to_strings(SECTOR_DESIGNATIONS),
         ChoiceType::OddOrEven => to_strings(ODD_OR_EVEN),
         // CR 305.6: The basic land types are Plains, Island, Swamp, Mountain, and Forest.
         ChoiceType::BasicLandType => to_strings(BASIC_LAND_TYPES),
@@ -2159,6 +2177,25 @@ mod tests {
             compute_options(&state, &repeatable, PlayerId(0), source_id, None, None, &[]),
             vec!["1", "2", "3", "4", "5"],
             "Repeatable ignores source history"
+        );
+    }
+
+    #[test]
+    fn compute_options_sector_offers_the_three_designations() {
+        // CR 702.158b: a sector choice offers exactly Alpha/Beta/Gamma in
+        // printed order, regardless of source state.
+        let state = GameState::new_two_player(42);
+        assert_eq!(
+            compute_options(
+                &state,
+                &ChoiceType::sector(),
+                PlayerId(0),
+                ObjectId(100),
+                None,
+                None,
+                &[]
+            ),
+            vec!["Alpha", "Beta", "Gamma"],
         );
     }
 

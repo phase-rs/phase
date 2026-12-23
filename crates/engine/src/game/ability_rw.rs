@@ -2811,6 +2811,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: _ }
         | FilterProp::IsChosenColor { chosen_by: _ }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -3164,6 +3165,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: _ }
         | FilterProp::IsChosenColor { chosen_by: _ }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4194,6 +4196,7 @@ fn legacy_choice_type(choice_type: &crate::types::ability::ChoiceType) -> bool {
         }
         crate::types::ability::ChoiceType::CreatureType { .. }
         | crate::types::ability::ChoiceType::Color { .. }
+        | crate::types::ability::ChoiceType::Sector
         | crate::types::ability::ChoiceType::OddOrEven
         | crate::types::ability::ChoiceType::BasicLandType
         | crate::types::ability::ChoiceType::CardType { .. }
@@ -4728,6 +4731,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
                 crate::types::ability::ChosenColorBy::Source
                 | crate::types::ability::ChosenColorBy::SourceLinked,
         }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -7478,6 +7482,7 @@ fn rw_choice_type(choice_type: &crate::types::ability::ChoiceType) -> RwProfile 
         },
         crate::types::ability::ChoiceType::CreatureType { .. }
         | crate::types::ability::ChoiceType::Color { .. }
+        | crate::types::ability::ChoiceType::Sector
         | crate::types::ability::ChoiceType::OddOrEven
         | crate::types::ability::ChoiceType::BasicLandType
         | crate::types::ability::ChoiceType::CardType { .. }

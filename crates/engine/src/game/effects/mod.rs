@@ -14491,6 +14491,7 @@ fn choice_type_reads_filter_population(
             .is_some_and(|player| filter::player_filter_operands_contain(player, leaf)),
         ChoiceType::CreatureType { .. }
         | ChoiceType::Color { .. }
+        | ChoiceType::Sector
         | ChoiceType::OddOrEven
         | ChoiceType::BasicLandType
         | ChoiceType::CardType { .. }

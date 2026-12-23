@@ -706,6 +706,34 @@ pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<
     value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
 }
 
+/// CR 702.158b: the trailing "in the sector of your choice" object-filter
+/// qualifier — the clause PRINTS its own sector choice (Space Beleren).
+///
+/// The tag is SPACE-FREE: the caller trims and tracks the separating
+/// whitespace itself, exactly as the sibling chosen-COLOR arm in
+/// `oracle_target.rs` does, so an upstream suffix arm that already consumed
+/// the space cannot silently defeat this one.
+///
+/// The `not(alphanumeric1)` tail guard enforces a word boundary so "in the
+/// sector of your choices" is rejected rather than prefix-matched: the
+/// qualifier is a complete phrase, so any immediately following alphanumeric
+/// means the text continues the word rather than printing the qualifier. (The
+/// colour twin's bare `tag` is prefix-loose here and unpinned; the sector
+/// V-FORMS list pins the plural, so the guard is load-bearing.)
+///
+/// The ANAPHOR forms ("in the chosen sector", "in that sector", "in the
+/// same sector") are deliberately NOT recognized here. Their referent would
+/// be a sector chosen by an EARLIER clause, and no "Choose a sector."
+/// grammar exists to persist one, so `FilterProp::IsChosenSector` would be
+/// a fail-closed match-NOTHING filter.
+pub(crate) fn parse_printed_sector_choice_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::CHOSEN_SECTOR,
+        terminated(tag("in the sector of your choice"), not(alphanumeric1)),
+    )
+    .parse(input)
+}
+
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
 /// KEYWORD GRANT printed. CR 607.2d links only a reader saying "the chosen
 /// [value]", "the last chosen [value]", "or similar"; "the color of your choice"
@@ -1799,6 +1827,49 @@ mod tests {
             assert!(
                 parse_printed_color_choice_qualifier(adjacent).is_err(),
                 "{adjacent:?} must NOT be recognized as the printed chosen-colour qualifier"
+            );
+        }
+    }
+
+    /// The sector twin: the exact printed qualifier must CHOMP (not peek)
+    /// its text and must reject every adjacent form.
+    ///
+    /// The anaphor/universe rejections are load-bearing, not incidental:
+    /// "in the chosen/that/same sector" refer to an EARLIER choice (or, for
+    /// "same", a P5 exception comparison), "in each sector" is the P5
+    /// universe tag that emits NO prop, and no "Choose a sector." grammar
+    /// exists today — so stamping `IsChosenSector` for any of them would
+    /// produce a fail-closed match-NOTHING filter.
+    #[test]
+    fn printed_sector_choice_qualifier_chomps_and_rejects_adjacent_forms() {
+        // Positive reach-guards, in this same test, so the negatives below
+        // cannot pass vacuously on a combinator that matches nothing at all.
+        let (rest, prop) =
+            parse_printed_sector_choice_qualifier("in the sector of your choice").unwrap();
+        assert_eq!(prop, FilterProp::CHOSEN_SECTOR);
+        assert_eq!(rest, "", "the bare form must be fully consumed, not peeked");
+
+        let (rest, prop) = parse_printed_sector_choice_qualifier(
+            "in the sector of your choice to their owners' hands",
+        )
+        .unwrap();
+        assert_eq!(prop, FilterProp::CHOSEN_SECTOR);
+        assert_eq!(rest, " to their owners' hands");
+
+        for adjacent in [
+            "in the chosen sector",
+            "in that sector",
+            "of the sector of your choice",
+            "in the sectors of your choice",
+            "of the color of your choice",
+            "in each sector",
+            "in the same sector",
+            "in the sector of my choice",
+            "in the sector of your choices",
+        ] {
+            assert!(
+                parse_printed_sector_choice_qualifier(adjacent).is_err(),
+                "{adjacent:?} must NOT be recognized as the printed sector-choice qualifier"
             );
         }
     }
