@@ -11869,8 +11869,9 @@ fn controller_speed() -> QuantityRef {
     }
 }
 
-/// The comparisons a trigger reads: under `Gate` its intervening-if (CR 603.4), under `Whole`
-/// also its effect's conditions, which are read as it resolves (CR 608.2c).
+/// The comparisons a trigger reads: under `Gate` the condition that decides whether it fires, an
+/// intervening-if (CR 603.4) or a state trigger's own condition (CR 603.8); under `Whole` also its
+/// effect's conditions, which are read as it resolves (CR 608.2c).
 pub(crate) fn trigger_definition_comparators(
     def: &TriggerDefinition,
     part: DefinitionPart,
