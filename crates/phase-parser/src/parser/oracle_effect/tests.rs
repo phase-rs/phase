@@ -97397,7 +97397,27 @@ fn exclusion_list_subject_composes_only_the_new_class() {
     assert_eq!(
         parse("each creature you control other than the chosen creature").affected,
         TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-        "Loki's 'each …' base is out of scope and keeps its existing shape (S3)"
+        "with no object chosen earlier in the chain, Loki's 'each …' base excludes nothing"
+    );
+    let mut after_a_choice = ParseContext {
+        chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+        ..Default::default()
+    };
+    assert_eq!(
+        parse_subject_application(
+            "each creature you control other than the chosen creature",
+            &mut after_a_choice
+        )
+        .expect("the subject parses")
+        .affected,
+        TargetFilter::Typed(
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                }])
+        ),
+        "Loki's 'each …' arm excludes the object the chain chose"
     );
 
     // Hostile: a list item that is neither a self-reference nor a chosen-object

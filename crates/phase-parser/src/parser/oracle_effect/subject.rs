@@ -5709,8 +5709,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,

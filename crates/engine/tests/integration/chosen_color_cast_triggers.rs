@@ -1952,7 +1952,7 @@ fn conjured_mare(runner: &GameRunner, original: ObjectId) -> ObjectId {
 fn conjured_mare_that_was_not_asked_fires_on_every_color() {
     let mut scenario = real_board();
     let mare = in_hand(&mut scenario, MARE);
-    scenario.add_creature_from_oracle(P0, "Prototype X-8", 4, 4, PROTOTYPE_X8);
+    scenario.add_creature_from_oracle(P0, "Prototype X-8", 8, 8, PROTOTYPE_X8);
     let probes = [probe_set(&mut scenario), probe_set(&mut scenario)];
     let mut runner = scenario.build();
     enter_real(&mut runner, mare, "Red");
@@ -1974,7 +1974,7 @@ fn mare_conjured_under_dress_down_never_fires() {
     let mut scenario = real_board();
     let dress_down = in_hand(&mut scenario, "Dress Down");
     let battalion = scenario
-        .add_spell_to_hand_from_oracle(P0, "Three Tree Battalion", false, THREE_TREE_BATTALION)
+        .add_spell_to_hand_from_oracle(P0, "Three Tree Battalion", true, THREE_TREE_BATTALION)
         .id();
     // Two Mares: Dress Down draws the first.
     let mares = [0, 1].map(|_| scenario.add_real_card(P0, MARE, Zone::Library, db()));
