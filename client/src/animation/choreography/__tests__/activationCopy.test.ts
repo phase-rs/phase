@@ -213,4 +213,16 @@ describe("activation copy", () => {
     present(activated(), state([grist()]), state([grist()], [entry()]));
     expect(copies).toEqual([]);
   });
+
+  it("makes no copy for a source scrolled out of its row", () => {
+    document.body.replaceChildren();
+    // The seats end 20 px into the card: it is in the window, mostly hidden under what clips it.
+    const seats = document.createElement("div");
+    seats.setAttribute("data-split-seats", "");
+    seats.getBoundingClientRect = () => new DOMRect(0, 0, 1920, 520);
+    seats.append(placePermanent());
+    document.body.append(seats);
+    present(activated(), state([grist()]), state([grist()], [entry()]));
+    expect(copies).toEqual([]);
+  });
 });
