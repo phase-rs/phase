@@ -119,6 +119,8 @@ export function HandDrawAnimation({ draw }: { draw: ActiveHandDraw }) {
     let tracking = false;
     const fanSettled = createHandSettleTracker(ownerId);
     const raiseNow = createDrawRaiseFollower(ownerId);
+    // Stated before the first frame: a slow page can commit the hand before it paints one.
+    node.setAttribute("data-draw-aim", poseBox({ ...to, y: to.y + raiseNow() }));
     const paint = (pose: CardPose) => {
       node.style.width = `${pose.w}px`;
       node.style.height = `${pose.h}px`;
