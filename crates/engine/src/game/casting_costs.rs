@@ -14726,6 +14726,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     &kept_sacrifices,
                 );
                 pending.casting_permission_index = casting_permission_index;
+                pending.casting_variant = casting_variant;
                 pending.origin_zone = origin_zone;
                 return Err(EngineError::SpellCastReversed {
                     player,

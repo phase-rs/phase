@@ -3353,6 +3353,9 @@ fn score_candidates_uncertified(
 /// `activated_abilities_this_turn` clears on turn change. CR 117.1b permits
 /// unbounded activation at priority, so the activation and same-card cast caps
 /// are AI-pathology safeguards rather than game rules.
+///
+/// A cancelled madness or miracle cast returns to its offer with no pass
+/// between, so the same list stops the AI from announcing it again.
 fn priority_action_is_allowed_by_loop_guards(
     state: &GameState,
     ai_player: PlayerId,
@@ -3407,6 +3410,10 @@ fn priority_action_is_allowed_by_loop_guards(
                     .and_then(|key| state.activated_abilities_this_turn.get(key).copied())
                     .unwrap_or(0)
                     < MAX_ACTIVATIONS_PER_SOURCE_PER_TURN
+        }
+        GameAction::CastSpellAsMadness { object_id, .. }
+        | GameAction::CastSpellAsMiracle { object_id, .. } => {
+            !state.cancelled_casts.contains(object_id)
         }
         _ => true,
     }

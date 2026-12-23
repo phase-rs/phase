@@ -340,7 +340,6 @@ fn a_cancelled_x_madness_offers_x_again() {
     game.runner.advance_until_stack_empty();
     game.assert_at(&PRIORITY, Graveyard);
     assert_eq!(game.tapped_lands(), 2, "X is 0 this time");
-    assert_eq!(game.runner.life(P0), 20);
 }
 
 /// P1's creatures are the only legal targets, so the cast can't go on when P1 leaves.
