@@ -203,11 +203,11 @@ fn entry_candidates_and_real_play() {
         assert_eq!(r.state().objects[&id].tapped, tapped, "{name}");
         assert_eq!(r.state().players[0].life, 40);
         if name == "Thran Portal" {
-            // A replacement order is not a life payment. With no order prompt,
-            // the named choice settles untapped and still gives no forecast.
+            // The chosen-type static excludes either entry before any choice.
             let facts = analyze(&root);
             assert!(matches!(facts.lands.as_slice(), [None]));
-            assert_eq!(facts.work.continuation_submissions, u32::from(!tapped));
+            assert_eq!(facts.work.entry_simulations, 0);
+            assert_eq!(facts.work.continuation_submissions, 0);
         } else if !(name == "Port Town" && witness == Some("Prairie Stream") && tapped) {
             let facts = analyze(&root);
             assert_eq!(
@@ -1043,11 +1043,101 @@ fn e6_new_casts() {
     assert_root_cast_refusal(r.state(), ids[2]);
 }
 
+fn check_land_reader(reader: &str, board: &str, enabling: &str, boosted: (i32, i32)) {
+    use engine::game::object_reads::Reader;
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new_n_player(2, 42);
+    s.at_phase(Phase::PreCombatMain)
+        .with_life(P0, 20)
+        .with_life(P1, 2);
+    s.add_real_card(P0, board, Zone::Battlefield, db);
+    let creature = s.add_real_card(P0, reader, Zone::Battlefield, db);
+    let land = s.add_real_card(P0, enabling, Zone::Hand, db);
+    let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
+    let root = s.build();
+    let obj = &root.state().objects[&creature];
+    assert!(!obj.tapped && !obj.summoning_sick);
+    let stats = |state: &GameState| {
+        let obj = &state.objects[&creature];
+        (
+            obj.power(Reader::Outside).unwrap(),
+            obj.toughness(Reader::Outside).unwrap(),
+        )
+    };
+    assert_eq!(stats(root.state()), (1, 1));
+    let facts = analyze(root.state());
+    for (id, expected) in [(gate, (1, 1)), (land, boosted)] {
+        let mut fork = GameRunner::from_state(root.state().clone());
+        play(&mut fork, id);
+        assert!(fork.state().stack.is_empty());
+        assert!(matches!(
+            fork.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(fork.state().objects[&id].zone, Zone::Battlefield);
+        // CR 613.4c: the conditional bonus changes the creature in layer 7c.
+        assert_eq!(stats(fork.state()), expected);
+        assert_eq!(
+            fact(&facts, id).side_effects,
+            LandSideEffects {
+                changed_objects: usize::from(id == land),
+                changed_life_totals: 0,
+            }
+        );
+    }
+}
+
+#[test]
+fn presence_kird_ape() {
+    check_land_reader("Kird Ape", "Mountain", "Forest", (2, 3));
+}
+
+#[test]
+fn presence_wild_nacatl() {
+    check_land_reader("Wild Nacatl", "Forest", "Mountain", (2, 2));
+}
+
+fn check_fenced_entrant(name: &str) {
+    let (r, ids) = position(&["Island", "Island"], &[name, "Dimir Guildgate"]);
+    let plays = issued(r.state());
+    let a = analyze(r.state());
+    assert_eq!(plays.len(), 2);
+    assert_eq!(a.lands.len(), 2);
+    assert_eq!(fact(&a, ids[1]).entry, EtbTapState::Tapped);
+    let slot = plays
+        .iter()
+        .position(
+            |p| matches!(p.action, GameAction::PlayLand { object_id, .. } if object_id == ids[0]),
+        )
+        .unwrap();
+    assert!(a.lands[slot].is_none(), "{name}");
+    assert_eq!(a.work.entry_simulations, 1);
+}
+
+#[test]
+fn presence_reliquary_tower() {
+    check_fenced_entrant("Reliquary Tower");
+}
+
+#[test]
+fn presence_urborg() {
+    check_fenced_entrant("Urborg, Tomb of Yawgmoth");
+}
+
+#[test]
+fn presence_dryad_arbor() {
+    check_fenced_entrant("Dryad Arbor");
+}
+
 #[test]
 fn side_effects_include_lethal_damage_after_hand_shrinks() {
+    use engine::game::object_reads::Reader;
     for damage in [0, 2] {
         let (mut r, ids) = position(&["Maro"], &["Island", "Forest", "Swamp"]);
         let maro = r.state().battlefield[0];
+        // CR 613.4a: establish the hand-size characteristic before the land play.
+        engine::game::layers::evaluate_layers(r.state_mut());
+        assert_eq!(r.state().objects[&maro].toughness(Reader::Outside), Some(3));
         r.state_mut()
             .objects
             .get_mut(&maro)
@@ -1059,7 +1149,7 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
             assert_eq!(
                 fact(&facts, *id).side_effects,
                 LandSideEffects {
-                    changed_objects: usize::from(damage == 2),
+                    changed_objects: 1,
                     changed_life_totals: 0
                 }
             );
@@ -1069,6 +1159,10 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
             r.state().waiting_for,
             WaitingFor::Priority { player: P0 }
         ));
+        assert!(r.state().stack.is_empty());
+        if damage == 0 {
+            assert_eq!(r.state().objects[&maro].toughness(Reader::Outside), Some(2));
+        }
         // CR 704.5g: two marked damage become lethal at two toughness.
         assert_eq!(
             r.state().objects[&maro].zone,

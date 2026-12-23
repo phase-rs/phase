@@ -29691,7 +29691,8 @@ mod land_root_tests {
     ) {
         for reverse in [false, true] {
             let ginger = matches!(name, "ginger" | "ginger_control");
-            let seats = if ginger { 2 } else { 4 };
+            let duel = ginger || matches!(name, "ape" | "ape_control");
+            let seats = if duel { 2 } else { 4 };
             let mut scenario = GameScenario::new_n_player(seats, 42);
             scenario.at_phase(Phase::PreCombatMain);
             for p in (0..seats).map(PlayerId) {
@@ -29717,6 +29718,9 @@ mod land_root_tests {
             }
             let mut runner = scenario.build();
             let state = runner.state_mut();
+            if name == "undamaged" {
+                engine::game::layers::evaluate_layers(state);
+            }
             if name == "exploration_last" {
                 state.players[0].lands_played_this_turn = 1;
                 state.lands_played_this_turn = 1;
@@ -29725,20 +29729,20 @@ mod land_root_tests {
                 name,
                 "rift" | "rift_control" | "rift_tie" | "rift_tie_control"
             );
-            if ginger {
+            if duel {
                 state.players[0].life = 20;
                 state.players[1].life = 2;
             } else if rift {
                 state.players[1].life = 3;
             }
-            if ginger || rift {
+            if ginger || rift || name == "rift_win" {
                 for id in board_ids {
                     state.objects.get_mut(&id).unwrap().tapped = true;
                 }
             }
             if matches!(
                 name,
-                "ginger" | "kicker" | "hussar" | "rift_tie" | "shock_red"
+                "ginger" | "kicker" | "hussar" | "rift_tie" | "rift_win" | "shock_red"
             ) {
                 use engine::ai_support::{
                     analyze_land_plays, candidate_actions, LandAnalysisLimits,
@@ -29769,9 +29773,24 @@ mod land_root_tests {
                     let facts = slot.as_ref().unwrap();
                     let offered = facts.offered.as_deref().unwrap();
                     match name {
-                        "rift_tie" if object_id == ids[0] => assert!(matches!(offered,
-                            [GameAction::ActivateAbility { source_id, .. }] if *source_id == ids[2])),
-                        "rift_tie" | "shock_red" => assert!(offered.is_empty()),
+                        // CR 702.62a: suspend is the sole hand action, with no cast enabled.
+                        "rift_tie" | "rift_win" => {
+                            assert!(facts.enabled_now.as_ref().unwrap().is_empty());
+                            if object_id == ids[0] {
+                                assert_eq!(
+                                    offered,
+                                    [GameAction::ActivateAbility {
+                                        source_id: ids[2],
+                                        ability_index: 1,
+                                        payment_mode:
+                                            engine::types::game_state::CastPaymentMode::Auto,
+                                    }]
+                                );
+                            } else {
+                                assert!(offered.is_empty());
+                            }
+                        }
+                        "shock_red" => assert!(offered.is_empty()),
                         _ => {
                             let spells = &ids[lands.len()..];
                             assert_eq!(offered.len(), spells.len());
@@ -29828,9 +29847,16 @@ mod land_root_tests {
     }
 
     free_turn_rows! {
-        dominance_tied: "tied", &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
-        dominance_tied_control: "tied_control", &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
-        dominance_exploration: "exploration", &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[];
+        presence_undamaged: "undamaged", &["Maro"], &["Island","Forest","Swamp"], &[], &[];
+        presence_undamaged_control: "undamaged_control", &["Grizzly Bears"], &["Island","Forest","Swamp"], &[], &[U,U,U];
+        presence_ape: "ape", &["Mountain", "Kird Ape"], &["Forest", "Dimir Guildgate"], &[], &[];
+        presence_ape_control: "ape_control", &["Mountain", "Grizzly Bears"], &["Forest", "Dimir Guildgate"], &[], &[LEFT, T];
+        presence_tower: "tower", &["Island"; 2], &["Reliquary Tower", "Dimir Guildgate"], &["Air Elemental"; 7], &[];
+        presence_tower_control: "tower_control", &["Island"; 2], &["Island", "Dimir Guildgate"], &["Air Elemental"; 7], &[LEFT, T];
+        presence_rift_win: "rift_win", &["Forest"; 2], &["Blackcleave Cliffs", "Island"], &["Rift Bolt"], &[U, LEFT];
+        sole_offer_tied: "tied", &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
+        sole_offer_tied_control: "tied_control", &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
+        sole_offer_exploration: "exploration", &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[];
         offers_exploration_last: "exploration_last", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[LEFT, T];
         offers_ginger: "ginger", &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &["Gingerbrute", "Gingerbrute"], &[];
         offers_ginger_control: "ginger_control", &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &[], &[LEFT, U, LEFT];
@@ -29842,19 +29868,19 @@ mod land_root_tests {
         offers_rift_tie_control: "rift_tie_control", &["Mountain", "Mountain"], &["Mountain", "Island"], &["Divination"], &[U, U];
         offers_shock_red: "shock_red", &["Swamp"], &["Blood Crypt", "Plains"], &["Lava Spike"], &[];
         offers_shock_red_control: "shock_red_control", &["Swamp"], &["Blackcleave Cliffs", "Plains"], &["Lava Spike"], &[ENABLE, U];
-        dominance_exploration_control: "exploration_control", &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[LEFT,LEFT,T];
-        dominance_suspend_untapped: "suspend_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], &[];
-        dominance_suspend_untapped_control: "suspend_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], &[LEFT,U,T];
-        dominance_rift: "rift", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &["Rift Bolt"], &[];
-        dominance_rift_control: "rift_control", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &[], &[LEFT,U];
-        dominance_rock_divination: "rock_divination", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"], &[];
-        dominance_rock_divination_control: "rock_divination_control", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
-        dominance_cycling_untapped: "cycling_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Striped Riverwinder"], &[];
-        dominance_cycling_untapped_control: "cycling_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
-        dominance_own_ability: "own_ability", &[], &["Island", "Evolving Wilds"], &["Ponder"], &[];
-        dominance_own_ability_control: "own_ability_control", &[], &["Island", "Forest"], &["Ponder"], &[ENABLE,U];
-        dominance_two_castable: "two_castable", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[];
-        dominance_two_castable_control: "two_castable_control", &["Forest", "Forest"], &["Forest", "Island"], &["Divination"], &[U,ENABLE];
+        sole_offer_exploration_control: "exploration_control", &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[LEFT,LEFT,T];
+        sole_offer_suspend_untapped: "suspend_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], &[];
+        sole_offer_suspend_untapped_control: "suspend_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], &[LEFT,U,T];
+        sole_offer_rift: "rift", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &["Rift Bolt"], &[];
+        sole_offer_rift_control: "rift_control", &["Forest", "Forest"], &["Mountain", "Seachrome Coast"], &[], &[LEFT,U];
+        sole_offer_rock_divination: "rock_divination", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"], &[];
+        sole_offer_rock_divination_control: "rock_divination_control", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
+        sole_offer_cycling_untapped: "cycling_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Striped Riverwinder"], &[];
+        sole_offer_cycling_untapped_control: "cycling_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Divination"], &[LEFT,U,T];
+        sole_offer_own_ability: "own_ability", &[], &["Island", "Evolving Wilds"], &["Ponder"], &[];
+        sole_offer_own_ability_control: "own_ability_control", &[], &["Island", "Forest"], &["Ponder"], &[ENABLE,U];
+        sole_offer_two_castable: "two_castable", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[];
+        sole_offer_two_castable_control: "two_castable_control", &["Forest", "Forest"], &["Forest", "Island"], &["Divination"], &[U,ENABLE];
         free_turn_titan: "titan", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Kavu Titan"], &[];
         free_turn_titan_control: "titan_control", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], &[LEFT, T];
         free_turn_roost: "roost", &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Roost of Drakes"], &[];
@@ -29988,7 +30014,6 @@ mod land_root_tests {
             ("bridge",&[], &["Mistvault Bridge","Island"], &[],&[T,LEFT]),
             ("phase_trigger",&[], &["Glimmervoid","Oran-Rief, the Vastwood"], &["Llanowar Elves"],&[]),
             ("damaged",&["Maro"], &["Island","Forest","Swamp"], &[],&[]),
-            ("undamaged",&["Maro"], &["Island","Forest","Swamp"], &[],&[U,U,U]),
             ("gateway",&[], &["Forest","Gateway Plaza"], &[],&[]),
             ("bounce",&[], &["Forest","Simic Growth Chamber"], &[],&[]),
             ("lotus",&[], &["Forest","Lotus Field"], &[],&[]),
@@ -30057,6 +30082,9 @@ mod land_root_tests {
             }
             let mut r = scenario.build();
             let s = r.state_mut();
+            if name == "damaged" {
+                engine::game::layers::evaluate_layers(s);
+            }
             match name {
                 "s17" => {
                     engine::game::zones::move_to_zone(

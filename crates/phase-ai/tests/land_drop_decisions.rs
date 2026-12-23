@@ -35,7 +35,7 @@ impl Row {
     fn seats(&self) -> u8 {
         if matches!(
             self.name,
-            "lava" | "bolt" | "bolt_shortcut" | "ginger" | "ginger_control"
+            "lava" | "bolt" | "bolt_shortcut" | "ginger" | "ginger_control" | "ape" | "ape_control"
         ) {
             2
         } else {
@@ -142,6 +142,11 @@ rows! {
     tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
     exploration: &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], NotRanked, &[];
     exploration_last: &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], Fix, &["Simic Guildgate"];
+    ape: &["Mountain", "Kird Ape"], &["Forest", "Dimir Guildgate"], &[], NotRanked, &[];
+    ape_control: &["Mountain", "Grizzly Bears"], &["Forest", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    tower: &["Island"; 2], &["Reliquary Tower", "Dimir Guildgate"], &["Air Elemental"; 7], NotRanked, &[];
+    tower_control: &["Island"; 2], &["Island", "Dimir Guildgate"], &["Air Elemental"; 7], Fix, &["Dimir Guildgate"];
+    rift_win: &["Forest"; 2], &["Blackcleave Cliffs", "Island"], &["Rift Bolt"], Fix, &["Blackcleave Cliffs"];
     ginger: &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &["Gingerbrute", "Gingerbrute"], NotRanked, &[];
     ginger_control: &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &[], Fix, &["Seachrome Coast"];
     kicker: &["Mountain", "Mountain"], &["Ancient Tomb", "Blackcleave Cliffs"], &["Goblin Ruinblaster"], NotRanked, &[];
@@ -175,7 +180,8 @@ rows! {
     bridge: &[], &["Mistvault Bridge","Island"], &[], Fix, &["Mistvault Bridge"];
     phase_trigger: &[], &["Glimmervoid","Oran-Rief, the Vastwood"], &["Llanowar Elves"], NotRanked, &[];
     damaged: &["Maro"], &["Island","Forest","Swamp"], &[], NotRanked, &[];
-    undamaged: &["Maro"], &["Island","Forest","Swamp"], &[], Control, &[];
+    undamaged: &["Maro"], &["Island","Forest","Swamp"], &[], NotRanked, &[];
+    undamaged_control: &["Grizzly Bears"], &["Island","Forest","Swamp"], &[], Control, &[];
     gateway: &[], &["Forest","Gateway Plaza"], &[], NotRanked, &[];
     bounce: &[], &["Forest","Simic Growth Chamber"], &[], NotRanked, &[];
     lotus: &[], &["Forest","Lotus Field"], &[], NotRanked, &[];
@@ -255,8 +261,8 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         s.with_life(
             p,
             match (n, row.name) {
-                (0, "ginger" | "ginger_control") => 20,
-                (1, "ginger" | "ginger_control") => 2,
+                (0, "ginger" | "ginger_control" | "ape" | "ape_control") => 20,
+                (1, "ginger" | "ginger_control" | "ape" | "ape_control") => 2,
                 (0, "r12" | "r12b") => 1,
                 (
                     1,
@@ -313,6 +319,9 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
     }
     let spells = ids.split_off(row.lands.len());
     let mut r = s.build();
+    if matches!(row.name, "damaged" | "undamaged") {
+        engine::game::layers::evaluate_layers(r.state_mut());
+    }
     if row.name == "companion" {
         declare_jegantha(r.state_mut(), db);
     }
@@ -343,7 +352,13 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         assert_eq!(o.zone, Zone::Battlefield);
         o.tapped = matches!(
             row.name,
-            "rift" | "rift_control" | "rift_tie" | "rift_tie_control" | "ginger" | "ginger_control"
+            "rift_win"
+                | "rift"
+                | "rift_control"
+                | "rift_tie"
+                | "rift_tie_control"
+                | "ginger"
+                | "ginger_control"
         ) || row.name == "r23" && o.name == "Island";
     }
     (r.state().clone(), ids, spells)

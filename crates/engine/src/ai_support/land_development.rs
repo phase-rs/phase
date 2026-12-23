@@ -42,6 +42,18 @@ pub fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
 fn entry_definitions(original: &crate::game::game_object::GameObject) -> Option<SelfEntryTrigger> {
     let projected = land_face_played(original);
     let face = projected.as_ref().unwrap_or(original);
+    // CR 604.1: a static ability can change a player rule without changing
+    // any object. CR 305.9: playing a creature land also adds a creature.
+    if !face.base_static_definitions.is_empty()
+        || !face.static_definitions.is_empty()
+        || face
+            .base_card_types
+            .core_types
+            .contains(&CoreType::Creature)
+        || face.card_types.core_types.contains(&CoreType::Creature)
+    {
+        return None;
+    }
     // CR 707.5: copying can change the entrant's abilities. CR 614.12a:
     // leave optional life payments to the actual entry choice.
     for definitions in [
@@ -102,9 +114,10 @@ pub struct LandPlayFacts {
     pub side_effects: LandSideEffects,
 }
 
-/// Observations at priority, excluding the entrant's own move.
+/// Observations at priority, excluding the entrant.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LandSideEffects {
+    /// Objects added, removed or changed in any zone, counted once per ID.
     pub changed_objects: usize,
     pub changed_life_totals: usize,
 }
@@ -113,15 +126,11 @@ impl LandSideEffects {
     // CR 117.5: state-based actions run before priority. CR 400.7: a card
     // returning to the same zone can still be a new object.
     fn between(root: &GameState, next: &GameState, land: ObjectId) -> Self {
-        let moved_or_gone = root
+        // CR 613.1: continuous effects can change characteristics in place.
+        let changed_or_gone = root
             .objects
             .iter()
-            .filter(|&(id, old)| {
-                *id != land
-                    && next.objects.get(id).is_none_or(|new| {
-                        old.zone != new.zone || old.incarnation != new.incarnation
-                    })
-            })
+            .filter(|&(id, old)| *id != land && next.objects.get(id) != Some(old))
             .count();
         let appeared = next
             .objects
@@ -139,7 +148,7 @@ impl LandSideEffects {
             })
             .count();
         Self {
-            changed_objects: moved_or_gone + appeared,
+            changed_objects: changed_or_gone + appeared,
             changed_life_totals,
         }
     }
