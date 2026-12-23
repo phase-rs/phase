@@ -3020,8 +3020,8 @@ pub(crate) enum CapacityUse {
 
 /// CR 107.3 + CR 601.2f: The mana capacity of one permanent, or one card in hand,
 /// toward the largest {X} the controller can announce (see [`CapacityUse::XCeiling`]): each
-/// mana ability they can activate now, by index, with the mana it nets. A permanent is one
-/// tap, so its capacity is one of these, never their sum.
+/// mana ability they can activate now, by index, with the mana it nets. The X estimate
+/// counts one activation per source, so it uses one of these, never their sum.
 pub(crate) fn x_ceiling_mana_abilities(
     state: &GameState,
     object_id: ObjectId,

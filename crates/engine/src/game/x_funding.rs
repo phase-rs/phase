@@ -27,8 +27,8 @@ pub(super) struct ManaSourceYield {
 }
 
 impl ManaSourceYield {
-    /// CR 110.5: a permanent is one tap, so it gives its best ability's mana or its tap
-    /// payment, never both.
+    /// This estimate counts at most one use per source: the larger of one mana
+    /// activation's yield and the tap payment.
     fn most_mana(&self) -> u32 {
         self.abilities
             .iter()
