@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 
 // A four-seat Lightning Bolt choosing its target, exported by the real engine.
 // The cases below stage other prompts on top of this saved game and judge where they land.
@@ -157,7 +158,7 @@ async function playFromBoard(page: Page, board: ReturnType<typeof castBoard>, la
   await expect(hand).toBeVisible({ timeout: 30_000 });
   // A desktop click selects a hand card; a double click plays it.
   await expect(async () => {
-    if (!await landed.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2_000 });
+    if (!await landed.isVisible() && await hand.isVisible()) await dblclickVisibleHandCard(page, hand);
     await expect(landed).toBeVisible({ timeout: 3_000 });
   }).toPass({ timeout: 30_000 });
 }
@@ -473,7 +474,7 @@ for (const banner of BANNER_CASES) {
         if (idle && state.overshoots && banner.headlines.every((text) => state.punched.includes(text) && state.settled.includes(text))) return true;
         // A banner with no headline at all is done too: the assertions below fail on it instead of this wait.
         if (idle && state.count > 0 && state.headlines.length === 0) return true;
-        if (idle) await page.getByRole("button", { name: /end turn/i }).first().click({ timeout: 2_000 }).catch(() => {});
+        if (idle) await page.getByRole("button", { name: /end turn|pass all/i }).first().click({ timeout: 2_000 }).catch(() => {});
         return false;
       }, { timeout: banner.players === 2 ? 100_000 : 240_000, intervals: [1_000] }).toBe(true);
       const frames = await page.evaluate(() => (window as unknown as { __rayFrames: RayFrame[] }).__rayFrames);

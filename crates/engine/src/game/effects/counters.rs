@@ -17,6 +17,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::counter::parse_counter_type;
 use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BattlefieldDepartureSourceContext, CounterAddedRecord, CounterCostChoice, CounterMoveChoice,
@@ -1116,6 +1117,26 @@ fn apply_pending_counter_post_action(
             crate::game::zones::record_and_emit_entry_from_no_zone(state, object_id, events);
             true
         }
+        // CR 508.4 + CR 509.4: resolve the blocking choice owed after an
+        // entry's earlier attack-destination answer before publication.
+        PendingCounterPostAction::SettleEntryBlocking {
+            object_id,
+            controller,
+        } => {
+            if super::token::settle_deferred_entry_blocking(state, object_id, controller, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::SettleEntryBlocking {
+                        object_id,
+                        controller,
+                    }],
+                );
+                return false;
+            }
+            true
+        }
         PendingCounterPostAction::FinalizeTokenEntry {
             object_id,
             name,
@@ -1158,7 +1179,9 @@ fn apply_pending_counter_post_action(
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
-            if matches!(sacrifice_at, Some(Duration::UntilEndOfCombat)) {
+            if state.objects.contains_key(&object_id)
+                && matches!(sacrifice_at, Some(Duration::UntilEndOfCombat))
+            {
                 let sacrifice_token = DelayedTrigger {
                     condition: DelayedTriggerCondition::AtNextPhase {
                         phase: crate::types::phase::Phase::EndCombat,
@@ -1224,6 +1247,7 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
         } => {
@@ -1254,7 +1278,9 @@ fn apply_pending_counter_post_action(
             // because `push_committed_token_entry_events` gates `TokenCreated` on the authority's
             // `None` verdict, so it never disagrees with the existence-guarded
             // `record_token_created` ledger write immediately above it.
-            super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
+                super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            }
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1310,8 +1336,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
@@ -1321,8 +1349,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
             events,
@@ -1351,6 +1381,17 @@ fn apply_pending_counter_post_action(
             events,
         ),
         PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id } => {
+            // CR 509.4: a ControllerChooses parked entry settles at this
+            // pausable preflush, after the copy body and mandatory choices.
+            if super::token::settle_pending_token_entry_blocking(state, object_id, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id }],
+                );
+                return false;
+            }
             // CR 400.7 + CR 616.1: the ETB-counter ordering choice is answered and `BecomeCopy`
             // has run (or, on the pre-`BecomeCopy` commit pause, the copy chain was abandoned and
             // this is as realized as that route gets), so realize the entry inside the drain —
@@ -1530,6 +1571,12 @@ fn apply_pending_counter_post_action(
     }
 }
 
+/// CR 400.7: which permanent `object` is, for the display of a counter change;
+/// none off the battlefield, where a display has no permanent to name.
+fn battlefield_incarnation(object: &GameObject) -> DisplayOnly<Option<u64>> {
+    DisplayOnly::new((object.zone == Zone::Battlefield).then_some(object.incarnation))
+}
+
 /// CR 122.1 + CR 122.6: Apply an already-accepted counter addition and record
 /// the actor/recipient snapshot for "counters you've put this turn" quantities.
 pub(crate) fn apply_counter_addition(
@@ -1544,12 +1591,13 @@ pub(crate) fn apply_counter_addition(
         return;
     }
 
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old) = {
         let Some(object) = state.objects.get(&object_id) else {
             return;
         };
         (
             ObjectIncarnationRef::from_object(object),
+            battlefield_incarnation(object),
             object
                 .counters(Reader::Rule)
                 .get(&counter_type)
@@ -1584,6 +1632,7 @@ pub(crate) fn apply_counter_addition(
         // "whenever you/an opponent put counters" triggers can match.
         actor,
         instruction_lead,
+        battlefield_incarnation,
     });
 }
 
@@ -1807,12 +1856,13 @@ pub(crate) fn apply_counter_removal(
     if count == 0 {
         return 0;
     }
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old) = {
         let Some(object) = state.objects.get(&object_id) else {
             return 0;
         };
         (
             ObjectIncarnationRef::from_object(object),
+            battlefield_incarnation(object),
             object
                 .counters(Reader::Rule)
                 .get(&counter_type)
@@ -1847,6 +1897,7 @@ pub(crate) fn apply_counter_removal(
         counter_type,
         count: removed,
         instruction_lead,
+        battlefield_incarnation,
     });
     removed
 }
@@ -10466,6 +10517,7 @@ mod tests {
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     source_id,
@@ -10482,6 +10534,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     enters_attacking: false,
@@ -10503,6 +10556,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Saproling".to_string(),
                         enters_attacking: false,
@@ -10510,6 +10564,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10819,6 +10874,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Copy Token".to_string(),
                     enters_attacking: false,
@@ -10829,6 +10885,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Copy Token".to_string(),
                         enters_attacking: false,
@@ -10836,6 +10893,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -11252,6 +11310,7 @@ mod same_number_overflow_tests {
             count,
             actor: PlayerId(1),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 

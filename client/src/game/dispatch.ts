@@ -9,11 +9,15 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
+import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
+import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
+import { isSpectatorModeNow } from "../hooks/useSpectatorMode";
 import { audioManager } from "../audio/AudioManager";
 import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
@@ -62,6 +66,8 @@ import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
+import { isGameVictory } from "../viewmodel/gameResult";
+import { turnDisplayFor } from "../viewmodel/stateDisplay";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -71,6 +77,24 @@ export function turnBannerText(turnPlayerId: number, isYourTurn: boolean): strin
     ? i18n.t("turnBanner.yourTurn")
     : i18n.t("turnBanner.opponentTurn", { name: getOpponentDisplayName(turnPlayerId) });
   return text.toLocaleUpperCase(i18n.language);
+}
+
+function flashTurnBanner(state: GameState, { player_id, turn_number }: Extract<GameEvent, { type: "TurnStarted" }>["data"]): void {
+  const me = getPlayerId();
+  const spectating = isSpectatorModeNow();
+  const { turn, turnOwner, turnSeats } = turnDisplayFor(state, me, spectating);
+  if (turn === "none") return;
+  const mine = turn === "mine" || (turn === "beforeGame" && !spectating && player_id === me);
+  // A side of one (an archenemy) reads "Your turn", as in the status bar. Another side is named by the
+  // seat whose turn count the banner shows.
+  const text = mine && turnOwner?.type === "Team" && turnSeats.length > 1
+    ? i18n.t("game:stateDisplay.turn.yourTeam").toLocaleUpperCase(i18n.language)
+    : turnBannerText(player_id, mine);
+  // CR 500: the engine increments the representative's turns_taken before TurnStarted.
+  useUiStore.getState().flashTurnBanner(text, state.players[player_id]?.turns_taken ?? 1, mine, () => {
+    const committed = useGameStore.getState().gameState;
+    return committed?.turn_number === turn_number && committed.active_player === player_id;
+  });
 }
 
 /**
@@ -192,6 +216,8 @@ interface PendingRemoteUpdate {
   /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
   merged: boolean;
   hiddenAtArrival: boolean;
+  /** Each caller's events, with what was known when they arrived. */
+  arrivals: UpdateArrival[];
   onlyPriorityPasses: boolean;
   /** Newest source sequence per cue type for foreground catch-up. */
   summonCues?: Map<SummonCue, number>;
@@ -803,6 +829,7 @@ async function runAction(
     : null;
   let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
   let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
+  let arrival: EventArrival;
   let snapshotResult: EngineSnapshot;
   const sentOwner = useGameStore.getState();
   const sentClaim = currentEngineClaim();
@@ -945,6 +972,7 @@ async function runAction(
     }
     proposalOutcome?.("applied");
     result = localResult.outcome.result;
+    arrival = arrivedNow(result.events);
     if (receipt.pair?.kind !== "read") return finishTyped(receipt, result.events);
     snapshotResult = receipt.pair.snapshot;
   } else {
@@ -996,6 +1024,7 @@ async function runAction(
     } catch (error) {
       return handleLost(error, "submitAction");
     }
+    arrival = arrivedNow(result.events, result.stale);
     if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return lost();
     try {
       snapshotResult = await adapter.getSnapshot();
@@ -1012,6 +1041,11 @@ async function runAction(
   }
   if (!isDispatchContextCurrent(generation, session)) return lost();
   const newState = snapshotResult.state;
+  if (!automated && !aiSeatIds.includes(actor) && !result.stale
+    && (gameState.stack.length !== newState.stack.length
+      || gameState.stack.some((entry, index) => entry.id !== newState.stack[index].id))) {
+    endTargetsIllegalHolds();
+  }
 
   // 3c. Feed the throughput tracker: count stack entries that left the stack
   //     this action (resolved, countered, or otherwise removed), id-diffed so a
@@ -1050,18 +1084,7 @@ async function runAction(
   if (!isDispatchContextCurrent(generation, session)) return lost();
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
-  if (turnEvent && "data" in turnEvent) {
-    const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
-    const isYourTurn = turnPlayerId === getPlayerId();
-    const bannerText = turnBannerText(turnPlayerId, isYourTurn);
-    // CR 500: per-player turn count (skipped turns excluded). Engine increments
-    // turns_taken before TurnStarted fires, so newState already has the value.
-    const turnNumber = newState.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
-      const gs = useGameStore.getState().gameState;
-      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
-    });
-  }
+  if (turnEvent) flashTurnBanner(newState, turnEvent.data);
 
   // A hidden tab (e.g. a P2P host whose AI keeps acting in the background)
   // skips presentation entirely: queued animation steps, notices and SFX would
@@ -1098,11 +1121,21 @@ async function runAction(
   //    applies speed × stack pressure once (so the snapshot cannot commit
   //    before the last beat of this action), plays each beat's SFX when that
   //    beat starts, and handles speed 0 and a hidden tab by queueing nothing.
-  if (steps.length > 0) {
+  //    Trailing all-targets-illegal reports have no timed beat: show them last
+  //    and commit without waiting for a step render or timer.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
     await director.play({
-      steps, snapshotSeq: snapshotResult.seq, state: newState,
+      steps: timed, snapshotSeq: snapshotResult.seq, state: newState,
       legalActionsByObject: snapshotResult.legalResult.legalActionsByObject,
     });
+  }
+  // An undo, a lost connection or a newer board during those steps drops them.
+  if (reports.length > 0 && isDispatchContextCurrent(generation, session)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshotResult.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshotResult.seq, state: newState });
   }
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
@@ -1154,6 +1187,7 @@ async function runAction(
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
       presentedEvents: shown.status === "applied" ? events : undefined,
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
@@ -1169,24 +1203,24 @@ async function runAction(
       ? decide(shown)
       : decide({ status: "superseded", cause: "stale-commit" });
     // The legacy terminal audio follows the commit attempt, not its disposition.
-    playGameOverStinger(events);
+    playGameOverStinger(events, newState);
     if (committed) commitPresentationTail(snapshotResult.seq);
     else discardPresentationTail(snapshotResult.seq);
     return outcome;
   }
 }
 
-function playGameOverStinger(events: GameEvent[]): void {
+function playGameOverStinger(events: GameEvent[], state = useGameStore.getState().gameState): void {
   const gameOverEvent = events.find((e) => e.type === "GameOver");
-  if (gameOverEvent && gameOverEvent.type === "GameOver") {
-    const winner = (gameOverEvent.data as { winner: number | null }).winner;
-    if (winner === null) {
-      // Draw — just fade out
-      audioManager.stopMusic(2.0);
-    } else {
-      const myId = getPlayerId();
-      audioManager.playStinger(winner === myId ? "victory" : "defeat");
-    }
+  if (!gameOverEvent) return;
+  const { winner } = gameOverEvent.data;
+  const me = getPlayerId();
+  if (winner === null || me === SPECTATOR_PLAYER_ID) {
+    // A draw, or a spectator who neither won nor lost: just fade out.
+    audioManager.stopMusic(2.0);
+  } else {
+    const won = isGameVictory(winner, me, state?.derived);
+    audioManager.playStinger(won ? "victory" : "defeat");
   }
 }
 
@@ -1634,6 +1668,7 @@ export async function dispatchInteraction(
       );
     }
     const result = await adapter.submitInteraction(submission, actor);
+    const arrival = arrivedNow(result.events, result.stale);
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
 
     const snapshot = await adapter.getSnapshot();
@@ -1641,6 +1676,7 @@ export async function dispatchInteraction(
 
     const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
       events: result.events,
+      announcedEvents: announcedSince(arrival),
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
@@ -1719,9 +1755,10 @@ async function processRemoteUpdateInner(
   logEntries: GameLogEntry[] = [],
   generation: DispatchGeneration,
   rewindPublication?: RewindPublication,
-  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues">,
+  queued?: Pick<PendingRemoteUpdate, "hiddenAtArrival" | "merged" | "summonCues" | "arrivals">,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
+  const arrivals = queued?.arrivals ?? [{ ...arrivedNow(events), seq: snapshot.seq }];
   const state = snapshot.state;
   const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
   // Hidden and merged batches have no intermediate snapshots to present.
@@ -1734,17 +1771,7 @@ async function processRemoteUpdateInner(
   // newer snapshot. Announce the turn that belongs to that snapshot.
   const turnEvent = events.find((event) => event.type === "TurnStarted"
     && event.data.turn_number === state.turn_number && event.data.player_id === state.active_player);
-  if (!stale && turnEvent?.type === "TurnStarted") {
-    const turnPlayerId = turnEvent.data.player_id;
-    const isYourTurn = turnPlayerId === getPlayerId();
-    const bannerText = turnBannerText(turnPlayerId, isYourTurn);
-    // CR 500: per-player turn count from the post-update state.
-    const turnNumber = state.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
-      const gs = useGameStore.getState().gameState;
-      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
-    });
-  }
+  if (!stale && turnEvent?.type === "TurnStarted") flashTurnBanner(state, turnEvent.data);
 
   // A catch-up or stale batch queues no per-event notices; history is retained.
   if (!skipAnimation) presentBatchOnce(events, events);
@@ -1767,11 +1794,19 @@ async function processRemoteUpdateInner(
       });
 
   // 4. Play animations through the Director (the one clock, paced by speed ×
-  //    stack pressure on this remote path too).
-  if (steps.length > 0) {
+  //    stack pressure on this remote path too). Trailing all-targets-illegal
+  //    reports are shown synchronously and do not delay the commit.
+  const { timed, reports } = splitTrailingReports(steps);
+  const clears = targetsIllegalClearCount();
+  if (timed.length > 0) {
     await director.play({
-      steps, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
+      steps: timed, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
     });
+  }
+  if (reports.length > 0 && isCurrentDispatchGeneration(generation)
+    && targetsIllegalClearCount() === clears
+    && useGameStore.getState().lastCommittedSeq < snapshot.seq) {
+    director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state });
   }
 
   // 5. Commit the pair after animations complete — revision-gated, so a remote
@@ -1788,6 +1823,9 @@ async function processRemoteUpdateInner(
     events,
     presentEvents: !skipAnimation,
     presentedEvents: skipAnimation ? undefined : events,
+    // Merged with a newer board, an update already overtaken by the shown one is
+    // still only history, as it would be alone.
+    announcedEvents: announcedSince(...arrivals.filter((arrival) => arrival.seq >= committedSeqBefore)),
     logEntries,
     extraState: { restoredStackAutomation: null },
   });
@@ -1812,16 +1850,7 @@ async function processRemoteUpdateInner(
   }
 
   // 6. Play victory/defeat stinger on GameOver
-  const gameOverEvent = events.find((e) => e.type === "GameOver");
-  if (gameOverEvent && gameOverEvent.type === "GameOver") {
-    const winner = (gameOverEvent.data as { winner: number | null }).winner;
-    if (winner === null) {
-      audioManager.stopMusic(2.0);
-    } else {
-      const myId = getPlayerId();
-      audioManager.playStinger(winner === myId ? "victory" : "defeat");
-    }
-  }
+  playGameOverStinger(events, state);
 }
 
 /**
@@ -1899,6 +1928,7 @@ function enqueueRemoteUpdate(
         rewindPublication,
         merged: false,
         hiddenAtArrival,
+        arrivals: [{ ...arrivedNow(events), seq: snapshot.seq }],
         onlyPriorityPasses,
         waiters,
         ...sharedRemoteSettlement(waiters),
@@ -1930,6 +1960,7 @@ function enqueueRemoteUpdate(
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
     for (const event of events) last.events.push(event);
+    last.arrivals.push({ ...arrivedNow(events), seq: snapshot.seq });
     if (logEntries && logEntries.length > 0) {
       const merged = (last.logEntries ??= []);
       for (const entry of logEntries) merged.push(entry);

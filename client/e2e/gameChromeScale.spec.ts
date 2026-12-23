@@ -2,8 +2,8 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { visibleHandCardPoint } from "./handCardClick.ts";
 import { GAME_Z } from "../src/constants/ui.ts";
-import { ARROW_HEAD_TIP_PROJECTION } from "../src/components/targeting/arrowVisuals.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -38,7 +38,7 @@ const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], 
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded" | "twelve-creatures" | "seven-cards";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -90,6 +90,14 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
       boardObject("grizzly bears", 500 + seat * 20 + index, seat, "Battlefield", {
         entered_battlefield_turn: 0, counters: { P1P1: index + 1 },
       }))) : []),
+    ...(scene === "seven-cards" ? Array.from({ length: 6 }, (_, index) => boardObject("forest", 800 + index, 0, "Hand")) : []),
+    // Twelve creatures a player: five pairs that each stack, and two singles, one of them tapped.
+    ...(scene === "twelve-creatures" ? [0, ...opponents].flatMap((seat) => Array.from({ length: 11 }, (_, index) => {
+      const stack = index === 10 ? 6 : Math.floor((index + 1) / 2);
+      return boardObject("grizzly bears", 500 + seat * 20 + index, seat, "Battlefield", {
+        entered_battlefield_turn: 0, ...(index === 9 ? { tapped: true } : {}), ...(stack ? { counters: { P1P1: stack } } : {}),
+      });
+    })) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? auraIds(seat) : [],
@@ -158,7 +166,7 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
     } } : {}),
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id),
-      hand: id === 0 ? [1] : scene === "opponent-hands" ? Array.from({ length: 10 }, (_, index) => 600 + id * 10 + index) : [],
+      hand: id === 0 ? [1, ...(scene === "seven-cards" ? Array.from({ length: 6 }, (_, index) => 800 + index) : [])] : scene === "opponent-hands" ? Array.from({ length: 10 }, (_, index) => 600 + id * 10 + index) : [],
       graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
       ...(scene === "linked-exile" && id === 0 ? { life: 16 } : {}),
     })),
@@ -600,7 +608,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en",
+  logPanelLastChoice, licidCount, companion = false, language = "en", allHints = false,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -619,9 +627,15 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
+  /** Leaves every first-run hint wanted, so they can take each other's place. */
+  allHints?: boolean;
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
+  // These tests follow one hint: the first not named as dismissed. A hint with no room is passed over for the next one,
+  // so the later ones are dismissed too.
+  const wantedHint = (["flow", "sandbox", "report"] as const).findIndex((hint) => !dismissedHints.includes(hint));
+  if (!allHints) dismissedHints = [...dismissedHints, ...(["flow", "sandbox", "report"] as const).slice(wantedHint + 1)];
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -833,7 +847,7 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   }
 });
 
-test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
+test("eight-seat crowded split at 1440p keeps a 79px creature floor on the measured board", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const { state, creatureIds } = splitFloorBoard();
   await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
@@ -848,7 +862,7 @@ test("eight-seat crowded split at 1440p preserves main's 85px creature floor on 
     await expect(faces).toHaveCount(9);
     await expect.poll(() => faces.evaluateAll(elements =>
       Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
-    )).toBeGreaterThanOrEqual(85);
+    )).toBeGreaterThanOrEqual(79); // main's 85px, less what the hand's band floor (241px, main's is 200px) takes at 1440p
     const header = page.getByTestId(`opponent-seat-header-${seat}`);
     // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
     await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
@@ -1577,9 +1591,16 @@ for (const layout of ["focused", "split"] as const) {
     const battlefield = page.locator('[data-flex-zone="battlefield"]');
     await expect.poll(async () => (await dock.boundingBox())?.height ?? 0).toBeCloseTo(300, 0);
     const dockBefore = (await dock.boundingBox())!;
+    // The band is the larger of the saved 150px share (300px at 4K) and what the resting hand needs, so the
+    // battlefield meets the band's top, which sits above the dock row when the hand needs more than 300px.
+    const bandTop = (share: number) => page.evaluate((share) => {
+      const floor = Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0;
+      return innerHeight - Math.max(share, floor);
+    }, share);
+    const seamBefore = await bandTop(300);
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - dockBefore.y);
+      return Math.abs(box.y + box.height - seamBefore);
     }).toBeLessThan(0.6);
 
     // The content-height row puts Grizzly Bears at the lane's top center,
@@ -1606,7 +1627,8 @@ for (const layout of ["focused", "split"] as const) {
     await page.mouse.up();
     await expect.poll(async () => {
       const box = (await battlefield.boundingBox())!;
-      return Math.abs(box.y + box.height - (dockBefore.y - 120));
+      // The grip is drawn at the edge on screen, and the drag follows the pointer from there.
+      return Math.abs(box.y + box.height - (seamBefore - 120));
     }).toBeLessThan(0.6);
     // Reverting only the boundary measurement fails here: the dock did not move.
     await expect.poll(boundaryError).toBeLessThan(0.6);
@@ -1715,7 +1737,8 @@ async function expectDefault4KBands(page: Page) {
     const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
     return Math.max(
       Math.abs(rows[0] - Math.min(height * 0.12, 200)),
-      Math.abs(rows[2] - Math.min(height * 0.18, 300)),
+      // The band is the saved share or the hand's own floor, whichever is larger (the floor is 353px at 4K).
+      Math.abs(rows[2] - Math.max(Number.parseFloat(document.documentElement.style.getPropertyValue("--hand-band-floor")) || 0, Math.min(height * 0.18, 300))),
     );
   })).toBeLessThan(0.6);
 }
@@ -2847,24 +2870,27 @@ type CornerView = {
   /** The 152px portrait rail stacks the secondary buttons in one column. */
   portrait?: boolean;
 };
+// Beside the slim bar (1024px wide and up, above the compact height) the panel is sized by the screen: 160px wide up
+// to 1366px and 200px at 1920px, with 34/24px rows at 768px tall and 40/28px from 1080px, 44px on touch. The other
+// views keep main's panel.
 const cornerViews: CornerView[] = [
-  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, deep: true },
-  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
-  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
-  { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
-  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6, deep: true },
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6 },
+  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [200, 82], primary: 40, secondary: 28, offer: 32, gap: 4, offerRows: 6, grow: 1.6 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [160, 72], primary: 34, secondary: 24, offer: 28, gap: 4, offerRows: 4 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [160, 72], primary: 34, secondary: 24, offer: 28, gap: 4, offerRows: 4, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
   { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
-  { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
-  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4, deep: true },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
   // iPad Pro 12.9", both ways up: 1024px wide is not below the 64rem portrait query, so it keeps the side rail.
-  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [270, 106.5], primary: 44, secondary: 44, offer: 44, gap: 4.5, offerRows: 6, deep: true },
-  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6, deep: true },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6, deep: true },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6 },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6, deep: true },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [160, 102], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 6 },
   { name: "768x1024", width: 768, height: 1024, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, portrait: true },
   { name: "820x1180", width: 820, height: 1180, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, deep: true, portrait: true },
 ];
@@ -3084,10 +3110,18 @@ test("a wider font keeps the spell window's panel and controls the same size", a
     controls: await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height)),
   });
   const before = await measure();
-  // The full two-row panel on this board: the 44px primary over 36px secondaries.
-  expect(before.panel).toBeCloseTo(98.5, 0);
-  expect(before.controls).toEqual([44, 36, 36]);
+  // The full two-row panel on this board, beside the slim bar: the 40px primary over 28px secondaries.
+  expect(before.panel).toBeCloseTo(82, 0);
+  expect(before.controls).toEqual([40, 28, 28]);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
+  expect(await measure()).toEqual(before);
+  // The labels refit to the new font on the next frames (useCornerLabelFit): the sizes above hold at once, the words once
+  // the labels have been measured again.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    let frames = 4;
+    const tick = () => (--frames > 0 ? requestAnimationFrame(tick) : resolve());
+    requestAnimationFrame(tick);
+  }));
   expect(await measure()).toEqual(before);
   expectCleanPanel(await measureCornerPanel(page), { touch: false });
 });
@@ -3438,34 +3472,21 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   }).toBeLessThan(0.75);
 }
 
-/** An attack arrow's visible tip (the path end plus the marker tip's projection along the end tangent) ends on the visible part of its target, or at most ARROW_ENDPOINT_GAP (6px at scale 1) short of it. */
+/** The tip of an attack arrow's head lies on the visible part of its target. */
 async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
   await expect.poll(async () => {
     const g = await targetGeometry(target);
-    const { x, y, left, right } = await arrow.evaluate((element, { id, tipProjection }) => {
-      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
-      const length = element.getTotalLength();
-      const pathEnd = element.getPointAtLength(length);
-      const before = element.getPointAtLength(Math.max(0, length - 1));
-      const dx = pathEnd.x - before.x;
-      const dy = pathEnd.y - before.y;
-      const magnitude = Math.hypot(dx, dy) || 1;
-      const strokeWidth = Number.parseFloat(getComputedStyle(element).strokeWidth);
-      const projection = tipProjection * strokeWidth;
+    const { x, y, left, right } = await arrow.evaluate((element, id) => {
+      const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
       const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
-      return {
-        x: pathEnd.x + (dx / magnitude) * projection,
-        y: pathEnd.y + (dy / magnitude) * projection,
-        left: box.left,
-        right: box.right,
-      };
-    }, { id: targetId, tipProjection: ARROW_HEAD_TIP_PROJECTION });
+      return { x: head.e, y: head.f, left: box.left, right: box.right };
+    }, targetId);
     const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
     const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
     return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
-  }).toBeLessThanOrEqual(6.75);
+  }).toBeLessThanOrEqual(0.75);
 }
 
 async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
@@ -3522,8 +3543,8 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
   const area = page.getByTestId("player-area-1");
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="131"]');
-  const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
-  await expect(arrows).toHaveCount(1); // The committed-attack path; the dark under-stroke has no head.
+  const arrows = page.locator("[data-arrow-key*='->']");
+  await expect(arrows).toHaveCount(1);
   await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
@@ -3594,7 +3615,7 @@ test("Tab skips empty opponent rows, then enters populated overflowing rows and 
   await page.keyboard.press("End");
   await expect.poll(() => rows.evaluate((element) =>
     Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-  )).toBeLessThan(1);
+  )).toBeLessThanOrEqual(1);
   await expect.poll(() => supportIsPainted(support)).toBe(true);
 });
 
@@ -3642,10 +3663,12 @@ test("Tab eligibility follows overflow in both directions on the same mounted op
       if (await rows.evaluate((element) => element === document.activeElement)) break;
     }
     await expect(rows).toBeFocused();
+    // scrollHeight and clientHeight are whole pixels while the rows lay out at fractional heights
+    // (103.5px here), so the rounded gap can sit 1px from the real end of the scroll.
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-    )).toBeLessThan(1);
+    )).toBeLessThanOrEqual(1);
     await expect.poll(() => supportIsPainted(support)).toBe(true);
 
     await page.setViewportSize(roomy);
@@ -3707,7 +3730,7 @@ test.describe("compact opponent scroll-region input", () => {
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
-    )).toBeLessThan(1);
+    )).toBeLessThanOrEqual(1);
     await expect.poll(() => supportIsPainted(support)).toBe(true);
   });
 
@@ -3761,10 +3784,13 @@ for (const seats of [2, 4] as const) {
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
         // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
-        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
-        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
-        // 20% step is required.
-        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
+        // the band is shorter than Large lands and support need, so both rows are fitted into it (OpponentPaintRow) and grow by
+        // the fitted amount; 10% still fails a row that ignores Card Size. Everywhere else the full 20% step is required.
+        // This fixture saves a 40px bottom band, which main draws as is (the hand then covers the field). Here the band is raised to
+        // the hand's own minimum, and the focused opponent is handed back most of that floor's growth over the saved band
+        // (useHandBandFloor's --hand-band-excess through GameBoard's flex-basis, capped at 8% of the battlefield). That keeps
+        // enough of the focused opponent's seat for both rows to still grow x1.1 or more at 1920x1080 and x1.2 at 3840x2160.
+        const step = seats === 4 && cardSize === "large" && viewport.width === 1920 ? 1.1 : 1.2;
         // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
         // load: read only after longer than that without one, so no re-measure is still to come.
         await area.evaluate((element) => new Promise<void>((resolve) => {
@@ -3785,11 +3811,34 @@ for (const seats of [2, 4] as const) {
           mutations.observe(element, { childList: true, subtree: true });
           quiet();
         }));
-        // One reading of both faces and their row, taken in one frame.
+        // One reading of both faces and their row, plus the hand/permanent clearance, taken in one frame.
         const settled = await area.evaluate((element) => {
           const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
           const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
-          return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
+          const visibleRects = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+            .map((node) => node.getBoundingClientRect())
+            .filter((r) => r.width > 0 && r.height > 0);
+          const hand = visibleRects("[data-hand-card]");
+          const permanents = visibleRects("[data-permanent-card]");
+          const tolerance = 0.5;
+          const handOverlaps: { hand: number; permanent: number; x: number; y: number }[] = [];
+          for (const [handIndex, h] of hand.entries()) {
+            for (const [permanentIndex, p] of permanents.entries()) {
+              const overlapX = Math.min(h.right, p.right) - Math.max(h.left, p.left);
+              const overlapY = Math.min(h.bottom, p.bottom) - Math.max(h.top, p.top);
+              if (overlapX > tolerance && overlapY > tolerance) {
+                handOverlaps.push({ hand: handIndex, permanent: permanentIndex, x: Math.round(overlapX), y: Math.round(overlapY) });
+              }
+            }
+          }
+          return {
+            land: box('[data-permanent-card="111"]'),
+            support: box('[data-permanent-card="121"]'),
+            row: { y: row.y, height: row.height },
+            handCards: hand.length,
+            permanents: permanents.length,
+            handOverlaps,
+          };
         });
         const { land: landBox, support: supportBox, row: rowBox } = settled;
         expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
@@ -3797,6 +3846,11 @@ for (const seats of [2, 4] as const) {
         // This fixture must be unconstrained: neither face is clipped/scrolled.
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
+        // Card Size growth must not come at the hand's expense: no hand card may
+        // intersect any battlefield permanent on any seat.
+        expect(settled.handCards, `hand cards at ${cardSize}`).toBeGreaterThan(0);
+        expect(settled.permanents, `battlefield permanents at ${cardSize}`).toBeGreaterThan(0);
+        expect(settled.handOverlaps, `hand cards over battlefield permanents at ${cardSize} (${seats} seats, ${viewport.width}px)`).toEqual([]);
         previousLandWidth = landBox.width;
         previousSupportWidth = supportBox.width;
       }
@@ -3968,8 +4022,10 @@ const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
-      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
-        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row keeps at least 95.5% of main's fit`, async ({ page }) => {
+        // Main's fit, less what the hand's own band floor takes from the opponent rows at this size (the
+        // floor is 241px against main's 200px at 1440p, 353px against 300px at 2160p: under 4.5% of the fit).
+        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index] * 0.955;
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
         const area = page.getByTestId("player-area-1");
@@ -4078,7 +4134,8 @@ async function measureDock(page: Page): Promise<DockMeasure> {
         return r.width > 0 && r.height > 0 && style.visibility !== "hidden" && style.display !== "none"
           && r.left < d.right && r.right > d.left && r.top < d.bottom && r.bottom > d.top;
       }).map(describe) : [];
-    const label = dock ? Array.from(dock.querySelectorAll("span, div")).find((el) => el.textContent?.trim() === "Commander") : null;
+    // What rises above the card: the badge on its top edge (the tax; the Commander tag holds the bottom edge), else the card.
+    const label = card ? (card.closest("button") ?? card).querySelector(".-top-1") ?? card : null;
     const cardRect = card?.getBoundingClientRect();
     const hit = cardRect ? document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2) : null;
     return {
@@ -4155,15 +4212,16 @@ for (const { width, height, cardSize, casts, commander, symbols, seats = 6 } of 
       && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
     const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
     const name = holder.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
-    const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const tax = holder.querySelector(".-top-1")?.getBoundingClientRect();
     return {
       pips: pips.length,
       wrap: getComputedStyle(node.parentElement!).flexWrap,
-      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       backingOverName: overlaps(node.getBoundingClientRect(), name),
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
-      underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      underRibbon: covered(holder.querySelector(".-bottom-1")!.getBoundingClientRect()),
       overName: covered(name),
       underTax: tax ? covered(tax) : 0,
       tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
@@ -4196,6 +4254,36 @@ test("opponent command dock leaves a four-symbol commander cost in one row at th
       onCard: box.left >= card.left - 1 && box.right <= card.right + 1,
     };
   })).toEqual({ pips: 4, wrap: "nowrap", atTop: true, onCard: true });
+});
+
+// With a tax, the badge holds the card's top edge, so the one-row cost starts below it.
+test("opponent command dock keeps a taxed four-symbol commander cost in one row clear of the tax badge", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 });
+  const state = boardState(6, false, "commanders");
+  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("atraxa, praetors' voice", 160 + seat, seat, "Command", { is_commander: true });
+  Object.assign(state, { commander_cast_count: Object.fromEntries([161, 162, 163, 164, 165].map((id) => [id, 1])) });
+  await loadBoard(page, {
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  expect(await backdrop.evaluate((node) => {
+    const holder = node.closest("[data-object-id]")!;
+    const card = holder.getBoundingClientRect();
+    const row = node.parentElement!;
+    const tax = holder.querySelector(".-top-1")!.getBoundingClientRect();
+    const tag = holder.querySelector(".-bottom-1")!.getBoundingClientRect();
+    const meets = (a: DOMRect, b: DOMRect) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const pips = Array.from(row.children).filter((child) => child !== node).map((pip) => pip.getBoundingClientRect());
+    return {
+      pips: pips.length,
+      wrap: getComputedStyle(row).flexWrap,
+      underTax: pips.filter((pip) => meets(pip, tax)).length,
+      underTag: pips.filter((pip) => meets(pip, tag)).length,
+      onCard: pips.every((pip) => pip.left >= card.left - 1 && pip.right <= card.right + 1 && pip.bottom <= card.bottom + 1),
+    };
+  })).toEqual({ pips: 4, wrap: "nowrap", underTax: 0, underTag: 0, onCard: true });
 });
 
 // What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
@@ -4256,15 +4344,14 @@ test("a carried commander paints over the opponent command dock under the piles"
   const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
   // Carrying some other card leaves the dock taking the pointer.
   const hand = page.locator('[data-hand-card][data-object-id="902"]');
-  await hand.hover();
-  const card902 = (await hand.boundingBox())!;
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  const grab = await visibleHandCardPoint(hand);
+  await page.mouse.move(grab.x, grab.y);
   await page.mouse.down();
-  await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y - 120, { steps: 10 });
   await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
   expect(await under.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), target),
     "the dock takes the pointer during an unrelated carry").toBe(true);
-  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3, { steps: 10 });
+  await page.mouse.move(grab.x, grab.y, { steps: 10 });
   await page.mouse.up();
   await expect(page.locator("[data-card-carried]")).toHaveCount(0);
   await card.hover();
@@ -4445,7 +4532,7 @@ test("opponent command dock above the rows makes the first-run Flow hint yield a
   expect(wouldPaintAt).toBeGreaterThan(dock.y + 8);
   expect(wouldPaintAt).toBeLessThan(dock.y + dock.h - 8);
   expect(wouldPaintAt + shown.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
-  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock, without advancing to a later hint").toHaveCount(0);
+  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock").toHaveCount(0);
   expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(0));
 
   await dragRail(page, -parked);
@@ -4512,9 +4599,9 @@ for (const { width, height, touch } of [
         const dock = m.dock!, card = m.card!, pileRow = m.pileRow!, piles = m.piles!;
         expect(m.inOpponentArea, "the dock is drawn by the page under the piles, not in the opponent's middle row").toBe(false);
         expect(card.w, "commander card width").toBeCloseTo(m.cardWidthAt.inline, 0);
-        // Under the piles and right-aligned with them; the label that rises above the card stays clear of the piles.
+        // Under the piles and right-aligned with them; the badge that rises above the card stays clear of the piles.
         expect(dock.y, "dock starts below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
-        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the Commander label").toBeGreaterThanOrEqual(4);
+        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the dock card's top edge").toBeGreaterThanOrEqual(4);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeLessThanOrEqual(piles.x + piles.w + 1);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeGreaterThanOrEqual(piles.x + piles.w - 8);
         // On screen, nothing under it, and a tap reaches the card.
@@ -4589,6 +4676,9 @@ for (const { width, height, touch } of [
           shown: !!outline,
           clearOfHalf: !outline || outline.left >= half.right || outline.right <= half.left || outline.top >= half.bottom - 0.5,
           onCard: onCard.length,
+          commanders: document.querySelectorAll("[data-commander-home] [data-command-card]").length,
+          costsShown: Array.from(document.querySelectorAll("[data-commander-home] [data-commander-cost-above]"))
+            .filter((holder) => holder.querySelector("[data-mana-cost-backdrop]") !== null).length,
           pipsInside: onCard.every((pips) => {
             const card = pips.closest("[data-commander-cast-frame]")!.getBoundingClientRect();
             return inside(pips.getBoundingClientRect(), card) && !!outline && inside(pips.getBoundingClientRect(), outline);
@@ -4598,8 +4688,11 @@ for (const { width, height, touch } of [
       expect(home.clearOfHalf, "the commander's home stays out of the opponent's half").toBe(true);
       if (height <= 520) {
         expect(home.shown, "on a short screen the commander's outline is drawn").toBe(true);
-        expect(home.onCard, "on a short screen the cost sits on the card").toBeGreaterThan(0);
-        expect(home.pipsInside, "the cost on the card stays inside the card and its outline").toBe(true);
+        // The cost goes above the card where that keeps the home out of the opponent's half (the
+        // small action panel leaves room for it at 1024x520), and onto the card only where it does not.
+        expect(home.commanders, "both partners are in the home").toBe(2);
+        expect(home.costsShown, "each commander's cost is shown, above its card or on it").toBe(home.commanders);
+        expect(home.pipsInside, "a cost on the card stays inside the card and its outline").toBe(true);
       }
       if (width < 1280) {
         // The seat tabs give up the dock's width, so the badges are no wider than the card needs
@@ -4805,8 +4898,9 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   let previousTaxRight: number | undefined;
   for (const id of paired ? [161, 162] : [161]) {
     const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
-    const title = card.locator(".-top-1");
-    const tax = card.locator(".-bottom-1");
+    // The Commander tag holds the card's bottom edge and the tax its top one.
+    const title = card.locator(".-bottom-1");
+    const tax = card.locator(".-top-1");
     await expect(title).toHaveText("Comandante");
     await expect(tax).toHaveText("Impuesto: +10");
     const face = (await card.boundingBox())!;
@@ -4845,7 +4939,8 @@ test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "
   } else {
     await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
   }
-  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-top-1').first();
+  // The ribbon holds the card's bottom edge.
+  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-bottom-1').first();
   const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
   await expect(ribbon).toBeVisible();
   await expect(follow).toBeVisible();
@@ -4860,9 +4955,9 @@ test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "
   }).toBe(true);
   const pressed = await follow.getAttribute("aria-pressed");
   const box = (await follow.boundingBox())!;
-  // Near the right edge, level with the ribbon that used to project over it.
-  const badge = (await ribbon.boundingBox())!;
-  await page.mouse.click(box.x + box.width - 3, Math.min(box.y + box.height - 6, Math.max(box.y + 6, badge.y + badge.height / 2)));
+  // Near the right edge, where the ribbon used to project over it when it held the card's top edge (now the
+  // bottom), at mid-height so the rounded corner does not take the press.
+  await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2);
   await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
 });
 
@@ -4986,4 +5081,150 @@ test("4-seat split layout: each pane keeps its dock in its area at the split siz
   expect(m.card!.w, "a split pane's card is no larger than the split size at the pane's own scale").toBeLessThanOrEqual(m.cardWidthAt.split + 1);
   expect(m.card!.w, "and well short of the inline size at that same pane scale").toBeLessThan(m.cardWidthAt.inline - 1);
   expect(m.docks, "one dock per opponent pane").toBe(3);
+});
+
+test("the corner labels hand back main's size when the slim game turns stacked", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature" });
+  const panel = page.locator("[data-action-button-panel]");
+  await expect(panel.getByRole("button", { name: "Resolve all", exact: true })).toBeVisible();
+  const readSizes = () => panel.evaluate((p) => ({
+    slim: !!p.closest("[data-slim-corner]"),
+    buttons: Array.from(p.querySelectorAll<HTMLButtonElement>("button:not(.corner-action-fading *)"), (b) => ({
+      font: b.style.fontSize,
+      lh: b.style.lineHeight,
+      fit: b.dataset.cornerFit ?? null,
+    })),
+  }));
+  const slim = await readSizes();
+  expect(slim.slim, "the 1024x768 game sits beside the slim bar").toBe(true);
+  expect(slim.buttons.some((b) => b.font !== ""), "the 160px panel shrinks a label like Resolve all").toBe(true);
+  await page.setViewportSize({ width: 1024, height: 480 });
+  await expect.poll(async () => (await readSizes()).slim).toBe(false);
+  // Below 500px tall the game is stacked again and its corner takes main's labels; a size the slim panel gave must not stay behind.
+  const stacked = await readSizes();
+  expect(stacked.buttons.length, "the panel keeps its buttons").toBeGreaterThan(0);
+  for (const b of stacked.buttons) expect(b).toEqual({ font: "", lh: "", fit: null });
+});
+
+test("a corner label React removes is no longer observed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const recorded = window as unknown as { __observers: { targets: Set<Element> }[] };
+    recorded.__observers = [];
+    const Native = window.ResizeObserver;
+    class RecordedResizeObserver extends Native {
+      targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        recorded.__observers.push(this);
+      }
+      observe(target: Element, options?: ResizeObserverOptions) {
+        this.targets.add(target);
+        super.observe(target, options);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+        super.unobserve(target);
+      }
+      disconnect() {
+        this.targets.clear();
+        super.disconnect();
+      }
+    }
+    window.ResizeObserver = RecordedResizeObserver;
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 4, scene: "held-response" });
+  const panel = page.locator("[data-action-button-panel]");
+  const stop = panel.getByRole("button", { name: "Stop passing", exact: true });
+  const end = panel.getByRole("button", { name: "End turn", exact: true });
+  for (let swap = 0; swap < 3; swap++) {
+    await stop.click();
+    await expect(end).toBeVisible();
+    await end.click();
+    await expect(stop).toBeVisible();
+  }
+  // Each label swap used to leave its old label observed until the panel was torn down.
+  const detached = await page.evaluate(() => {
+    const observers = (window as unknown as { __observers: { targets: Set<Element> }[] }).__observers;
+    return observers
+      .filter((observer) => Array.from(observer.targets).some((target) => target.matches("[data-corner-label]")))
+      .reduce((count, observer) => count + Array.from(observer.targets).filter((target) => !target.isConnected).length, 0);
+  });
+  expect(detached, "no detached corner label stays observed").toBe(0);
+});
+
+test.describe("phone held sideways", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true });
+
+  test("4 seats: an opponent's twelve creatures stay on the table", async ({ page }) => {
+    await loadBoard(page, { seats: 4, scene: "twelve-creatures", display: "art_crop" });
+    const area = page.getByTestId("player-area-1");
+    // All twelve are on the table, and nothing is put away in the pile button.
+    await expect(area.locator("[data-creature-pile-launcher]")).toHaveCount(0);
+    for (const id of [102, ...Array.from({ length: 11 }, (_, index) => 520 + index)]) {
+      await expect(area.locator(`[data-permanent-card="${id}"]`)).toBeVisible();
+    }
+  });
+});
+
+test.describe("narrow upright phone", () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true, isMobile: true });
+
+  test("the last of seven hand cards keeps its free width beside the action panel", async ({ page }) => {
+    await loadBoard(page, { seats: 4, scene: "seven-cards" });
+    const cards = page.locator("[data-hand-card]");
+    await expect(cards).toHaveCount(7);
+    await expect(page.locator("[data-action-button-panel]")).toBeVisible();
+    // The widest run of points, level with the action panel, that a tap would give to the last card.
+    const freeWidth = () => cards.last().evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const panel = document.querySelector("[data-action-button-panel]")!.getBoundingClientRect();
+      let widest = 0;
+      for (let y = Math.ceil(Math.max(box.top, panel.top)); y < Math.min(box.bottom, panel.bottom, innerHeight); y += 2) {
+        let run = 0;
+        for (let x = Math.ceil(box.left); x < Math.min(box.right, innerWidth); x += 2) {
+          run = document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card ? run + 2 : 0;
+          widest = Math.max(widest, run);
+        }
+      }
+      return widest;
+    });
+    await expect.poll(freeWidth).toBeGreaterThanOrEqual(8);
+  });
+});
+
+// The three hints together on a crowded board: at 1366x768 the first one shows; at 1366x1024 the shorter third one
+// has a better spot, so it takes over, and at 1920x1080 it keeps its place over a card.
+test("all three first-run hints: one takes another's place, never two, and a tapped one stays closed", async ({ page }) => {
+  await page.addInitScript(() => {
+    const most = { drawn: 0 };
+    Object.assign(window, { mostHints: most });
+    new MutationObserver(() => {
+      most.drawn = Math.max(most.drawn, document.querySelectorAll("[data-rail-nudge]").length);
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const restoredState = splitFloorBoard().state;
+  await loadBoard(page, { restoredState, allHints: true });
+  const hint = page.locator("[data-rail-nudge]");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(hint).toHaveAttribute("data-rail-covering", "");
+  await expect(hint).toHaveAttribute("data-rail-nudge", "report");
+  // A click on the hint itself, away from its buttons.
+  await hint.click({ position: { x: 8, y: 8 } });
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(await page.evaluate(() => (window as unknown as { mostHints: { drawn: number } }).mostHints.drawn)).toBe(1);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(restoredState));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(hint).toHaveCount(1);
+  await expect(page.locator('[data-rail-nudge="report"]')).toHaveCount(0);
+  // Another hint could win this spot by itself, so read the stored dismissal too.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.dismissedReportCardNudge)).toBe(true);
 });

@@ -30,6 +30,7 @@ vi.mock("../../../hooks/useCardImage.ts", async (importOriginal) => ({
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 

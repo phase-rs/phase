@@ -8,9 +8,9 @@ use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
-    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind,
-    FilterProp, TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter,
-    TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CoinFace, CoinFlipCall,
+    CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
+    ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
 };
 use super::card::PrintedCardRef;
 use super::card_printing::SharedPrinting;
@@ -1357,6 +1357,55 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// CR 705.2 + CR 705.3: What a settled flip reveals and whether anyone won or lost it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CoinFlipReading {
+    Called {
+        result: CoinFlipResult,
+    },
+    FaceOnly {
+        face: CoinFace,
+        /// An indicated result can grant a win even though the flip was not called.
+        result: Option<CoinFlipResult>,
+    },
+}
+
+impl CoinFlipReading {
+    pub(crate) fn from_outcome(
+        call: CoinFlipCall,
+        won_or_heads: bool,
+        indicated: Option<CoinFlipResult>,
+    ) -> Self {
+        match call {
+            CoinFlipCall::Called => Self::Called {
+                result: CoinFlipResult::from_won(won_or_heads),
+            },
+            CoinFlipCall::FaceOnly => Self::FaceOnly {
+                face: if won_or_heads {
+                    CoinFace::Heads
+                } else {
+                    CoinFace::Tails
+                },
+                result: indicated,
+            },
+        }
+    }
+}
+
+/// Interpret a result for rules. Only legacy events lack a reading and retain
+/// the old win/loss interpretation of the branch bit.
+pub(crate) fn flip_result(
+    won_or_heads: bool,
+    reading: Option<CoinFlipReading>,
+) -> Option<CoinFlipResult> {
+    match reading {
+        Some(CoinFlipReading::Called { result }) => Some(result),
+        Some(CoinFlipReading::FaceOnly { result, .. }) => result,
+        None => Some(CoinFlipResult::from_won(won_or_heads)),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -1951,6 +2000,16 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that received the counters,
+        /// read as they were put on it, so a display can tell it from a later
+        /// object under the same id. Absent for a recipient off the battlefield
+        /// and on events saved before the field existed. No rule reads it.
+        ///
+        /// Trust it only on the event delivered for the change itself. A copy kept
+        /// as a trigger's context can come from a repetition of a loop that was
+        /// applied without being performed, and then names an earlier permanent.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2048,6 +2107,12 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 400.7: the incarnation of the permanent that lost the counters,
+        /// under the same terms as on [`GameEvent::CounterAdded`]. Also absent on
+        /// a trigger's combined removal unless every member has the same number:
+        /// one member without a number is enough to leave it out.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
     TokenCreated {
         object_id: ObjectId,
@@ -2533,7 +2598,14 @@ pub enum GameEvent {
     /// CR 705: A coin was flipped.
     CoinFlipped {
         player_id: PlayerId,
+        /// Legacy branch bit: “won, or heads.” Do not read this as won;
+        /// `reading` reports whether the flip actually had a winner or loser.
         won: bool,
+        /// Absent when the kind of flip is unknown (older builds, saves, or hosts).
+        /// Game rules fall back to `won` only when this is absent, never when a
+        /// present reading says the flip was neither won nor lost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<CoinFlipReading>,
     },
     /// CR 701.54: The Ring tempted a player.
     RingTemptsYou {
@@ -3260,6 +3332,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            battlefield_incarnation: Default::default(),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["instruction_lead"], 0);
@@ -3284,6 +3357,32 @@ mod tests {
             event
         );
         assert_eq!(serde_json::to_value(&event).unwrap(), json);
+    }
+
+    /// The number is read from the JSON, because `DisplayOnly` values always compare equal.
+    #[test]
+    fn counter_recipient_incarnation_round_trips_on_both_counter_events() {
+        for kind in ["CounterAdded", "CounterRemoved"] {
+            for stamp in [Some(7), Some(0), None] {
+                let mut json = serde_json::json!({
+                    "type": kind,
+                    "data": { "object_id": 3, "counter_type": "P1P1", "count": 2 },
+                });
+                if let Some(stamp) = stamp {
+                    json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+                }
+                let event: GameEvent = serde_json::from_value(json).unwrap();
+                let back = serde_json::to_value(&event).unwrap();
+                assert_eq!(back["type"], kind);
+                assert_eq!(back["data"]["object_id"], 3);
+                assert_eq!(back["data"]["count"], 2);
+                assert_eq!(
+                    back["data"].get("battlefield_incarnation"),
+                    stamp.map(|stamp| serde_json::json!(stamp)).as_ref(),
+                    "{kind} with {stamp:?}"
+                );
+            }
+        }
     }
 
     #[test]

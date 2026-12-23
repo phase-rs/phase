@@ -6,6 +6,15 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { StackCallout } from "../StackCallout.tsx";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX, stackCalloutWidthPx } from "../stackLayout.ts";
 
+// framer-motion keeps the requestAnimationFrame it finds when it loads: one fake clock for the
+// whole file, in place before that, runs its animations too. Without `animate` it uses its own
+// driver on that clock: Happy DOM's never finishes on it.
+vi.hoisted(() => {
+  vi.useFakeTimers();
+  Reflect.deleteProperty(Element.prototype, "animate");
+  Reflect.deleteProperty(HTMLElement.prototype, "animate");
+});
+
 // Phones, every iPad size in both orientations, and desktops.
 const VIEWPORTS = [
   ["phone portrait", 390, 844],
@@ -33,7 +42,7 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string }) {
+function Harness({ side, cardHeight, open = true, id = "callout", picture = false, onMouseLeave, onControl }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string; picture?: boolean; onMouseLeave?: () => void; onControl?: () => void }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   // The game board StackDisplay measures (`.contain-paint`), when the case gives one.
@@ -51,9 +60,12 @@ function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "lef
           preferredWidthPx={stackCalloutWidthPx(cardHeight)}
           ariaLabel="Primeval Titan"
           calloutRef={calloutRef}
+          onMouseLeave={onMouseLeave}
+          picture={picture}
         >
           {/* Oracle text from api.scryfall.com/cards/named?exact=Primeval%20Titan. */}
           <p>Whenever this creature enters or attacks, you may search your library for up to two land cards, put them onto the battlefield tapped, then shuffle.</p>
+          {onControl && <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={onControl}>All targets</button>}
         </StackCallout>}
         </AnimatePresence>
       </div>
@@ -62,7 +74,6 @@ function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "lef
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 16) as unknown as number);
   vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -80,9 +91,9 @@ beforeEach(() => {
 afterEach(() => {
   boardRect = null;
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, "elementFromPoint");
 });
 
 function placed() {
@@ -201,6 +212,27 @@ describe("StackCallout placement", () => {
     expect(screen.queryByRole("group", { name: "Primeval Titan" })).not.toBeInTheDocument();
   });
 
+  it("stays placed with its stack-callout id but inert as a held picture", () => {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const box = placed();
+    const bubble = box.bubble;
+    expect(bubble).not.toHaveAttribute("inert");
+    expect(bubble.style.left).not.toBe("-9999px");
+
+    rerender(<Harness side="left" cardHeight={232} picture />);
+    expect(screen.getByTestId("stack-callout")).toBe(bubble);
+    expect(bubble).toHaveAttribute("data-testid", "stack-callout");
+    expect(bubble).toHaveAttribute("aria-hidden", "true");
+    expect(bubble).toHaveAttribute("inert");
+    expect(bubble).toHaveClass("pointer-events-none");
+    expect(bubble.style.visibility).toBe("visible");
+    expect(bubble.style.left).toBe(box.bubble.style.left);
+    expect(screen.queryByRole("group", { name: "Primeval Titan" })).not.toBeInTheDocument();
+  });
+
   // One bubble at a time: when the next entry's bubble opens as the stack resolves, the
   // resolved entry's bubble (whose exit waits for its card's) hides at once, never lingering
   // beside the new one while the stack moves.
@@ -314,5 +346,174 @@ describe("StackCallout placement", () => {
     // In the viewport: beside the panel, its tail at the card's upper quarter.
     expect(box.left + 300 + box.width).toBe(panelRect.left - STACK_CALLOUT_GAP_PX);
     expect(box.top + 80 + box.tailAt).toBe(cardRect.top + Math.round(232 / 4));
+  });
+});
+
+describe("StackCallout at rest and moving", () => {
+  function setUp() {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+  }
+
+  // The entrance reports its end through a promise, so frames are awaited here.
+  async function advanceFrame() {
+    await act(() => vi.advanceTimersByTimeAsync(16));
+  }
+
+  /** The bubble once it is placed, has entered and is at rest. */
+  async function rested() {
+    for (let frame = 0; frame < 40; frame += 1) await advanceFrame();
+    return screen.getByTestId("stack-callout");
+  }
+
+  async function restsWithin(bubble: HTMLElement, frames: number) {
+    for (let frame = 0; frame < frames; frame += 1) {
+      await advanceFrame();
+      if (!bubble.hasAttribute("data-stack-callout-moving")) return true;
+    }
+    return false;
+  }
+
+  it("takes the pointer from its first placement, moving or at rest", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    expect(screen.getByTestId("stack-callout")).not.toHaveClass("pointer-events-none");
+    expect(await rested()).not.toHaveClass("pointer-events-none");
+  });
+
+  it("tells a mouse that moves on it from one it slides over, until the mouse leaves", () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => bubble });
+    const mouse = (type: string, movementX: number, target: Element = bubble) => act(() => {
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", movementX }));
+    });
+    mouse("pointerover", 0);
+    mouse("pointermove", 0);
+    expect(bubble).not.toHaveAttribute("data-stack-callout-mouse-moved");
+    mouse("pointermove", 2);
+    expect(bubble).toHaveAttribute("data-stack-callout-mouse-moved");
+    mouse("pointerout", 0);
+    expect(bubble).not.toHaveAttribute("data-stack-callout-mouse-moved");
+    // A card that holds the mouse during a press gets its moves.
+    mouse("pointermove", 2, document.body);
+    expect(bubble).toHaveAttribute("data-stack-callout-mouse-moved");
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  it("says it moves while its card moves from the first placement, and stops saying so on resting", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble.style.visibility).toBe("visible");
+    // Its very first placement, before the card has held still.
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    // The card moves frame by frame into the stack.
+    for (let frame = 1; frame <= 5; frame += 1) {
+      cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
+      await advanceFrame();
+      expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    }
+    // Once its place has held for a few frames, and its entrance has played, it is at rest.
+    expect(await restsWithin(bubble, 30)).toBe(true);
+  });
+
+  it("says it moves when a resting bubble's card starts moving again, until it rests again", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+
+    for (let frame = 1; frame <= 5; frame += 1) {
+      cardRect = new DOMRect(1216, 300 - frame * 8, 168, 232);
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersByTime(16);
+      });
+      expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    }
+    expect(await restsWithin(bubble, 10)).toBe(true);
+  });
+
+  it("stays at rest while the pointer moves elsewhere and its card stands still", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+
+    act(() => window.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse",
+    })));
+    expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+    for (let frame = 0; frame < 10; frame += 1) {
+      act(() => {
+        window.dispatchEvent(new PointerEvent("pointermove", {
+          clientX: 2, clientY: 2, pointerId: 1, pointerType: "mouse",
+        }));
+        vi.advanceTimersByTime(16);
+      });
+      expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+    }
+  });
+
+  it("follows a card that starts moving frames after the scroll that woke it", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    // At rest, with the follow loop stopped, only the scroll can wake it.
+    await rested();
+    const before = placed();
+    // Woken from rest by a scroll while the card stands still for 10 frames.
+    act(() => window.dispatchEvent(new Event("scroll")));
+    for (let frame = 0; frame < 10; frame += 1) await advanceFrame();
+    cardRect = new DOMRect(1216, 200, 168, 232);
+    await advanceFrame();
+    const after = placed();
+    expect(after.top + after.tailAt).toBe(before.top + before.tailAt - 100);
+  });
+
+  it("does not come to rest by re-renders without an animation frame between them", async () => {
+    setUp();
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+    // One animation frame sees the move, then the loop waits for the next frame.
+    cardRect = new DOMRect(1216, 200, 168, 232);
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(16);
+    });
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    for (let render = 0; render < 10; render += 1) rerender(<Harness side="left" cardHeight={232} />);
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+  });
+
+  it("says it moves while its entrance still plays, though its place has held", async () => {
+    setUp();
+    render(<Harness side="left" cardHeight={232} />);
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble.style.visibility).toBe("visible");
+    // Its place holds from the first frame, so by frame 5 it is at rest; the 0.18 s
+    // entrance has not finished.
+    for (let frame = 1; frame <= 9; frame += 1) {
+      await advanceFrame();
+      expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    }
+    expect(await restsWithin(bubble, 21)).toBe(true);
+  });
+
+  it("says it moves again when closed and opened at once, until it rests", async () => {
+    setUp();
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const bubble = await rested();
+    expect(bubble).not.toHaveAttribute("data-stack-callout-moving");
+    rerender(<Harness side="left" cardHeight={232} open={false} />);
+    expect(screen.getByTestId("stack-callout-leaving")).toHaveClass("pointer-events-none");
+    await advanceFrame();
+    rerender(<Harness side="left" cardHeight={232} open />);
+    const reopened = screen.getByTestId("stack-callout");
+    expect(reopened).toHaveAttribute("data-stack-callout-moving");
+    expect(await restsWithin(reopened, 30)).toBe(true);
   });
 });

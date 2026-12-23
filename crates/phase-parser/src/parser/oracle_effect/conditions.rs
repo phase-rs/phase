@@ -1716,14 +1716,16 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     // `AbilityCondition` arm, which remains for any genuine effect-level rider of
     // this shape. MUST precede the positive form to avoid partial prefix matching.
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        // Decompose into prefix + zone: the prefix accepts both the ASCII
-        // (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by Scryfall
-        // printings; the zone is the shared owner-specific/exile alternation.
-        let (input, _) = alt((
-            tag("if you didn't cast it from "),
-            tag("if you didn’t cast it from "),
-        ))
-        .parse(input)?;
+        // Decompose into prefix + pronoun + zone: the prefix accepts both the
+        // ASCII (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by
+        // Scryfall printings; the pronoun covers neuter and gendered legendary
+        // subjects; the zone is the shared owner-specific/exile alternation.
+        let (input, _) = (
+            alt((tag("if you didn't cast "), tag("if you didn’t cast "))),
+            nom_primitives::parse_object_recipient_pronoun,
+            tag(" from "),
+        )
+            .parse(input)?;
         cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
@@ -1734,9 +1736,15 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             rest.to_string(),
         );
     }
-    // CR 603.4 + CR 601.2: Positive form — "if you cast it from your hand/exile/graveyard".
+    // CR 603.4 + CR 601.2: Positive form — "if you cast it/him/her/them from your hand/exile/graveyard".
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        preceded(tag("if you cast it from "), cast_origin_zone).parse(input)
+        let (input, _) = (
+            tag("if you cast "),
+            nom_primitives::parse_object_recipient_pronoun,
+            tag(" from "),
+        )
+            .parse(input)?;
+        cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -2031,51 +2039,32 @@ pub(super) fn anaphoric_entry_counter_gate(
 ///
 /// Delver of Secrets carries no property; Runo Stromkirk's "creature card with
 /// mana value 6 or greater" carries `FilterProp::Cmc { GE, Fixed 6 }`. The
-/// property slot delegates to `parse_revealed_card_gate_suffix`, the same
-/// combinator `parse_if_exiled_card_type_conditional` uses — this head simply
-/// welded `" card"` to `" is revealed this way"` and had nowhere to put it.
+/// property slot delegates to the same suffix parser as the exiled-card head.
 fn parse_if_revealed_card_type_conditional(text: &str) -> Option<(AbilityCondition, String)> {
-    let lower = text.to_lowercase();
-    let mut ctx = ParseContext::default();
-    let ((type_filters, additional_filter), remainder) = nom_on_lower(text, &lower, |input| {
-        let (rest, _) = alt((
-            tag::<_, _, OracleError<'_>>("if an "),
-            tag::<_, _, OracleError<'_>>("if a "),
-        ))
-        .parse(input)?;
-        let (rest, type_filters) = nom_quantity::parse_type_filter_list(rest)?;
-        let (rest, _) = tag::<_, _, OracleError<'_>>(" card").parse(rest)?;
-        // CR 202.3 + CR 205.3m: optional postnominal property slot, shared
-        // verbatim with `parse_if_exiled_card_type_conditional`. Called INSIDE
-        // this closure, on the lowercased slice, because the mandatory anchor
-        // below must be matched on the SAME slice for `nom_on_lower`'s
-        // remainder mapping to hold — the exiled head can call it after the
-        // bridge returns, on ORIGINAL-case text, only because its suffix is
-        // that head's LAST step. Running it on lowercased text here is correct
-        // and deliberate, not an oversight: every branch it reaches is a
-        // lowercase-expecting nom parser, so the two heads MUST NOT be
-        // "harmonised" onto one call site.
-        // Safe between these two tags because the helper CONSUMES NOTHING WHEN
-        // IT DOES NOT MATCH (see the invariant recorded on the helper itself).
-        let (rest, additional_filter) = parse_revealed_card_gate_suffix(rest, &mut ctx);
-        let (rest, _) = tag::<_, _, OracleError<'_>>(" is revealed this way").parse(rest)?;
-        Ok((rest, (type_filters, additional_filter)))
-    })?;
-    let core_types: Vec<CoreType> = type_filters
-        .iter()
-        .filter_map(nom_condition::type_filter_to_core_type)
-        .collect();
-    if core_types.is_empty() {
+    let (guard, body) = split_leading_conditional(text)?;
+    let description = passive_reveal_description(&guard)?;
+    Some((revealed_card_type_condition(&description)?, body))
+}
+
+pub(super) fn revealed_card_type_condition(description: &str) -> Option<AbilityCondition> {
+    let lower = description.to_lowercase();
+    let (rest, type_filters) = terminated(nom_quantity::parse_type_filter_list, tag(" card"))
+        .parse(lower.as_str())
+        .ok()?;
+    let (rest, additional_filter) =
+        parse_revealed_card_gate_suffix(rest, &mut ParseContext::default());
+    if !rest.is_empty() {
         return None;
     }
-    Some((
-        AbilityCondition::RevealedHasCardType {
-            card_types: core_types,
-            additional_filter,
-            subtype_filter: None,
-        },
-        remainder_after_optional_comma(remainder).to_string(),
-    ))
+    let card_types = type_filters
+        .iter()
+        .map(nom_condition::type_filter_to_core_type)
+        .collect::<Option<Vec<_>>>()?;
+    Some(AbilityCondition::RevealedHasCardType {
+        card_types,
+        additional_filter,
+        subtype_filter: None,
+    })
 }
 
 /// CR 608.2c + CR 701.20a: "you reveal <card description> this way" — a
@@ -2090,21 +2079,101 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
     let lower = guard.to_lowercase();
     let pair = TextPair::new(guard, &lower);
     let rest = parse_leading_conditional_prefix(&lower)?;
-    let (desc_lower, _) = (
-        tag::<_, _, OracleError<'_>>("you reveal "),
-        nom_primitives::parse_article,
-    )
+    let (desc, _) = (tag("you reveal "), nom_primitives::parse_article)
         .parse(rest)
         .ok()?;
-    let (tail_lower, _) = take_until::<_, _, OracleError<'_>>(" this way")
-        .parse(desc_lower)
-        .ok()?;
-    all_consuming((tag::<_, _, OracleError<'_>>(" this way"), opt(tag("."))))
-        .parse(tail_lower)
-        .ok()?;
+    let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        all_consuming(recognize((tag("this way"), opt(tag("."))))).parse(i)
+    })?;
+    revealed_description_condition(revealed_description(pair, desc, tail)?)
+}
+
+/// CR 608.2c + CR 701.20a: the instruction that produced the reveal determines
+/// how to bind the passive description. Active guards always need an object.
+pub(super) fn single_reveal_guard(
+    text: &str,
+    bind_passive: impl FnOnce(&str) -> Option<AbilityCondition>,
+) -> Option<(AbilityCondition, String)> {
+    let (guard, body) = split_leading_conditional(text)?;
+    let gate = parse_you_reveal_this_way_condition(&guard)
+        .or_else(|| bind_passive(&passive_reveal_description(&guard)?))?;
+    Some((gate, body))
+}
+
+fn passive_reveal_description(guard: &str) -> Option<String> {
+    let lower = guard.to_lowercase();
+    let rest = parse_leading_conditional_prefix(&lower)?;
+    let (desc, _) = nom_primitives::parse_article(rest).ok()?;
+    let tail = nom_primitives::scan_at_word_boundaries(desc, |i| {
+        all_consuming(recognize((
+            alt((tag("is "), tag("was "))),
+            tag("revealed this way"),
+            opt(tag(".")),
+        )))
+        .parse(i)
+    })?;
+    Some(revealed_description(TextPair::new(guard, &lower), desc, tail)?.to_owned())
+}
+
+pub(super) fn single_reveal_object_condition(description: &str) -> Option<AbilityCondition> {
+    let condition = revealed_description_condition(description)?;
+    // A bare name can describe a match anywhere in a hand or pile.
+    let AbilityCondition::TargetMatchesFilter {
+        filter: TargetFilter::Typed(typed),
+        ..
+    } = &condition
+    else {
+        return None;
+    };
+    if typed.type_filters.is_empty()
+        || typed
+            .properties
+            .iter()
+            .any(|p| matches!(p, FilterProp::Named { .. }))
+    {
+        return None;
+    }
+    Some(condition)
+}
+
+/// CR 701.20a: a single top reveal also records exactly this card in the
+/// ledger. Keep its existing encoding for a bare core type (Galadriel,
+/// Doors of Durin) only when the producer has proved that equivalence.
+pub(super) fn adjacent_reveal_condition(description: &str) -> Option<AbilityCondition> {
+    let condition = single_reveal_object_condition(description)?;
+    let bare_type = match &condition {
+        AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(typed),
+            ..
+        } if typed.controller.is_none() && typed.properties.is_empty() => {
+            match typed.type_filters.as_slice() {
+                [single] => nom_condition::type_filter_to_core_type(single),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(core) = bare_type {
+        return Some(AbilityCondition::RevealedHasCardType {
+            card_types: vec![core],
+            additional_filter: None,
+            subtype_filter: None,
+        });
+    }
+    Some(condition)
+}
+
+fn revealed_description<'a>(
+    pair: TextPair<'a>,
+    desc_lower: &str,
+    tail_lower: &str,
+) -> Option<&'a str> {
     let from_desc = pair.original_remainder(desc_lower)?;
     let tail = pair.original_remainder(tail_lower)?;
-    let description = from_desc.strip_suffix(tail)?; // allow-noncombinator: split at a TextPair-mapped boundary, as split_leading_conditional does (conditions.rs:175)
+    Some(from_desc.strip_suffix(tail)?.trim_end()) // allow-noncombinator: split at a TextPair-mapped boundary
+}
+
+fn revealed_description_condition(description: &str) -> Option<AbilityCondition> {
     let (filter, unconsumed) = parse_type_phrase_folding(description);
     if !unconsumed.trim().is_empty() {
         return None;
@@ -2265,40 +2334,8 @@ fn parse_if_exiled_card_type_conditional(text: &str) -> Option<(AbilityCondition
 /// look-head gate body (CR 701.20e), and the `"…is revealed this way"` reveal
 /// head (CR 701.20a).
 ///
-/// INVARIANT — load-bearing for `parse_if_revealed_card_type_conditional`:
-/// this helper must CONSUME NOTHING when it does not match. That caller runs it
-/// between `tag(" card")` and a MANDATORY `tag(" is revealed this way")`, so a
-/// branch that consumed without a determiner head would swallow the anchor, the
-/// trailing tag would fail, and that card would lose its ENTIRE condition — the
-/// exact defect this head was fixed for, reintroduced on a different card.
-///
-/// The invariant holds because every consuming branch is fronted by a
-/// determiner: `" of the chosen type"` as a literal here, and inside
-/// `parse_mana_value_suffix` either `parse_suffix_subject_head`
-/// (`"with "`/`"that have "`/`"that each have "`, the parity, elliptical-
-/// possessive and numeric branches), `parse_relative_mana_value_suffix`'s own
-/// `tag("with ")`, or `nom_filter::parse_superlative_property_head`'s
-/// `tag("with the ")`. Note the last two are NOT routed through
-/// `parse_suffix_subject_head` — enumerate all three heads when auditing this.
-///
-/// The shared-quality relative-clause branch adds one more determiner head:
-/// `parse_shared_quality_clause` is fronted by `tag("that ")` (e.g. "that
-/// shares a creature type with a creature you control", Descendants' Path).
-/// It is additionally GUARDED on `reference: Some(_)` so a reference-less
-/// clause consumes nothing (a `None` reference is an unconditionally-true gate
-/// at runtime — see the branch's own comment below). The `tag("that ")` head
-/// is why it is safe between `tag(" card")` and `tag(" is revealed this way")`:
-/// the reveal-head slice trims to `"is revealed this way"`, which fails
-/// `tag("that ")` and is consumed by nothing. Any change to this branch, like
-/// the mana-value ones above, must re-run the card-data structural diff (no
-/// card carrying "is revealed this way" may move except by intent).
-///
-/// Consequently, for any input the reveal head accepted before the property
-/// slot existed, the slice handed here begins `" is revealed this way"`, which
-/// no branch above can consume: byte-identity for those cards is a PROOF, not a
-/// measurement. Any change HERE or in `parse_mana_value_suffix` /
-/// `parse_suffix_subject_head` must re-run the card-data structural diff (no
-/// card carrying "is revealed this way" may move except by intent).
+/// Leave an unmatched suffix intact. The passive grammar already isolated the
+/// description, so its caller rejects any text left after the property.
 fn parse_revealed_card_gate_suffix<'a>(
     after_type: &'a str,
     ctx: &mut ParseContext,
@@ -2335,21 +2372,10 @@ fn parse_revealed_card_gate_suffix<'a>(
     // revealed/exiled card gate — "creature card that shares a creature type
     // with a creature you control" (Descendants' Path). Delegates to the shared
     // `parse_shared_quality_clause` building block, fronted by the determiner
-    // `tag("that ")` (consumes NOTHING on a non-match, preserving this helper's
-    // load-bearing invariant: the `is revealed this way` caller's post-`card`
-    // slice trims to "is revealed this way", which fails `tag("that ")`).
-    //
-    // The `reference: Some(_)` guard is REQUIRED, not cosmetic: the clause parses
-    // its reference with `opt(...)` and returns `Ok` with `reference: None` when
-    // the `" with <ref>"` phrase is absent OR present-but-unparseable. Runtime
-    // `evaluate_shares_quality` treats a `None` reference as UNCONDITIONALLY TRUE
-    // (`is_none_or`), so accepting a `None`-reference clause here would (a) re-emit
-    // the always-satisfied gate this fix exists to remove, and (b) in the
-    // `is revealed this way` caller, consume `that shares <quality>`, leave the
-    // mandatory anchor unmatchable, and drop that card's ENTIRE condition. Guarding
-    // on `Some(_)` makes the arm consume nothing in both degenerate cases, keeping
-    // the invariant intact for all callers; a genuinely unparseable reference then
-    // stays an honest unsupported gap rather than a false gate.
+    // `tag("that ")`. Leave the suffix intact if the reference is missing or
+    // unparseable. Otherwise evaluate_shares_quality would treat the missing
+    // reference as an unconditional match. The passive reveal caller rejects
+    // any unconsumed part of the description.
     if let Ok((
         rest,
         prop @ FilterProp::SharesQuality {
@@ -2648,6 +2674,11 @@ pub(super) fn strip_card_type_conditional(text: &str) -> (Option<AbilityConditio
     if let Some((condition, remainder)) = parse_if_revealed_card_type_conditional(text) {
         return (Some(condition), remainder);
     }
+    strip_other_card_type_conditional(text)
+}
+
+/// The chain parser has already bound the passive reveal guard in context.
+pub(super) fn strip_other_card_type_conditional(text: &str) -> (Option<AbilityCondition>, String) {
     if let Some((condition, remainder)) = parse_if_all_revealed_cards_type_conditional(text) {
         return (Some(condition), remainder);
     }
@@ -5621,7 +5652,7 @@ pub(super) fn strip_suffix_conditional(
     ctx: &mut ParseContext,
 ) -> (Option<AbilityCondition>, String) {
     let (routed, body) =
-        strip_routed_suffix_conditional(text, ctx, GatedInstructionPosition::ChainRoot);
+        strip_routed_suffix_conditional(text, ctx, GatedInstructionPosition::ChainRoot, &[]);
     (routed.map(|(condition, _)| condition), body)
 }
 
@@ -5657,6 +5688,24 @@ fn has_anaphoric_free_cast_ceiling(lower: &str) -> bool {
     .is_ok()
 }
 
+/// CR 701.20e + CR 608.2c: the private look alone cannot satisfy this rider.
+pub(super) fn has_reveal_performance_suffix(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    find_trailing_condition_start(&lower).is_some_and(|pos| {
+        reveal_performance_condition(lower[pos + " if ".len()..].trim_end_matches('.').trim())
+    })
+}
+
+fn reveal_performance_condition(input: &str) -> bool {
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("you revealed "),
+        tag("it"),
+        tag(" this way"),
+    ))
+    .parse(input)
+    .is_ok()
+}
+
 /// Strip a trailing "<effect> if <condition>" rider into a clause-level gate,
 /// also naming the recognizer family ([`LeadingConditionRoute`]) that produced
 /// it, so the chain parser applies the same route-specific binding guard it
@@ -5665,6 +5714,7 @@ pub(super) fn strip_routed_suffix_conditional(
     text: &str,
     ctx: &mut ParseContext,
     position: GatedInstructionPosition,
+    preceding: &[super::ClauseIr],
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
     let general = |condition| Some((condition, LeadingConditionRoute::General));
     let lower = text.to_lowercase();
@@ -5676,6 +5726,17 @@ pub(super) fn strip_routed_suffix_conditional(
     };
 
     let condition_text = lower[if_pos + " if ".len()..].trim_end_matches('.').trim();
+    if reveal_performance_condition(condition_text) {
+        if !super::optional_reveal_of_peek(preceding) {
+            return (None, text.to_owned());
+        }
+        return (
+            general(AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            }),
+            text[..if_pos].trim().to_owned(),
+        );
+    }
     // CR 608.2c + CR 603.4: trailing "if ~ dealt damage to it this turn" is
     // a resolution-time rider, not an intervening-if. The event target is
     // carried by the resolving trigger entry.
@@ -12064,6 +12125,7 @@ mod tests {
                 printed,
                 &mut event,
                 GatedInstructionPosition::AfterInstruction,
+                &[],
             ),
             (None, printed.to_owned())
         );
@@ -17625,17 +17687,8 @@ mod tests {
         assert_eq!(additional_filter, Some(FilterProp::CHOSEN_CREATURE_TYPE));
     }
 
-    /// CR 701.20a: HOSTILE FIXTURE for the mandatory `" is revealed this way"`
-    /// anchor — NOT a discriminator, and deliberately so. It passes identically
-    /// at BASE and after the property slot landed (measured on both sides).
-    ///
-    /// Its job is the suffix helper's INVARIANT (recorded on
-    /// `parse_revealed_card_gate_suffix`): the helper must consume NOTHING when
-    /// it does not match. If a future branch there ever consumed without a
-    /// determiner head, it would swallow this input's anchor, the trailing
-    /// `tag(" is revealed this way")` would fail, and Delver of Secrets' entire
-    /// class would silently lose its condition. This row fails the moment that
-    /// happens.
+    /// CR 701.20a: a bare type leaves no property after the passive
+    /// grammar has separated the reveal wording from the description.
     #[test]
     fn revealed_card_gate_without_a_suffix_keeps_additional_filter_none() {
         let (cond, body) =
@@ -19978,6 +20031,97 @@ mod tests {
             cast_origin_zone("a graveyard").is_err(),
             "only your hand / your graveyard / exile"
         );
+    }
+
+    /// CR 603.4 + CR 601.2: `strip_cast_from_zone_conditional` delegates pronoun
+    /// recognition to the shared `nom_primitives::parse_object_recipient_pronoun`
+    /// building block, accepting verbatim printed clauses (`Angel of the Dire
+    /// Hour`, `Phage the Untouchable`) and all four object pronouns while
+    /// rejecting word-boundary collisions ("hero", "item", "it's").
+    #[test]
+    fn cast_from_zone_conditional_delegates_to_shared_object_pronoun_combinator() {
+        // Verbatim printed cards from MTGJSON 5.3.0+20261217:
+        // - Angel of the Dire Hour: "When this creature enters, if you cast it from your hand, exile all attacking creatures."
+        // - Phage the Untouchable: "When Phage enters, if you didn't cast it from your hand, you lose the game."
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you cast it from your hand, exile all attacking creatures."
+            ),
+            (
+                Some(AbilityCondition::WasCast {
+                    zone: Some(Zone::Hand)
+                }),
+                "exile all attacking creatures.".to_string()
+            ),
+            "verbatim Angel of the Dire Hour positive 'it' clause"
+        );
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you didn't cast it from your hand, you lose the game."
+            ),
+            (
+                Some(AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                }),
+                "you lose the game.".to_string()
+            ),
+            "verbatim Phage the Untouchable negated 'it' clause"
+        );
+
+        // Synthetic combinator probes: 0 printed cards in MTGJSON 5.3.0+20261217
+        // combine gendered/plural pronouns ("him"/"her"/"them") with "from your
+        // <zone>". Nearest printed cards: Uldaros Theorix ("if you cast him"),
+        // Ran and Shaw ("if you cast them"), Angel of the Dire Hour ("if you
+        // cast it from your hand"), Phage the Untouchable ("if you didn't cast
+        // it from your hand"). Exercises the shared `parse_object_recipient_pronoun`
+        // building block across all remaining pronoun arms.
+        for pronoun in ["him", "her", "them"] {
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you cast {pronoun} from your hand, exile all attacking creatures."
+                )),
+                (
+                    Some(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                    "exile all attacking creatures.".to_string()
+                ),
+                "synthetic positive pronoun {pronoun}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you didn't cast {pronoun} from your hand, you lose the game."
+                )),
+                (
+                    Some(AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::WasCast {
+                            zone: Some(Zone::Hand)
+                        }),
+                    }),
+                    "you lose the game.".to_string()
+                ),
+                "synthetic negated pronoun {pronoun}"
+            );
+        }
+
+        // Negative word-boundary probes: prefix collisions must not match.
+        for bad in ["hero", "item", "it's"] {
+            let pos_input =
+                format!("if you cast {bad} from your hand, exile all attacking creatures.");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&pos_input),
+                (None, pos_input.clone()),
+                "word-boundary guard must reject positive '{bad}'"
+            );
+            let neg_input = format!("if you didn't cast {bad} from your hand, you lose the game.");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&neg_input),
+                (None, neg_input.clone()),
+                "word-boundary guard must reject negated '{bad}'"
+            );
+        }
     }
 
     /// CR 608.2c: ETB base draw + library-origin instead override chain.

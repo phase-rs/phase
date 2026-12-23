@@ -12410,6 +12410,7 @@ mod counter_event_amount_tests {
             counter_type: CounterType::Generic("charge".to_string()),
             count,
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -12420,6 +12421,7 @@ mod counter_event_amount_tests {
             count,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 

@@ -4383,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -13685,7 +13688,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::AnyPlayerAttackedYouLastTurn { .. } => {
             ("AnyPlayerAttackedYouLastTurn", Handled)
         }
-        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Unhandled),
+        StaticCondition::OpponentPoisonAtLeast { .. } => ("OpponentPoisonAtLeast", Handled),
         StaticCondition::UnlessPay { .. } => ("UnlessPay", Handled),
         // CR 903.3 / CR 903.3d: resolved by the `ControlsCommander` arm of
         // `layers::evaluate_condition_inner` (both ownership scopes).
@@ -15394,7 +15397,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -17784,7 +17790,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -18528,7 +18534,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -19893,6 +19899,7 @@ mod tests {
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -21340,6 +21347,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -25032,7 +25040,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -25113,7 +25121,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 
@@ -25291,6 +25299,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -25302,6 +25311,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),
@@ -30647,6 +30657,93 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             );
             assert!(!StaticMode::CantUntap.binds_designation_scope(&scope));
         }
+    }
+
+    /// CR 503.1a + CR 611.3a: retain both the upkeep chain and the controlled toxic filter.
+    #[test]
+    fn corrupted_threshold_support_preserves_hive_and_nested_conditions() {
+        use crate::types::ability::{ControllerRef, FilterProp, TriggerConstraint, TypedFilter};
+        use crate::types::phase::Phase;
+        let hive = max_speed_matrix_face(
+            "Skrelv's Hive",
+            "At the beginning of your upkeep, you lose 1 life and create a 1/1 colorless Phyrexian Mite artifact creature token with toxic 1 and \"This token can't block.\"\nCorrupted — As long as an opponent has three or more poison counters, creatures you control with toxic have lifelink.",
+            &["Corrupted"], &["Enchantment"], &[]);
+        let [grant] = hive.static_abilities.as_slice() else {
+            panic!("expected one Hive static")
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(
+            grant.condition,
+            Some(StaticCondition::OpponentPoisonAtLeast { count: 3 })
+        );
+        assert_eq!(
+            grant.affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::WithKeyword {
+                        value: Keyword::Toxic(1)
+                    }])
+            ))
+        );
+        assert_eq!(
+            grant.modifications,
+            [ContinuousModification::AddKeyword {
+                keyword: Keyword::Lifelink
+            }]
+        );
+        let [upkeep] = hive.triggers.as_slice() else {
+            panic!("expected one Hive trigger")
+        };
+        assert_eq!(upkeep.mode, TriggerMode::Phase);
+        assert_eq!(upkeep.phase, Some(Phase::Upkeep));
+        assert_eq!(
+            upkeep.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let loss = upkeep.execute.as_deref().unwrap();
+        assert!(matches!(
+            loss.effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: Some(TargetFilter::Controller)
+            }
+        ));
+        let token = loss.sub_ability.as_deref().unwrap();
+        let Effect::Token {
+            keywords,
+            static_abilities,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            ..
+        } = token.effect.as_ref()
+        else {
+            panic!("expected one Mite for the controller")
+        };
+        assert!(keywords.contains(&Keyword::Toxic(1)));
+        assert!(static_abilities
+            .iter()
+            .any(|def| def.mode == StaticMode::CantBlock
+                && def.affected == Some(TargetFilter::SelfRef)));
+
+        let steed = max_speed_matrix_face(
+            "Incisor Steed",
+            "Vigilance\nCorrupted Metalcraft — As long as you control three or more artifacts and an opponent has three or more poison counters, Incisor Steed gets +3/+0.",
+            &["Corrupted Metalcraft", "Vigilance"], &["Artifact", "Creature"], &["Phyrexian", "Horse"]);
+        assert!(
+            matches!(&steed.static_abilities[0].condition, Some(StaticCondition::And { conditions }) if conditions.contains(&StaticCondition::OpponentPoisonAtLeast { count: 3 }))
+        );
+        for face in [&hive, &steed] {
+            let mut features = HashMap::new();
+            extract_card_features(face, &mut features);
+            assert_eq!(
+                features.get("static_condition:OpponentPoisonAtLeast"),
+                Some(&FeatureSupport::Handled),
+                "{features:?}"
+            );
+        }
+        let card = coverage_result_for_face(hive);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
     }
 
     /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent

@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "endTurn": "End turn",
+    "passAll": "Pass All",
     "stopPassing": "Stop passing",
     "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
     "passing": "Passing…",
@@ -930,6 +931,8 @@
     "collapsePanel": "Collapse stack panel",
     "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
     "allTargets": "All targets",
+    "allTargetsIllegal": "All targets illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: all targets illegal",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
     "moreTargets_few": "+{{count}} more",
@@ -990,6 +993,8 @@
     "chooseCreatureTokenToPopulate": "Choose a creature token to populate",
     "chooseReturnAsAuraTarget": "Choose a permanent to enchant",
     "chooseTokenHost": "Choose a host for the token",
+    "chooseBlockingAttacker": "Choose which attacker {{name}} blocks",
+    "chooseBlockingAttackerUnnamed": "Choose which attacker it blocks",
     "chooseOneHighlighted": "Choose one of the highlighted options",
     "chooseUpToOneHighlighted": "Choose up to one of the highlighted options",
     "tapUntappedCreatures_one": "Tap {{count}} untapped creature",
@@ -1330,6 +1335,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",
@@ -2305,6 +2312,22 @@
       "question": "Pay offspring {{cost}}?",
       "pay": "Pay offspring",
       "without": "Continue without offspring"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
     },
     "buyback": {
       "question": "Pay buyback {{cost}}?",
@@ -3376,8 +3399,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} mana",
     "detailsTitle": "Bar details",
-    "moreAria": "Show more bar details"
+    "moreAria": "Show more bar details",
+    "phaseGroupBeginning": "Beginning",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Ending",
+    "phaseGroupSteps": "Steps"
   },
   "stateDisplay": {
     "turn": {
