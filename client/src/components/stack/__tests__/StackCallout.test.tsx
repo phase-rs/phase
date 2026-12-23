@@ -33,7 +33,7 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string }) {
+function Harness({ side, cardHeight, open = true, id = "callout", picture = false }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string; picture?: boolean }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   // The game board StackDisplay measures (`.contain-paint`), when the case gives one.
@@ -51,6 +51,7 @@ function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "lef
           preferredWidthPx={stackCalloutWidthPx(cardHeight)}
           ariaLabel="Primeval Titan"
           calloutRef={calloutRef}
+          picture={picture}
         >
           {/* Oracle text from api.scryfall.com/cards/named?exact=Primeval%20Titan. */}
           <p>Whenever this creature enters or attacks, you may search your library for up to two land cards, put them onto the battlefield tapped, then shuffle.</p>
@@ -198,6 +199,27 @@ describe("StackCallout placement", () => {
     expect(leaving).toHaveAttribute("aria-hidden", "true");
     expect(leaving).toHaveAttribute("inert");
     expect(leaving).toHaveClass("pointer-events-none");
+    expect(screen.queryByRole("group", { name: "Primeval Titan" })).not.toBeInTheDocument();
+  });
+
+  it("stays placed with its stack-callout id but inert as a held picture", () => {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+    const { rerender } = render(<Harness side="left" cardHeight={232} />);
+    const box = placed();
+    const bubble = box.bubble;
+    expect(bubble).not.toHaveAttribute("inert");
+    expect(bubble.style.left).not.toBe("-9999px");
+
+    rerender(<Harness side="left" cardHeight={232} picture />);
+    expect(screen.getByTestId("stack-callout")).toBe(bubble);
+    expect(bubble).toHaveAttribute("data-testid", "stack-callout");
+    expect(bubble).toHaveAttribute("aria-hidden", "true");
+    expect(bubble).toHaveAttribute("inert");
+    expect(bubble).toHaveClass("pointer-events-none");
+    expect(bubble.style.visibility).toBe("visible");
+    expect(bubble.style.left).toBe(box.bubble.style.left);
     expect(screen.queryByRole("group", { name: "Primeval Titan" })).not.toBeInTheDocument();
   });
 

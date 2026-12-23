@@ -894,6 +894,8 @@
     "collapsePanel": "Recolher o painel da pilha",
     "expandPanelWithCount": "Mostrar a pilha ({{count}}), próximo: {{next}}",
     "allTargets": "Todos os alvos",
+    "allTargetsIllegal": "Todos os alvos são ilegais",
+    "allTargetsIllegalAnnouncement": "{{name}}: todos os alvos são ilegais",
     "moreTargets_one": "+{{count}} mais",
     "moreTargets_other": "+{{count}} mais",
     "moreTargets_few": "+{{count}} mais",
@@ -952,6 +954,8 @@
     "chooseCreatureTokenToPopulate": "Escolha uma ficha de criatura para popular",
     "chooseReturnAsAuraTarget": "Escolha um permanente para encantar",
     "chooseTokenHost": "Escolha um hospedeiro para a ficha",
+    "chooseBlockingAttacker": "Escolha qual atacante {{name}} bloqueia",
+    "chooseBlockingAttackerUnnamed": "Escolha qual atacante ele bloqueia",
     "chooseOneHighlighted": "Escolha uma das opções destacadas",
     "chooseUpToOneHighlighted": "Escolha até uma das opções destacadas",
     "tapUntappedCreatures_one": "Vire {{count}} criatura desvirada",
@@ -2264,6 +2268,22 @@
       "question": "Pagar o custo de prole de {{cost}}?",
       "pay": "Pagar prole",
       "without": "Continuar sem prole"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pagar esquadrão {{cost}}?",
+        "again": "Pagar esquadrão {{cost}} novamente?",
+        "once": "Pagar esquadrão uma vez",
+        "without": "Continuar sem esquadrão"
+      },
+      "replicate": {
+        "question": "Pagar replicar {{cost}}?",
+        "again": "Pagar replicar {{cost}} novamente?",
+        "once": "Pagar replicar uma vez",
+        "without": "Continuar sem replicar"
+      },
+      "more": "Pagar mais uma vez ({{total}} no total)",
+      "stop": "Parar em {{declared}}"
     },
     "buyback": {
       "question": "Pagar o custo de recuperar de {{cost}}?",

@@ -4663,6 +4663,7 @@ fn handle_entry_copy_choice(
     if let Some((values, display, donor)) = resolved_copy {
         let copy = crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display,
             extra_keywords: Vec::new(),
@@ -5825,6 +5826,7 @@ fn apply_copy_target_choice(
                 })?;
             let copy = crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: target.display_identity(),
                 extra_keywords: Vec::new(),
@@ -7047,6 +7049,31 @@ fn finish_copy_target_choice_entry_after_counters(
         }
     }
 
+    // CR 509.4 + CR 614.12a: a ControllerChooses liminal entry is settled at
+    // this pausable preflush, after its realized copy body and mandatory
+    // entry choices, before its entry events publish. The synchronous flush
+    // below must never be asked to choose. A prompt parks this tail (the
+    // `FinishCopyTargetChoiceEntry` stage is closed once resumed, so replaying
+    // it skips the already-settled choice/payment checks).
+    if super::effects::token::settle_pending_token_entry_blocking(state, source_id, events) {
+        let entrant = state
+            .objects
+            .get(&source_id)
+            .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+            .ok_or_else(|| EngineError::InvalidAction("Missing entering copy".to_string()))?;
+        let mut actions = vec![PendingCounterPostAction::FinishCopyTargetChoiceEntry {
+            entrant,
+            resume_stage: crate::types::game_state::CopyEntryResumeStage::ReplacementsSettled,
+        }];
+        actions.extend(counter_pause_post_actions.clone());
+        super::effects::counters::stash_pending_counter_post_actions(
+            state,
+            EffectKind::CopyTokenOf,
+            source_id,
+            actions,
+        );
+        return Ok(Some(state.waiting_for.clone()));
+    }
     // CR 400.7 + CR 403.3 + CR 614.12a: the copy is realized and every mandatory as-enters
     // choice is answered — the first instant the token IS the thing that entered. Placed before
     // the replay/batch-drain/aura blocks so their pause returns cannot strand a parked entry.
@@ -12385,6 +12412,7 @@ mod tests {
         let spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(2),
@@ -12521,6 +12549,7 @@ mod tests {
         let treasure_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Treasure".to_string(),
                 power: None,
@@ -12689,6 +12718,7 @@ mod tests {
             spec: Box::new(TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: "Treasure".to_string(),
                     power: None,
@@ -14763,6 +14793,7 @@ mod tests {
             owner: PlayerId(0),
             copy: Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,

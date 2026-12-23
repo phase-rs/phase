@@ -1242,6 +1242,121 @@ describe("TargetingOverlay", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders the entry-blocking attacker prompt", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = createGameState({
+      waiting_for: {
+        type: "EntryBlockingAttackerChoice",
+        data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+      });
+    });
+
+    render(<TargetingOverlay />);
+
+    expect(
+      screen.getByText("Choose which attacker it blocks"),
+    ).toBeInTheDocument();
+  });
+
+  // Fails if TargetingOverlay.tsx:404 stops reading objects[waitingFor.data.object_id].
+  it("names the blocking token in the entry-blocking attacker prompt", () => {
+    const soldier = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 42,
+      name: "Soldier",
+      zone: "Battlefield",
+      display_visible_to_viewer: true,
+    });
+    const thopter = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 43,
+      name: "Thopter",
+      zone: "Battlefield",
+      display_visible_to_viewer: true,
+    });
+    const objects = buildObjectMap(soldier, thopter);
+
+    for (const [objectId, prompt] of [
+      [42, "Choose which attacker Soldier blocks"],
+      [43, "Choose which attacker Thopter blocks"],
+    ] as const) {
+      const dispatch = vi.fn().mockResolvedValue([]);
+      const gameState = createGameState({
+        objects,
+        waiting_for: {
+          type: "EntryBlockingAttackerChoice",
+          data: { player: 0, object_id: objectId, valid_attackers: [10, 11] },
+        },
+      });
+
+      act(() => {
+        useGameStore.setState({
+          gameState,
+          waitingFor: gameState.waiting_for,
+          dispatch,
+        });
+      });
+
+      render(<TargetingOverlay />);
+
+      expect(screen.getByText(prompt)).toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  // Fails if TargetingOverlay.tsx:407 stops falling back when the token's name is hidden or blank.
+  it("keeps the unnamed entry-blocking attacker prompt when the token has no visible name", () => {
+    const hidden = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 42,
+      name: "Soldier",
+      zone: "Battlefield",
+      face_down: true,
+      display_visible_to_viewer: false,
+    });
+    const unnamed = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 42,
+      name: "",
+      zone: "Battlefield",
+      display_visible_to_viewer: true,
+    });
+    const redacted = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 42,
+      name: "Hidden Card",
+      zone: "Battlefield",
+    });
+
+    for (const token of [hidden, unnamed, redacted]) {
+      const dispatch = vi.fn().mockResolvedValue([]);
+      const gameState = createGameState({
+        objects: buildObjectMap(token),
+        waiting_for: {
+          type: "EntryBlockingAttackerChoice",
+          data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+        },
+      });
+
+      act(() => {
+        useGameStore.setState({
+          gameState,
+          waitingFor: gameState.waiting_for,
+          dispatch,
+        });
+      });
+
+      render(<TargetingOverlay />);
+
+      expect(screen.getByText("Choose which attacker it blocks")).toBeInTheDocument();
+      expect(screen.queryByText(/Soldier|Hidden Card/)).toBeNull();
+      cleanup();
+    }
+  });
+
   it("renders the plain prompt when no mode label is present", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({

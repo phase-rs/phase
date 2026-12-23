@@ -880,6 +880,14 @@ mod tests {
     }
 
     #[test]
+    fn blocking_attacker_choice_uses_the_admitted_choose_target_action() {
+        let action = GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(ObjectId(7))),
+        };
+        assert_eq!(guard_game_action_payload(&action), Ok(()));
+    }
+
+    #[test]
     fn bounded_meld_actions_are_accepted() {
         for action in [
             GameAction::ChooseMeldPair {

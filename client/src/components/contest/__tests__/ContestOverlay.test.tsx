@@ -19,6 +19,7 @@ import { buildGameState, buildLegalActionsResult } from "../../../test/factories
 import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { cutAnnouncements } from "../../../animation/announcedEvents.ts";
 import { ContestOverlay } from "../ContestOverlay.tsx";
 import { STARE_FINALE_MS } from "../staring.ts";
 
@@ -731,7 +732,10 @@ describe("ContestOverlay local host tick", () => {
     consoleError.mockRestore();
   });
 
-  it("keeps an accepted settlement when its snapshot read fails once, and delivers its events exactly once", async () => {
+  it.each([
+    { between: "nothing happens", disconnect: false },
+    { between: "the connection drops", disconnect: true },
+  ])("keeps an accepted settlement when its snapshot read fails once, and delivers its events exactly once when $between before the retry", async ({ disconnect }) => {
     const resolved: GameEvent = {
       type: "PhysicalContestResolved",
       data: { kind: "Staring", participants: [0, 1], result: { Outcome: "Tie" } },
@@ -739,7 +743,10 @@ describe("ContestOverlay local host tick", () => {
     const snapshot = {} as EngineSnapshot;
     const getSnapshot = vi
       .fn()
-      .mockRejectedValueOnce(new Error("worker restarting"))
+      .mockImplementationOnce(async () => {
+        if (disconnect) cutAnnouncements();
+        throw new Error("worker restarting");
+      })
       .mockResolvedValue(snapshot);
     // The engine settled on the first drive; from then on it reports NotInContest and
     // could never recreate the resolution events.
@@ -760,6 +767,7 @@ describe("ContestOverlay local host tick", () => {
     expect(commitEngineSnapshot).toHaveBeenCalledTimes(1);
     expect(commitEngineSnapshot).toHaveBeenCalledWith(snapshot, {
       events: [resolved],
+      announcedEvents: disconnect ? [] : [resolved],
       logEntries: [],
     });
     // The retry came before the engine was driven any further.
