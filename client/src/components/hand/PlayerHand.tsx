@@ -242,6 +242,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // that attribute means "inspectable", not "reorderable" (see ZoneFanCard).
   const exileCards = useCastableZoneObjects("exile", playerId);
   const graveyardCards = useCastableZoneObjects("graveyard", playerId);
+  const isSpectating = useGameStore((s) => s.gameMode === "spectate");
 
   // The perspective player's companion trails the fan as its far-right card
   // (see CompanionFanCard). Like the wings it carries no `data-hand-card`, so it
@@ -853,7 +854,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         <span
           ref={peekSizeRef}
           // A player out of the game draws no more cards: only their hand gives its room to the table.
-          data-hand-peek-probe={totalFanCards > 0 || !player.is_eliminated ? "" : undefined}
+          // A spectator only watches this seat, so its player leaving moves nothing for them.
+          data-hand-peek-probe={totalFanCards > 0 || !player.is_eliminated || isSpectating ? "" : undefined}
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />

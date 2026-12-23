@@ -30,7 +30,9 @@ const MAX_FLOOR_SHARE = 0.4;
  * the player's own drag of the plate (a transform on the plate, not on its slot) changes
  * nothing either. An empty hand reserves the same peek as one card, so playing the last card
  * or drawing the next one leaves every permanent where it is. Only a player who is out of the
- * game and watches on has no hand to keep room for: the hand does not mark its probe then.
+ * game and watches on has no hand to keep room for: the hand does not mark its probe then,
+ * unless it still shows an unused companion. A spectator, who never held the seat they watch,
+ * keeps the room after its player leaves.
  */
 export function useHandBandFloor(active: boolean): void {
   useLayoutEffect(() => {
