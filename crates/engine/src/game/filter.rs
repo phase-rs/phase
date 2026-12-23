@@ -3942,6 +3942,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -12429,7 +12430,14 @@ fn live_incarnation(state: &GameState, id: ObjectId) -> Option<ObjectIncarnation
         .map(ObjectIncarnationRef::from_object)
 }
 
-/// CR 400.7 + CR 608.2h: The exact incarnation of the filter's source. A
+fn combat_relation_source_ref(
+    state: &GameState,
+    source: &SourceContext<'_>,
+) -> Option<ObjectIncarnationRef> {
+    ability_source_incarnation(state, source.trigger_source, source.ability, source.id)
+}
+
+/// CR 400.7 + CR 608.2h: The exact incarnation of an ability's source. A
 /// triggered source is named by the identity its trigger captured — for a
 /// leaves-the-battlefield trigger, the incarnation that left (CR 603.10a). An
 /// activated ability carries no trigger identity, so it falls to the
@@ -12439,22 +12447,22 @@ fn live_incarnation(state: &GameState, id: ObjectId) -> Option<ObjectIncarnation
 /// fall to the live object at the referenced id; an object that left and
 /// returned is a new object (CR 400.7) and finds nothing its predecessor
 /// recorded.
-fn combat_relation_source_ref(
+pub(crate) fn ability_source_incarnation(
     state: &GameState,
-    source: &SourceContext<'_>,
+    trigger_source: Option<&TriggerSourceContext>,
+    ability: Option<&ResolvedAbility>,
+    id: ObjectId,
 ) -> Option<ObjectIncarnationRef> {
-    source
-        .trigger_source
+    trigger_source
         .map(|context| context.identity.reference)
         // CR 113.7: the ability's capture describes its own source, so it does not answer
         // for a context rebound to another object (a damage source chosen as a target).
         .or_else(|| {
-            source
-                .ability
-                .filter(|ability| ability.source_id == source.id)
+            ability
+                .filter(|ability| ability.source_id == id)
                 .and_then(|ability| ability.source_ref(state))
         })
-        .or_else(|| live_incarnation(state, source.id))
+        .or_else(|| live_incarnation(state, id))
 }
 
 /// CR 400.7 + CR 603.7c + CR 608.2i: the incarnation the object target at

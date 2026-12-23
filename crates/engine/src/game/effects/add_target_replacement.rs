@@ -338,6 +338,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::SharedCardTypes { .. } => true,
         QuantityRef::ManaSpentToCast { scope, .. } => match scope {
             CastManaObjectScope::SelfObject => true,

@@ -4500,6 +4500,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
+        QuantityRef::CrewHistoryCount { relation: _ } => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {
             event: true,
             sibling: SiblingReads::None,
