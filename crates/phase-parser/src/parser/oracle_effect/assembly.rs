@@ -97,15 +97,16 @@ use super::{
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
     nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
-    publishes_aggregate_set_from_resolution, publishes_exiled_cause_at_resolution,
-    publishes_tracked_set_from_resolution, rebind_plural_recall_delayed_payload_to_tracked_set,
-    rebind_tracked_aggregate_to_chain_set, release_iteration_destination,
-    resolve_difference_anaphor_in_ability, retarget_counter_additional_cost_to_target,
-    rewrite_delayed_singular_recall_to_self, rewrite_grant_parent_to_filter,
-    rewrite_parent_targets_to_tracked_set, rewrite_plural_library_recall_to_tracked_set,
-    rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
-    rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
-    stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
+    positive_parent_quality, publishes_aggregate_set_from_resolution,
+    publishes_exiled_cause_at_resolution, publishes_tracked_set_from_resolution,
+    rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
+    release_iteration_destination, resolve_difference_anaphor_in_ability,
+    retarget_counter_additional_cost_to_target, rewrite_delayed_singular_recall_to_self,
+    rewrite_grant_parent_to_filter, rewrite_parent_targets_to_tracked_set,
+    rewrite_plural_library_recall_to_tracked_set, rewrite_rounding_mode,
+    rewrite_singular_battlefield_recall_to_self, rewrite_that_type_mana_instead,
+    scan_contains_phrase, singular_battlefield_recall, stamp_delayed_returns,
+    starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
     starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
     try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
     PrintedColorCarrierScope,
@@ -2100,16 +2101,11 @@ fn radiance_fanout_population(effect: &Effect) -> Option<&TypedFilter> {
     else {
         return None;
     };
-    let shares_color_with_target = typed.properties.iter().any(|prop| {
-        matches!(
-            prop,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(**reference, TargetFilter::ParentTarget)
-        )
-    });
+    let shares_color_with_target = typed
+        .properties
+        .iter()
+        .filter_map(positive_parent_quality)
+        .any(|quality| quality == &SharedQuality::Color);
     let excludes_others = typed
         .properties
         .iter()
