@@ -98,17 +98,19 @@ export interface SeatCard {
   height: number;
 }
 
+function readCard(element: HTMLElement): SeatCard {
+  const box = element.getBoundingClientRect();
+  // A counted pile steps and turns on its own wrapper; the card inside it stands still.
+  const mover = element.closest<HTMLElement>("[data-group-visual]") ?? element;
+  const moved = mover.style.transform || getComputedStyle(mover).transform;
+  const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(mover).transform) : null;
+  const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
+  return { element, box, matrix, width: box.width / scale, height: box.height / scale };
+}
+
 /** Every card of an area, read once however many of them attack. */
 export function readSeat(area: Element): SeatCard[] {
-  return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (element) => {
-    const box = element.getBoundingClientRect();
-    // A counted pile steps and turns on its own wrapper; the card inside it stands still.
-    const mover = element.closest<HTMLElement>("[data-group-visual]") ?? element;
-    const moved = mover.style.transform || getComputedStyle(mover).transform;
-    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(mover).transform) : null;
-    const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
-    return { element, box, matrix, width: box.width / scale, height: box.height / scale };
-  });
+  return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), readCard);
 }
 
 const readings = new Map<Element, SeatCard[]>();
@@ -148,17 +150,13 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   if (!card || !(own || scroller) || !card.offsetWidth) return Infinity;
   let zoom = 1;
   for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-  const cards = own ? seat ?? readSeat(own) : [];
-  const self = cards.find((entry) => entry.element === card);
-  const painted = self?.box ?? card.getBoundingClientRect();
-  const transform = self ? null : getComputedStyle(card).transform;
-  const shifted = self ? self.matrix?.m42 ?? 0 : transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
-  // Its own lunge scale is taken off its width too: the answer must not depend on the frame it was asked in.
+  const cards = seat ?? (own ? readSeat(own) : []);
+  const { box: painted, matrix: moved, width: ownWidth } = cards.find((entry) => entry.element === card) ?? readCard(card);
   const across = painted.left + painted.width / 2;
-  const own2d = !self && transform && transform !== "none" ? new DOMMatrixReadOnly(transform) : null;
-  const reachX = (self?.width ?? painted.width / ((own2d && Math.hypot(own2d.a, own2d.b)) || 1)) / 2;
+  // Its own lunge scale is taken off its width too: the answer must not depend on the frame it was asked in.
+  const reachX = ownWidth / 2;
   const halfHeight = turnedHalfHeight(card, turnedDeg) * zoom;
-  const centre = painted.top + painted.height / 2 - shifted * zoom;
+  const centre = painted.top + painted.height / 2 - (moved?.m42 ?? 0) * zoom;
   const front = centre + direction * halfHeight;
   // The attacker stays on its own side of the table: its area's edge in the direction of the step is the line between the seats.
   let room = Infinity;
@@ -170,7 +168,8 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does
   // not shorten the room by the step it takes.
   // Its own step and lunge scale are undone: a neighbour that is attacking shortens nothing by moving.
-  for (const { element: other, box, matrix, width, height } of cards) {
+  // An open pile's drawer has no such limit: its cards may step over each other.
+  for (const { element: other, box, matrix, width, height } of own ? cards : []) {
     if (other === card || other.contains(card) || card.contains(other)) continue;
     if (!box.width) continue;
     const middle = box.left + box.width / 2;

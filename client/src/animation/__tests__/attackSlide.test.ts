@@ -123,6 +123,33 @@ describe("free attack room: an attacker in a scrolling grid is not cut off", () 
     expect(freeAttackRoom(next, -1)).toBe(104);
   });
 
+  it("takes a counted pile in a drawer where its layout puts it, however far it has stepped", async () => {
+    area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    // 45 px below the drawer's edge, painted 13 px higher by the step its wrapper is taking.
+    const card = permanent(0, 350, 132);
+    const box = scroller(document.body, 100, 700, [card]);
+    const visual = document.createElement("div");
+    visual.dataset.groupVisual = "";
+    visual.style.transform = "translateY(-13px)";
+    box.append(visual);
+    visual.append(card);
+    const real = window.getComputedStyle;
+    const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const style = real(el, pseudo);
+      return el === visual ? new Proxy(style, { get: (target, key) => (key === "transform" ? "matrix(1, 0, 0, 1, 0, -13)" : Reflect.get(target, key)) }) : style;
+    });
+    try {
+      expect(freeAttackRoom(card, -1)).toBe(45);
+      // The step the pile takes, after the watcher's own reading too, is the usual one.
+      const ref = { current: card };
+      const { result } = renderHook(() => useAttackRoom(ref, true, -1, 0));
+      await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+      expect(attackStepPx(result.current.room, 30)).toBe(30);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("stops at the edge of an opened pile's row that scrolls in place", () => {
     const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
     const card = permanent(0, 350, 364);
