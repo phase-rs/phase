@@ -924,6 +924,8 @@
     "collapsePanel": "Zwiń panel stosu",
     "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
     "allTargets": "Wszystkie cele",
+    "allTargetsIllegal": "Wszystkie cele są nielegalne",
+    "allTargetsIllegalAnnouncement": "{{name}}: wszystkie cele są nielegalne",
     "moreTargets_one": "+{{count}} więcej",
     "moreTargets_other": "+{{count}} więcej",
     "moreTargets_few": "+{{count}} więcej",
@@ -2296,6 +2298,22 @@
       "question": "Zapłacić koszt potomstwa {{cost}}?",
       "pay": "Zapłać za potomstwo",
       "without": "Kontynuuj bez potomstwa"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Zapłacić koszt „drużyna” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „drużyna” {{cost}}?",
+        "once": "Zapłać koszt „drużyna” raz",
+        "without": "Kontynuuj bez płacenia kosztu „drużyna”"
+      },
+      "replicate": {
+        "question": "Zapłacić koszt „replikacja” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „replikacja” {{cost}}?",
+        "once": "Zapłać koszt „replikacja” raz",
+        "without": "Kontynuuj bez płacenia kosztu „replikacja”"
+      },
+      "more": "Zapłać jeszcze raz (łącznie {{total}})",
+      "stop": "Zakończ na {{declared}}"
     },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",

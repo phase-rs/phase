@@ -2749,7 +2749,13 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
-  | { type: "PayKeywordCost"; keyword: "Buyback" | "Offspring"; cost: ManaCost }
+  | {
+      type: "PayKeywordCost";
+      cost: ManaCost;
+      family:
+        | { type: "Once"; keyword: "Buyback" | "Offspring" }
+        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+    }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }

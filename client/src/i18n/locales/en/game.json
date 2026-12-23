@@ -960,6 +960,8 @@
     "collapsePanel": "Collapse stack panel",
     "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
     "allTargets": "All targets",
+    "allTargetsIllegal": "All targets illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: all targets illegal",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
     "moreTargets_few": "+{{count}} more",
@@ -2337,6 +2339,22 @@
       "question": "Pay offspring {{cost}}?",
       "pay": "Pay offspring",
       "without": "Continue without offspring"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
     },
     "buyback": {
       "question": "Pay buyback {{cost}}?",

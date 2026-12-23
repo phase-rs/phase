@@ -17,6 +17,7 @@ import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
+import { cutAnnouncements } from "../animation/announcedEvents";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -1191,6 +1192,8 @@ export function GameProvider({
           if (event.type === "guestConnected") {
             notifyOpponentJoined(tRef.current);
           }
+          // An engine fault ends a peer-to-peer game without a loss event.
+          if (event.type === "error") cutAnnouncements();
           if (event.type === "terminalResult"
             && !(adapter instanceof P2PHostAdapter && adapter.usesNativeEngine())) {
             void clearGame(gameId);
@@ -2559,6 +2562,8 @@ export function GameProvider({
               }
             }
             if (event.type === "reconnectFailed" || event.type === "error") {
+              // An error ends a native game's connection without a loss event.
+              cutAnnouncements();
               const adapter = nativeAdapter;
               nativeAdapter = null;
               useMultiplayerStore.getState().setStateWithheld(null);
