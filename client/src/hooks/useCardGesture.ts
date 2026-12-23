@@ -19,7 +19,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
-import { useAnimate, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
+import { useAnimate, useDragControls, useIsPresent, useMotionValue, useReducedMotion, visualElementStore } from "framer-motion";
 import type { DragControls, MotionValue, PanInfo, Transition } from "framer-motion";
 import type { ObjectId } from "../adapter/types.ts";
 import { clearReleaseOrigin, rememberReleaseFromElement } from "../animation/releaseOrigin.ts";
@@ -506,6 +506,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (optionsRef.current.objectId !== undefined) clearReleaseOrigin(optionsRef.current.objectId);
       gestureRef.current = gesture;
       liveRef.current = true;
+      // A hover lift that started after the press would go on writing the y the drag writes.
+      if (scope.current) visualElementStore.get(scope.current)?.getValue("y")?.stop();
       movedRef.current = movedPastPanStart(info.offset);
       if (movedRef.current) clickGuards.current.add(gesture.pointerId ?? true);
       roseShadow.stop();
