@@ -20,7 +20,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
-use phase_ai::config::AiConfig;
+use phase_ai::config::{create_config, AiConfig, AiDifficulty, Platform};
 use phase_ai::search::choose_action;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
@@ -140,7 +140,10 @@ fn ai_finishes_the_offered_targeted_cast_on_each_issue_board() {
 
 /// phase-rs/phase#12145: {B} is payable, but Kopala taxes every target, so the AI has to cancel.
 /// The offer it returns to still lists the cast, and the AI must decline instead of announcing
-/// the same cast again without end.
+/// the same cast again.
+///
+/// The AI picks at random, weighted by score, so most levels decline about half the time even
+/// without the guard. The test uses the CEDH level, where the AI would keep repeating the cast.
 #[test]
 fn ai_declines_a_madness_offer_it_cancelled() {
     let mut sc = GameScenario::new();
@@ -192,14 +195,8 @@ fn ai_declines_a_madness_offer_it_cancelled() {
         card_id: state.objects[&card].card_id,
         payment_mode: CastPaymentMode::Auto,
     };
-    assert!(legal_actions(&state).contains(&cast));
-    apply_as_current_for_simulation(&mut state, cast.clone()).expect("the offered cast announces");
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ));
 
-    let config = AiConfig::default();
+    let config = create_config(AiDifficulty::CEDH, Platform::Native).into_measurement(42);
     let decide = |state: &GameState| {
         choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(42))
             .expect("the AI answers its own prompt")
@@ -233,6 +230,7 @@ fn ai_declines_a_madness_offer_it_cancelled() {
     assert_eq!(
         decisions,
         [
+            cast,
             GameAction::CancelCast,
             GameAction::DecideOptionalEffect { accept: false },
         ]
