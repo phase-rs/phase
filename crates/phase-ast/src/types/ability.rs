@@ -15303,7 +15303,7 @@ fn quantity_ref_from_value<E: serde::de::Error>(
 /// const fn version-component parser for the compile-time legacy tripwires
 /// (`LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4` and the others below it).
 /// `env!` yields a `&'static str` at compile time; this consumes ASCII digits.
-const fn parse_version_component(s: &str) -> u32 {
+pub(crate) const fn parse_version_component(s: &str) -> u32 {
     let bytes = s.as_bytes();
     let mut out: u32 = 0;
     let mut i = 0;
