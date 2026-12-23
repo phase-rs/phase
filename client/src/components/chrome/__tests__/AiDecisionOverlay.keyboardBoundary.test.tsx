@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AiDecisionDiagnosticReceipt, GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { AiDecisionDiagnosticReceipt, GameAction } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   PASS_PRIORITY,
@@ -44,13 +44,11 @@ const CLOSE = "Close AI decision overlay";
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real floating AI-decision panel under Priority. The board stays live.
 describe("AiDecisionOverlay global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -60,7 +58,7 @@ describe("AiDecisionOverlay global activation boundary", () => {
   });
 
   function mountOverlay() {
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build());
     const onClose = vi.fn();
     renderWithShortcuts(<AiDecisionOverlay receipt={RECEIPT} visible onClose={onClose} />);
     return onClose;
@@ -84,7 +82,6 @@ describe("AiDecisionOverlay global activation boundary", () => {
 
     expect(screen.getByRole("button", { name: "Expand AI decision details" })).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["{Enter}", " "])("closes the panel from the focused close button on %s", async (key) => {
@@ -96,7 +93,6 @@ describe("AiDecisionOverlay global activation boundary", () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each([

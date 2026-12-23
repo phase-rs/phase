@@ -29212,6 +29212,12 @@ impl PreparedPersistedGameState {
                 legacy_unrecorded_damage_history,
             )?;
         }
+        // CR 732.2a: a seat's key outlives its client wherever that client stops
+        // speaking; no client speaks for a restored seat yet, so every key is released.
+        let held: Vec<PlayerId> = state.loop_keys_held.keys().copied().collect();
+        for seat in held {
+            state.set_loop_recording_key(seat, LoopRecordingKey::Released);
+        }
         // The repairs above allocate ordinals: publish nothing that the next
         // restore would refuse.
         state.refuse_exhausted_rules_journal()?;
@@ -35879,6 +35885,20 @@ pub enum LoopDetectionMode {
     /// A legacy `On` loads as `Interactive`.
     #[serde(alias = "On")]
     Interactive,
+    /// CR 732.2a: records play only while a seat holds its loop-recording key
+    /// ([`GameState::loop_keys_held`]). CR 732.1c: a UX gate, not the Magic
+    /// Tournament Rules.
+    Tournament,
+}
+
+/// CR 732.2a: a seat's loop-recording key in [`LoopDetectionMode::Tournament`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LoopRecordingKey {
+    /// CR 102.1 + CR 805.4a: the window is open on the turns `scope` names.
+    Held {
+        scope: PhaseStopScope,
+    },
+    Released,
 }
 
 impl LoopDetectionMode {
@@ -35889,7 +35909,10 @@ impl LoopDetectionMode {
 
     /// CR 732.2a: whether play is recorded and loops are decided.
     pub fn samples(self) -> bool {
-        matches!(self, LoopDetectionMode::Interactive)
+        matches!(
+            self,
+            LoopDetectionMode::Interactive | LoopDetectionMode::Tournament
+        )
     }
 }
 
@@ -39175,6 +39198,20 @@ declare_game_state! {
     /// so excluding it cannot cause a false loop match or a missed position dedup.
     #[serde(default)]
     pub loop_detection: LoopDetectionMode,
+
+    /// CR 732.2a: the seats holding their loop-recording key in
+    /// [`LoopDetectionMode::Tournament`], each with the turns its window covers; absence
+    /// means released. A player's live input, excluded from `PartialEq` and
+    /// `loop_fingerprint` as `loop_detection` is. Written only by
+    /// [`GameState::set_loop_recording_key`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub loop_keys_held: BTreeMap<PlayerId, PhaseStopScope>,
+
+    /// How many times each seat's [`GameState::loop_keys_held`] entry has changed: a hold's
+    /// identity, so a rewind tells a continuous hold from a release and a new press. Never a
+    /// game-rules fact; excluded from `PartialEq`. Runtime-only: not serialized.
+    #[serde(skip, default)]
+    pub(crate) loop_key_edges: BTreeMap<PlayerId, u32>,
 
     #[serde(default)]
     pub match_config: MatchConfig,
@@ -51160,6 +51197,20 @@ impl GameState {
     /// True when the current phase is a configured stop for `player` that applies
     /// on the current turn. Consulted at every engine-driven auto-pass site so the
     /// user's preference is respected whether or not an auto-pass session is active.
+    pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's stops, and the scope is judged
+        // from the controller's seat (CR 102.3, CR 805.4a), never the controlled
+        // seat's own.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
+        self.phase_stops.get(&owner).is_some_and(|stops| {
+            stops
+                .iter()
+                .any(|stop| stop.phase == self.phase && self.turn_scope_applies(stop.scope, owner))
+        })
+    }
+
+    /// Whether `seat`'s standing preference with turn scope `scope` applies on the current turn.
     ///
     /// CR 102.1 + CR 102.3 + CR 805.4a: scope (`AllTurns` / `OwnTurn` /
     /// `OpponentsTurns`) is matched against `is_turn_player` /
@@ -51168,26 +51219,12 @@ impl GameState {
     /// complements: CR 800.4j (a turn with no active player continues without
     /// one) means a departed-active-player turn is no one's turn, so both
     /// predicates read false and both directional scopes stay quiet.
-    pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
-        // CR 723.5: the decision maker owns the preference, so a controlled
-        // seat's window reads its controller's stops, and the scope is judged
-        // from the controller's seat (CR 102.3, CR 805.4a), never the controlled
-        // seat's own.
-        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
-        self.phase_stops.get(&owner).is_some_and(|stops| {
-            stops.iter().any(|stop| {
-                stop.phase == self.phase
-                    && match stop.scope {
-                        PhaseStopScope::AllTurns => true,
-                        PhaseStopScope::OwnTurn => {
-                            crate::game::players::is_turn_player(self, owner)
-                        }
-                        PhaseStopScope::OpponentsTurns => {
-                            crate::game::players::is_opponents_turn(self, owner)
-                        }
-                    }
-            })
-        })
+    pub fn turn_scope_applies(&self, scope: PhaseStopScope, seat: PlayerId) -> bool {
+        match scope {
+            PhaseStopScope::AllTurns => true,
+            PhaseStopScope::OwnTurn => crate::game::players::is_turn_player(self, seat),
+            PhaseStopScope::OpponentsTurns => crate::game::players::is_opponents_turn(self, seat),
+        }
     }
 
     /// Return `player`'s priority-passing preference. The sparse representation
@@ -51249,10 +51286,76 @@ impl GameState {
             .retain(|_, record| record.released_window.is_none() || record.installer != actor);
     }
 
+    /// CR 732.2a: whether the detector names and offers `seat`'s loops — always in
+    /// `Interactive`, and in `Tournament` only while the living seat holds its key on a
+    /// turn its hold covers.
+    pub fn records_loops_for(&self, seat: PlayerId) -> bool {
+        match self.loop_detection {
+            LoopDetectionMode::Off => false,
+            LoopDetectionMode::Interactive => true,
+            LoopDetectionMode::Tournament => self.loop_keys_held.get(&seat).is_some_and(|&scope| {
+                crate::game::players::is_alive(self, seat) && self.turn_scope_applies(scope, seat)
+            }),
+        }
+    }
+
+    /// CR 732.2a: whether any recording window is open, so play is recorded.
+    pub fn records_loops(&self) -> bool {
+        match self.loop_detection {
+            LoopDetectionMode::Off => false,
+            LoopDetectionMode::Interactive => true,
+            LoopDetectionMode::Tournament => self
+                .loop_keys_held
+                .keys()
+                .any(|&seat| self.records_loops_for(seat)),
+        }
+    }
+
+    /// The single writer of `seat`'s [`GameState::loop_keys_held`] entry; a no-op outside
+    /// [`LoopDetectionMode::Tournament`]. A changed entry is a new hold: it advances the seat's
+    /// [`GameState::loop_key_edges`] and drops the seat's evidence.
+    ///
+    /// CR 732.2a: a seat's key is otherwise written only by that seat's own message, so the
+    /// engine closes the window itself at each edge no message reports.
+    pub fn set_loop_recording_key(&mut self, seat: PlayerId, key: LoopRecordingKey) {
+        match self.loop_detection {
+            LoopDetectionMode::Off | LoopDetectionMode::Interactive => return,
+            LoopDetectionMode::Tournament => {}
+        }
+        let before = match key {
+            LoopRecordingKey::Held { scope } => self.loop_keys_held.insert(seat, scope),
+            LoopRecordingKey::Released => self.loop_keys_held.remove(&seat),
+        };
+        if before != self.loop_keys_held.get(&seat).copied() {
+            *self.loop_key_edges.entry(seat).or_default() += 1;
+            crate::game::play_trace::key_edge(self, seat);
+        }
+    }
+
     /// A rewind (undo, checkpoint restore, takeback) installs an earlier state,
     /// but a priority-passing preference belongs to its player and is not
     /// rewound: every seat keeps the mode and return memory `replaced` holds.
+    /// The loop-recording keys are live input too; a seat whose hold differs
+    /// between the two states, or was released and pressed again in between,
+    /// crosses a key edge.
     pub fn carry_priority_preferences_from(&mut self, replaced: &GameState) {
+        let edged: BTreeSet<PlayerId> = self
+            .loop_keys_held
+            .keys()
+            .chain(replaced.loop_keys_held.keys())
+            .chain(self.loop_key_edges.keys())
+            .chain(replaced.loop_key_edges.keys())
+            .copied()
+            .filter(|seat| {
+                self.loop_keys_held.get(seat) != replaced.loop_keys_held.get(seat)
+                    || self.loop_key_edges.get(seat) != replaced.loop_key_edges.get(seat)
+            })
+            .collect();
+        self.loop_keys_held = replaced.loop_keys_held.clone();
+        self.loop_key_edges = replaced.loop_key_edges.clone();
+        for seat in edged {
+            crate::game::play_trace::key_edge(self, seat);
+        }
         self.priority_passing_modes = replaced.priority_passing_modes.clone();
         self.priority_passing_returns = replaced.priority_passing_returns.clone();
         // The legacy interruption latch belongs to the mode it interrupted: a
@@ -52242,6 +52345,8 @@ impl GameState {
             unimplemented_oracle_ids: BTreeSet::new(),
             pending_trigger_abandons: Vec::new(),
             loop_detection: LoopDetectionMode::Off,
+            loop_keys_held: BTreeMap::new(),
+            loop_key_edges: BTreeMap::new(),
         }
     }
 
@@ -53793,6 +53898,7 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        clone.loop_key_edges.clear();
         // Presentation receipt, not game position.
         clone.touch_receipt = None;
         // The Auto-pass expiry count advances at every turn start of the seat's side,
@@ -56750,6 +56856,8 @@ impl GameState {
             unimplemented_oracle_ids: _,
             pending_trigger_abandons: _,
             loop_detection: _,
+            loop_keys_held: _,
+            loop_key_edges: _,
             match_config: _,
             match_phase: _,
             match_score: _,
@@ -58190,6 +58298,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         unimplemented_oracle_ids: _,
         pending_trigger_abandons: _,
         loop_detection: _,
+        loop_keys_held: _,
+        // A hold's identity counter, not game position: excluded like `priority_windows_opened`.
+        loop_key_edges: _,
         match_config: _,
         match_phase: _,
         match_score: _,
@@ -70482,6 +70593,65 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(identity.contains("different object"), "{identity}");
+    }
+
+    #[test]
+    fn held_loop_recording_keys_survive_serialization() {
+        let mut state = GameState::new_two_player(42);
+        state.loop_detection = LoopDetectionMode::Tournament;
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("loop_keys_held")
+            .is_none());
+
+        state.set_loop_recording_key(
+            PlayerId(0),
+            LoopRecordingKey::Held {
+                scope: PhaseStopScope::OwnTurn,
+            },
+        );
+        assert_eq!(state.loop_key_edges, BTreeMap::from([(PlayerId(0), 1)]));
+        let json = serde_json::to_value(&state).unwrap();
+        assert!(json.get("loop_key_edges").is_none());
+        let decoded: GameState = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            decoded.loop_keys_held,
+            BTreeMap::from([(PlayerId(0), PhaseStopScope::OwnTurn)])
+        );
+        assert!(decoded.loop_key_edges.is_empty());
+        assert_eq!(decoded.loop_detection, LoopDetectionMode::Tournament);
+    }
+
+    /// CR 102.1 + CR 805.4a: a held key's scope names the turns its window is open on;
+    /// Interactive and Off ignore the key.
+    #[test]
+    fn a_held_keys_scope_names_the_turns_its_window_is_open_on() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        for (scope, on_own, on_opponents) in [
+            (PhaseStopScope::OwnTurn, true, false),
+            (PhaseStopScope::OpponentsTurns, false, true),
+            (PhaseStopScope::AllTurns, true, true),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.loop_detection = LoopDetectionMode::Tournament;
+            state.set_loop_recording_key(p0, LoopRecordingKey::Held { scope });
+            assert_eq!(state.loop_keys_held, BTreeMap::from([(p0, scope)]));
+            for (mode, own, opponents) in [
+                (LoopDetectionMode::Tournament, on_own, on_opponents),
+                (LoopDetectionMode::Interactive, true, true),
+                (LoopDetectionMode::Off, false, false),
+            ] {
+                state.loop_detection = mode;
+                for (active, expected) in [(p0, own), (p1, opponents)] {
+                    state.active_player = active;
+                    assert_eq!(
+                        (state.records_loops_for(p0), state.records_loops()),
+                        (expected, expected),
+                        "{scope:?} {mode:?} on {active:?}'s turn"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
