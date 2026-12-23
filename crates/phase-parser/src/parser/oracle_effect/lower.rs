@@ -8113,6 +8113,16 @@ fn strip_each_player_subject_fallback(
         return (Some(attr_scope), deconjugated);
     }
 
+    // CR 508.6: "attacking that player" restricts the opponents to those
+    // attacking the enchanted player (Curse of Bounty: "Each opponent attacking
+    // that player untaps all nonland permanents they control."). Dropping it
+    // would apply the effect to every opponent.
+    if let Some((attacking_scope, after_clause)) = strip_attacking_that_player_clause(&scope, rest)
+    {
+        let deconjugated = subject::deconjugate_verb(after_clause);
+        return (Some(attacking_scope), deconjugated);
+    }
+
     // CR 101.4 + CR 608.2d: "who [didn't] chose/choose the highest/lowest
     // number" restricts the player set to those whose secretly-chosen number
     // matches (or fails to match) the cross-player extremum — Wheel of
@@ -8989,6 +8999,28 @@ fn strip_player_attribute_clause(
         },
         verb_phrase.to_string(),
     ))
+}
+
+/// CR 508.6 + CR 102.2 + CR 102.3: "each opponent attacking that player
+/// <predicate>" (Curse of Bounty and the rest of the Commander 2017 curse cycle)
+/// narrows the set to opponents controlling a creature attacking the enchanted
+/// player. Returns the narrowed scope and the verb-phrase remainder.
+fn strip_attacking_that_player_clause<'a>(
+    base: &PlayerFilter,
+    rest: &'a str,
+) -> Option<(PlayerFilter, &'a str)> {
+    if !matches!(base, PlayerFilter::Opponent) {
+        return None;
+    }
+    let lower = rest.to_lowercase();
+    let ((), remainder) = nom_on_lower(rest, &lower, |i| {
+        value((), tag("attacking that player ")).parse(i)
+    })?;
+    let verb_phrase = remainder.trim_start();
+    if verb_phrase.is_empty() {
+        return None;
+    }
+    Some((PlayerFilter::OpponentAttackingEnchantedPlayer, verb_phrase))
 }
 
 /// CR 101.4 + CR 608.2d: a player-set restriction keyed on the number each
@@ -18192,6 +18224,26 @@ mod tests {
         assert_eq!(
             residual, "destroy up to one target creature that player controls",
             "residual must be the bare imperative"
+        );
+    }
+
+    // CR 508.6: "each opponent attacking that player <verb>" strips to the
+    // narrowed `OpponentAttackingEnchantedPlayer` scope and leaves the
+    // deconjugated imperative. The row is synthetic; its nearest printed text is
+    // Curse of Verbosity: "you draw a card. Each opponent attacking that player
+    // does the same."
+    #[test]
+    fn curse_opponent_attacking_that_player_strips_to_attacking_scope() {
+        use crate::types::ability::PlayerFilter;
+        assert_eq!(
+            super::strip_each_player_subject(
+                "each opponent attacking that player draws a card",
+                false,
+            ),
+            (
+                Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
+                "draw a card".to_string()
+            )
         );
     }
 
