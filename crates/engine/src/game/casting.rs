@@ -110,6 +110,7 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) trial_x_values: u32,
     pub(crate) visited_target_assignments: u32,
     pub(crate) trial_target_assignments: u32,
+    pub(crate) trial_cost_selections: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
     pub(crate) prospective_spell_face_mv_reads: u32,
 }
@@ -127,6 +128,7 @@ impl ResolutionCastProjectionMeasurements {
         trial_x_values: 0,
         visited_target_assignments: 0,
         trial_target_assignments: 0,
+        trial_cost_selections: 0,
         target_helper_fallback_clone_flushes: 0,
         prospective_spell_face_mv_reads: 0,
     };
@@ -15254,6 +15256,123 @@ pub(super) fn reserved_assignment_payable(
     )
 }
 
+/// CR 601.2g + CR 605.3a: whether `player` could make more mana for `object_id`
+/// than [`reserved_assignment_payable`] counts, so that its "no" proves nothing.
+/// It counts floating mana and abilities that only add a fixed amount, once for
+/// `{T}` (with or without sacrifices) or once per payment for a sacrifice (Blood
+/// Pet, Ashnod's Altar), and one ability per permanent. Any other source answers
+/// yes, usable now or not: the payment can make it usable (a sacrificed Blood
+/// Pet is a card for Titans' Nest to exile). So do triggered mana and production
+/// replacements (CR 605.4a + CR 106.12b), and convoke, improvise or delve
+/// (CR 702.51a + CR 702.126a + CR 702.66a).
+fn mana_estimate_may_fall_short(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+    use super::mana_sources::has_tap_component;
+    use crate::types::ability::{DelayedTriggerCondition, ManaProduction};
+    use crate::types::triggers::trigger_mode_observes_mana_event;
+
+    if spell_tap_payment_mode(state, player, object_id).is_some()
+        || super::replacement::produced_mana_may_be_replaced(state)
+        || state
+            .battlefield
+            .iter()
+            .chain(state.command_zone.iter())
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.trigger_definitions.iter_all())
+            .any(|entry| trigger_mode_observes_mana_event(&entry.definition.mode))
+        || state.delayed_triggers.iter().any(|delayed| {
+            matches!(
+                &delayed.condition,
+                DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                    if trigger_mode_observes_mana_event(&trigger.mode)
+            )
+        })
+    {
+        return true;
+    }
+
+    let mut sources = witness_mana_ability_candidates(state, player);
+    // A tapped permanent's {T} ability adds nothing more. A mana ability that
+    // untaps something isn't counted below, so it already answers yes.
+    sources.retain(|(id, _, ability)| {
+        *id != object_id && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    sources.iter().any(|(id, _, ability)| {
+        let Effect::Mana { produced, .. } = &*ability.effect else {
+            return true;
+        };
+        let adds_only_fixed_mana = ability.sub_ability.is_none()
+            && ability.activation_restrictions.is_empty()
+            && matches!(
+                produced,
+                ManaProduction::Fixed { .. }
+                    | ManaProduction::Mixed { .. }
+                    | ManaProduction::ChoiceAmongCombinations { .. }
+                    | ManaProduction::Colorless {
+                        count: QuantityExpr::Fixed { .. },
+                    }
+                    | ManaProduction::AnyOneColor {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::AnyCombination {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::ChosenColor {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::AnyInCommandersColorIdentity {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+            );
+        let counted_cost = match &ability.cost {
+            Some(AbilityCost::Tap) => true,
+            Some(AbilityCost::Composite { costs }) => {
+                has_tap_component(&ability.cost)
+                    && costs
+                        .iter()
+                        .all(|cost| matches!(cost, AbilityCost::Tap | AbilityCost::Sacrifice(_)))
+            }
+            Some(AbilityCost::Sacrifice(cost)) => cost.requirement.fixed_count().is_some(),
+            _ => false,
+        };
+        // Only one ability of a permanent is counted, and not always the larger
+        // one (Crystal Vein). A creature can also tap for mana and then be
+        // sacrificed for more. Two basic land types make one mana either way.
+        let taps_for_one_mana = matches!(&ability.cost, Some(AbilityCost::Tap))
+            && matches!(produced, ManaProduction::Fixed { colors, .. } if colors.len() == 1);
+        let counted_among_siblings =
+            taps_for_one_mana || sources.iter().filter(|(other, ..)| other == id).count() == 1;
+        // CR 604.1: sacrificing a permanent can end or start its static ability
+        // and so free another source (Anger gives Llanowar Elves haste).
+        let mut can_sacrifice_static = false;
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| {
+                if let AbilityCost::Sacrifice(sacrifice) = node {
+                    can_sacrifice_static |= find_eligible_sacrifice_targets(
+                        state,
+                        player,
+                        *id,
+                        None,
+                        &sacrifice.target,
+                    )
+                    .iter()
+                    .any(|fuel| {
+                        state.objects[fuel]
+                            .static_definitions
+                            .iter_all()
+                            .next()
+                            .is_some()
+                    });
+                }
+            });
+        }
+        !(adds_only_fixed_mana && counted_cost && counted_among_siblings) || can_sacrifice_static
+    })
+}
+
 /// CR 601.2f + CR 118.9d: how a mana base is priced. `variant` and
 /// `permission` select variant-conditional modifiers and the permission's own
 /// rider; `accepted` holds reductions the board can't show (an accepted
@@ -19323,6 +19442,53 @@ fn trial_resolution_answer(
     })
 }
 
+/// CR 601.2h: whether some set of `count` of `choices` pays one fixed cost of
+/// the trial cast, by `payable`.
+fn trial_resolution_cost_selection(
+    choices: &[ObjectId],
+    count: usize,
+    payable: impl Fn(&[ObjectId]) -> bool,
+) -> bool {
+    casting_costs::fixed_cost_selection_may_pay(choices, count, |chosen| {
+        #[cfg(test)]
+        record_resolution_cast_projection_measurement(|measurements| {
+            measurements.trial_cost_selections += 1;
+        });
+        payable(chosen)
+    })
+}
+
+/// CR 601.2g + CR 601.2h: whether `chosen` can pay a cost that `pay` pays at
+/// once. Mana abilities come before costs, so a set that leaves too little mana
+/// afterwards is judged again with `chosen` still on the battlefield, held for
+/// `reserved_use`. It fails only if that estimate counts every mana source.
+fn trial_resolution_immediate_cost(
+    state: &GameState,
+    player: PlayerId,
+    prompt: &WaitingFor,
+    pending: &PendingCast,
+    reserved_use: ReservedUse,
+    chosen: &[ObjectId],
+    pay: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> bool {
+    let object_id = pending.object_id;
+    trial_resolution_answer(state, player, object_id, prompt, pay)
+        || mana_estimate_may_fall_short(state, player, object_id)
+        || {
+            let held: Vec<_> = chosen.iter().map(|&id| (id, reserved_use)).collect();
+            reserved_assignment_payable(
+                state,
+                player,
+                object_id,
+                &pending.cost,
+                &PaymentReservation {
+                    life: 0,
+                    objects: &held,
+                },
+            )
+        }
+}
+
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
 /// announcement, including choices still pending when the cast first pauses.
 fn trial_resolution_required_cost(
@@ -19545,9 +19711,8 @@ fn trial_resolution_required_cost(
             })
         }),
         // CR 118.10 + CR 601.2g + CR 601.2h: reserve the spell's sacrifices
-        // before checking mana. Try each single candidate or the one forced
-        // set. Multiple sacrifices with spare candidates keep the count
-        // check below to avoid enumerating combinations.
+        // before checking mana. Try candidate sets of the fixed count through
+        // the real payment, up to a budget past which the cast stays offered.
         WaitingFor::PayCost {
             player: payer,
             kind: PayCostKind::Sacrifice,
@@ -19558,12 +19723,11 @@ fn trial_resolution_required_cost(
         } if !pending.cost.is_without_paying_mana()
             && *count > 0
             && count == min_count
-            && (*count == 1 || choices.len() == *count)
             && find_non_self_sacrifice_cost(cost).is_some_and(|sacrifice| {
                 sacrifice.requirement.fixed_count().map(|n| n as usize) == Some(*count)
             }) =>
         {
-            choices.chunks_exact(*count).any(|chosen| {
+            trial_resolution_cost_selection(choices, *count, |chosen| {
                 trial_resolution_answer(state, player, object_id, &prompt, |trial, events| {
                     casting_costs::handle_sacrifice_for_cost(
                         trial,
@@ -19582,6 +19746,79 @@ fn trial_resolution_required_cost(
                         events,
                     )
                 })
+            })
+        }
+        // CR 118.10 + CR 701.13a: a creature exiled for the spell can't also
+        // be sacrificed for mana.
+        WaitingFor::PayCost {
+            player: payer,
+            kind: PayCostKind::ExilePermanent { filter },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::Spell { .. },
+        } if !pending.cost.is_without_paying_mana() && *count > 0 && count == min_count => {
+            trial_resolution_cost_selection(choices, *count, |chosen| {
+                trial_resolution_immediate_cost(
+                    state,
+                    player,
+                    &prompt,
+                    pending,
+                    ReservedUse::Present,
+                    chosen,
+                    |trial, events| {
+                        casting_costs::handle_exile_permanent_for_cost(
+                            trial,
+                            *payer,
+                            filter.clone(),
+                            pending.clone(),
+                            *count,
+                            choices,
+                            chosen,
+                            events,
+                        )
+                    },
+                )
+            })
+        }
+        // CR 118.3 + CR 701.26a: a creature tapped for the spell can't also
+        // tap for mana.
+        WaitingFor::PayCost {
+            player: payer,
+            kind:
+                PayCostKind::TapCreatures {
+                    mode: TapCreaturesSelectionMode::Fixed,
+                    direction: TapStateChange::Tap,
+                },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::Spell { .. },
+        } if !pending.cost.is_without_paying_mana() && *count > 0 && count == min_count => {
+            trial_resolution_cost_selection(choices, *count, |chosen| {
+                trial_resolution_immediate_cost(
+                    state,
+                    player,
+                    &prompt,
+                    pending,
+                    ReservedUse::Untapped,
+                    chosen,
+                    |trial, events| {
+                        casting_costs::handle_tap_creatures_for_spell_cost(
+                            trial,
+                            *payer,
+                            pending.clone(),
+                            *min_count,
+                            *count,
+                            TapCreaturesSelectionMode::Fixed,
+                            TapStateChange::Tap,
+                            choices,
+                            chosen,
+                            None,
+                            events,
+                        )
+                    },
+                )
             })
         }
         WaitingFor::PayCost {
@@ -19642,7 +19879,28 @@ fn trial_resolution_required_cost(
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
             let cost = &pending.cost;
+            let held: Vec<_> = pending
+                .deferred_sacrificed_permanents
+                .iter()
+                .filter_map(|sacrifice| sacrifice.selected_object())
+                .map(|id| (id, ReservedUse::Present))
+                .collect();
             can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
+                // CR 601.2g + CR 118.10: beside the held sacrifices, a mana
+                // ability may be activated once for each permanent left to
+                // sacrifice to it. Refuse only if that counts every source.
+                || (!held.is_empty()
+                    && (mana_estimate_may_fall_short(state, player, object_id)
+                        || reserved_assignment_payable(
+                            state,
+                            player,
+                            object_id,
+                            cost,
+                            &PaymentReservation {
+                                life: 0,
+                                objects: &held,
+                            },
+                        )))
                 || (matches!(prompt, WaitingFor::AssistChoosePlayer { .. })
                     && can_feasibly_pay_mana_cost_with_assist(
                         state,

@@ -3006,7 +3006,9 @@ fn activation_tap_mana_exclusions(
 /// cards explores. Each one runs the mana feasibility authority, which copies
 /// the state, and the search runs for every contended spell whenever the legal
 /// actions are generated, so it is kept small. Past it the cast stays offered,
-/// as it was before the cards were held; the real payment decides.
+/// as it was before the cards were held; the real payment decides. The
+/// resolution-cast trial uses the same limit for the permanents a fixed cost
+/// selects ([`fixed_cost_selection_may_pay`]).
 const CARD_HOLD_PROBE_BUDGET: usize = 64;
 
 /// The reservation search at the production budget, [`RESERVATION_PROBE_BUDGET`].
@@ -3169,6 +3171,35 @@ fn next_combination(cursor: &mut [usize], n: usize) -> bool {
         *slot = first + offset + 1;
     }
     true
+}
+
+/// CR 118.3 + CR 601.2h: whether some set of exactly `count` of `choices` pays a
+/// cost, by `payable`. A search that reaches [`CARD_HOLD_PROBE_BUDGET`] answers
+/// yes, so the cast stays offered and the real payment decides.
+pub(super) fn fixed_cost_selection_may_pay(
+    choices: &[ObjectId],
+    count: usize,
+    payable: impl Fn(&[ObjectId]) -> bool,
+) -> bool {
+    let leg = super::cost_payability::ReservableLeg {
+        reserved_use: super::casting::ReservedUse::Present,
+        count,
+        candidates: choices.to_vec(),
+    };
+    assign_reserved_legs(
+        std::slice::from_ref(&leg),
+        // Which permanent is chosen can change the price (Emerge), so no
+        // candidate is taken as interchangeable.
+        &|_| false,
+        &mut Vec::new(),
+        &mut 0,
+        CARD_HOLD_PROBE_BUDGET,
+        &|held| {
+            let chosen: Vec<_> = held.iter().map(|&(id, _)| id).collect();
+            payable(&chosen)
+        },
+    )
+    .unwrap_or(true)
 }
 
 /// The search's necessary-condition probe: whether `cost` is payable for
@@ -44684,8 +44715,8 @@ its replicate cost was paid.)\nDraw a card.";
 #[cfg(test)]
 mod card_hold_probe_budget_tests {
     use super::{
-        assign_reserved_legs, bounded_replicate_tap_choices, ACTIVATION_TAP_PROBE_BUDGET,
-        CARD_HOLD_PROBE_BUDGET,
+        assign_reserved_legs, bounded_replicate_tap_choices, fixed_cost_selection_may_pay,
+        ACTIVATION_TAP_PROBE_BUDGET, CARD_HOLD_PROBE_BUDGET,
     };
     use crate::game::casting::ReservedUse;
     use crate::game::cost_payability::ReservableLeg;
@@ -44717,6 +44748,31 @@ mod card_hold_probe_budget_tests {
             );
             assert_eq!(verdict, None);
             assert_eq!(probes.get(), budget);
+        }
+    }
+
+    /// A fixed cost is refused only once every set has failed: a payable last
+    /// set is found, and an exhausted budget keeps the offer.
+    #[test]
+    fn a_fixed_cost_selection_is_refused_only_after_every_set_fails() {
+        let last = [ObjectId(1), ObjectId(2)];
+        for (candidates, count, last_pays, may_pay, expected_probes) in [
+            (3, 2, false, false, 3),
+            (3, 2, true, true, 3),
+            (20, 6, false, true, CARD_HOLD_PROBE_BUDGET),
+        ] {
+            let choices: Vec<_> = (0..candidates).map(ObjectId).collect();
+            let probes = Cell::new(0usize);
+            let verdict = fixed_cost_selection_may_pay(&choices, count, |chosen| {
+                probes.set(probes.get() + 1);
+                assert_eq!(chosen.len(), count);
+                last_pays && chosen == last
+            });
+            assert_eq!(
+                (verdict, probes.get()),
+                (may_pay, expected_probes),
+                "{count} of {candidates}, last set pays: {last_pays}"
+            );
         }
     }
 

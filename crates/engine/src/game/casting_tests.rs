@@ -58479,9 +58479,44 @@ fn etali_checks_pyrotechnics_tax_before_visiting_target_assignments() {
     }
 }
 
+// Malcolm connects unblocked and its trigger resolves up to the discard.
+fn resolve_malcolm_combat_trigger(r: &mut crate::game::scenario::GameRunner, malcolm: ObjectId) {
+    use crate::game::combat::AttackTarget;
+
+    r.advance_to_combat();
+    r.declare_attackers(&[(malcolm, AttackTarget::Player(P1))])
+        .unwrap();
+    for phase in [Phase::DeclareAttackers, Phase::DeclareBlockers] {
+        assert_eq!(r.state().phase, phase);
+        if let WaitingFor::DeclareBlockers { player: P1, .. } = r.state().waiting_for {
+            r.declare_blockers(&[]).unwrap();
+        }
+        assert!(r.state().stack.is_empty());
+        for seat in [P0, P1] {
+            assert!(
+                matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == seat)
+            );
+            r.act(GameAction::PassPriority).unwrap();
+        }
+    }
+    assert_eq!(r.state().phase, Phase::CombatDamage);
+    assert_eq!(r.life(P1), 18);
+    assert_eq!(r.state().stack.len(), 1);
+    let trigger = &r.state().stack[0];
+    assert_eq!((trigger.source_id, trigger.controller), (malcolm, P0));
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    r.resolve_top();
+}
+
 mod malcolm_blight_x {
     use super::*;
-    use crate::game::combat::AttackTarget;
 
     #[derive(Clone, Copy, Debug)]
     enum Mana {
@@ -58665,36 +58700,7 @@ mod malcolm_blight_x {
                 .iter()
                 .any(|id| state.objects[id].is_emblem && state.objects[id].controller == P0));
         }
-        r.advance_to_combat();
-        r.declare_attackers(&[(malcolm, AttackTarget::Player(P1))])
-            .unwrap();
-        for phase in [Phase::DeclareAttackers, Phase::DeclareBlockers] {
-            assert_eq!(r.state().phase, phase);
-            if let WaitingFor::DeclareBlockers { player: P1, .. } = r.state().waiting_for {
-                r.declare_blockers(&[]).unwrap();
-            }
-            assert!(r.state().stack.is_empty());
-            for seat in [P0, P1] {
-                assert!(
-                    matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == seat)
-                );
-                r.act(GameAction::PassPriority).unwrap();
-            }
-        }
-        assert_eq!(r.state().phase, Phase::CombatDamage);
-        assert_eq!(r.life(P1), 18);
-        assert_eq!(r.state().stack.len(), 1);
-        let trigger = &r.state().stack[0];
-        assert_eq!((trigger.source_id, trigger.controller), (malcolm, P0));
-        assert!(matches!(
-            trigger.kind,
-            StackEntryKind::TriggeredAbility { .. }
-        ));
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::Priority { player: P0 }
-        ));
-        r.resolve_top();
+        resolve_malcolm_combat_trigger(&mut r, malcolm);
 
         let state = r.state();
         assert_eq!(
@@ -58863,6 +58869,278 @@ mod malcolm_blight_x {
             .values()
             .all(|obj| obj.casting_permissions.is_empty()));
         work.trial_x_values
+    }
+}
+
+mod malcolm_cost_selection {
+    use super::*;
+    use crate::game::scenario::GameRunner;
+
+    const PET: &str = "Blood Pet";
+    const BEARS: &str = "Grizzly Bears";
+    const STATUE: &str = "God-Pharaoh's Statue";
+    const THALIA: &str = "Thalia, Guardian of Thraben";
+    const THORN: &str = "Thorn of Amethyst";
+    const BANKRUPT: &str = "Bankrupt in Blood";
+
+    struct Discard {
+        r: GameRunner,
+        malcolm: ObjectId,
+        others: Vec<ObjectId>,
+        spell: ObjectId,
+        selections: u32,
+    }
+
+    // CR 118.9d + CR 601.2f: Malcolm waives the mana cost, but P1's taxes
+    // still apply. Candidates follow battlefield order, with Malcolm last.
+    fn discard_bankrupt(others: &[(&str, usize)], taxes: &[&str]) -> Discard {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for tax in taxes {
+            s.add_real_card(P1, tax, Zone::Battlefield, db);
+        }
+        let others: Vec<_> = others
+            .iter()
+            .flat_map(|&(name, copies)| std::iter::repeat_n(name, copies))
+            .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db))
+            .collect();
+        let malcolm = s.add_real_card(P0, "Malcolm, Alluring Scoundrel", Zone::Battlefield, db);
+        s.with_counter(malcolm, CounterType::Generic("chorus".into()), 3);
+        let spell = s.add_real_card(P0, BANKRUPT, Zone::Hand, db);
+        for name in ["Feed the Swarm", "Swamp", "Swamp", "Swamp"] {
+            s.add_real_card(P0, name, Zone::Library, db);
+        }
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        resolve_malcolm_combat_trigger(&mut r, malcolm);
+        let board = r.state().battlefield.clone();
+        assert!(matches!(&r.state().waiting_for, WaitingFor::DiscardChoice {
+            player: P0, source_id, count: 1, cards, ..
+        } if *source_id == malcolm && cards.contains(&spell)));
+
+        reset_resolution_cast_projection_measurements();
+        r.act(GameAction::SelectCards { cards: vec![spell] })
+            .unwrap();
+        let work = resolution_cast_projection_measurements();
+        assert!(work.trial_casts > 0);
+        let state = r.state();
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(state.battlefield, board);
+        assert!(state.players[0].mana_pool.is_empty());
+        Discard {
+            r,
+            malcolm,
+            others,
+            spell,
+            selections: work.trial_cost_selections,
+        }
+    }
+
+    impl Discard {
+        fn is_offered(&self) -> bool {
+            matches!(
+                self.r.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            )
+        }
+
+        // Accepts the offer and returns the creatures that can be sacrificed.
+        fn accept(&mut self, tax: u32) -> Vec<ObjectId> {
+            self.r
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .unwrap();
+            let WaitingFor::PayCost {
+                player: P0,
+                kind: PayCostKind::Sacrifice,
+                choices,
+                count: 2,
+                min_count: 2,
+                resume: CostResume::SpellCost { spell, .. },
+            } = &self.r.state().waiting_for
+            else {
+                panic!(
+                    "expected the sacrifice, got {:?}",
+                    self.r.state().waiting_for
+                );
+            };
+            assert_eq!(spell.object_id, self.spell);
+            assert_eq!(spell.cost, ManaCost::generic(tax));
+            choices.clone()
+        }
+
+        fn select(&mut self, cards: Vec<ObjectId>) {
+            self.r.act(GameAction::SelectCards { cards }).unwrap();
+        }
+
+        fn assert_pays_and_draws_three(&mut self, spent: u32, sacrificed: &[ObjectId]) {
+            let state = self.r.state();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+                "unexpected prompt: {:?}",
+                state.waiting_for
+            );
+            for id in sacrificed {
+                assert_eq!(state.objects[id].zone, Zone::Graveyard);
+            }
+            assert!(state.players[0].mana_pool.is_empty());
+            assert_eq!(state.stack.len(), 1);
+            assert_eq!(state.stack[0].id, self.spell);
+            assert!(
+                matches!(&state.stack[0].kind, StackEntryKind::Spell { actual_mana_spent, .. }
+                    if *actual_mana_spent == spent)
+            );
+            self.r.resolve_top();
+            let state = self.r.state();
+            assert_eq!(state.players[0].hand.len(), 4);
+            assert!(state.players[0].library.is_empty());
+            assert!(state.pending_cast.is_none());
+        }
+    }
+
+    #[test]
+    fn a_refused_cast_tries_every_pair() {
+        // CR 118.10: every pair leaves at most one Pet for {2}.
+        let cast = discard_bankrupt(&[(PET, 2)], &[STATUE]);
+        assert!(!cast.is_offered());
+        assert!(matches!(
+            cast.r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(cast.r.state().pending_cast.is_none());
+        assert_eq!(cast.selections, 3);
+    }
+
+    #[test]
+    fn an_exhausted_search_keeps_a_payable_cast_offered() {
+        // {4} needs all four Pets, and the 74 pairs that hold one come first.
+        let mut cast = discard_bankrupt(&[(PET, 4), (BEARS, 16)], &[STATUE, THORN, THORN]);
+        assert!(cast.is_offered());
+        assert_eq!(cast.selections, 64);
+        let choices = cast.accept(4);
+        assert_eq!(choices.len() * (choices.len() - 1) / 2, 210);
+        let pets = cast.others[..4].to_vec();
+        assert!(choices.starts_with(&pets));
+        let held = [cast.others[4], cast.malcolm];
+        cast.select(held.to_vec());
+        cast.assert_pays_and_draws_three(4, &[&pets[..], &held].concat());
+    }
+
+    #[test]
+    fn the_search_stops_at_the_first_payable_pair() {
+        let cast = discard_bankrupt(&[(BEARS, 16), (PET, 4)], &[STATUE, THORN, THORN]);
+        assert!(cast.is_offered());
+        assert_eq!(cast.selections, 1);
+    }
+
+    #[test]
+    fn ashnods_altar_counts_once_per_creature_left() {
+        // CR 601.2g + CR 118.10: three free Pets make {C}{C} each for {6}.
+        let mut cast = discard_bankrupt(
+            &[(PET, 4), ("Ashnod's Altar", 1)],
+            &[STATUE, THALIA, THORN, THORN, THORN],
+        );
+        assert!(cast.is_offered());
+        assert_eq!(cast.selections, 1);
+        cast.accept(6);
+        let pets = cast.others[..4].to_vec();
+        let altar = cast.others[4];
+        cast.select(vec![cast.malcolm, pets[0]]);
+        for &pet in &pets[1..] {
+            assert!(matches!(
+                cast.r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            cast.r
+                .act(GameAction::ActivateAbility {
+                    source_id: altar,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .unwrap();
+            cast.select(vec![pet]);
+        }
+        assert_eq!(
+            cast.r.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Colorless),
+            6
+        );
+        cast.r.act(GameAction::PassPriority).unwrap();
+        cast.assert_pays_and_draws_three(6, &[&pets[..], &[cast.malcolm]].concat());
+    }
+
+    // The first card of a row; the others are on the battlefield.
+    #[derive(Clone, Copy, Debug)]
+    enum First {
+        Untapped,
+        Tapped,
+        InHand,
+    }
+    use First::{InHand, Tapped, Untapped};
+
+    const COUNTED: &[(First, &[&str])] = &[
+        (Untapped, &[PET]),
+        (Untapped, &["Ashnod's Altar", BEARS]),
+        (Untapped, &["Llanowar Elves"]),
+        (Untapped, &["Island"]),
+        (Untapped, &["Lotus Petal"]),
+        (Untapped, &["Underground Sea"]),
+        (Tapped, &["Azorius Signet"]),
+        (Tapped, &[PET, "Cryptolith Rite"]),
+    ];
+
+    // The Prism, the Familiar and the Temple can't be activated here.
+    const NOT_COUNTED: &[(First, &[&str])] = &[
+        (Untapped, &["Pentad Prism"]),
+        (Untapped, &["Titans' Nest"]),
+        (InHand, &["Simian Spirit Guide"]),
+        (Untapped, &["Treasonous Ogre"]),
+        (Untapped, &["Skirge Familiar"]),
+        (Untapped, &["Birchlore Rangers"]),
+        (Untapped, &[PET, "Cryptolith Rite"]),
+        (Untapped, &["Crystal Vein"]),
+        (Untapped, &["Phyrexian Tower"]),
+        (Untapped, &["Tablet of Discovery"]),
+        (Untapped, &["Azorius Signet"]),
+        (Untapped, &["Gaea's Cradle"]),
+        (Untapped, &["Corrupted Grafstone"]),
+        (Untapped, &["Temple of the False God"]),
+        (Untapped, &["Ancient Tomb"]),
+        (Untapped, &["Island", "Mana Flare"]),
+        (Untapped, &["Island", "Mana Reflection"]),
+        (Untapped, &["Inspiring Statuary"]),
+        (Untapped, &["Ashnod's Altar", "Anger"]),
+    ];
+
+    #[test]
+    fn mana_estimate_is_complete_only_for_plain_sources() {
+        let db = crate::test_support::shared_card_db();
+        for (rows, falls_short) in [(COUNTED, false), (NOT_COUNTED, true)] {
+            for &(first, cards) in rows {
+                let mut s = GameScenario::new();
+                let zone = match first {
+                    Untapped | Tapped => Zone::Battlefield,
+                    InHand => Zone::Hand,
+                };
+                let source = s.add_real_card(P0, cards[0], zone, db);
+                for name in &cards[1..] {
+                    s.add_real_card(P0, name, Zone::Battlefield, db);
+                }
+                let spell = s.add_real_card(P0, BANKRUPT, Zone::Graveyard, db);
+                let mut r = s.build();
+                crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+                let state = r.state_mut();
+                state.objects.get_mut(&source).unwrap().tapped = matches!(first, Tapped);
+                state.layers_dirty.mark_full();
+                crate::game::layers::flush_layers(state);
+                assert_eq!(
+                    mana_estimate_may_fall_short(state, P0, spell),
+                    falls_short,
+                    "{first:?} {cards:?}"
+                );
+            }
+        }
     }
 }
 
