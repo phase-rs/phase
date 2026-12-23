@@ -1110,7 +1110,6 @@ face = [
   { key = "klement, knowledge acolyte", class = "wrong_zone", clauses = ["Choose one of those cards", "and shuffle the rest into your library."] },
   { key = "knowledge exploitation", class = "wrong_zone", clauses = ["You may cast that card without paying its mana cost."] },
   { key = "knowledge pool", class = "wrong_object", clauses = ["If the player does, they may cast a spell from among other cards exiled with this artifact without paying its mana cost."] },
-  { key = "kor blademaster", class = "wrong_object", clauses = ["Equipped Warriors you control have double strike."] },
   { key = "korvold, gleeful glutton", class = "cost_wrong", clauses = ["This spell costs {1} less to cast for each card type among permanents you've sacrificed this turn."] },
   { key = "kotis, the fangkeeper", class = "wrong_object", clauses = ["You may cast any number of spells with mana value X or less from among them without paying their mana costs."] },
   { key = "koya, death from above", class = "wrong_duration", clauses = ["If you don't, return that card to the battlefield under its owner's control."] },
