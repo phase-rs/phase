@@ -25914,8 +25914,8 @@ fn angels_grace_emits_cant_lose_cant_win_and_life_floor() {
                 target,
             } => {
                 assert_eq!(
-                    *target,
-                    TargetFilter::None,
+                    target.filter(),
+                    Some(&TargetFilter::None),
                     "self-contained floating replacement takes no per-target binding"
                 );
                 assert_eq!(
@@ -26003,7 +26003,7 @@ fn angel_of_grace_trigger_lifts_life_floor_with_duration() {
     else {
         panic!("trigger body must lift to AddTargetReplacement, got {execute:#?}");
     };
-    assert_eq!(*target, TargetFilter::None);
+    assert_eq!(target.filter(), Some(&TargetFilter::None));
     assert_eq!(
         replacement.damage_modification,
         Some(DamageModification::LifeFloor { minimum: 1 })
@@ -30959,6 +30959,165 @@ fn puresteel_paladin_metalcraft_grant_parses_as_static_not_activated() {
     );
 }
 
+const DIVINE_SACRAMENT: &str = "White creatures get +1/+1.\nThreshold — White creatures get an additional +1/+1 as long as there are seven or more cards in your graveyard.";
+
+/// The line under Threshold is a second ongoing bonus with a condition, not a
+/// one-time effect of the resolving spell.
+#[test]
+fn divine_sacrament_threshold_line_is_a_second_ongoing_static() {
+    let r = parse(
+        DIVINE_SACRAMENT,
+        "Divine Sacrament",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    assert!(r.abilities.is_empty(), "{:?}", r.abilities);
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
+    let [first, second] = r.statics.as_slice() else {
+        panic!("expected two statics: {:?}", r.statics);
+    };
+    let white = FilterProp::HasColor {
+        color: ManaColor::White,
+    };
+    let white_creatures = TargetFilter::Typed(TypedFilter::creature().properties(vec![white]));
+    for bonus in [first, second] {
+        assert_eq!(bonus.mode, StaticMode::Continuous);
+        assert_eq!(bonus.affected, Some(white_creatures.clone()));
+        assert_eq!(
+            bonus.modifications,
+            [
+                ContinuousModification::AddPower { value: 1 },
+                ContinuousModification::AddToughness { value: 1 },
+            ]
+        );
+    }
+    assert_eq!(first.condition, None);
+    assert_eq!(
+        second.condition,
+        Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::GraveyardSize {
+                    player: PlayerScope::Controller,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 7 },
+        })
+    );
+}
+
+/// CR 207.2c: an ability word has no rules meaning, so a static line reads the
+/// same with and without it.
+#[test]
+fn a_static_line_reads_the_same_without_its_ability_word() {
+    struct Card {
+        name: &'static str,
+        core_types: &'static [&'static str],
+        subtypes: &'static [&'static str],
+        word: &'static str,
+        printed: &'static str,
+    }
+
+    let cards = [
+        Card {
+            name: "Divine Sacrament",
+            core_types: &["Enchantment"],
+            subtypes: &[],
+            word: "Threshold",
+            printed: DIVINE_SACRAMENT,
+        },
+        Card {
+            name: "Rusted Relic",
+            core_types: &["Artifact"],
+            subtypes: &[],
+            word: "Metalcraft",
+            printed: "Metalcraft — This artifact is a 5/5 Golem artifact creature as long as you control three or more artifacts.",
+        },
+        Card {
+            name: "Nimble Mongoose",
+            core_types: &["Creature"],
+            subtypes: &["Mongoose"],
+            word: "Threshold",
+            printed: "Shroud (This creature can't be the target of spells or abilities.)\nThreshold — This creature gets +2/+2 as long as there are seven or more cards in your graveyard.",
+        },
+        Card {
+            name: "Patriarch's Desire",
+            core_types: &["Enchantment"],
+            subtypes: &["Aura"],
+            word: "Threshold",
+            printed: "Enchant creature\nEnchanted creature gets +2/-2.\nThreshold — Enchanted creature gets an additional +2/-2 as long as there are seven or more cards in your graveyard.",
+        },
+    ];
+    for Card {
+        name,
+        core_types,
+        subtypes,
+        word,
+        printed,
+    } in cards
+    {
+        let without_word = printed.replace(&format!("{word} — "), "");
+        assert_ne!(without_word, printed, "{name}: the word must be removed");
+        let read = |text: &str| parse(text, name, &[], core_types, subtypes);
+        let (with_word, without_word) = (read(printed), read(&without_word));
+        assert!(
+            without_word.statics.iter().any(|s| s.condition.is_some()),
+            "{name}: the line must read as a conditional static: {:?}",
+            without_word.statics
+        );
+        let shape = |r: &ParsedAbilities| {
+            let statics: Vec<_> = r
+                .statics
+                .iter()
+                .map(|s| {
+                    (
+                        s.mode.clone(),
+                        s.affected.clone(),
+                        s.modifications.clone(),
+                        s.condition.clone(),
+                    )
+                })
+                .collect();
+            (statics, r.abilities.len())
+        };
+        assert_eq!(shape(&with_word), shape(&without_word), "{name}");
+    }
+}
+
+/// A Case's Solved line applies only while the Case is solved, so it must not
+/// read as an unconditional static. The same line without its label does.
+#[test]
+fn a_solved_line_is_not_read_as_an_always_on_static() {
+    let printed = "When this Case enters, destroy up to one target creature that was dealt damage this turn.\nTo solve — Three or more creature cards were put into graveyards from anywhere this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — This Case is a 4/4 Gorgon creature with deathtouch and lifelink in addition to its other types.";
+    let has_unconditional_static = |text: &str| {
+        parse(
+            text,
+            "Case of the Gorgon's Kiss",
+            &[],
+            &["Enchantment"],
+            &["Case"],
+        )
+        .statics
+        .iter()
+        .any(|s| s.condition.is_none())
+    };
+    assert!(!has_unconditional_static(printed));
+    // The check above also passes if the parser drops the Solved line, so show
+    // that it emitted something from that line (line 2, counting from 0).
+    let trace = parse_oracle_text_traced(
+        printed,
+        "Case of the Gorgon's Kiss",
+        &[],
+        &["Enchantment".to_string()],
+        &["Case".to_string()],
+    );
+    assert!(trace.events.iter().any(|event| event.span.first_line == 2));
+    let without_label = printed.replace("Solved — ", "");
+    assert_ne!(without_label, printed);
+    assert!(has_unconditional_static(&without_label));
+}
+
 /// Regression: defensive coverage for `try_parse_equip`'s word-boundary
 /// guard. "Equipment ..." (a sentence opening with the noun, no keyword
 /// "equip") and "Equipped ..." (the static-grant subject) must both
@@ -35868,7 +36027,7 @@ fn demote_net_reaches_every_ability_carrier() {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(ReplacementDefinition::new(ReplacementEvent::Untap)),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
         def.duration = Some(Duration::WhileHostOnBattlefield);
@@ -37429,7 +37588,7 @@ fn render_net_reaches_every_nested_description_carrier() {
     atr.execute = Some(Box::new(ability("add_target_replacement_execute")));
     parsed.abilities.push(carrier(Effect::AddTargetReplacement {
         replacement: Box::new(atr),
-        target: TargetFilter::Any,
+        target: TargetFilter::Any.into(),
     }));
     tags.extend(["add_target_replacement", "add_target_replacement_execute"]);
 

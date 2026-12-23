@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
-import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
+import { useHandArea } from "../../hooks/useHandArea.ts";
 
 /**
  * Hand-size chip that opens the full hand. `compact` (short landscape screens)
@@ -22,11 +22,10 @@ export function HandBadge({
   const handSize = useGameStore((s) => s.gameState?.players[playerId]?.hand.length ?? 0);
   const outOfGame = useGameStore((s) => s.gameState?.players[playerId]?.is_eliminated ?? false);
   const setMobileHandOpen = useUiStore((s) => s.setMobileHandOpen);
-  // The drawer also lists the castable wings, so an empty hand with wings still needs the way in.
-  const exileCards = useCastableZoneObjects("exile", playerId);
-  const graveyardCards = useCastableZoneObjects("graveyard", playerId);
+  // The drawer also lists the castable wings and the companion, so an empty hand with any of them still needs the way in.
+  const { hand: _hand, ...others } = useHandArea(playerId);
 
-  const wingCount = exileCards.length + graveyardCards.length;
+  const wingCount = Object.values(others).reduce((sum, cards) => sum + cards.length, 0);
 
   const empty = handSize === 0 && wingCount === 0;
   if (empty && (!keepsPlace || outOfGame)) return null;
@@ -34,7 +33,7 @@ export function HandBadge({
 
   return (
     <button
-      // "+N" is the castable graveyard and exile cards the drawer also lists.
+      // "+N" is the castable graveyard and exile cards and the companion, which the drawer also lists.
       aria-label={wingCount > 0 ? `${label} +${wingCount}` : label}
       // On a phone on its side the status controls sit 6px under this one, so its
       // tap area reaches mostly upward and leaves them their own taps.

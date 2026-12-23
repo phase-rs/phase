@@ -17,7 +17,7 @@
 import { create } from "zustand";
 import i18n, { type ParseKeys, type TFunction } from "i18next";
 
-import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
+import { DraftAdapter, distinctJoined, setPackSequence, type CubeDraftSettings, type DraftProcedure, type DraftSelectionPolicy, type MultiplayerDraftSettings, type PackDistribution, type PoolInput, type PostDraftPlay, type SetLayoutKind, type SetPackSequence, type TournamentFormat, type PodPolicy } from "../adapter/draft-adapter";
 import type { CreateDraftSettings } from "../adapter/server-draft-adapter";
 import { CUSTOM_CUBE_SET_CODE } from "../adapter/draftKinds";
 import type { DraftPackChoice } from "./draftStore";
@@ -28,8 +28,11 @@ import { openBrokerClient, type BrokerClient } from "../services/brokerClient";
 import {
   canonicalNativeDraftEndpoint,
   clearActiveDraftPodIfCurrent,
+  clearActiveDraftPodIfUnresumable,
   inspectActiveDraftPod,
   loadDraftHostSession,
+  resolveActiveDraftPod,
+  type ActiveDraftPodMeta,
   type ActiveDraftPodMetaCapture,
   type DraftHostSessionLoadResult,
   type PersistedDraftHostSession,
@@ -41,6 +44,7 @@ import {
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
   DRAFT_RECOVERY_SAVE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
+  isCurrentOwnerBlocked,
   useMultiplayerDraftStore,
   type DraftRole,
   type DraftSessionOpenOutcome,
@@ -72,7 +76,9 @@ export type HostedPodResumeOutcome =
   | "readFailure"
   | "initializationFailure"
   | "offline"
-  | "superseded";
+  | "superseded"
+  /** The entry was bound to a pod it does not open (the stored locator no longer leads to it, or this tab is installing another pod): nothing opened, no failure recorded. */
+  | "moved";
 
 export interface HostedPodRecoveryFailure {
   kind: "incompatible" | "unreadable" | "readFailure" | "initializationFailure";
@@ -120,6 +126,27 @@ export function nativeDraftSetupRouteToken(state: unknown): string | null {
   if (typeof state !== "object" || state === null) return null;
   const token: unknown = (state as { readonly nativeDraftSetup?: unknown }).nativeDraftSetup;
   return typeof token === "string" && token !== "" ? token : null;
+}
+
+/** A hosted pod's identity, as the saved-pod rule compares a record with a pod: its id and room code. */
+export type HostedPodIdentity = Pick<ActiveDraftPodMeta, "id" | "roomCode">;
+
+/** The history state of a navigation to the hosted entry from a surface that showed a pod. */
+export interface HostedPodRouteState {
+  readonly hostedPod: HostedPodIdentity;
+}
+
+/**
+ * The shown pod a navigation's history state names, or `null` when it names
+ * none: the `hostedPod` field of an object, when its id and room code are
+ * strings and its id is not empty.
+ */
+export function hostedPodRouteIdentity(state: unknown): HostedPodIdentity | null {
+  if (typeof state !== "object" || state === null) return null;
+  const pod: unknown = (state as { readonly hostedPod?: unknown }).hostedPod;
+  if (typeof pod !== "object" || pod === null) return null;
+  const { id, roomCode } = pod as { readonly id?: unknown; readonly roomCode?: unknown };
+  return typeof id === "string" && id !== "" && typeof roomCode === "string" ? { id, roomCode } : null;
 }
 
 /**
@@ -314,6 +341,8 @@ export interface PodConfig {
   podSize: number;
   tournamentFormat: TournamentFormat;
   podPolicy: PodPolicy;
+  reviewSeconds?: number;
+  selectionPolicy?: DraftSelectionPolicy;
 }
 
 type ProcedureCacheKey = Pick<PodConfig, "kind" | "tournamentFormat">;
@@ -476,6 +505,8 @@ interface DraftPodActions {
     signal?: AbortSignal;
     /** A rendered failure may retry only the exact attempt that produced it. */
     expectedFailure?: HostedPodRecoveryFailure;
+    /** The pod the entry was opened from; when given, the entry opens no other pod. */
+    shownPod?: HostedPodIdentity;
   }) => Promise<HostedPodResumeOutcome>;
   /**
    * Retires a host error before an intentional guest/new-route transition.
@@ -550,12 +581,22 @@ type RecoveredPodSetup = Pick<
 >;
 
 function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSetup {
+  const savedSettings = persisted.draftSettings === undefined
+    ? undefined
+    : structuredClone(persisted.draftSettings);
+  const restoredSettings = savedSettings === undefined
+    ? {}
+    : {
+        ...(savedSettings.review_seconds === undefined ? {} : { reviewSeconds: savedSettings.review_seconds }),
+        ...(savedSettings.selection_policy === undefined ? {} : { selectionPolicy: savedSettings.selection_policy }),
+      };
   if (persisted.poolInput.type === "Cube") {
     return {
       config: {
         packs: [], setCode: CUSTOM_CUBE_SET_CODE, setName: persisted.poolInput.data.cube_name,
         kind: persisted.kind, podSize: persisted.podSize,
         tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+        ...restoredSettings,
       },
       hostDisplayName: persisted.hostDisplayName,
       poolMode: "cube",
@@ -576,6 +617,7 @@ function recoveredPodSetup(persisted: PersistedDraftHostSession): RecoveredPodSe
       setName: packs.length > 0 ? distinctJoined(packs.map((pack) => pack.name), " · ") : "Draft Pod",
       kind: persisted.kind, podSize: persisted.podSize,
       tournamentFormat: persisted.tournamentFormat, podPolicy: persisted.podPolicy,
+      ...restoredSettings,
     },
     hostDisplayName: persisted.hostDisplayName,
     poolMode: "set",
@@ -1068,6 +1110,13 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
       }
       let { config, poolMode, setDraftMode } = get();
       const { hostDisplayName, cubeForm, listing } = get();
+      const draftSettings: MultiplayerDraftSettings | undefined =
+        config.selectionPolicy !== undefined || config.reviewSeconds !== undefined
+          ? structuredClone({
+              ...(config.selectionPolicy === undefined ? {} : { selection_policy: config.selectionPolicy }),
+              ...(config.reviewSeconds === undefined ? {} : { review_seconds: config.reviewSeconds }),
+            })
+          : undefined;
 
       if (!hostDisplayName.trim()) {
         set({ configError: POD_SETUP_DISPLAY_NAME_ERROR });
@@ -1216,6 +1265,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
             hostDisplayName: hostDisplayName.trim(),
             tournamentFormat: config.tournamentFormat,
             podPolicy: config.podPolicy,
+            ...(draftSettings === undefined ? {} : { draftSettings }),
             persistenceId,
             backupEndpoint: configuredBackupEndpoint(),
           };
@@ -1273,6 +1323,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: hostDisplayName.trim(),
           tournamentFormat: config.tournamentFormat,
           podPolicy: config.podPolicy,
+          ...(draftSettings === undefined ? {} : { draftSettings }),
           persistenceId,
           backupEndpoint: configuredBackupEndpoint(),
         };
@@ -1383,6 +1434,10 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         routeToken,
         orchestrationGeneration,
       });
+      // An entry opened from a shown pod opens that pod or nothing.
+      const shown = options.shownPod ?? null;
+      const opensShown = (pod: HostedPodIdentity) =>
+        shown === null || (pod.id === shown.id && pod.roomCode === shown.roomCode);
 
       // An async IIFE executes through its first await immediately. Register
       // the attempt first so its initial ownership check sees this exact
@@ -1396,36 +1451,83 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         // then re-saves that record with a new update time, so after the
         // commit only its pod identity is compared: another pod's record, or
         // none, still supersedes. A later failure is recorded against the
-        // record this check last accepted.
+        // record this check last accepted. The committed host republishes the
+        // pod it resumed, which is the locator's recorded predecessor when the
+        // locator's own publication is unfinished.
         let committed = false;
+        let pod = meta;
         let validatedCapture = capture;
         const captureIsCurrent = () => {
           const current = inspectActiveDraftPod();
           if (current.type !== "present") return false;
           if (!committed) return sameActivePodCapture(current.capture, capture);
-          if (current.capture.id !== capture.id) return false;
+          if (current.capture.id !== pod.id) return false;
           validatedCapture = current.capture;
           return true;
         };
         const isCurrentCapture = () => isCurrentAttempt() && captureIsCurrent();
 
-        const activeDraft = useMultiplayerDraftStore.getState();
-        if (
-          activeDraft.role === "host"
-          && activeDraft.phase !== "idle"
-          && activeDraft.phase !== "error"
-          && activeDraft.hostPersistenceId === meta.id
-        ) {
-          return "resumed";
-        }
+        // A pod this tab already hosts is resumed in place, unless its
+        // installed owner is blocked.
+        const installedOwnerOutcome = (target: ActiveDraftPodMeta): HostedPodResumeOutcome | null => {
+          const activeDraft = useMultiplayerDraftStore.getState();
+          if (
+            activeDraft.role !== "host"
+            || activeDraft.phase === "idle"
+            || activeDraft.phase === "error"
+            || activeDraft.hostPersistenceId !== target.id
+          ) {
+            return null;
+          }
+          if (!opensShown(target)) return "moved";
+          if (!isCurrentOwnerBlocked()) return "resumed";
+          set({
+            hostRecoveryFailure: failure("initializationFailure", capture),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
+        };
+        const ownOutcome = installedOwnerOutcome(meta);
+        if (ownOutcome !== null) return ownOutcome;
 
-        let loaded: DraftHostSessionLoadResult;
-        try {
-          loaded = await loadDraftHostSession(meta.id);
-        } catch (error) {
-          loaded = { type: "readFailure", error };
+        const loadRecord = async (id: string): Promise<DraftHostSessionLoadResult> => {
+          try {
+            return await loadDraftHostSession(id);
+          } catch (error) {
+            return { type: "readFailure", error };
+          }
+        };
+        // A clear that keeps the locator, because it now leads to a pod or
+        // cannot tell, ends with a connection failure recorded against the
+        // locator it kept, so its retry resolves that locator again.
+        const keptLocatorFailure = (kept: ActiveDraftPodMetaCapture): HostedPodResumeOutcome => {
+          set({
+            hostRecoveryFailure: failure("initializationFailure", kept),
+            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+          });
+          return "initializationFailure";
+        };
+        // Where the stored locator leads now, for an entry opened from a shown
+        // pod whose capture moved or whose recovery was refused: "moved" when it
+        // leads nowhere or to another pod, "superseded" when this attempt ended
+        // while it was read, and null when it still leads to the shown pod or
+        // the entry was opened from none.
+        const leadsAwayFromShown = async (): Promise<"moved" | "superseded" | null> => {
+          if (shown === null || !isCurrentAttempt()) return null;
+          const now = inspectActiveDraftPod();
+          const lead = now.type === "present" ? (await resolveActiveDraftPod(now.meta, loadRecord)).pod : null;
+          if (!isCurrentAttempt()) return "superseded";
+          return lead === null || !opensShown(lead) ? "moved" : null;
+        };
+        const resolution = await resolveActiveDraftPod(meta, loadRecord);
+        pod = resolution.pod;
+        const loaded = resolution.loaded;
+        if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
+        if (!opensShown(pod)) return "moved";
+        if (resolution.via === "predecessor") {
+          const predecessorOutcome = installedOwnerOutcome(pod);
+          if (predecessorOutcome !== null) return predecessorOutcome;
         }
-        if (!isCurrentCapture()) return "superseded";
         if (getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";
@@ -1439,20 +1541,26 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           return "readFailure";
         }
         if (loaded.type === "absent") {
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod was not found" });
           return "absent";
         }
         if (loaded.type === "invalid" || loaded.type === "terminal") {
           const terminal = loaded.type === "terminal";
-          clearActiveDraftPodIfCurrent(capture);
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: terminal ? "Saved draft pod is complete" : "Saved draft pod is invalid" });
           return terminal ? "terminal" : "invalid";
         }
 
         const persisted = loaded.session;
-        if (persisted.persistenceId !== meta.id || persisted.roomCode !== meta.roomCode) {
-          clearActiveDraftPodIfCurrent(capture);
+        if (persisted.persistenceId !== pod.id || persisted.roomCode !== pod.roomCode) {
+          const clear = await clearActiveDraftPodIfUnresumable(capture, loadRecord);
+          if (!isCurrentAttempt()) return "superseded";
+          if (clear.type === "kept") return keptLocatorFailure(clear.capture);
           if (!options.silent) set({ configError: "Saved draft pod is invalid" });
           return "invalid";
         }
@@ -1464,7 +1572,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         } catch {
           // A check that cannot answer admits nothing: the saved pod stays
           // the recovery source, reported as a connection failure.
-          if (!isCurrentCapture()) return "superseded";
+          if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
           set({
             hostRecoveryFailure: failure("initializationFailure", capture),
             configError: DRAFT_RECOVERY_CONNECTION_ERROR,
@@ -1475,7 +1583,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           case "admitted":
             break;
           case "incompatible":
-            if (!isCurrentCapture()) return "superseded";
+            if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
             set({
               hostRecoveryFailure: failure("incompatible", capture),
               configError: DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
@@ -1486,7 +1594,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           // handover; the saved pod stays its source and a held session runs
           // on. No retry can succeed while the save is unchanged.
           case "unreadable":
-            if (!isCurrentCapture()) return "superseded";
+            if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
             set({
               hostRecoveryFailure: failure("unreadable", capture),
               configError: DRAFT_RECOVERY_UNREADABLE_ERROR,
@@ -1507,7 +1615,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         try {
           procedure = await loadProcedure(target.kind, target.tournamentFormat);
         } catch (error) {
-          if (!isCurrentCapture()) return "superseded";
+          if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
           if (getEffectiveOffline()) {
             set({ configError: DRAFT_OFFLINE_ERROR });
             return "offline";
@@ -1518,12 +1626,15 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           });
           return "initializationFailure";
         }
-        if (!isCurrentCapture()) return "superseded";
+        if (!isCurrentCapture()) return (await leadsAwayFromShown()) ?? "superseded";
         if (getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";
         }
 
+        const savedSettings = persisted.draftSettings === undefined
+          ? undefined
+          : structuredClone(persisted.draftSettings);
         const hostConfig: DraftPodHostConfig = {
           poolInput: persisted.poolInput,
           kind: persisted.kind,
@@ -1531,6 +1642,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
           hostDisplayName: persisted.hostDisplayName,
           tournamentFormat: persisted.tournamentFormat,
           podPolicy: persisted.podPolicy,
+          ...(savedSettings === undefined ? {} : { draftSettings: savedSettings }),
           persistenceId: persisted.persistenceId,
           preferredRoomCode: persisted.roomCode || undefined,
           backupEndpoint: configuredBackupEndpoint(),
@@ -1538,8 +1650,8 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         };
         const isCurrentRecovery = () =>
           isCurrentCapture()
-          && hostConfig.persistenceId === capture.id
-          && hostConfig.preferredRoomCode === capture.roomCode;
+          && hostConfig.persistenceId === pod.id
+          && hostConfig.preferredRoomCode === pod.roomCode;
         const hosted: HostedDraftRecoveryOutcome = await useMultiplayerDraftStore.getState().resumeHostedDraft({
           config: { ...hostConfig, signal: attempt.controller.signal },
           isCurrent: isCurrentRecovery,
@@ -1553,7 +1665,15 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         // Successful installation republishes this locator with its new update
         // time. The lifecycle validated the original capture at commit; only
         // non-installed outcomes still compare that pre-install timestamp.
-        if (!isCurrentAttempt() || (hosted !== "resumed" && !captureIsCurrent())) return "superseded";
+        if (!isCurrentAttempt()) return "superseded";
+        // The guarded publication refuses a recovery whose pod the locator no
+        // longer leads to. For a bound entry that refusal opened nothing and is
+        // no failure of the shown pod; where the locator leads is read again.
+        if (shown !== null && (hosted === "initializationFailure" || (hosted !== "resumed" && !captureIsCurrent()))) {
+          const away = await leadsAwayFromShown();
+          if (away !== null) return away;
+        }
+        if (hosted !== "resumed" && !captureIsCurrent()) return "superseded";
         if (hosted === "offline" || getEffectiveOffline()) {
           set({ configError: DRAFT_OFFLINE_ERROR });
           return "offline";

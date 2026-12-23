@@ -357,6 +357,7 @@ mod combat_hit_bookkeeping_follows_delivery;
 mod combat_target_support;
 mod combined_creature_coverage_honesty;
 mod combustible_gearhulk;
+mod combustion_man_damage_alternative;
 mod combustion_technique_exile_instead;
 mod come_back_wrong_finality_counter;
 mod comet_stellar_pup;

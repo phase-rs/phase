@@ -8,6 +8,7 @@ use strum::EnumCount;
 use super::ability::{
     AbilityCost, AbilityTag, CardPlayMode, CastTimingPermission, CombatDamageScope, ControllerRef,
     CostCategory, ManaSpendPermission, PlayerFilter, QuantityExpr, QuantityRef, TargetFilter,
+    TypeFilter, TypedFilter,
 };
 use super::event_kinds::ActivatedAbilityKind;
 use super::identifiers::ObjectIncarnationRef;
@@ -771,19 +772,20 @@ pub enum PlayerCauseAction {
     DrewCard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TriggerCauseWire")]
 pub enum TriggerCause {
     /// Unrestricted doubler — matches any trigger cause.
     Any,
     /// CR 603.6a: Trigger was caused by a permanent entering the battlefield
-    /// (Panharmonicon-class). The `core_types` list narrows the entering
-    /// permanent's type — for Panharmonicon this is
-    /// `[Artifact, Creature]`; for a hypothetical creature-only Panharmonicon
-    /// it would be `[Creature]`. `entrant` excludes the doubler's own entering
-    /// for "another permanent entering" (The Fish Brewer).
+    /// (Panharmonicon-class). `entrant_filter` is the printed entrant phrase
+    /// as one type phrase, evaluated against the doubler: "an artifact or
+    /// creature" (Panharmonicon), "a land or Bird you control" (Traveling
+    /// Chocobo, CR 205.3 + CR 109.5), "a permanent" (Yarok, the Desecrated).
+    /// `entrant` excludes the doubler's own entering for "another permanent
+    /// entering" (The Fish Brewer).
     EntersBattlefield {
-        #[serde(default)]
-        core_types: Vec<super::card_type::CoreType>,
+        entrant_filter: TargetFilter,
         #[serde(default, skip_serializing_if = "CausingObject::is_any")]
         entrant: CausingObject,
     },
@@ -847,22 +849,179 @@ fn default_true() -> bool {
     true
 }
 
+/// Deserialize-only mirror of [`TriggerCause`] that also reads the entering
+/// cause's pre-filter `core_types` list, which persisted games and older card
+/// exports still carry. Tripwired by `_LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4`;
+/// see docs/LEGACY-COMPAT.md.
+#[derive(Deserialize)]
+#[serde(rename = "TriggerCause")]
+enum TriggerCauseWire {
+    Any,
+    EntersBattlefield {
+        entrant_filter: Option<TargetFilter>,
+        /// LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: the shape before `entrant_filter`.
+        core_types: Option<Vec<super::card_type::CoreType>>,
+        #[serde(default)]
+        entrant: CausingObject,
+    },
+    CreatureAttacking,
+    CreatureDying,
+    ControlledCreature {
+        event: ControlledCreatureEvent,
+    },
+    ControllerCastOrCopiedSpell {
+        #[serde(default)]
+        core_types: Vec<super::card_type::CoreType>,
+    },
+    RoomEntered,
+    PlayerAction {
+        player: super::ability::PlayerRelation,
+        action: PlayerCauseAction,
+    },
+    TurnedFaceUp,
+    BattlefieldTransition {
+        #[serde(default = "default_true")]
+        enter: bool,
+        #[serde(default)]
+        leave: bool,
+        #[serde(default)]
+        qualifiers: Vec<ZoneChangeQualifier>,
+    },
+}
+
+impl TryFrom<TriggerCauseWire> for TriggerCause {
+    type Error = String;
+
+    fn try_from(wire: TriggerCauseWire) -> Result<Self, String> {
+        Ok(match wire {
+            TriggerCauseWire::Any => TriggerCause::Any,
+            TriggerCauseWire::EntersBattlefield {
+                entrant_filter,
+                core_types,
+                entrant,
+            } => {
+                TriggerCause::EntersBattlefield {
+                    entrant_filter: match (entrant_filter, core_types) {
+                        (Some(entrant_filter), None) => entrant_filter,
+                        (None, Some(core_types)) => legacy_entrant_filter(&core_types)?,
+                        _ => return Err(
+                            "EntersBattlefield needs exactly one of entrant_filter and core_types"
+                                .to_string(),
+                        ),
+                    },
+                    entrant,
+                }
+            }
+            TriggerCauseWire::CreatureAttacking => TriggerCause::CreatureAttacking,
+            TriggerCauseWire::CreatureDying => TriggerCause::CreatureDying,
+            TriggerCauseWire::ControlledCreature { event } => {
+                TriggerCause::ControlledCreature { event }
+            }
+            TriggerCauseWire::ControllerCastOrCopiedSpell { core_types } => {
+                TriggerCause::ControllerCastOrCopiedSpell { core_types }
+            }
+            TriggerCauseWire::RoomEntered => TriggerCause::RoomEntered,
+            TriggerCauseWire::PlayerAction { player, action } => {
+                TriggerCause::PlayerAction { player, action }
+            }
+            TriggerCauseWire::TurnedFaceUp => TriggerCause::TurnedFaceUp,
+            TriggerCauseWire::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            } => TriggerCause::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            },
+        })
+    }
+}
+
+/// LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: the old list matched an entrant
+/// having any listed type, and an empty list matched any permanent. The parser
+/// that wrote it emitted only these five types, so any other is refused.
+fn legacy_entrant_filter(
+    core_types: &[super::card_type::CoreType],
+) -> Result<TargetFilter, String> {
+    use super::card_type::CoreType;
+    let mut types = core_types
+        .iter()
+        .map(|core_type| match core_type {
+            CoreType::Artifact => Ok(TypeFilter::Artifact),
+            CoreType::Creature => Ok(TypeFilter::Creature),
+            CoreType::Enchantment => Ok(TypeFilter::Enchantment),
+            CoreType::Land => Ok(TypeFilter::Land),
+            CoreType::Planeswalker => Ok(TypeFilter::Planeswalker),
+            other => Err(format!(
+                "EntersBattlefield core_types never carried {other:?}"
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let type_filter = match types.len() {
+        0 => TypeFilter::Permanent,
+        1 => types.remove(0),
+        _ => TypeFilter::AnyOf(types),
+    };
+    Ok(TargetFilter::Typed(TypedFilter::new(type_filter)))
+}
+
+/// Tripwire: fails to compile once the workspace ships past 0.162.x, the
+/// removal point for the legacy `EntersBattlefield { core_types }` shape.
+#[allow(dead_code)]
+const _LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: () = {
+    let major = super::ability::parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = super::ability::parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 162,
+        "LEGACY_ENTERS_CAUSE_CORE_TYPES_2026Q4: remove the legacy core_types arm of TriggerCauseWire and this tripwire; see docs/LEGACY-COMPAT.md"
+    );
+};
+
+/// `TargetFilter` does not implement `Hash`, so `EntersBattlefield` hashes its
+/// `entrant` alone; causes that compare equal still hash equally.
+impl Hash for TriggerCause {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            TriggerCause::EntersBattlefield { entrant, .. } => entrant.hash(state),
+            TriggerCause::ControlledCreature { event } => event.hash(state),
+            TriggerCause::ControllerCastOrCopiedSpell { core_types } => core_types.hash(state),
+            TriggerCause::PlayerAction { player, action } => {
+                player.hash(state);
+                action.hash(state);
+            }
+            TriggerCause::BattlefieldTransition {
+                enter,
+                leave,
+                qualifiers,
+            } => {
+                enter.hash(state);
+                leave.hash(state);
+                qualifiers.hash(state);
+            }
+            TriggerCause::Any
+            | TriggerCause::CreatureAttacking
+            | TriggerCause::CreatureDying
+            | TriggerCause::RoomEntered
+            | TriggerCause::TurnedFaceUp => {}
+        }
+    }
+}
+
 impl fmt::Display for TriggerCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TriggerCause::Any => write!(f, "Any"),
             TriggerCause::EntersBattlefield {
-                core_types,
+                entrant_filter,
                 entrant,
-            } => {
-                let names: Vec<String> = core_types.iter().map(|ct| format!("{ct:?}")).collect();
-                match entrant {
-                    CausingObject::Any => write!(f, "EntersBattlefield([{}])", names.join(",")),
-                    CausingObject::OtherThanDoubler => {
-                        write!(f, "EntersBattlefield(another,[{}])", names.join(","))
-                    }
+            } => match entrant {
+                CausingObject::Any => write!(f, "EntersBattlefield({entrant_filter:?})"),
+                CausingObject::OtherThanDoubler => {
+                    write!(f, "EntersBattlefield(another,{entrant_filter:?})")
                 }
-            }
+            },
             TriggerCause::CreatureAttacking => write!(f, "CreatureAttacking"),
             TriggerCause::CreatureDying => write!(f, "CreatureDying"),
             TriggerCause::ControlledCreature { event } => {
@@ -4368,10 +4527,10 @@ impl FromStr for StaticMode {
             // card data. Canonical form is `DoubleTriggers(EntersBattlefield(...))`.
             "Panharmonicon" => StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![
-                        super::card_type::CoreType::Artifact,
-                        super::card_type::CoreType::Creature,
-                    ],
+                    entrant_filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                        TypeFilter::Artifact,
+                        TypeFilter::Creature,
+                    ]))),
                     entrant: CausingObject::Any,
                 },
             },
@@ -5249,8 +5408,9 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    /// Every current `TriggerCause` shape round-trips through the derived deserializer, and the
-    /// pre-0.131 unit `ControlledCreatureDealtDamage` is refused.
+    /// Every current `TriggerCause` shape round-trips through the deserializer, the pre-0.131
+    /// unit `ControlledCreatureDealtDamage` is refused, and the entering cause's pre-filter
+    /// `core_types` list decodes to the meaning it had when it was saved.
     #[test]
     fn trigger_cause_round_trips_every_shape_and_refuses_the_pre_parameterization_tag() {
         assert_eq!(
@@ -5269,8 +5429,19 @@ mod tests {
         for cause in [
             TriggerCause::Any,
             TriggerCause::EntersBattlefield {
-                core_types: vec![super::super::card_type::CoreType::Land],
+                entrant_filter: TargetFilter::Typed(TypedFilter::land()),
                 entrant: CausingObject::OtherThanDoubler,
+            },
+            // Traveling Chocobo: "a land or Bird you control entering".
+            TriggerCause::EntersBattlefield {
+                entrant_filter: TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::AnyOf(vec![
+                        TypeFilter::Land,
+                        TypeFilter::Subtype("Bird".to_string()),
+                    ]))
+                    .controller(ControllerRef::You),
+                ),
+                entrant: CausingObject::Any,
             },
             TriggerCause::CreatureAttacking,
             TriggerCause::CreatureDying,
@@ -5305,15 +5476,44 @@ mod tests {
                 "{json}"
             );
         }
-        // An unqualified entering cause keeps its pre-entrant wire shape.
-        assert_eq!(
-            serde_json::to_string(&TriggerCause::EntersBattlefield {
-                core_types: vec![],
-                entrant: CausingObject::Any,
-            })
-            .unwrap(),
-            r#"{"EntersBattlefield":{"core_types":[]}}"#
+        let decode = |json: &str| serde_json::from_str::<TriggerCause>(json);
+        let legacy = |json: &str, type_filter: TypeFilter, entrant: CausingObject| {
+            assert_eq!(
+                decode(json).unwrap(),
+                TriggerCause::EntersBattlefield {
+                    entrant_filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+                    entrant,
+                },
+                "{json}"
+            );
+        };
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":[]}}"#,
+            TypeFilter::Permanent,
+            CausingObject::Any,
         );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":[],"entrant":"OtherThanDoubler"}}"#,
+            TypeFilter::Permanent,
+            CausingObject::OtherThanDoubler,
+        );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":["Land"]}}"#,
+            TypeFilter::Land,
+            CausingObject::Any,
+        );
+        legacy(
+            r#"{"EntersBattlefield":{"core_types":["Artifact","Creature"]}}"#,
+            TypeFilter::AnyOf(vec![TypeFilter::Artifact, TypeFilter::Creature]),
+            CausingObject::Any,
+        );
+        for refused in [
+            r#"{"EntersBattlefield":{}}"#,
+            r#"{"EntersBattlefield":{"core_types":["Instant"]}}"#,
+            r#"{"EntersBattlefield":{"core_types":[],"entrant_filter":{"type":"Any"}}}"#,
+        ] {
+            assert!(decode(refused).is_err(), "{refused}");
+        }
     }
 
     // ===== ROW C — the polarity-typed deferral rule, STRUCTURAL half =====
@@ -5443,12 +5643,18 @@ mod tests {
         );
         // CR 603.2d: Legacy "Panharmonicon" string rehydrates to the canonical
         // typed form with the Panharmonicon cause predicate.
-        use super::super::card_type::CoreType;
         assert_eq!(
             StaticMode::from_str("Panharmonicon").unwrap(),
             StaticMode::DoubleTriggers {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![CoreType::Artifact, CoreType::Creature],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::new(
+                            crate::types::ability::TypeFilter::AnyOf(vec![
+                                crate::types::ability::TypeFilter::Artifact,
+                                crate::types::ability::TypeFilter::Creature
+                            ])
+                        )
+                    ),
                     entrant: CausingObject::Any,
                 },
             }
