@@ -14,6 +14,7 @@ import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStor
 import { useUiStore } from "../../stores/uiStore.ts";
 
 import { TroubleshootingDialog } from "./TroubleshootingDialog";
+import { pressesOverHelp } from "./helpPresses.ts";
 
 type HelpSection = "Flow" | "Shortcuts" | "Recovery";
 
@@ -202,8 +203,16 @@ export function HelpSheet() {
       }
     };
 
+    const record = (event: KeyboardEvent) => {
+      pressesOverHelp.add(event);
+    };
+
+    window.addEventListener("keydown", record, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", record, true);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, setOpen, troubleshootingOpen]);
 
   const summary = currentPromptSummary({

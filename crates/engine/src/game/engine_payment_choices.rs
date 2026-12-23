@@ -2384,9 +2384,11 @@ pub(super) fn handle_unless_payment(
             | AbilityCost::NinjutsuFamily { .. } => {
                 payment_failed = true;
             }
-            // CR 118.12a: "unless [target's controller] has [~] deal N damage to
-            // them" — the payer takes damage from the ability source instead of
-            // the primary effect (Blazing Salvo, Lava Blister, Barbarian Bully).
+            // CR 118.12a + CR 608.2h: "unless [target's controller] has [~] deal
+            // damage to them" — the payer takes damage from the ability source
+            // instead of the primary effect. The amount is a fixed count (Blazing
+            // Salvo, Lava Blister, Barbarian Bully) or is read from the source as
+            // the damage is dealt (Combustion Man).
             AbilityCost::EffectCost { effect } => match effect.as_ref() {
                 Effect::DealDamage { .. } => {
                     let mut damage_ability = pending_effect.as_ref().clone();

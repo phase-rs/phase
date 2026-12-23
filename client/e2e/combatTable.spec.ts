@@ -272,6 +272,64 @@ test("declaring attackers outlines eligible cards and draws chosen attack arrows
   expect(Math.abs(transform)).toBeGreaterThan(0.01); // Real declaration tapped the Bears.
 });
 
+// Red proof: useArrowFocusTarget.ts answering at once, or for a card without arrows.
+test("the mouse crossing nine cards fades no attack arrow; resting on an attacker steps the other one back", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.clock.install();
+  await load(page, 4, "attack", false, "art_crop", true);
+  await point(page, card(page, 100));
+  await point(page, card(page, 101));
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (2)", exact: true });
+  await settledCornerButton(page, confirm);
+  await point(page, confirm);
+  await point(page, page.getByRole("button", { name: "Distribute", exact: true }));
+  await point(page, page.getByRole("button", { name: "Even Split All", exact: true }));
+  await point(page, page.getByRole("button", { name: "Declare 2 Attackers", exact: true }));
+  const arrow = (id: number) => page.locator(`[data-arrow-key^="${id}->"]`);
+  await expect(arrow(100)).toHaveCount(1);
+  await expect(arrow(101)).toHaveCount(1);
+  await settle(page);
+  const strength = (id: number) => arrow(id).evaluate((element) => Number(getComputedStyle(element).opacity));
+
+  // Seven of the viewer's cards that carry no arrow, then both attackers.
+  const row = [...ids(0).slice(2), 180, 101, 100];
+  const stops = await Promise.all(row.map(async (id) => {
+    const r = await box(card(page, id));
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  }));
+  expect(stops).toHaveLength(9);
+  // The page's clock stands still between the steps, so a slow machine can't turn a
+  // passing mouse into a resting one.
+  await page.mouse.move(5, 540);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1_000);
+  const crossed: number[][] = [];
+  for (const [index, stop] of stops.entries()) {
+    await page.mouse.move(stop.x, stop.y);
+    const over = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-object-id]")?.getAttribute("data-object-id"), stop);
+    expect(Number(over), "the mouse is on the card").toBe(row[index]);
+    await page.clock.runFor(50);
+    // The browser's own fade doesn't follow that clock.
+    await page.waitForTimeout(200);
+    crossed.push([await strength(100), await strength(101)]);
+  }
+  await page.mouse.move(5, 540);
+  await page.clock.runFor(600);
+  await page.clock.resume();
+  expect(crossed).toEqual(row.map(() => [1, 1]));
+  expect(await arrow(100).evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0.15s");
+
+  // A card without arrows says nothing about the others, however long the mouse stays.
+  await page.mouse.move(stops[0].x, stops[0].y);
+  await page.waitForTimeout(600);
+  expect([await strength(100), await strength(101)]).toEqual([1, 1]);
+
+  await page.mouse.move(stops[8].x, stops[8].y);
+  await expect.poll(() => strength(101)).toBe(0.3);
+  expect(await strength(100)).toBe(1);
+  await page.mouse.move(5, 540);
+  await expect.poll(() => strength(101)).toBe(1);
+});
+
 for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const) {
   // Red proof: freeAttackRoom in attackSlide.ts, which shortens the step to what is free inside the attacker's own area
   // (no room is reserved for it). These rows sit at the line between the seats, so the usual 30px step would cross it.

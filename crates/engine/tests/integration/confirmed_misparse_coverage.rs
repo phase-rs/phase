@@ -13,7 +13,7 @@ use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
-use engine::types::ability::{AbilityTag, ContinuousModification};
+use engine::types::ability::{AbilityTag, ContinuousModification, TargetFilter};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
@@ -650,6 +650,43 @@ fn metalworker_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:dropped_qualifier"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Chromatic Orrery's `missing_effect` row is retired: its spend-as-any-color
+/// static now affects only its controller, and the engine performs every printed
+/// clause. Runtime evidence lives in `payment_surplus_certificate.rs`.
+#[test]
+fn chromatic_orrery_stale_census_row_is_retired() {
+    const KEY: &str = "chromatic orrery";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Chromatic Orrery fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    // CR 109.5: "you" is the controller, so the fixture frees nobody else's mana.
+    let [spend] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(spend.affected, Some(TargetFilter::Controller));
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);

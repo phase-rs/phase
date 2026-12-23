@@ -484,7 +484,7 @@ interface PreferencesState {
    *  ephemeral per-game in `uiStore.handFilter`. */
   handSort: SortKey;
   /** Persisted sort order for the graveyard viewer (display-only — never
-   *  reorders `player.graveyard`). Defaults to "none" (graveyard order). Its
+   *  reorders `player.graveyard`). Defaults to "none" (most recently added first). Its
    *  hide-filter is local to the open viewer, so a leftover filter cannot hide
    *  a choice when the viewer opens for one. */
   graveyardSort: SortKey;
