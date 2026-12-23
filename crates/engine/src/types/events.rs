@@ -1951,6 +1951,10 @@ pub enum GameEvent {
         /// repeat; such placements are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
     },
     /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
@@ -2048,6 +2052,10 @@ pub enum GameEvent {
         /// are indistinguishable and group together.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instruction_lead: Option<InstructionLead>,
+        /// CR 109.2 + CR 603.10: the zone the object was in when its counters
+        /// changed. `None` only on an event serialized before this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
     },
     TokenCreated {
         object_id: ObjectId,
@@ -3260,6 +3268,7 @@ mod tests {
             count: 1,
             actor: PlayerId(1),
             instruction_lead: Some(InstructionLead(0)),
+            zone: Some(Zone::Battlefield),
         };
         let mut json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["data"]["instruction_lead"], 0);

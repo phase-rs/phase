@@ -7047,12 +7047,14 @@ impl AdvanceOperands for GameEvent {
                 count,
                 actor: _,
                 instruction_lead: _,
+                zone: _,
             }
             | Self::CounterRemoved {
                 object_id,
                 counter_type: _,
                 count,
                 instruction_lead: _,
+                zone: _,
             } => {
                 object_id.operands(f);
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(count));

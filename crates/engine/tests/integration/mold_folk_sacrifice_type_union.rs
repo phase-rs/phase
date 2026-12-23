@@ -993,7 +993,7 @@ fn suspend_generates_no_activation_event_or_history() {
         GameEvent::AbilityActivated { source_id, .. } if *source_id == card
     )));
     assert!(finished.events.iter().any(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Time, count: 10, actor: P0, instruction_lead: _ }
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Time, count: 10, actor: P0, instruction_lead: _, zone: _ }
             if *object_id == card
     )));
 

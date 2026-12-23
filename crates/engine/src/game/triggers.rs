@@ -3025,6 +3025,7 @@ impl FiringGroup {
             object_id,
             counter_type,
             instruction_lead,
+            zone,
             ..
         }) = group.events.first().cloned()
         {
@@ -3033,6 +3034,7 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                zone,
             }];
         }
         group
@@ -6289,11 +6291,13 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    zone,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6301,12 +6305,14 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    zone,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                 },
                 other => (*other).clone(),
             })
@@ -29144,6 +29150,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -29219,6 +29226,7 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
         }
     }
 
@@ -48073,6 +48081,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -48080,6 +48089,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
             },
         ];
 

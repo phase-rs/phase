@@ -908,6 +908,7 @@ fn assert_counter_event(events: &[GameEvent], card: ObjectId, count: u32) {
             .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: added, actor: P0,
             instruction_lead: _,
+            zone: _,
         } if *object_id == card && *added == count))
             .count(),
         1
