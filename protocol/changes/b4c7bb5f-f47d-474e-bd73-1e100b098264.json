@@ -1,7 +1,0 @@
-{
-  "surfaces": [
-    "full",
-    "wire"
-  ],
-  "reason": "GameLogEntry gains token_image_ref (optional, skipped when absent)"
-}
