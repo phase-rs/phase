@@ -6573,9 +6573,17 @@ mod tests {
         let base_set = object.trigger_base_set_instance;
         let next = object.next_trigger_base_set_instance;
         // A granted trigger with the same definition as the dropped one, between
-        // the printed slots.
+        // the printed slots, and a slot of another base set.
+        let other_set = TriggerEntry::new(
+            TriggerDefinitionOccurrenceRef::Printed {
+                base_set: TriggerBaseSetInstanceRef(next),
+                printed_index: 1,
+            },
+            TriggerDefinition::new(TriggerMode::Attacks),
+        );
         let mut live: Vec<_> = object.trigger_definitions.iter_all().cloned().collect();
         live.insert(1, granted_entry());
+        live.push(other_set.clone());
         object.trigger_definitions = live.into();
 
         object.retain_trigger_base_definitions(|trigger| trigger.mode != TriggerMode::Phase);
@@ -6595,11 +6603,16 @@ mod tests {
                 granted_entry(),
                 printed(0, TriggerMode::Attacks),
                 printed(1, TriggerMode::ChangesZone),
+                other_set,
             ]
         );
         assert_eq!(object.trigger_base_set_instance, base_set);
         assert_eq!(object.next_trigger_base_set_instance, next);
-        assert_eq!(object.validate_trigger_definitions(), Ok(()));
+        assert_eq!(
+            object.validate_trigger_definitions(),
+            Err("printed trigger refers to a noncurrent base set"),
+            "the filter does not make a foreign slot look current"
+        );
     }
 
     /// The leftover origins of a permanent that was turned face down are

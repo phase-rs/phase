@@ -244,7 +244,8 @@ fn token_named(state: &GameState, name: &str) -> Option<ObjectId> {
     })
 }
 
-/// How many triggers the object has, and how many of them carry an origin.
+/// The lengths of the object's two lists: base triggers and their origins. A
+/// slot without a known origin counts too.
 fn list_lengths(state: &GameState, id: ObjectId) -> (usize, usize) {
     let object = &state.objects[&id];
     (
@@ -278,12 +279,13 @@ const MURDER: &[(ManaType, usize)] = &[(ManaType::Black, 3)];
 /// Conversion ("Turn target creature face down. It's a 2/2 Cyberman artifact
 /// creature.") turns the token face down while that trigger waits on the stack.
 /// The trigger still resolves, once, in the running game and after a load.
-fn waiting_trigger_resolves_once(players: u8) {
+fn waiting_trigger(players: u8) -> (Board, ObjectId, ObjectId) {
     let converter = PlayerId(players - 1);
     let mut s = scenario(players);
     let donor = s.add_real_card(P1, "Goblin Instigator", Zone::Battlefield, db());
     let mythos = s.add_real_card(P0, "Mythos of Illuna", Zone::Hand, db());
     let cyber = s.add_real_card(converter, "Cyber Conversion", Zone::Hand, db());
+    let break_open = s.add_real_card(P1, "Break Open", Zone::Hand, db());
     let mut board = Board::new(s, players);
     board.fund(P0, MYTHOS);
     board.runner.cast(mythos).target_object(donor).commit();
@@ -305,7 +307,11 @@ fn waiting_trigger_resolves_once(players: u8) {
         "the enters trigger still waits"
     );
     assert_eq!(list_lengths(board.state(), token), (0, 0));
+    (board, token, break_open)
+}
 
+fn waiting_trigger_resolves_once(players: u8) {
+    let (mut board, token, _) = waiting_trigger(players);
     let mut loaded = board.reloaded();
     for game in [&mut board, &mut loaded] {
         assert_eq!(game.count("Goblin"), 0);
@@ -394,9 +400,10 @@ fn offspring() -> Offspring {
     }
 }
 
-/// CR 702.175a: the 1/1 offspring token of Agate Instigator was not cast, so it
-/// has no "if its offspring cost was paid" trigger. It keeps "Whenever another
-/// creature you control enters, this creature deals 1 damage to each opponent."
+/// CR 702.175a: the 1/1 offspring token of Agate Instigator was not cast, so the
+/// trigger "if its offspring cost was paid" can never do anything on it, and the
+/// engine drops it. The token keeps "Whenever another creature you control
+/// enters, this creature deals 1 damage to each opponent."
 #[test]
 fn offspring_token_keeps_its_own_trigger_through_a_load() {
     let Offspring {
@@ -552,9 +559,9 @@ fn face_down_copy_dies(card: &str) {
     board.reloaded();
 }
 
-/// CR 708.8: the same crash with a token copy of Goblin Bushwhacker, which has
-/// no trigger left: "When this creature enters, if it was kicked, ..." can't be
-/// true of a token.
+/// CR 708.8: the same crash with a token copy of Goblin Bushwhacker. "When this
+/// creature enters, if it was kicked, ..." can never do anything on a token, so
+/// the engine drops it and no trigger is left.
 #[test]
 fn face_down_copy_of_a_kicker_creature_turns_face_up() {
     face_down_copy_turns_face_up("Goblin Bushwhacker", 0);
@@ -580,7 +587,8 @@ fn face_down_copy_of_an_ordinary_creature_dies() {
 
 /// CR 707.2: "If a card or token enters as a copy of a permanent, the new
 /// permanent isn't kicked, even if the original was" (Goblin Bushwhacker
-/// ruling). Its token copy has no trigger left, and no origin either.
+/// ruling). The engine drops the trigger from the token copy, and its origin with
+/// it.
 #[test]
 fn token_copy_of_a_kicker_creature_loads() {
     let mut s = scenario(2);
@@ -626,7 +634,12 @@ fn trigger_kept_behind_a_dropped_one_names_its_new_slot() {
     let object = &board.state().objects[&token];
     assert_eq!(object.base_trigger_definitions.len(), 1);
     assert_eq!(object.base_trigger_definitions[0].mode, TriggerMode::Phase);
-    assert_eq!(object.base_trigger_printed_origins.len(), 1);
+    // The sacrifice trigger was appended behind the copied one, as number 1, and
+    // that is the origin it keeps.
+    assert_eq!(
+        printed_origins(board.state(), token),
+        [Some(("Goblin Bushwhacker".to_string(), 1))]
+    );
 
     let entry = board
         .state()
@@ -715,9 +728,10 @@ fn blitzed_duplicate_loads_and_draws_one_card() {
     }
 }
 
-/// An ordinary Ravenous Chupacabra cast for blitz has no list of origins: its
-/// triggers are its printed ones, so they are derived. The added trigger does
-/// not start a list. This keeps an ordinary card as it was, on purpose.
+/// An ordinary Ravenous Chupacabra cast for blitz has no list of origins: they
+/// are derived from the card, for the added trigger as well, although no card
+/// prints that one. The added trigger does not start a list. This keeps an
+/// ordinary card as it was, on purpose.
 #[test]
 fn blitzed_printed_card_still_carries_no_origins() {
     let mut s = scenario(2);
@@ -778,8 +792,16 @@ fn load_stuck(board: &Board, id: ObjectId) -> Board {
 }
 
 /// Checks that both games hold the same object, as far as its face and its
-/// triggers go, and that both still agree after one more save and load.
-fn assert_same_card(played: &Board, loaded: &Board, id: ObjectId) {
+/// triggers go, now and after one more save and load. Returns the two games as
+/// they are after that load.
+fn assert_same_card(played: &Board, loaded: &Board, id: ObjectId) -> [Board; 2] {
+    assert_same_triggers(played, loaded, id);
+    let again = [played.reloaded(), loaded.reloaded()];
+    assert_same_triggers(&again[0], &again[1], id);
+    again
+}
+
+fn assert_same_triggers(played: &Board, loaded: &Board, id: ObjectId) {
     let [a, b] = [played, loaded].map(|board| &board.state().objects[&id]);
     assert_eq!(a.name, b.name);
     assert_eq!(a.zone, b.zone);
@@ -791,10 +813,6 @@ fn assert_same_card(played: &Board, loaded: &Board, id: ObjectId) {
     );
     assert_eq!(a.trigger_definitions, b.trigger_definitions);
     assert_eq!(played.battlefield(), loaded.battlefield());
-    assert_eq!(
-        played.reloaded().battlefield(),
-        loaded.reloaded().battlefield()
-    );
 }
 
 /// Refused because of the two lists, not for another reason.
@@ -833,9 +851,36 @@ fn stuck_token_copy_loads_and_turns_face_up() {
     assert_same_card(&board, &loaded, token);
 }
 
+/// CR 113.7a + CR 708.8: the same token, saved while its enters trigger still
+/// waits. The trigger makes one Goblin, and turning the token up afterwards or
+/// loading the game once more makes no second one.
+#[test]
+fn stuck_token_copy_with_a_waiting_trigger_makes_one_goblin() {
+    let (mut board, token, break_open) = waiting_trigger(2);
+    let mut loaded = load_stuck(&board, token);
+    for game in [&mut board, &mut loaded] {
+        assert_eq!(game.state().stack.len(), 1);
+        assert_eq!(game.count("Goblin"), 0);
+        game.settle();
+        assert_eq!(game.count("Goblin"), 1);
+        game.cast_at(P1, break_open, BREAK_OPEN, token);
+        assert!(!game.state().objects[&token].face_down);
+        assert_eq!(game.count("Goblin"), 1);
+    }
+    for mut game in assert_same_card(&board, &loaded, token) {
+        assert_eq!(
+            printed_origins(game.state(), token),
+            [Some(("Goblin Instigator".to_string(), 0))]
+        );
+        game.settle();
+        assert_eq!(game.count("Goblin"), 1);
+    }
+}
+
 /// A granted trigger is live on a face-down permanent, so a live trigger must
 /// not stop the load. Bear Umbra: "Enchanted creature gets +2/+2 and has
-/// 'Whenever this creature attacks, untap all lands you control.'"
+/// 'Whenever this creature attacks, untap all lands you control.'" After the
+/// attack the token is turned face up and has both triggers.
 #[test]
 fn stuck_token_copy_with_a_granted_trigger_loads_and_attacks() {
     let mut s = scenario(2);
@@ -844,6 +889,7 @@ fn stuck_token_copy_with_a_granted_trigger_loads_and_attacks() {
     let mythos = s.add_real_card(P0, "Mythos of Illuna", Zone::Hand, db());
     let umbra = s.add_real_card(P0, "Bear Umbra", Zone::Hand, db());
     let cyber = s.add_real_card(P1, "Cyber Conversion", Zone::Hand, db());
+    let break_open = s.add_real_card(P1, "Break Open", Zone::Hand, db());
     let mut board = Board::new(s, 2);
     board.cast_at(P0, mythos, MYTHOS, donor);
     let token = board.token_named("Goblin Instigator");
@@ -875,8 +921,21 @@ fn stuck_token_copy_with_a_granted_trigger_loads_and_attacks() {
         game.runner
             .declare_attackers(&[(token, AttackTarget::Player(P1))])
             .expect("the face-down token attacks");
-        game.runner.advance_until_stack_empty();
+        game.settle();
         assert!(!game.state().objects[&forest].tapped, "the lands untap");
+        game.cast_at(P1, break_open, BREAK_OPEN, token);
+        let object = &game.state().objects[&token];
+        assert!(!object.face_down);
+        assert_eq!(object.base_trigger_definitions.len(), 1);
+        assert_eq!(object.trigger_definitions.len(), 2);
+        game.assert_size(token, 3, 3);
+    }
+    for game in assert_same_card(&board, &loaded, token) {
+        assert_eq!(
+            game.state().objects[&token].trigger_definitions.len(),
+            2,
+            "its own trigger and the granted one"
+        );
     }
 }
 
@@ -896,6 +955,41 @@ fn manifested_room() -> (Board, ObjectId, ObjectId, ObjectId) {
     (board, room, murder, cloudshift)
 }
 
+/// The two triggers of Bottomless Pool // Locker Room ("When you unlock this
+/// door, ..." and "Whenever one or more creatures you control deal combat damage
+/// to a player, draw a card."), each with its own origin.
+fn assert_both_halves(board: &Board, room: ObjectId) {
+    let card = &board.state().objects[&room];
+    let modes: Vec<_> = card
+        .base_trigger_definitions
+        .iter()
+        .map(|trigger| trigger.mode.clone())
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            TriggerMode::UnlockDoor,
+            TriggerMode::DamageDoneOnceByController
+        ]
+    );
+    assert_eq!(
+        printed_origins(board.state(), room),
+        [
+            Some(("Bottomless Pool".to_string(), 0)),
+            Some(("Locker Room".to_string(), 0))
+        ]
+    );
+}
+
+/// An older fault, not a wish: restoring the printed text at load gives a Room
+/// only the half it shows, with or without a stuck save. When that is fixed,
+/// this has to become `assert_both_halves`.
+fn assert_load_lost_the_other_half(board: &Board, room: ObjectId) {
+    let triggers = &board.state().objects[&room].base_trigger_definitions;
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].mode, TriggerMode::UnlockDoor);
+}
+
 /// CR 708.9: a stuck manifested Room loads, and Murder puts the same card into
 /// the graveyard as in a game that was never saved.
 #[test]
@@ -907,18 +1001,16 @@ fn stuck_manifested_room_loads_and_dies() {
         let card = &game.state().objects[&room];
         assert_eq!(card.zone, Zone::Graveyard);
         assert_eq!(card.name, "Bottomless Pool");
-        assert!(!card.base_trigger_definitions.is_empty());
+        assert_both_halves(game, room);
     }
-    assert_same_card(&board, &loaded, room);
+    for game in assert_same_card(&board, &loaded, room) {
+        assert_load_lost_the_other_half(&game, room);
+    }
 }
 
 /// The same with Cloudshift ("Exile target creature you control, then return
 /// that card to the battlefield under your control."): the Room comes back face
 /// up.
-///
-/// A Room that was manifested no longer stores its other half, so any later load
-/// drops that half's trigger. That happens without the repair too: the game that
-/// was never stuck and the repaired one have to agree, not to be complete.
 #[test]
 fn stuck_manifested_room_loads_and_blinks() {
     let (mut board, room, _, cloudshift) = manifested_room();
@@ -928,14 +1020,16 @@ fn stuck_manifested_room_loads_and_blinks() {
         let card = &game.state().objects[&room];
         assert_eq!(card.zone, Zone::Battlefield);
         assert!(!card.face_down);
-        assert!(!card.base_trigger_definitions.is_empty());
+        assert_both_halves(game, room);
     }
-    assert_same_card(&board, &loaded, room);
+    for game in assert_same_card(&board, &loaded, room) {
+        assert_load_lost_the_other_half(&game, room);
+    }
 }
 
 /// The shape an earlier build saved for an offspring token: one trigger, two
-/// origins. The same bytes can come from a healthy token with one origin too
-/// many, so nothing proves which origin to drop.
+/// origins. No field of the save proves which of the two origins belongs to the
+/// trigger that is left.
 #[test]
 fn offspring_token_with_a_leftover_origin_stays_refused() {
     let Offspring { board, token, .. } = offspring();
@@ -1027,8 +1121,8 @@ fn face_down_offspring_token_with_a_damaged_stored_face_stays_refused() {
     assert_refused(saved);
 }
 
-/// CR 702.140a: Gemrazer mutated over or under a face-down Goblin Instigator
-/// token.
+/// CR 702.140c: Gemrazer mutated over or under a face-down Goblin Instigator
+/// token, as its controller chooses.
 fn face_down_pile(side: MergeSide) -> (Board, ObjectId) {
     let mut s = scenario(2);
     let donor = s.add_real_card(P1, "Goblin Instigator", Zone::Battlefield, db());
