@@ -478,6 +478,15 @@
       "coreVisuals": "Rewers karty i symbole many",
       "nativeEngine": "Silnik natywny"
     },
+    "nativeEngineFailures": {
+      "download": "Pobieranie nie zostało ukończone. Sprawdź połączenie i przygotuj ponownie.",
+      "manifest": "Nie znaleziono serwera dla tej wersji lub nie można odczytać informacji o nim.",
+      "verification": "Nie można zweryfikować plików serwera, więc nie zostały użyte.",
+      "storage": "Nie można zapisać plików. Sprawdź wolne miejsce na dysku i uprawnienia.",
+      "spawn": "Nie można uruchomić lokalnego serwera.",
+      "health": "Lokalny serwer nie odpowiedział lub nadal działa jego inna wersja. Uruchom ponownie aplikację, a następnie przygotuj ponownie.",
+      "other": "Nie można przygotować silnika natywnego."
+    },
     "capabilityStates": {
       "ready": "Gotowe",
       "not-ready": "Nie gotowe",
