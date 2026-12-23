@@ -2288,6 +2288,12 @@
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
     },
+    "bargain": {
+      "question": "Diesen Zauberspruch verhandeln?",
+      "pay": "Diesen Zauberspruch verhandeln",
+      "description": "Opfere ein Artefakt, eine Verzauberung oder einen Spielstein",
+      "without": "Ohne Verhandeln fortfahren"
+    },
     "buyback": {
       "question": "Rückkaufkosten von {{cost}} bezahlen?",
       "pay": "Rückkauf bezahlen",
