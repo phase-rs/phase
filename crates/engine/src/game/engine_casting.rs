@@ -607,10 +607,11 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         })
 }
 
-/// CR 601.2g + CR 733.1: for a cast with no earlier payment, start a
-/// separate inverse immediately before spending mana. Even automatic
-/// activations in this input precede the base. Until the action finishes,
-/// the edits map its boundary to that base.
+/// CR 601.2g + CR 733.1: for a cast with no earlier payment, or one that a
+/// library operation keeps from being reversed whole, start a separate
+/// inverse immediately before spending mana. Even automatic activations in
+/// this input precede the base. Until the action finishes, the edits map its
+/// boundary to that base.
 pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineError> {
     let Some(root) = &state.spell_cast_reversal else {
         return Ok(());
@@ -619,8 +620,13 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
     // or a permanent tapped for the cost) is refunded only by the whole-cast
     // inverse. That inverse also reverses the cast's mana abilities, which
     // the rule lets their controller do. A separate inverse starting here
-    // would keep those abilities and lose the earlier refund.
-    if root.cost_mutations {
+    // would keep those abilities and lose the earlier refund. It is still
+    // needed once a library operation forbids the whole-cast inverse:
+    // without it a failed payment could be neither completed nor reversed.
+    if root.cost_mutations
+        && !root.library_undo_forbidden
+        && !cast_has_library_barrier(state, root.journal_start)
+    {
         return Ok(());
     }
     let generated_mana_since = |state: &GameState, start| {
@@ -666,8 +672,8 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
 }
 
 /// CR 733.1: a typed failure selects the payment inverse when the cast has
-/// one. Voluntary cancel, and a failure after an earlier payment, use the
-/// full cast inverse, including reversible mana actions.
+/// one. Every other failure and voluntary cancel use the full cast inverse,
+/// including reversible mana actions.
 pub(super) fn record_failed_spell_payment(
     state: &mut GameState,
     before: &GameState,

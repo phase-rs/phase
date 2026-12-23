@@ -40774,32 +40774,30 @@ pub fn handle_cancel_cast(
             .expect("a present convoked creature accepts its untap");
         }
     }
-    // CR 733.1: an activation has no cast reversal to restore its payments, so
-    // the tap markers in the activator's pool are undone with their taps; no
-    // other player paid for this activation. No abilities trigger, so no event
-    // follows.
-    if pending.activation_ability_index.is_some() {
-        let activator = pending.ability.controller;
-        let tapped_for_payment = state
-            .players
-            .iter()
-            .filter(|player| player.id == activator)
-            .flat_map(|player| player.mana_pool.shapes())
-            .filter(|(unit, _)| unit.is_convoke_payment())
-            .map(|(unit, _)| unit.source_id)
-            .collect::<Vec<_>>();
-        for object_id in tapped_for_payment {
-            if crate::game::object_state::resolve_and_apply_object_edit(
-                state,
-                object_id,
-                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                false,
-            )
-            .is_ok_and(|untapped| untapped)
-            {
-                crate::game::public_state::mark_public_state_object_dirty(state, object_id);
-                crate::game::public_state::mark_mana_display_dirty(state);
-            }
+    // CR 733.1: an activation has no cast reversal to restore its payments, and
+    // a spell whose whole cast can't be reversed keeps the taps made before its
+    // payment. The tap markers in the payer's pool are undone with their taps;
+    // no other player paid. No abilities trigger, so no event follows.
+    let payer = pending.ability.controller;
+    let tapped_for_payment = state
+        .players
+        .iter()
+        .filter(|player| player.id == payer)
+        .flat_map(|player| player.mana_pool.shapes())
+        .filter(|(unit, _)| unit.is_convoke_payment())
+        .map(|(unit, _)| unit.source_id)
+        .collect::<Vec<_>>();
+    for object_id in tapped_for_payment {
+        if crate::game::object_state::resolve_and_apply_object_edit(
+            state,
+            object_id,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            false,
+        )
+        .is_ok_and(|untapped| untapped)
+        {
+            crate::game::public_state::mark_public_state_object_dirty(state, object_id);
+            crate::game::public_state::mark_mana_display_dirty(state);
         }
     }
     // CR 733.1: a cancel drops the cast's delve and convoke markers; a terminal

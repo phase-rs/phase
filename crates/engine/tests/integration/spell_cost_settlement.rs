@@ -1240,3 +1240,124 @@ fn except_sacrificial_taps_stand_across_a_failed_phyrexian_route() {
     completed(&r, &events, spell, 3);
     assert_eq!(r.life(P0), 1);
 }
+
+// CR 733.1: a shuffle can't be reversed, so Defiler's earlier life payment
+// rules out reversing the whole cast. The spell itself is still reversed.
+// Defiler's life stays paid here because it is paid before the mana window.
+#[test]
+fn library_shuffle_after_an_earlier_payment_does_not_trap_the_cast() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.with_life(P0, 5);
+    s.add_real_card(P0, "Defiler of Flesh", Zone::Battlefield, db);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+    let colossus = s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let mut lands: Vec<_> = (0..4)
+        .map(|_| s.add_real_card(P0, "Swamp", Zone::Battlefield, db))
+        .collect();
+    lands.push(s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db));
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Enslave", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(terror)),
+    })
+    .unwrap();
+    r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    assert_eq!(r.life(P0), 3);
+    r.act(GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    for land in &lands {
+        let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+        let tap = actions[land]
+            .iter()
+            .find(|action| {
+                matches!(action, GameAction::TapLandForMana { selection, .. }
+                    if selection.mana_type == ManaType::Black)
+            })
+            .unwrap();
+        r.act(tap.clone()).unwrap();
+    }
+    let pool = r.state().players[0].mana_pool.clone();
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&colossus].zone, Zone::Library);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    assert_eq!(r.state().players[0].mana_pool, pool);
+    assert_eq!(r.life(P0), 2);
+}
+
+// CR 702.126a + CR 733.1: Darksteel Colossus's shuffle rules out reversing
+// the whole cast. The artifacts tapped for improvise paid for the spell, so
+// they untap.
+#[test]
+fn improvise_taps_are_undone_after_a_library_shuffle() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.with_life(P0, 3);
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Bottle-Cap Blast", Zone::Hand, db);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    s.add_basic_land(P0, ManaColor::Red);
+    let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+    let colossus = s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let artifacts = [(); 2].map(|_| s.add_real_card(P0, "Ornithopter", Zone::Battlefield, db));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(terror)),
+    })
+    .unwrap();
+    for object_id in artifacts {
+        r.act(GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+    }
+    r.act(GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    confluence_red(&mut r, confluence);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&colossus].zone, Zone::Library);
+    assert!(artifacts.iter().all(|id| !r.state().objects[id].tapped));
+    assert!(r.state().objects[&confluence].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 3);
+    assert_eq!(r.life(P0), 2);
+}
