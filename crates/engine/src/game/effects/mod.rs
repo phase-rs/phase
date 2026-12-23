@@ -61937,8 +61937,10 @@ mod tests {
         resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[]);
         assert_eq!(amount(&state), 0);
 
-        // CR 400.7 + CR 701.20b: a returned animated land is only a land
-        // in hand. Its earlier battlefield snapshot still says creature.
+        // CR 400.7 + CR 701.20b: both cards just returned from the battlefield
+        // and are read as they are in hand. The formerly animated land is only
+        // a land. The creature still counts, though its departure snapshot
+        // cannot answer the chosen card type.
         let land = create_object(
             &mut state,
             CardId(3),
@@ -61958,8 +61960,10 @@ mod tests {
             CardId(4),
             PlayerId(1),
             "Grizzly Bears".into(),
-            Zone::Hand,
+            Zone::Battlefield,
         );
+        move_to_zone(&mut state, bear, Zone::Hand, &mut Vec::new());
+        assert!(state.lki_cache.contains_key(&bear));
         state.objects.get_mut(&bear).unwrap().card_types.core_types = vec![CoreType::Creature];
         resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[land, bear]);
         assert_eq!(amount(&state), 3);
