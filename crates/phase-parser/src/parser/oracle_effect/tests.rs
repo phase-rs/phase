@@ -40837,7 +40837,7 @@ fn expel_the_interlopers_compares_power_with_the_number_its_controller_chose() {
     );
 
     // Control: after the choice, a comparison with any other quantity keeps that quantity. No
-    // printed card has this pair of sentences.
+    // printed card has this pair of sentences; the nearest is Expel the Interlopers itself.
     let hand_size = parse_effect_chain(
         "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the number of cards in your hand.",
         AbilityKind::Spell,
@@ -40875,8 +40875,9 @@ fn talion_compares_a_spell_with_the_number_stored_on_it() {
     );
 }
 
-/// The antecedent is a single number, chosen by the ability's controller. Each printed card after
-/// the first is turned away by exactly one of the gates.
+/// The antecedent is a single number, chosen by the ability's controller. Each card after the
+/// first is turned away by exactly one of the gates. Ashuza's Breath exists only in the Dreamcast
+/// game; no paper card is known to repeat the choice, so that row only checks the parser gate.
 #[test]
 fn chosen_number_antecedent_needs_a_single_number_from_the_controller() {
     const WHEEL_OF_MISFORTUNE: &str = "Each player secretly chooses a number 0 or greater, then all players reveal those numbers simultaneously and determine the highest and lowest numbers revealed this way. Wheel of Misfortune deals damage equal to the highest number to each player who chose that number. Each player who didn't choose the lowest number discards their hand, then draws seven cards.";
