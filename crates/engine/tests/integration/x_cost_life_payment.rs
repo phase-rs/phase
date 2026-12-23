@@ -19,7 +19,7 @@ use engine::types::zones::Zone;
 
 const KRRIK: &str = "K'rrik, Son of Yawgmoth";
 const CORROSIVE_GALE: &str = "({G/P} can be paid with either {G} or 2 life.)\nCorrosive Gale deals X damage to each creature with flying.";
-const DEATH_CLOUD: &str = "Each player loses X life, discards X cards, sacrifices X creatures of their choice, then sacrifices X lands of their choice.";
+const MIND_TWIST: &str = "Target player discards X cards at random.";
 const DRANA: &str = "Flying\n{X}{B}{B}: Target creature gets -0/-X until end of turn and Drana gets +X/+0 until end of turn.";
 
 /// `P0` at `life` with two Wastes and the other `permanents`, plus what `setup` adds.
@@ -65,13 +65,13 @@ fn confirm_mana_payment(r: &mut GameRunner) {
     }
 }
 
-/// Corrosive Gale costs {X}{G/P}, and Death Cloud {X}{B}{B}{B} with K'rrik. Two Wastes pay
-/// X = 2 only when life pays every symbol.
+/// Corrosive Gale costs {X}{G/P}, and Mind Twist {X}{B}. Two Wastes pay
+/// X = 2 only when life pays {B}.
 #[test]
 fn a_spell_may_pay_its_symbols_with_life_and_its_x_with_mana() {
     for (name, mana, text, permanents, symbols) in [
         ("Corrosive Gale", "{X}{G/P}", CORROSIVE_GALE, vec![], 1),
-        ("Death Cloud", "{X}{B}{B}{B}", DEATH_CLOUD, vec![KRRIK], 3),
+        ("Mind Twist", "{X}{B}", MIND_TWIST, vec![KRRIK], 1),
     ] {
         for payment_mode in [CastPaymentMode::Auto, CastPaymentMode::Manual] {
             let context = format!("{name}, {payment_mode:?}");
@@ -81,6 +81,13 @@ fn a_spell_may_pay_its_symbols_with_life_and_its_x_with_mana() {
                     .id()
             });
             cast(&mut r, spell, payment_mode);
+            // Mind Twist targets a player: choose one so the cast reaches the X choice.
+            if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+                r.act(GameAction::ChooseTarget {
+                    target: Some(engine::types::ability::TargetRef::Player(P1)),
+                })
+                .expect("the target is chosen");
+            }
             assert_eq!(highest_x(&r), 2, "{context}");
             r.act(GameAction::ChooseX { value: 2 }).expect("X is 2");
             confirm_mana_payment(&mut r);
@@ -602,12 +609,19 @@ fn sources_that_cost_life_share_one_life_total() {
                 s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
             }
             let spell = s
-                .add_spell_to_hand_from_oracle(P0, "Death Cloud", false, DEATH_CLOUD)
+                .add_spell_to_hand_from_oracle(P0, "Mind Twist", false, MIND_TWIST)
                 .with_mana_cost(parse_mtgjson_mana_cost("{X}{B}"))
                 .id();
             (s.build(), spell)
         };
         cast(&mut r, spell, CastPaymentMode::Manual);
+        // Mind Twist targets a player: choose one so the cast reaches the X choice.
+        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+            r.act(GameAction::ChooseTarget {
+                target: Some(engine::types::ability::TargetRef::Player(P1)),
+            })
+            .expect("the target is chosen");
+        }
         assert_eq!(highest_x(&r), highest, "at {life} life");
     }
 }
@@ -654,4 +668,43 @@ fn a_turn_face_up_cost_counts_the_life_its_lands_cost() {
     r.act(GameAction::SubmitPayAmount { amount: 1 })
         .expect("X = 1 can be paid");
     assert!(!r.state().objects[&bane].face_down);
+}
+
+/// CR 601.2g: an automatic payment counts the mana and the life the same use of
+/// the sources leaves. The Great Henge ("{T}: Add {G}{G}. You gain 2 life.") and
+/// Boseiju, Who Shelters All ("{T}, Pay 2 life: Add {C}.") share one life total:
+/// at 3 life they leave 3 life and 3 mana, so Corrosive Gale "{X}{G/P}" offers
+/// X = 3 — {X} paid with the mana, {G/P} with 2 life — ending at 1 life.
+#[test]
+fn automatic_payment_counts_gain_and_loss_from_one_life_total() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.with_life(P0, 3);
+    s.add_real_card(P0, "The Great Henge", Zone::Battlefield, db);
+    let boseiju = s.add_real_card(P0, "Boseiju, Who Shelters All", Zone::Battlefield, db);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Corrosive Gale", false, CORROSIVE_GALE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{X}{G/P}"))
+        .id();
+    let mut r = s.build();
+    r.state_mut().objects.get_mut(&boseiju).unwrap().tapped = false;
+    cast(&mut r, spell, CastPaymentMode::Auto);
+    assert_eq!(highest_x(&r), 3);
+    r.act(GameAction::ChooseX { value: 3 }).expect("X is 3");
+    confirm_mana_payment(&mut r);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::PhyrexianPayment { ref shards, .. } if shards.len() == 1
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayLife],
+    })
+    .expect("life pays the symbol");
+    assert_eq!(r.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(r.state().players[0].life, 1);
 }
