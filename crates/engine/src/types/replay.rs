@@ -67,7 +67,7 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
 /// format 2–14 recording at an activation, or a mana ability selection, on a
 /// true token, or a copy of one, whose own abilities include an equip (a printed
-/// equip, and a copy of it, is not affected, except a token copy made from
+/// equip, and a copy of it, is not affected, except a copy made from
 /// last-known information, which fails safe): at or after its first
 /// equip ability while anything grants it an ability, past the end of its list
 /// otherwise, and at every index once its own abilities were removed. While

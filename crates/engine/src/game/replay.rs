@@ -1117,11 +1117,15 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
 /// the token's own static. The marker is `DisplaySource::Token`, which the
 /// layer pass derives for a token with no printed identity (`layers.rs`) and a
 /// copy effect carries from its source; a printed equip (Bonesplitter, or a
-/// copy of it) is `DisplaySource::Card` and never had that duplicate, so it
-/// does not count. The marker is wider than the duplicate's cause, which only
-/// fails safe: a token whose equip came from the token catalog, or a token copy
-/// of a printed Equipment built from last-known information, also counts. A
-/// copy effect that cannot be found counts as a holder (fail closed).
+/// copy of it) is `DisplaySource::Card` with a printed identity and never had
+/// that duplicate, so it does not count. A copy built from last-known
+/// information (CR 608.2h: Mystic Reflection, once the chosen creature has left)
+/// has no printed identity and is marked `Card` whenever its source had no token
+/// art, a token included, so a copy without a printed identity counts too. Both
+/// tests are wider than the duplicate's cause, which only fails safe: a token
+/// whose equip came from the token catalog, or a last-known copy of a printed
+/// Equipment, also counts. A copy effect that cannot be found counts as a holder
+/// (fail closed).
 fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
     if object.is_token
         && object.display_source == DisplaySource::Token
@@ -1140,7 +1144,7 @@ fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
             else {
                 return true;
             };
-            display.display_source == DisplaySource::Token
+            (display.display_source == DisplaySource::Token || display.printed_ref.is_none())
                 && values.abilities.iter().any(is_intrinsic_equip_grant)
         }
     }

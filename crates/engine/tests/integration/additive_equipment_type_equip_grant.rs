@@ -75,7 +75,7 @@ use engine::ai_support::legal_actions;
 use engine::database::CardDatabase;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::has_cant_be_blocked_static;
-use engine::game::game_object::AttachTarget;
+use engine::game::game_object::{AttachTarget, DisplaySource};
 use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
 use engine::game::replay::{ReplayError, ReplayPlayer};
@@ -117,6 +117,9 @@ const NAHIRI_THE_LITHOMANCER: &str = "[+2]: Create a 1/1 white Kor Soldier creat
 [−2]: You may put an Equipment card from your hand or graveyard onto the battlefield.\n\
 [−10]: Create a colorless Equipment artifact token named Stoneforged Blade. It has indestructible, \"Equipped creature gets +5/+5 and has double strike,\" and equip {0}.\n\
 Nahiri, the Lithomancer can be your commander.";
+
+const MYSTIC_REFLECTION: &str = "Choose target nonlegendary creature. The next time one or more creatures or planeswalkers enter this turn, they enter as copies of the chosen creature.\n\
+Foretell {U} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)";
 
 const US_AGENT_JOHN_WALKER: &str = "When U.S.Agent enters, create a colorless Equipment artifact token named Sturdy Shield with \"Equipped creature gets +1/+2\" and equip {2}. Attach it to U.S.Agent.";
 
@@ -1446,6 +1449,72 @@ fn old_replay_refuses_a_sculpting_steel_copy_of_sturdy_shield_at_its_granted_equ
     assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(steel, slot)));
     let state = assert_replays(replay_one(&runner, NEW, activation(steel, slot)));
     assert_activation_pending(&state, steel);
+}
+
+/// R-C5 (CR 608.2h + CR 707.2): Mystic Reflection chooses Covert Sunglasses,
+/// animated by Ensoul Artifact, and Disenchant then destroys them, so the token
+/// is gone when Ornithopter enters as a copy of its last-known copiable values.
+/// The token has no token art, so the copy is not marked as a token's; it has no
+/// printed identity either. Under Puresteel Paladin an old recording is refused
+/// at its Puresteel equip; the same recording at the current format plays.
+#[test]
+fn old_replay_refuses_a_last_known_copy_of_a_departed_covert_sunglasses() {
+    let Some((
+        mut runner,
+        _bear,
+        _opponent_bear,
+        sunglasses,
+        (ensoul, mystic, disenchant, entrant, paladin),
+    )) = covert_board(|scenario, db| {
+        let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db);
+        let mystic = scenario
+            .add_spell_to_hand_from_oracle(P0, "Mystic Reflection", true, MYSTIC_REFLECTION)
+            .id();
+        let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db);
+        let entrant = scenario.add_real_card(P0, "Ornithopter", Zone::Hand, db);
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Ornithopter", Zone::Battlefield, db);
+        let paladin = scenario.add_real_card(P0, "Puresteel Paladin", Zone::Hand, db);
+        (ensoul, mystic, disenchant, entrant, paladin)
+    })
+    else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Blue, ManaType::Colorless]);
+    runner.cast(ensoul).target_object(sunglasses).resolve();
+    runner.advance_until_stack_empty();
+    runner.cast(mystic).target_object(sunglasses).resolve();
+    runner.advance_until_stack_empty();
+    add_mana(&mut runner, P0, &[ManaType::White, ManaType::Colorless]);
+    runner.cast(disenchant).target_object(sunglasses).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert!(
+        p0_tokens_named(&runner, "Covert Sunglasses").is_empty(),
+        "reach: Disenchant destroyed the token"
+    );
+    runner.cast(entrant).resolve();
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    // Reach guards: a nontoken whose abilities come from a layer-1 copy effect.
+    let copy = &runner.state().objects[&entrant];
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert_eq!(copy.name, "Covert Sunglasses");
+    assert!(!copy.is_token);
+    assert!(
+        matches!(copy.characteristic_set(), CharacteristicSetRef::Copied(_)),
+        "{:?}",
+        copy.characteristic_set()
+    );
+    // The shape the token marker alone misses.
+    assert_eq!(copy.display_source, DisplaySource::Card);
+    assert_eq!(copy.printed_ref, None);
+    cast_puresteel_paladin(&mut runner, paladin);
+    let slot = puresteel_equip(&runner, entrant);
+
+    assert_equip_numbering_refusal(replay_one(&runner, OLD, activation(entrant, slot)));
+    let state = assert_replays(replay_one(&runner, NEW, activation(entrant, slot)));
+    assert_activation_pending(&state, entrant);
 }
 
 /// A board with Bonesplitter (printed "Equip {1}"), Sol Ring and Puresteel
