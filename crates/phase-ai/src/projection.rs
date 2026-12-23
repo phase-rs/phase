@@ -708,6 +708,7 @@ fn resolve_choice(
                 | GameAction::SetMayTriggerAutoChoice { .. }
                 | GameAction::UnAction { .. }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::AssignCombatDamage { .. }
                 | GameAction::AssignBlockerDamage { .. }
                 | GameAction::DistributeAmong { .. }

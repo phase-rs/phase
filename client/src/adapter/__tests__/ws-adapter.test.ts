@@ -445,7 +445,7 @@ describe("WebSocketAdapter", () => {
   });
 
   it("sounds a native pregame reply once, through the remote-update listener", async () => {
-    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches, dispatchAction }, { audioManager }] = await Promise.all([
       import("../../stores/gameStore"), import("../../stores/preferencesStore"),
       import("../../game/dispatch"), import("../../audio/AudioManager"),
     ]);
@@ -468,7 +468,7 @@ describe("WebSocketAdapter", () => {
     useGameStore.setState({ gameMode: "online", gameState: createMockState(), adapter });
     const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
     try {
-      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      const answered = dispatchAction({ type: "PassPriority" }, 0);
       await vi.waitFor(() => expect(submissionTypes(ws)).toHaveLength(1));
       const commandId = lastSubmissionCommandId(ws);
       expect(commandId).toBeDefined();
