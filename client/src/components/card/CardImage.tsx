@@ -56,6 +56,8 @@ interface CardImageProps {
    * to load. If omitted, the component looks it up via the engine card database.
    */
   oracleText?: string;
+  /** A battlefield permanent: a name tile (or its card back) stays under the art until the art has painted. */
+  battlefieldTile?: boolean;
 }
 
 export function CardImage({
@@ -81,6 +83,7 @@ export function CardImage({
   foilObjectId,
   foilTilt,
   oracleText,
+  battlefieldTile = false,
 }: CardImageProps) {
   const { t } = useTranslation("game");
   // A face-down permanent shows the marker token for the ability that turned it
@@ -119,7 +122,7 @@ export function CardImage({
   // Genuinely still resolving art: pulse until the async lookup settles. A
   // card re-resolving its art (a reload of the same card elsewhere, a printings
   // fetch) keeps showing its last good image, which the hook hands back as `src`.
-  if (!faceDown && isLoading && !src) {
+  if (!battlefieldTile && !faceDown && isLoading && !src) {
     return (
       <div
         className={`${baseClasses} bg-gray-700 shadow-md animate-pulse`}
@@ -133,15 +136,25 @@ export function CardImage({
     ? (faceDownMarkerName(true, faceDownCause) ?? t("card.faceDownName"))
     : cardName;
 
+  const tileStyle = borderStyle ?? { border: "1px solid #4b5563" };
+  const artSrc = faceDown && !faceDownMarker ? null : src;
+
   return (
     <div className="relative inline-block w-fit select-none">
+      {battlefieldTile && artSrc && (
+        <div aria-hidden="true" className="absolute inset-0">
+          {faceDown
+            ? <CardBackFallback sleeve={sleeve} className={baseClasses} style={tileStyle} />
+            : <CardArtFallback name={cardName} className={baseClasses} style={tileStyle} />}
+        </div>
+      )}
       {faceDown && (!faceDownMarker || !src) ? (
         <CardBackFallback
           sleeve={sleeve}
           className={`${baseClasses} shadow-lg`}
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
-      ) : showArtFallback ? (
+      ) : !src ? (
         // Swapped in place of the `<img>` rather than early-returned, so the
         // overlay badges below stay on screen: an artless card must not also
         // lose its unimplemented-mechanics warning.
@@ -157,12 +170,12 @@ export function CardImage({
           foilHidden={foilHidden}
           foilObjectId={foilObjectId}
           foilTilt={foilTilt}
-          src={src!}
+          src={src}
           {...getCardImageSrcSetProps(src, rungs)}
           alt={renderedAlt}
           draggable={false}
-          onError={() => advanceFailedSource?.(src!)}
-          className={`${baseClasses} shadow-lg object-cover`}
+          onError={() => advanceFailedSource?.(src)}
+          className={`${baseClasses} shadow-lg object-cover ${battlefieldTile ? "relative" : ""}`}
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
       )}

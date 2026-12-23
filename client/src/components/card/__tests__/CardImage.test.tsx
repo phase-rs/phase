@@ -451,3 +451,27 @@ it("uses per-seat private images while respecting the opponent sleeve preference
     });
   }
 });
+
+describe("CardImage as a battlefield tile", () => {
+  it("shows the card's name instead of the pulse while art is resolving", () => {
+    mockUseCardImage.mockReturnValue({ src: null, isLoading: true, isRotated: false, isFlip: false });
+
+    render(<CardImage battlefieldTile cardName="Grizzly Bears" />);
+
+    expect(screen.getByRole("img", { name: "Grizzly Bears" })).toHaveTextContent("Grizzly Bears");
+  });
+
+  it("keeps the name tile under the art; other surfaces have none", () => {
+    mockUseCardImage.mockReturnValue({ src: "bears.png", isLoading: false, isRotated: false, isFlip: false });
+
+    const { rerender } = render(<CardImage battlefieldTile cardName="Grizzly Bears" />);
+
+    const tile = screen.getByTestId("card-art-fallback");
+    expect(tile.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(tile.compareDocumentPosition(screen.getByAltText("Grizzly Bears")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    rerender(<CardImage cardName="Grizzly Bears" />);
+    expect(screen.getByAltText("Grizzly Bears")).toBeInTheDocument();
+    expect(screen.queryByTestId("card-art-fallback")).toBeNull();
+  });
+});

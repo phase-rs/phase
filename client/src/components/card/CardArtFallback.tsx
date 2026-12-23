@@ -85,6 +85,8 @@ const tileClassesByVariant = {
  * paper printing, e.g. Kibo, Uktabi Prince's Banana) or because the resolved
  * image failed to load. A failed load is remembered, so the mobile preview's
  * tile offers a one-tap reload (#11008); it never retries on its own.
+ * Battlefield tiles also show it while their art loads, and keep it under the
+ * image until that paints.
  *
  * Shared by the two board renderers: `CardImage` (full-card board and modals)
  * and `ArtCropCard` (the *default* battlefield renderer) route both their "no

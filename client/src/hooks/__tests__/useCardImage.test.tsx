@@ -946,6 +946,87 @@ describe("useCardImage", () => {
     expect(resolve.mock.calls.length).toBeGreaterThan(resolvesBeforeRevision);
   });
 
+  /** An offline repository whose first revision has `/old.jpg` installed; later ones answer when released. */
+  async function mockRevisedRepository(laterSources: ReturnType<typeof installedSources> | [{ kind: "fallback"; src: null }]) {
+    let revision = "0";
+    let listener: (() => void) | undefined;
+    let release: (() => void) | undefined;
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: {
+        currentRevision: () => revision,
+        subscribe: (next: () => void) => { listener = next; return () => {}; },
+        resolve: vi.fn(async () => {
+          if (revision === "0") return { revision, sources: installedSources("/old.jpg") };
+          await new Promise<void>((done) => { release = done; });
+          return { revision, sources: laterSources };
+        }),
+      },
+    }));
+    const { useConnectivityStore } = await import("../../stores/connectivityStore.ts");
+    useConnectivityStore.setState({ forcedOffline: true });
+    return {
+      bump() { revision = String(Number(revision) + 1); act(() => listener?.()); },
+      async release() { await act(async () => release?.()); },
+    };
+  }
+
+  it.each([
+    ["is still installed", installedSources("/new.jpg"), "/new.jpg"],
+    ["was uninstalled", [{ kind: "fallback" as const, src: null }] as [{ kind: "fallback"; src: null }], null],
+  ])("keeps art on screen across a visual-pack revision until it answers that the card %s", async (_state, later, expected) => {
+    mockNoRemoteScryfall();
+    const repository = await mockRevisedRepository(later);
+    const { useCardImage } = await import("../useCardImage");
+    const seen: (string | null)[] = [];
+    const { result } = renderHook(() => {
+      const image = useCardImage("Kept");
+      seen.push(image.src);
+      return image;
+    });
+    await waitFor(() => expect(result.current.src).toBe("/old.jpg"));
+    seen.length = 0;
+    repository.bump();
+    expect(new Set(seen)).toEqual(new Set(["/old.jpg"]));
+    await repository.release();
+    await waitFor(() => expect(result.current.src).toBe(expected));
+    seen.length = 0;
+    repository.bump();
+    await repository.release();
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(new Set(seen)).toEqual(new Set([expected]));
+  });
+
+  it("seeds a new surface with the kept art after a revision, and drops it once it fails to load", async () => {
+    mockNoRemoteScryfall();
+    const repository = await mockRevisedRepository(installedSources("/new.jpg"));
+    const { useCardImage } = await import("../useCardImage");
+    const first = renderHook(() => useCardImage("Kept"));
+    await waitFor(() => expect(first.result.current.src).toBe("/old.jpg"));
+    repository.bump();
+    const late = renderHook(() => useCardImage("Kept"));
+    expect(late.result.current.src).toBe("/old.jpg");
+    act(() => late.result.current.advanceFailedSource?.("/old.jpg"));
+    expect(late.result.current.src).toBeNull();
+  });
+
+  it("keeps a sideways card sideways across a visual-pack revision", async () => {
+    mockNoRemoteScryfall(() => null, () => true);
+    const repository = await mockRevisedRepository(installedSources("/new.jpg"));
+    const { useCardImage } = await import("../useCardImage");
+    const seen: { src: string | null; isRotated: boolean }[] = [];
+    const { result } = renderHook(() => {
+      const image = useCardImage("Fire // Ice");
+      seen.push({ src: image.src, isRotated: image.isRotated });
+      return image;
+    });
+    await waitFor(() => expect(result.current).toMatchObject({ src: "/old.jpg", isRotated: true }));
+    seen.length = 0;
+    repository.bump();
+    await repository.release();
+    await waitFor(() => expect(result.current.src).toBe("/new.jpg"));
+    expect(seen.filter((image) => image.src !== null && !image.isRotated)).toEqual([]);
+  });
+
   it("resolves the fixed back without face identity and advances installed to remote to null", async () => {
     let revision = "0";
     let revisionListener: (() => void) | undefined;
