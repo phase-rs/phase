@@ -2318,6 +2318,12 @@
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
     },
+    "bargain": {
+      "question": "Negociar esta mágica?",
+      "pay": "Negociar esta mágica",
+      "description": "Sacrifique um artefato, encantamento ou ficha",
+      "without": "Continuar sem negociar"
+    },
     "buyback": {
       "question": "Pagar o custo de recuperar de {{cost}}?",
       "pay": "Pagar recuperar",

@@ -3067,10 +3067,15 @@ pub(super) fn exile_cast_pays_printed_mana_cost(
 }
 
 // Equal grants coalesce with the printed keyword in the effective list.
-pub(super) fn has_granted_buyback(state: &GameState, caster: PlayerId, id: ObjectId) -> bool {
+pub(super) fn has_granted_spell_keyword(
+    state: &GameState,
+    caster: PlayerId,
+    id: ObjectId,
+    matches_keyword: impl Fn(&Keyword) -> bool,
+) -> bool {
     granted_spell_keywords_for(state, caster, id, false)
         .iter()
-        .any(|k| matches!(k, Keyword::Buyback(_)))
+        .any(matches_keyword)
 }
 
 /// Collect the keywords granted to `object_id` by `CastWithKeyword` statics
@@ -24358,6 +24363,119 @@ pub(super) fn keyword_spell_target_slot(
     })
 }
 
+/// CR 601.2b + CR 601.2c + CR 601.2d: an X-dependent target set needs
+/// the announcement, including a bounded additional cost or divided pool.
+pub(super) fn target_selection_needs_x(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> bool {
+    let bounded_blight = state.objects.get(&object_id).is_some_and(|object| {
+        let Some(AdditionalCost::Required(cost)) = &object.additional_cost else {
+            return false;
+        };
+        casting_costs::bounded_blight_cost_max(state, player, object_id, cost).is_some()
+    });
+    bounded_blight || ability_target_legality_needs_chosen_x(ability, distribute)
+}
+
+pub(super) enum TargetQuery<'a> {
+    Cast { needs_x: bool, cost: &'a ManaCost },
+    Preview(&'a GameState),
+}
+
+pub(super) enum CastTargetRoute {
+    AnnounceX,
+    Kicker,
+    TargetDependent,
+    Opponent(casting_costs::AnnouncingOpponentChoice, Vec<PlayerId>),
+    KeywordQueue,
+    Targets(Vec<TargetSelectionSlot>),
+}
+
+impl CastTargetRoute {
+    /// CR 601.2b + CR 601.2c: the pending cast defers targets for X or an
+    /// announcer without marking the keyword queue as declared. A queued
+    /// declaration also suppresses re-offering that queue after targeting.
+    pub(super) fn keyword_declaration_flags(&self) -> (bool, bool) {
+        match self {
+            Self::AnnounceX | Self::Kicker | Self::Opponent(..) => (true, false),
+            Self::TargetDependent | Self::KeywordQueue => (true, true),
+            Self::Targets(_) => (false, false),
+        }
+    }
+}
+
+/// CR 601.2b + CR 601.2c: decide declaration order before constructing any
+/// pending cast. Preview uses the projected battlefield and exposes opponent
+/// slots, leaving the actual choice of announcer to the cast.
+pub(super) fn cast_target_route(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+    query: TargetQuery<'_>,
+) -> Result<CastTargetRoute, EngineError> {
+    let (target_state, preview) = match query {
+        TargetQuery::Cast { needs_x, cost } => {
+            if needs_x && casting_costs::cost_has_x(cost) {
+                return Ok(CastTargetRoute::AnnounceX);
+            }
+            (state, false)
+        }
+        TargetQuery::Preview(projected) => {
+            if ability_target_legality_needs_chosen_x(ability, distribute) {
+                return Ok(CastTargetRoute::AnnounceX);
+            }
+            (projected, true)
+        }
+    };
+    let dependent = requires_additional_cost_declaration_before_targets(ability);
+    let kicker = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|o| matches!(o.additional_cost, Some(AdditionalCost::Kicker { .. })));
+    if (dependent && kicker)
+        || ((dependent || ability_chain_has_gift_delivery(ability))
+            && !casting_costs::build_effective_additional_cost_queue(state, player, object_id)
+                .is_empty())
+    {
+        return Ok(if kicker {
+            CastTargetRoute::Kicker
+        } else {
+            CastTargetRoute::TargetDependent
+        });
+    }
+    let mut slots = build_target_slots(target_state, ability)?;
+    // CR 601.2d: live choices use the divided pool's cap. Preview historically
+    // checks pre-target costs on the uncapped slots before returning the cap.
+    if !preview {
+        super::ability_utils::cap_distribution_target_slots(state, ability, distribute, &mut slots);
+    }
+    if !slots.is_empty() {
+        if !preview {
+            if let Some(choice) = casting_costs::next_announcing_opponent_choice(ability) {
+                let candidates = crate::game::players::choosable_opponents(state, player);
+                if candidates.len() >= 2 {
+                    return Ok(CastTargetRoute::Opponent(choice, candidates));
+                }
+            }
+        }
+        // CR 601.2b + CR 702.56a: declare the entire queue before targets.
+        if casting_costs::effective_casualty_additional_cost(state, player, object_id).is_some()
+            || casting_costs::printed_linked_additional_cost_instance(state, object_id).is_some()
+            || casting_costs::effective_replicate_additional_cost(state, player, object_id)
+                .is_some()
+        {
+            return Ok(CastTargetRoute::KeywordQueue);
+        }
+    }
+    Ok(CastTargetRoute::Targets(slots))
+}
+
 /// Continue the casting pipeline from a PreparedSpellCast.
 /// Handles modal selection, targeting, aura targeting, and mana payment.
 /// Shared by handle_cast_spell and handle_warp_cost_choice.
@@ -24743,19 +24861,14 @@ fn continue_with_prepared(
         .ability_def
         .as_ref()
         .and_then(|a| a.distribute.clone());
-    let bounded_blight = state
-        .objects
-        .get(&prepared.object_id)
-        .is_some_and(|object| {
-            let Some(AdditionalCost::Required(cost)) = &object.additional_cost else {
-                return false;
-            };
-            casting_costs::bounded_blight_cost_max(state, player, prepared.object_id, cost)
-                .is_some()
-        });
-    if bounded_blight
-        || ability_target_legality_needs_chosen_x(&resolved, prepared_distribute.as_ref())
-    {
+    let needs_x = target_selection_needs_x(
+        state,
+        player,
+        prepared.object_id,
+        &resolved,
+        prepared_distribute.as_ref(),
+    );
+    if needs_x {
         if let Some(required_cost) =
             casting_costs::required_additional_cost_can_declare_x(state, player, prepared.object_id)
         {
@@ -24783,168 +24896,79 @@ fn continue_with_prepared(
                 events,
             );
         }
-        if casting_costs::cost_has_x(&prepared.mana_cost) {
-            let mut pending_x = PendingCast::new(
-                prepared.object_id,
-                prepared.card_id,
-                resolved,
-                prepared.mana_cost.clone(),
-            );
-            pending_x.base_cost = Some(prepared.base_mana_cost.clone());
-            pending_x.casting_variant = prepared.casting_variant;
-            pending_x.alternative_cost_keyword = prepared.alternative_cost_keyword.clone();
-            pending_x.casting_permission_index = prepared.casting_permission_index;
-            pending_x.cast_timing_permission = prepared.cast_timing_permission;
-            pending_x.distribute = prepared
-                .ability_def
-                .as_ref()
-                .and_then(|ability| ability.distribute.clone());
-            pending_x.target_constraints = prepared
-                .ability_def
-                .as_ref()
-                .map(|ability| ability.target_constraints.clone())
-                .unwrap_or_default();
-            pending_x.origin_zone = prepared.origin_zone;
-            pending_x.linked_exile.clone_from(&prepared.linked_exile);
-            pending_x.payment_mode = prepared.payment_mode;
-            pending_x.restore_face_down_in_origin_zone = prepared.restore_face_down_in_origin_zone;
-            pending_x.deferred_target_selection = true;
-            state.pending_cast = Some(Box::new(pending_x));
-            return casting_costs::enter_payment_step(state, player, None, events);
-        }
     }
 
-    // CR 601.2b + CR 702.33d: Kicker "instead" spells — prompt for kicker before
-    // building unkicked target slots (Bloodchief's Thirst on Pyrogoyf, #3989).
-    let has_kicker_cost = state
-        .objects
-        .get(&prepared.object_id)
-        .and_then(|obj| obj.additional_cost.as_ref())
-        .is_some_and(|additional| matches!(additional, AdditionalCost::Kicker { .. }));
-    if has_kicker_cost && requires_additional_cost_declaration_before_targets(&resolved) {
-        return casting_costs::begin_target_dependent_additional_cost_declaration(
-            state,
-            player,
-            prepared.object_id,
-            prepared.card_id,
-            resolved,
-            prepared.mana_cost,
-            Some(prepared.base_mana_cost.clone()),
-            prepared.casting_variant,
-            prepared.casting_permission_index,
-            prepared.cast_timing_permission,
-            prepared
-                .ability_def
-                .as_ref()
-                .and_then(|a| a.distribute.clone()),
-            prepared.origin_zone,
-            prepared.payment_mode,
-            prepared.linked_exile.clone(),
-            prepared.alternative_cost_keyword.clone(),
-            events,
-        );
-    } else if (requires_additional_cost_declaration_before_targets(&resolved)
-        || ability_chain_has_gift_delivery(&resolved))
-        && !casting_costs::build_effective_additional_cost_queue(state, player, prepared.object_id)
-            .is_empty()
-    {
-        // CR 601.2b + CR 702.194c + CR 702.174a/m: generalizes the kicker-only
-        // gate above to every OTHER target-dependent "instead" additional cost
-        // with a non-empty effective queue (Teamwork/Bargain/Gift). Gift always
-        // announces before targets when queued (CR 601.2b), including when the
-        // only gift-gated effect is delivery rather than an Instead target set.
-        return casting_costs::begin_target_dependent_additional_cost_declaration(
-            state,
-            player,
-            prepared.object_id,
-            prepared.card_id,
-            resolved,
-            prepared.mana_cost,
-            Some(prepared.base_mana_cost.clone()),
-            prepared.casting_variant,
-            prepared.casting_permission_index,
-            prepared.cast_timing_permission,
-            prepared
-                .ability_def
-                .as_ref()
-                .and_then(|a| a.distribute.clone()),
-            prepared.origin_zone,
-            prepared.payment_mode,
-            prepared.linked_exile.clone(),
-            prepared.alternative_cost_keyword.clone(),
-            events,
-        );
-    }
-
-    let mut target_slots = build_target_slots(state, &resolved)?;
-    // CR 601.2c + CR 601.2d: A fixed-amount divided spell (no X to announce, e.g.
-    // "2 damage divided among up to three targets") must likewise offer at most
-    // one slot per divisible unit — each chosen target needs ≥1 (issue #2856).
-    super::ability_utils::cap_distribution_target_slots(
+    let route = cast_target_route(
         state,
+        player,
+        prepared.object_id,
         &resolved,
         prepared_distribute.as_ref(),
-        &mut target_slots,
-    );
-    if !target_slots.is_empty() {
-        let target_constraints = prepared
+        TargetQuery::Cast {
+            needs_x,
+            cost: &prepared.mana_cost,
+        },
+    )?;
+    let target_constraints = || {
+        prepared
             .ability_def
             .as_ref()
-            .map(|ability| ability.target_constraints.clone())
-            .unwrap_or_default();
-
-        // CR 601.2c + CR 115.1: When a slot is announced by an opponent ("of an
-        // opponent's choice") and the controller has two or more opponents, the
-        // controller first chooses which opponent announces. Defer target
-        // declaration until that choice is recorded; a single-opponent cast has
-        // no decision and proceeds straight through. Each opponent-choice effect
-        // is decided independently — `begin_deferred_target_selection` re-prompts
-        // for every remaining group after this first one is recorded.
-        if let Some(choice) = casting_costs::next_announcing_opponent_choice(&resolved) {
-            // CR 601.2c + CR 115.10a: the announcer is CHOSEN, not targeted, so the
-            // candidate list is the CHOOSABLE opponents.
-            let candidates = crate::game::players::choosable_opponents(state, player);
-            if candidates.len() >= 2 {
-                let mut pending = PendingCast::new(
-                    prepared.object_id,
-                    prepared.card_id,
-                    resolved,
-                    prepared.mana_cost.clone(),
-                );
-                pending.base_cost = Some(prepared.base_mana_cost.clone());
-                pending.casting_variant = prepared.casting_variant;
-                pending.alternative_cost_keyword = prepared.alternative_cost_keyword.clone();
-                pending.casting_permission_index = prepared.casting_permission_index;
-                pending.cast_timing_permission = prepared.cast_timing_permission;
-                pending.distribute = prepared
+            .map(|a| a.target_constraints.clone())
+            .unwrap_or_default()
+    };
+    let flags = route.keyword_declaration_flags();
+    let target_slots = match route {
+        CastTargetRoute::AnnounceX => {
+            let mut pending = pending_cast_from_prepared(&prepared, resolved);
+            pending.target_constraints = target_constraints();
+            (
+                pending.deferred_target_selection,
+                pending.keyword_queue_before_targets,
+            ) = flags;
+            state.pending_cast = Some(Box::new(pending));
+            return casting_costs::enter_payment_step(state, player, None, events);
+        }
+        CastTargetRoute::Kicker | CastTargetRoute::TargetDependent => {
+            return casting_costs::begin_target_dependent_additional_cost_declaration(
+                state,
+                player,
+                prepared.object_id,
+                prepared.card_id,
+                resolved,
+                prepared.mana_cost,
+                Some(prepared.base_mana_cost.clone()),
+                prepared.casting_variant,
+                prepared.casting_permission_index,
+                prepared.cast_timing_permission,
+                prepared
                     .ability_def
                     .as_ref()
-                    .and_then(|a| a.distribute.clone());
-                pending.origin_zone = prepared.origin_zone;
-                pending.linked_exile.clone_from(&prepared.linked_exile);
-                pending.payment_mode = prepared.payment_mode;
-                pending.restore_face_down_in_origin_zone =
-                    prepared.restore_face_down_in_origin_zone;
-                pending.target_constraints = target_constraints;
-                pending.deferred_target_selection = true;
-                return Ok(WaitingFor::ChooseAnnouncingOpponent {
-                    player,
-                    candidates,
-                    choice_index: choice.index,
-                    choice_count: choice.count,
-                    target_type: choice.target_type,
-                    pending_cast: Box::new(pending),
-                    resume_target_prefix: None,
-                });
-            }
+                    .and_then(|a| a.distribute.clone()),
+                prepared.origin_zone,
+                prepared.payment_mode,
+                prepared.linked_exile.clone(),
+                prepared.alternative_cost_keyword.clone(),
+                events,
+            );
         }
-
-        // CR 601.2b: Declare optional sacrifices before choosing targets.
-        if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
-            .is_some()
-            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
-                .is_some()
-        {
+        CastTargetRoute::Opponent(choice, candidates) => {
+            let mut pending = pending_cast_from_prepared(&prepared, resolved);
+            pending.target_constraints = target_constraints();
+            (
+                pending.deferred_target_selection,
+                pending.keyword_queue_before_targets,
+            ) = flags;
+            return Ok(WaitingFor::ChooseAnnouncingOpponent {
+                player,
+                candidates,
+                choice_index: choice.index,
+                choice_count: choice.count,
+                target_type: choice.target_type,
+                pending_cast: Box::new(pending),
+                resume_target_prefix: None,
+            });
+        }
+        CastTargetRoute::KeywordQueue => {
             return casting_costs::begin_keyword_queue_before_targets(
                 state,
                 player,
@@ -24967,36 +24991,10 @@ fn continue_with_prepared(
                 events,
             );
         }
-
-        // CR 702.56a + CR 601.2b: Replicate is a repeatable optional additional
-        // cost, declared before targets through the keyword queue just like
-        // Casualty, so every instance is announced once (CR 702.56b) and the
-        // authority does not offer it again after the targets.
-        if casting_costs::effective_replicate_additional_cost(state, player, prepared.object_id)
-            .is_some()
-        {
-            return casting_costs::begin_keyword_queue_before_targets(
-                state,
-                player,
-                prepared.object_id,
-                prepared.card_id,
-                resolved,
-                prepared.mana_cost,
-                Some(prepared.base_mana_cost.clone()),
-                prepared.casting_variant,
-                prepared.casting_permission_index,
-                prepared.cast_timing_permission,
-                prepared
-                    .ability_def
-                    .as_ref()
-                    .and_then(|a| a.distribute.clone()),
-                prepared.origin_zone,
-                prepared.payment_mode,
-                prepared.linked_exile.clone(),
-                prepared.alternative_cost_keyword.clone(),
-                events,
-            );
-        }
+        CastTargetRoute::Targets(slots) => slots,
+    };
+    if !target_slots.is_empty() {
+        let target_constraints = target_constraints();
 
         // CR 702.48a/b: Offering sacrifice must be declared before targets are chosen.
         // When cast_timing_permission == Offering, the player used Offering to unlock
@@ -25600,52 +25598,21 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
         .ability_def
         .as_ref()
         .and_then(|ability| ability.distribute.clone());
-    if ability_target_legality_needs_chosen_x(&resolved, distribute.as_ref()) {
+    let CastTargetRoute::Targets(mut target_slots) = cast_target_route(
+        state,
+        player,
+        prepared.object_id,
+        &resolved,
+        distribute.as_ref(),
+        TargetQuery::Preview(target_state),
+    )?
+    else {
         return Ok(Vec::new());
-    }
-    // CR 601.2b: Target-dependent kicker/additional-cost declarations happen
-    // before target selection, so defer the preview until the cost is chosen.
-    let has_kicker_cost = state
-        .objects
-        .get(&prepared.object_id)
-        .and_then(|obj| obj.additional_cost.as_ref())
-        .is_some_and(|additional| matches!(additional, AdditionalCost::Kicker { .. }));
-    if has_kicker_cost && requires_additional_cost_declaration_before_targets(&resolved) {
-        return Ok(Vec::new());
-    } else if (requires_additional_cost_declaration_before_targets(&resolved)
-        || ability_chain_has_gift_delivery(&resolved))
-        && !casting_costs::build_effective_additional_cost_queue(state, player, prepared.object_id)
-            .is_empty()
+    };
+    if !target_slots.is_empty()
+        && casting_costs::effective_offering_quality(state, player, prepared.object_id).is_some()
     {
-        // CR 601.2c + CR 702.174a/m: parity with the live-cast gate — defer when
-        // Gift or Instead needs pre-target declaration and the effective queue
-        // is non-empty.
         return Ok(Vec::new());
-    }
-
-    // CR 601.2c: Once all earlier casting choices are known, enumerate the
-    // targets the spell requires.
-    let mut target_slots = build_target_slots(target_state, &resolved)?;
-    if !target_slots.is_empty() {
-        // CR 601.2b: Declare optional sacrifices before choosing targets.
-        if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
-            .is_some()
-            || casting_costs::printed_linked_additional_cost_instance(state, prepared.object_id)
-                .is_some()
-        {
-            return Ok(Vec::new());
-        }
-        // CR 702.56a: Replicate is a repeatable optional additional cost
-        // declared before targets, just like Casualty.
-        if casting_costs::effective_replicate_additional_cost(state, player, prepared.object_id)
-            .is_some()
-        {
-            return Ok(Vec::new());
-        }
-        // CR 702.48a + CR 702.48b: Offering sacrifice is declared before targets.
-        if casting_costs::effective_offering_quality(state, player, prepared.object_id).is_some() {
-            return Ok(Vec::new());
-        }
     }
     super::ability_utils::cap_distribution_target_slots(
         target_state,

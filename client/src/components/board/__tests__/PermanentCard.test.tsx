@@ -54,34 +54,29 @@ vi.mock("../../../components/animation/cardVfx/cardAnchors.ts", async () => {
   };
 });
 
-const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false }));
+const imageMock = vi.hoisted(() => ({ src: "/test.png" as string | null, isLoading: false, realCardImage: false }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({
     src: imageMock.src, isLoading: imageMock.isLoading, isRotated: false, isFlip: false, advanceFailedSource: vi.fn(),
   }),
   useCardBackImage: () => ({ src: "/card-back.png", isLoading: false, advanceFailedSource: vi.fn() }),
 }));
-vi.mock("../../card/CardImage.tsx", () => ({
-  CardImage: ({
-    cardName,
-    faceDown,
-    oracleText,
-    tokenFilters,
-  }: {
-    cardName: string;
-    faceDown?: boolean;
-    oracleText?: string;
-    tokenFilters?: { subtypes?: string[] };
-  }) => (
-    <div
-      aria-label={faceDown ? "Face-down card" : cardName}
-      data-face-down={faceDown ? "true" : "false"}
-      data-oracle-text={oracleText ?? ""}
-      data-token-subtypes={tokenFilters?.subtypes?.join(",") ?? ""}
-      style={{ height: "var(--card-h)", width: "var(--card-w)" }}
-    />
-  ),
-}));
+vi.mock("../../card/CardImage.tsx", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../card/CardImage.tsx")>();
+  return {
+    CardImage: (props: React.ComponentProps<typeof actual.CardImage>) => imageMock.realCardImage ? (
+      <actual.CardImage {...props} />
+    ) : (
+      <div
+        aria-label={props.faceDown ? "Face-down card" : props.cardName}
+        data-face-down={props.faceDown ? "true" : "false"}
+        data-oracle-text={props.oracleText ?? ""}
+        data-token-subtypes={props.tokenFilters?.subtypes?.join(",") ?? ""}
+        style={{ height: "var(--card-h)", width: "var(--card-w)" }}
+      />
+    ),
+  };
+});
 
 
 // GameBoard render dependencies for the board-path test below; none of these are
@@ -2547,6 +2542,26 @@ describe("PermanentCard", () => {
     fireEvent.pointerEnter(container.querySelector('[data-object-id="1"]') as HTMLElement, { pointerType: "mouse" });
 
     expect(queryByLabelText("Exiled Two")).not.toBeNull();
+  });
+
+  it.each([
+    ["a permanent", '[data-permanent-card="1"]', "Test Creature"],
+    ["an exile ghost", '[data-exile-ghost="10"]', "Exiled One"],
+  ])("shows the name tile of %s on the full-card board while its art loads", (_surface, selector, name) => {
+    const gameState = makeState();
+    gameState.objects[1].name = "Test Creature";
+    gameState.objects[10] = makeObject({ id: 10, card_id: 1000, zone: "Exile", name: "Exiled One" });
+    gameState.exile = [10];
+    gameState.derived = { linked_exile_ids: { "1": [10] } };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    Object.assign(imageMock, { src: null, isLoading: true, realCardImage: true });
+    try {
+      const { container } = renderPermanent();
+      const surface = within(container.querySelector<HTMLElement>(selector)!);
+      expect(surface.getByRole("img", { name })).toHaveTextContent(name);
+    } finally {
+      Object.assign(imageMock, { src: "/test.png", isLoading: false, realCardImage: false });
+    }
   });
 
   it("restores host preview when moving from an attachment back to its host", () => {
