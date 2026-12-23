@@ -736,11 +736,12 @@ describe("CardPreview chosen attributes", () => {
         useUiStore.setState({ touchHoldObjectId: null });
         rerender(preview(1));
       });
-      await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+      // Long enough for the hold's last write to land, then until the zoom rests.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
 
       expect(zoom().style.left).not.toBe(heldAt);
       expect(Number.parseFloat(zoom().style.left) + width() / 2).toBeCloseTo(1060, 0);
-      expect(zoom().style.transform).toBe("none");
     } finally {
       act(() => useUiStore.setState({ touchHoldObjectId: null }));
       for (const source of sources) source.remove();
