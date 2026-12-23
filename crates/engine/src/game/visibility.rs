@@ -18,10 +18,12 @@ use crate::types::game_state::{
     ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
-use crate::types::player::PlayerId;
+use crate::types::match_config::MatchPhase;
+use crate::types::player::{Player, PlayerId};
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::players;
+use super::topology::{self, SeatAdmission};
 use super::turn_control;
 
 pub const HIDDEN_CARD_NAME: &str = "Hidden Card";
@@ -773,13 +775,84 @@ fn exempt_from_hiding(
         })
 }
 
-/// CR 400.2: THE single "what may this player see" identity decision, for every object
-/// in every collection this projection redacts, keyed by `ObjectId`.
+/// Hides `obj_id` from a viewer unless they may cast it from where it is
+/// ([`exempt_from_hiding`]).
+fn hide_unless_exempt(
+    state: &GameState,
+    obj_id: ObjectId,
+    can_view_private_for_player: &impl Fn(PlayerId) -> bool,
+    projections: &mut BTreeMap<ObjectId, IdentityProjection>,
+) {
+    let exempt = state
+        .objects
+        .get(&obj_id)
+        .is_some_and(|obj| exempt_from_hiding(state, obj, can_view_private_for_player));
+    if !exempt {
+        projections.insert(obj_id, IdentityProjection::Hidden);
+    }
+}
+
+/// CR 402.3: hides from `viewer` the hands of `owners`, except the cards `viewer` may know: a
+/// revealed card, one they looked at, and the hand of a player whose private information they
+/// may see (CR 723.4).
+fn hide_hands_of(
+    state: &GameState,
+    viewer: PlayerId,
+    owners: impl Iterator<Item = PlayerId>,
+    projections: &mut BTreeMap<ObjectId, IdentityProjection>,
+) {
+    let can_view_private_for_player =
+        |player: PlayerId| viewer_has_private_access_to_player(state, viewer, player);
+    let private_look_visible = privately_looked_at_ids(state, viewer, &can_view_private_for_player);
+    let hand_ids = owners
+        .filter(|&owner| !can_view_private_for_player(owner))
+        .flat_map(|owner| state.players[owner.0 as usize].hand.iter().copied());
+    for obj_id in hand_ids {
+        if !is_visible_revealed_card(state, viewer, obj_id)
+            && !state.viewer_knows_card_identity(viewer, obj_id)
+            && !private_look_visible.contains(&obj_id)
+        {
+            hide_unless_exempt(state, obj_id, &can_view_private_for_player, projections);
+        }
+    }
+}
+
+/// Product policy, not a rule: once the match is over for good, the hand an eliminated player
+/// still holds stays open to everyone. Between the games of a match it is not over.
+fn final_hand_stays_open(state: &GameState, player: &Player) -> bool {
+    state.match_phase == MatchPhase::Completed && player.is_eliminated
+}
+
+/// What one viewer's copy hides: the shared identity decision, and what only a copy must hide.
+fn viewer_copy_projection(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> BTreeMap<ObjectId, IdentityProjection> {
+    let Some(viewer) = viewer else {
+        return identity_projection_for_unseated_viewer(state);
+    };
+    let mut projections = identity_projection_for_viewer(state, viewer);
+    // CR 402.3 + CR 808.5 / CR 810.5: a hand is hidden from everyone but its owner and the
+    // owner's side, alive or not. An id without a seat is on no side.
+    let own_side =
+        topology::team_members_admitting(state, viewer, SeatAdmission::IncludingDeparted);
+    let owners = state
+        .players
+        .iter()
+        .filter(|player| !own_side.contains(&player.id))
+        .filter(|player| !final_hand_stays_open(state, player))
+        .map(|player| player.id);
+    hide_hands_of(state, viewer, owners, &mut projections);
+    projections
+}
+
+/// CR 400.2: the identity decision the rules engine reasons with, for every object in every
+/// collection this projection redacts, keyed by `ObjectId`.
 ///
-/// Two consumers read it: [`filter_state_for_viewer`], which applies all three leaves to
-/// build the wire snapshot, and [`proposer_hidden_view`], which applies the two that
-/// HIDE to build a detection-drive clone. Because there is exactly one such rule, the
-/// drive inherits the shipped answer instead of asserting a second one beside it.
+/// Loop-shortcut detection reads it as is, through [`proposer_hidden_view`], which applies the
+/// two leaves that HIDE to build a detection-drive clone. A copy sent to a viewer starts from it
+/// and hides more ([`viewer_copy_projection`]): the hands of every seat outside the viewer's
+/// side, alive or not. [`filter_state_for_viewer`] applies all three leaves of that.
 ///
 /// Behaviour-preserving as a hoist because the collections are DISJOINT — a battlefield
 /// or stack object is in no hand, library, supplementary deck or exile list — and all
@@ -794,32 +867,17 @@ pub(crate) fn identity_projection_for_viewer(
     let can_view_private_for_player =
         |player: PlayerId| viewer_has_private_access_to_player(state, viewer, player);
     let hide = |projections: &mut BTreeMap<ObjectId, IdentityProjection>, obj_id: ObjectId| {
-        let exempt = state
-            .objects
-            .get(&obj_id)
-            .is_some_and(|obj| exempt_from_hiding(state, obj, &can_view_private_for_player));
-        if !exempt {
-            projections.insert(obj_id, IdentityProjection::Hidden);
-        }
+        hide_unless_exempt(state, obj_id, &can_view_private_for_player, projections);
     };
 
     let private_look_visible = privately_looked_at_ids(state, viewer, &can_view_private_for_player);
 
-    let opponents = players::opponents(state, viewer);
-    let opp_hand_ids: Vec<ObjectId> = opponents
-        .iter()
-        .copied()
-        .filter(|&opp| !can_view_private_for_player(opp))
-        .flat_map(|opp| state.players[opp.0 as usize].hand.iter().copied())
-        .collect();
-    for obj_id in opp_hand_ids {
-        if !is_visible_revealed_card(state, viewer, obj_id)
-            && !state.viewer_knows_card_identity(viewer, obj_id)
-            && !private_look_visible.contains(&obj_id)
-        {
-            hide(&mut projections, obj_id);
-        }
-    }
+    hide_hands_of(
+        state,
+        viewer,
+        players::opponents(state, viewer).into_iter(),
+        &mut projections,
+    );
 
     // CR 701.62a: the manifest dread controller's own view of the two cards it
     // looked at. Every other seat's view of them is `revealed_to_every_seat`.
@@ -2458,17 +2516,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     let private_look_visible =
         privately_looked_at_ids_for_scope(state, viewer, &can_view_private_for_player);
 
-    // CR 400.2 + CR 406.3 + CR 708.5: ONE identity decision per object, taken by the
-    // single authority both this projection and the detection-drive view read, then
-    // dispatched here to the leaf it names. The `match` is wildcard-free, so no leaf can
-    // be dropped or misapplied.
+    // CR 400.2 + CR 406.3 + CR 708.5: one identity decision per object, from
+    // `viewer_copy_projection`: the shared decision the detection-drive view also reads, plus
+    // what only a viewer's copy hides. It is dispatched here to the leaf it names. The `match`
+    // is wildcard-free, so no leaf can be dropped or misapplied.
     //
     // A partially hidden pile shares the face-down history treatment without
     // hiding the public top card as a battlefield object.
-    let identity_projection = match viewer {
-        Some(viewer) => identity_projection_for_viewer(state, viewer),
-        None => identity_projection_for_unseated_viewer(state),
-    };
+    let identity_projection = viewer_copy_projection(state, viewer);
     let mut hidden_zone_change_ids = HashSet::new();
     let mut face_down_observed_ids = HashSet::new();
     let mut hidden_library_ids = HashSet::new();
