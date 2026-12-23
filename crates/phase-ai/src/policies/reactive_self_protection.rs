@@ -404,6 +404,146 @@ mod tests {
         }
     }
 
+    /// The number chosen for one Expel the Interlopers stays on its player until the next
+    /// resolution. The AI answers a second Expel before that one has a number, so the first
+    /// number must not decide whether Adanto Vanguard needs protection.
+    #[test]
+    fn a_number_left_by_an_earlier_expel_does_not_judge_the_next_one() {
+        use crate::policies::context::SearchDepth;
+        use crate::policies::registry::PolicyRegistry;
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        const EXPEL: (&str, &str, &str) = (
+            "Expel the Interlopers",
+            "{3}{W}{W}",
+            "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the chosen number.",
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 13],
+        );
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Plains"; 10]);
+        }
+        let vanguard = scenario.add_creature_from_oracle(
+            P1, "Adanto Vanguard", 1, 1,
+            "As long as this creature is attacking, it gets +2/+0.\nPay 4 life: This creature gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+        ).id();
+        let [first_expel, second_expel, retribution] = [
+            EXPEL,
+            EXPEL,
+            (
+                "Retribution of the Meek",
+                "{2}{W}",
+                "Destroy all creatures with power 4 or greater. They can't be regenerated.",
+            ),
+        ]
+        .map(|(name, cost, text)| {
+            scenario
+                .add_spell_to_hand_from_oracle(P0, name, false, text)
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id()
+        });
+        let mut runner = scenario.build();
+
+        let announce = |runner: &mut GameRunner, spell: ObjectId| {
+            runner.cast(spell).commit();
+            runner
+                .act(GameAction::PassPriority)
+                .expect("give the AI priority");
+        };
+        // No clock and no random draw: the AI takes its best action.
+        let config = AiConfig {
+            temperature: 0.0,
+            ..AiConfig::default().into_measurement(42)
+        };
+        // The AI is P1. This is the action it takes, and the policies that reject Vanguard's.
+        let answer = |runner: &GameRunner| -> (GameAction, Vec<PolicyId>) {
+            let state = runner.state();
+            let spell = state.stack.back().and_then(|entry| entry.ability());
+            assert!(
+                std::iter::successors(spell, |ability| ability.sub_ability.as_deref())
+                    .any(|ability| matches!(ability.effect, Effect::DestroyAll { .. })),
+                "the AI answers a spell that destroys creatures"
+            );
+            let decision = engine::ai_support::build_decision_context(state);
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| {
+                    matches!(candidate.action, GameAction::ActivateAbility { source_id, .. }
+                        if source_id == vanguard)
+                })
+                .expect("the AI can pay 4 life for Vanguard's ability");
+            let context = AiContext::empty(&config.weights);
+            let rejected_by = PolicyRegistry::shared()
+                .verdicts(&PolicyContext {
+                    state,
+                    decision: &decision,
+                    candidate,
+                    ai_player: P1,
+                    config: &config,
+                    context: &context,
+                    cast_facts: None,
+                    search_depth: SearchDepth::Root,
+                })
+                .into_iter()
+                .filter(|(_, verdict)| matches!(verdict, PolicyVerdict::Reject { .. }))
+                .map(|(id, _)| id)
+                .collect();
+            let action = crate::choose_action(state, P1, &config, &mut SmallRng::seed_from_u64(42))
+                .expect("the AI answers");
+            (action, rejected_by)
+        };
+        let pay_life = GameAction::ActivateAbility {
+            source_id: vanguard,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let protects = (pay_life.clone(), vec![]);
+        let keeps_its_life = (
+            GameAction::PassPriority,
+            vec![PolicyId::ReactiveSelfProtection, PolicyId::SelfCostValue],
+        );
+
+        announce(&mut runner, first_expel);
+        assert_eq!(answer(&runner), protects);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve the first Expel");
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "10".to_string(),
+            })
+            .expect("choose 10");
+        assert_eq!(runner.state().objects[&vanguard].zone, Zone::Battlefield);
+
+        // Retribution of the Meek reads no chosen number, and it can't destroy Vanguard.
+        let mut other = GameRunner::from_state(runner.state().clone());
+        announce(&mut other, retribution);
+        assert_eq!(other.state().players[0].chosen_number(), Some(10));
+        assert_eq!(answer(&other), keeps_its_life);
+
+        announce(&mut runner, second_expel);
+        assert_eq!(runner.state().players[0].chosen_number(), Some(10));
+        assert_eq!(answer(&runner), protects);
+
+        // With indestructible, Vanguard is safe from any number.
+        runner.act(pay_life).expect("pay 4 life");
+        runner.resolve_top();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("give the AI priority");
+        assert!(runner.state().objects[&vanguard].has_keyword(&Keyword::Indestructible));
+        assert_eq!(answer(&runner), keeps_its_life);
+    }
+
     fn cast_verdict(state: &GameState, object_id: ObjectId) -> PolicyVerdict {
         let object = state.objects.get(&object_id).expect("cast object exists");
         let candidate = CandidateAction {
