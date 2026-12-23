@@ -7814,6 +7814,52 @@ mod tests {
         assert_eq!(owed(), 0, "the applied cast is no longer owed");
     }
 
+    /// P0 controls Misty Rainforest and a Mountain, with a Forest, an Island and Grizzly Bears in
+    /// its library and `card` in hand; P1 has a library of Mountains. Returns the runner.
+    fn misty_mountain_board(card: &str) -> GameRunner {
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Misty Rainforest", "Mountain"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        for name in ["Forest", "Island", "Grizzly Bears"] {
+            scenario.add_real_card(P0, name, Zone::Library, &db);
+        }
+        scenario.add_real_card(P0, card, Zone::Hand, &db);
+        for _ in 0..10 {
+            scenario.add_real_card(P1, "Mountain", Zone::Library, &db);
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        runner
+    }
+
+    /// The fetch route arms its follow-up cast only when the AI's own checks admit it: Grizzly
+    /// Bears ({1}{G}) off the Mountain and the fetched Forest is armed, while Summoner's Pact
+    /// ("Search your library for a green creature card, reveal it, put it into your hand, then
+    /// shuffle. / At the beginning of your next upkeep, pay {2}{G}{G}. If you don't, you lose the
+    /// game.") cannot be paid for at that upkeep, so no route is armed.
+    #[test]
+    fn fetch_route_arms_only_an_admitted_follow_up_cast() {
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        for (card, admitted) in [("Grizzly Bears", true), ("Summoner's Pact", false)] {
+            let runner = misty_mountain_board(card);
+            for seed in 0..3 {
+                let session = AiSession::arc_from_game(runner.state());
+                let root = choose_action_with_session(
+                    runner.state(),
+                    P0,
+                    &config,
+                    &mut SmallRng::seed_from_u64(seed),
+                    &session,
+                );
+                let armed = (session.prospective_fetch_prompt.read().unwrap()).contains_key(&P0);
+                assert_eq!(armed, admitted, "{card} seed {seed}: {root:?}");
+            }
+        }
+    }
+
     #[test]
     fn certified_pact_route_auto_targets_and_auto_pays_at_upkeep() {
         let (mut runner, pact, _) = pact_route_runner(true, 0);
