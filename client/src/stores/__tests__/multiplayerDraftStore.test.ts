@@ -15,6 +15,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DraftDeckNotSubmittedError,
   draftPodScreen,
   isMultiplayerDraftPodLive,
   useMultiplayerDraftStore,
@@ -24,6 +25,7 @@ import {
 } from "../multiplayerDraftStore";
 import {
   clearDraftSettlementOutbox, draftMatchGameId, loadDraftSettlementOutbox,
+  publishDraftHostLocator, restoreDraftHostLocator,
   type PersistedDraftGuestSession,
   type PersistedDraftHostSession,
 } from "../../services/draftPersistence";
@@ -40,7 +42,12 @@ import {
   uninstallWebLocks,
 } from "../../test/helpers/webLocks";
 import { setSavedDeckTxnLockWaitForTests, withSavedDeckLibrary } from "../../services/savedDeckTransaction";
-import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
+import {
+  DraftPodHostAdapter,
+  type DraftPodHostConfig,
+  type DraftPodHostInstallation,
+  type DraftPodHostStatus,
+} from "../../adapter/draftPodHostAdapter";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { draftViewPresentation, type DraftPlayerView } from "../../adapter/draft-adapter";
 import type { ActionRejection, EngineAdapter, EngineSnapshot, GameState } from "../../adapter/types";
@@ -160,12 +167,44 @@ vi.mock("../../adapter/p2p-adapter", () => ({
   }),
 }));
 
+async function runMockHostInstallation(
+  config: DraftPodHostConfig,
+  installation: DraftPodHostInstallation,
+  status: DraftPodHostStatus = mockHostAdapter.status,
+): Promise<void> {
+  const release = await installation.enter();
+  try {
+    if (!installation.isPreparingCurrent()) {
+      throw new Error("Draft host installation superseded");
+    }
+    const prepared = installation.prepare({
+      roomCode: config.preferredRoomCode ?? mockHostAdapter.roomCode ?? "",
+      status,
+      view: null,
+      workspaceState: null,
+    });
+    if (prepared.locator) {
+      await publishDraftHostLocator(prepared.locator);
+    }
+    if (!installation.isPublishedCurrent(prepared.locator)) {
+      if (prepared.locator) await restoreDraftHostLocator(prepared.locator);
+      throw new Error("Draft host installation publication superseded");
+    }
+    const notify = prepared.commit();
+    notify();
+  } finally {
+    release();
+  }
+}
+
 const mockHostAdapter = {
   onEvent: vi.fn((handler: (event: unknown) => void) => {
     capturedHostEventHandler = handler;
     return vi.fn();
   }),
-  initialize: vi.fn(async () => {}),
+  initialize: vi.fn(async (config: DraftPodHostConfig, installation: DraftPodHostInstallation) => {
+    await runMockHostInstallation(config, installation);
+  }),
   startDraft: vi.fn(async () => {}),
   submitPick: vi.fn(async () => mockView("Drafting")),
   submitPickWithDraftEffect: vi.fn(async () => mockView("Drafting")),
@@ -256,6 +295,7 @@ const matchLoopMock = vi.hoisted(() => ({
 }));
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return { ...mockHostAdapter };
   }),
@@ -869,9 +909,12 @@ describe("multiplayerDraftStore", () => {
 
     it("disposes a superseded in-flight host after its late initialization resolves", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
 
       const first = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -891,9 +934,12 @@ describe("multiplayerDraftStore", () => {
 
     it("keeps a host initialization that began online when connectivity changes before success", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
 
       const hosting = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -910,9 +956,12 @@ describe("multiplayerDraftStore", () => {
 
     it("releases an in-flight host when its owning route aborts", async () => {
       let resolveHost!: () => void;
-      mockHostAdapter.initialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
-        resolveHost = resolve;
-      }));
+      mockHostAdapter.initialize.mockImplementationOnce(async (config, installation) => {
+        await new Promise<void>((resolve) => {
+          resolveHost = resolve;
+        });
+        await runMockHostInstallation(config, installation);
+      });
       const controller = new AbortController();
       const hosting = useMultiplayerDraftStore.getState().hostDraft({
         poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
@@ -1371,6 +1420,8 @@ describe("multiplayerDraftStore", () => {
 
       const assignments: { value: "null" | "owner"; owner: string }[] = [];
       const installCalls: string[] = [];
+      const hostConstructions: string[] = [];
+      const hostInitCalls: { owner: string; argCount: number }[] = [];
       const roles: string[] = [];
       let installDeclared = false;
       // `owner` is the enclosing function declaration or store action.
@@ -1392,6 +1443,17 @@ describe("multiplayerDraftStore", () => {
         }
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "installDraftOwner") {
           installCalls.push(next);
+        }
+        if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "DraftPodHostAdapter") {
+          hostConstructions.push(next);
+        }
+        if (
+          ts.isCallExpression(node)
+          && ts.isPropertyAccessExpression(node.expression)
+          && node.expression.name.text === "initialize"
+          && (next === "installP2PHostThroughTransaction" || next === "hostDraft" || next === "resumeHostedDraft")
+        ) {
+          hostInitCalls.push({ owner: next, argCount: node.arguments.length });
         }
         if (ts.isTypeAliasDeclaration(node) && node.name.text === "InstalledDraftOwner" && ts.isUnionTypeNode(node.type)) {
           for (const member of node.type.types) {
@@ -1429,7 +1491,14 @@ describe("multiplayerDraftStore", () => {
       expect(assignments.filter(({ value, owner }) => value === "owner" && owner !== "installDraftOwner")).toEqual([]);
       expect(assignments.filter(({ value, owner }) => value === "null" && owner !== "detachInstalledDraftOwner")).toEqual([]);
       expect(assignments.some(({ value }) => value === "null")).toBe(true);
-      expect([...installCalls].sort()).toEqual(["hostDraft", "joinDraft", "openNativeOwner", "resumeHostedDraft", "resumeNativeDraft"]);
+      expect([...installCalls].sort()).toEqual([
+        "installP2PHostThroughTransaction",
+        "joinDraft",
+        "openNativeOwner",
+        "resumeNativeDraft",
+      ]);
+      expect(hostConstructions).toEqual(["installP2PHostThroughTransaction"]);
+      expect(hostInitCalls).toEqual([{ owner: "installP2PHostThroughTransaction", argCount: 2 }]);
       // Hostile: none of the retired slots survives under its old name.
       for (const slot of retiredOwnerSlots) expect(text).not.toMatch(new RegExp(`\\b${slot}\\b`));
     });
@@ -2763,7 +2832,9 @@ describe("multiplayerDraftStore", () => {
         const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
         const view = twinView();
         receive({ type: "viewUpdated", view: { ...view, deck_submission_open: false } });
-        await useMultiplayerDraftStore.getState().submitDeck();
+        const closed = await useMultiplayerDraftStore.getState().submitDeck().then(() => "fulfilled" as const, (error: unknown) => error);
+        expect(closed).not.toBe("fulfilled");
+        expect(closed).toBeInstanceOf(DraftDeckNotSubmittedError);
         expect(submit).not.toHaveBeenCalled();
 
         receive({ type: "viewUpdated", view });
@@ -2779,6 +2850,105 @@ describe("multiplayerDraftStore", () => {
         expect(submit).toHaveBeenCalledExactlyOnceWith(
           ["Typhoid Rats", "Forest"], [], undefined, expect.objectContaining({ copySelection: ["isd-foil", null] }),
         );
+      });
+
+      const refusal = () => useMultiplayerDraftStore.getState().submitDeck()
+        .then(() => "fulfilled" as const, (error: unknown) => error);
+
+      it.each([
+        ["host", "exact"], ["guest", "exact"], ["host", "names-only"], ["guest", "names-only"],
+      ] as const)("refuses a deck confirmation made while the interaction lock is held, as %s on the %s route", async (role, route) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        receive({
+          type: "viewUpdated",
+          view: route === "exact" ? twinView() : { ...twinView(), p2p_deck_submission: "NamesOnly" },
+        });
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: true });
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(submit).not.toHaveBeenCalled();
+
+        // Reach guard: the same confirmation reaches the adapter once the lock clears.
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: false });
+        await useMultiplayerDraftStore.getState().submitDeck();
+        expect(submit).toHaveBeenCalledOnce();
+      });
+
+      it.each(["host", "guest"] as const)("refuses a deck confirmation whose session ended before the confirmation, as %s", async (role) => {
+        await enterPodRole(role);
+        const receive = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+        const submit = role === "host" ? mockHostAdapter.submitDeck : mockGuestAdapter.submitDeck;
+        receive({ type: "viewUpdated", view: twinView() });
+        // Reach guard: the confirmation is open while a view and an adapter stand.
+        expect(useMultiplayerDraftStore.getState().view).not.toBeNull();
+        useMultiplayerDraftStore.getState().reset();
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(submit).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation whose owner is replaced while its art resolves", async () => {
+        await enterPodRole("host");
+        capturedHostEventHandler!({ type: "viewUpdated", view: twinView() });
+        const chain = { type: "set" as const, setCode: "bbb", label: "B" };
+        usePreferencesStore.setState({ artChain: [chain], artOverrides: {} });
+        submissionIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+        submissionIo.bounds.mockResolvedValue(undefined);
+        let resolveMetadata!: (printings: PrintingEntry[]) => void;
+        submissionIo.printings.mockReturnValue(new Promise<PrintingEntry[]>((resolve) => { resolveMetadata = resolve; }));
+
+        const pending = refusal();
+        await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
+        // The session ends after the confirmation was dispatched.
+        useMultiplayerDraftStore.getState().reset();
+        resolveMetadata([]);
+
+        const outcome = await pending;
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockHostAdapter.submitDeck).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation whose recovery takes the lock while its art resolves", async () => {
+        await enterPodRole("host");
+        capturedHostEventHandler!({ type: "viewUpdated", view: twinView() });
+        usePreferencesStore.setState({ artChain: [{ type: "set" as const, setCode: "bbb", label: "B" }], artOverrides: {} });
+        submissionIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+        submissionIo.bounds.mockResolvedValue(undefined);
+        let resolveMetadata!: (printings: PrintingEntry[]) => void;
+        submissionIo.printings.mockReturnValue(new Promise<PrintingEntry[]>((resolve) => { resolveMetadata = resolve; }));
+
+        const pending = refusal();
+        await vi.waitFor(() => expect(submissionIo.printings).toHaveBeenCalled());
+        // Reach: the confirmation passed its guard and is awaiting metadata, unlocked.
+        expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(false);
+        useMultiplayerDraftStore.setState({ pickInteractionLocked: true });
+        resolveMetadata([]);
+
+        const outcome = await pending;
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockHostAdapter.submitDeck).not.toHaveBeenCalled();
+      });
+
+      it("refuses a deck confirmation from a guest whose host has left, because no adapter is installed any more", async () => {
+        await enterPodRole("guest");
+        capturedGuestEventHandler!({ type: "viewUpdated", view: twinView() });
+        // Reach: the guest stands on a view and its role before the host leaves.
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest" });
+        expect(useMultiplayerDraftStore.getState().view).not.toBeNull();
+        capturedGuestEventHandler!({ type: "hostLeft", reason: "Host left the draft" });
+
+        const outcome = await refusal();
+        expect(outcome).not.toBe("fulfilled");
+        expect(outcome).toBeInstanceOf(DraftDeckNotSubmittedError);
+        expect(mockGuestAdapter.submitDeck).not.toHaveBeenCalled();
       });
 
       it.each(["host", "guest"] as const)("submits a restored Premier Cube deck by name as %s", async (role) => {

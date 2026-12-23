@@ -1425,14 +1425,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,
@@ -1785,14 +1789,18 @@ mod tests {
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,

@@ -2,12 +2,15 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEven
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
+import { MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, MOVING_CALLOUT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
 const TAIL_INSET_PX = 14;
 /** Frames the placement must hold before the follow loop rests (about half a second). */
 const SETTLED_FRAMES = 30;
+/** Frames the placement must hold before the bubble counts as at rest under the pointer. */
+const REST_FRAMES = 5;
 /** The tail is a rotated square half outside the bubble, bordered on its two outer sides. */
 const TAIL_CLASS = {
   left: "-left-[7px] border-b border-l",
@@ -99,6 +102,14 @@ export function StackCallout({
 }: StackCalloutProps) {
   const [placement, setPlacement] = useState<CalloutPlacement | null>(null);
   const placementRef = useRef<CalloutPlacement | null>(null);
+  // Animation frames the place has held, reset by every move (not by re-renders).
+  const heldFramesRef = useRef(0);
+  // Whether its entrance has played: until then it is still growing, whatever its place does.
+  const enteredRef = useRef(false);
+  const markMoving = () => calloutRef.current?.toggleAttribute(
+    MOVING_CALLOUT_ATTRIBUTE,
+    !(enteredRef.current && heldFramesRef.current >= REST_FRAMES),
+  );
   // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
   // after this component's layout effects, so the follow loop finds the board once the card is in.
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -126,13 +137,15 @@ export function StackCallout({
   useLayoutEffect(() => {
     let frame = 0;
     let stableFrames = 0;
+    if (!isPresent) enteredRef.current = false;
     // Follow the card while it moves (entrance, fan and panel springs, drag, scroll), then
     // rest; scrolling, resizing, pointer movement and every render wake it again.
     const wake = () => {
       stableFrames = 0;
-      if (frame === 0) frame = requestAnimationFrame(place);
+      if (frame === 0) frame = requestAnimationFrame(onFrame);
     };
-    const place = () => {
+    const onFrame = () => place(true);
+    const place = (countsAsFrame: boolean) => {
       frame = 0;
       const card = anchorRef.current;
       const boardElement = card ? card.closest<HTMLElement>(".contain-paint") ?? document.body : null;
@@ -205,24 +218,35 @@ export function StackCallout({
         }
         if (samePlacement(placementRef.current, next)) {
           stableFrames += 1;
+          if (countsAsFrame) heldFramesRef.current += 1;
         } else {
           stableFrames = 0;
+          heldFramesRef.current = 0;
           placementRef.current = next;
           setPlacement(next);
         }
+        markMoving();
       }
-      if (stableFrames < SETTLED_FRAMES) frame = requestAnimationFrame(place);
+      if (stableFrames < SETTLED_FRAMES) frame = requestAnimationFrame(onFrame);
+    };
+    // Whether the mouse on it has itself moved there. A card that holds the mouse during a press
+    // gets its moves, so they are read on the window. Sliding over a still mouse is no movement.
+    const onPointerMove = (event: PointerEvent) => {
+      wake();
+      if (event.pointerType === "touch" || !(event.movementX || event.movementY)) return;
+      const isOnBubble = calloutRef.current?.contains(document.elementFromPoint?.(event.clientX, event.clientY) ?? null) ?? false;
+      calloutRef.current?.toggleAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE, isOnBubble);
     };
     // Place it before the first paint, so it never shows unplaced, then follow by frames.
-    place();
+    place(false);
     window.addEventListener("resize", wake);
     window.addEventListener("scroll", wake, true);
-    window.addEventListener("pointermove", wake, { passive: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", wake);
       window.removeEventListener("scroll", wake, true);
-      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("pointermove", onPointerMove);
     };
   });
 
@@ -247,12 +271,20 @@ export function StackCallout({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") event.currentTarget.removeAttribute(MOUSE_MOVED_ON_CALLOUT_ATTRIBUTE);
+      }}
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${inactive ? "pointer-events-none" : ""}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
       variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
       initial="hidden"
       animate="shown"
       exit="gone"
+      onAnimationComplete={(played) => {
+        if (played !== "shown") return;
+        enteredRef.current = true;
+        markMoving();
+      }}
       transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
       style={{
         left: placement ? placement.left - placement.originLeft : -9999,
