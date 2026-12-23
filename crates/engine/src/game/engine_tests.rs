@@ -14680,45 +14680,6 @@ fn pre_action_play_window_classifies_without_the_prompt() {
     assert!(!variant.continues_settlement);
 }
 
-/// Answers `runner`'s prompts with the highest-scoring legal action, passing at priority, until
-/// `stop` holds.
-fn drive_until(
-    runner: &mut crate::game::scenario::GameRunner,
-    stop: impl Fn(&GameState) -> bool,
-    score: impl Fn(&GameAction) -> i32,
-) {
-    for _ in 0..80 {
-        let state = runner.state();
-        if stop(state) {
-            return;
-        }
-        let action = match &state.waiting_for {
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            _ => crate::ai_support::legal_actions(state)
-                .into_iter()
-                .filter(|action| {
-                    !matches!(
-                        action,
-                        GameAction::PassPriority
-                            | GameAction::CancelCast
-                            | GameAction::UntapLandForMana { .. }
-                            | GameAction::UnspendPoolMana { .. }
-                            | GameAction::BackToManaPayment
-                            | GameAction::Concede { .. }
-                    )
-                })
-                .enumerate()
-                .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
-                .map_or(GameAction::PassPriority, |(_, action)| action),
-        };
-        let shown = format!("{action:?}");
-        runner
-            .act(action)
-            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
-    }
-    panic!("the drive did not stop: {:?}", runner.state().waiting_for);
-}
-
 /// CR 613.1f + CR 702.9a + CR 732.2a: Archetype of Imagination's "Creatures you control have
 /// flying." moved onto the battlefield unflushed gives Sliver Queen's Slivers flying only once the
 /// layers are flushed, and only then does Skycat Sovereign's "This creature gets +1/+1 for each
@@ -14752,7 +14713,7 @@ fn the_growth_waiver_reads_a_count_an_unsettled_keyword_grant_feeds() {
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("Sliver Queen activates");
-        drive_until(&mut runner, |s| s.stack.is_empty(), |_| 0);
+        crate::test_support::drive_until(&mut runner, |s| s.stack.is_empty(), |_| 0);
         frames.push(runner.state().clone());
     }
     let [f0, f1, f2]: [GameState; 3] = frames.try_into().expect("three frames");
@@ -14825,7 +14786,7 @@ fn cast_chain_of_smog(runner: &mut crate::game::scenario::GameRunner, chain: Obj
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Chain of Smog is cast");
-    drive_until(
+    crate::test_support::drive_until(
         runner,
         |s| {
             matches!(
@@ -14852,7 +14813,7 @@ fn next_chain_of_smog_copy(
     target: crate::types::player::PlayerId,
 ) -> GameState {
     let previous = lone_spell_copy(runner.state());
-    drive_until(
+    crate::test_support::drive_until(
         runner,
         |s| lone_spell_copy(s).is_some_and(|copy| Some(copy) != previous),
         chain_of_smog_score(target),

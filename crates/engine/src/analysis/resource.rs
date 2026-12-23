@@ -8215,10 +8215,12 @@ fn ability_acts_only_on(
             .targets
             .iter()
             .all(|t| matches!(t, TargetRef::Object(id) if disregarded(*id)));
-    let set_disregarded = |id: &crate::types::identifiers::TrackedSetId| {
-        sets.get(id).is_some_and(|members| {
-            !members.is_empty() && members.iter().all(|member| disregarded(*member))
-        })
+    let set_disregarded = |target: &TargetFilter| {
+        tracked_set_read(target)
+            .and_then(|id| sets.get(&id))
+            .is_some_and(|members| {
+                !members.is_empty() && members.iter().all(|member| disregarded(*member))
+            })
     };
     let acts_only_on = match &ability.effect {
         Effect::Sacrifice { target, .. }
@@ -8233,15 +8235,14 @@ fn ability_acts_only_on(
             ..
         } => match target {
             TargetFilter::ParentTarget | TargetFilter::LastCreated => targets_disregarded,
-            TargetFilter::TrackedSet { id } => set_disregarded(id),
-            _ => false,
+            target => set_disregarded(target),
         },
         Effect::ChangeZoneAll {
             origin: Some(Zone::Battlefield),
             destination: Zone::Exile | Zone::Hand,
-            target: TargetFilter::TrackedSet { id },
+            target,
             ..
-        } => set_disregarded(id),
+        } => set_disregarded(target),
         _ => false,
     };
     acts_only_on
@@ -8249,6 +8250,17 @@ fn ability_acts_only_on(
             .into_iter()
             .flatten()
             .all(|next| ability_acts_only_on(next, disregarded, sets))
+}
+
+/// CR 603.7c: the tracked set `filter` reads, whole or narrowed to some of its members.
+fn tracked_set_read(
+    filter: &crate::types::ability::TargetFilter,
+) -> Option<crate::types::identifiers::TrackedSetId> {
+    use crate::types::ability::TargetFilter;
+    match filter {
+        TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => Some(*id),
+        _ => None,
+    }
 }
 
 /// CR 603.7c + CR 400.7: `frame` without its delayed triggers that act only on referents gone
@@ -8577,10 +8589,9 @@ pub(crate) fn grown_objects_read_by_another(
                     .filter(|read| {
                         !matches!(
                             read,
-                            SiblingRead::Filtered {
-                                filter: TargetFilter::LastCreated | TargetFilter::TrackedSet { .. },
-                                ..
-                            }
+                            SiblingRead::Filtered { filter, .. }
+                                if matches!(filter, TargetFilter::LastCreated)
+                                    || tracked_set_read(filter).is_some()
                         )
                     })
                     .collect();
@@ -30598,16 +30609,20 @@ mod tests {
         }
     }
 
-    /// Answers `runner`'s prompts with the legal action that names most of `prefer` (accepting a
-    /// "may", targeting `player`, and choosing no further target), passing at priority, until
-    /// `stop` holds.
-    fn drive_preferring(
+    /// Plays `action`, then drives to the next priority over an empty stack, answering each prompt
+    /// with the legal action that names most of `prefer` (accepting a "may", targeting `player`,
+    /// and choosing no further target).
+    fn play_and_settle(
         runner: &mut crate::game::scenario::GameRunner,
+        action: crate::types::actions::GameAction,
         prefer: &[ObjectId],
         player: PlayerId,
-        stop: impl Fn(&GameState) -> bool,
     ) {
         use crate::types::actions::GameAction;
+        let shown = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
         let score = |action: &GameAction| {
             let named = action.related_object_ids();
             prefer.iter().filter(|id| named.contains(id)).count() as i32 * 2
@@ -30621,56 +30636,14 @@ mod tests {
                     GameAction::ChooseTarget { target: Some(TargetRef::Player(p)) } if *p == player
                 ))
         };
-        for _ in 0..80 {
-            let state = runner.state();
-            if stop(state) {
-                return;
-            }
-            let action = match &state.waiting_for {
-                crate::types::game_state::WaitingFor::Priority { .. } => GameAction::PassPriority,
-                _ => crate::ai_support::legal_actions(state)
-                    .into_iter()
-                    .filter(|action| {
-                        !matches!(
-                            action,
-                            GameAction::PassPriority
-                                | GameAction::CancelCast
-                                | GameAction::UntapLandForMana { .. }
-                                | GameAction::UnspendPoolMana { .. }
-                                | GameAction::BackToManaPayment
-                                | GameAction::Concede { .. }
-                        )
-                    })
-                    .enumerate()
-                    .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
-                    .map_or(GameAction::PassPriority, |(_, action)| action),
-            };
-            let shown = format!("{action:?}");
-            runner
-                .act(action)
-                .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
-        }
-        panic!("the drive did not stop: {:?}", runner.state().waiting_for);
-    }
-
-    /// Plays `action`, then drives to the next priority over an empty stack preferring `prefer`.
-    fn play_and_settle(
-        runner: &mut crate::game::scenario::GameRunner,
-        action: crate::types::actions::GameAction,
-        prefer: &[ObjectId],
-        player: PlayerId,
-    ) {
-        let shown = format!("{action:?}");
-        runner
-            .act(action)
-            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
-        drive_preferring(runner, prefer, player, |s| {
+        let settled = |s: &GameState| {
             s.stack.is_empty()
                 && matches!(
                     s.waiting_for,
                     crate::types::game_state::WaitingFor::Priority { .. }
                 )
-        });
+        };
+        crate::test_support::drive_until(runner, settled, score);
     }
 
     fn cast_action(state: &GameState, object_id: ObjectId) -> crate::types::actions::GameAction {
@@ -30864,6 +30837,77 @@ mod tests {
         play_and_settle(&mut runner, action, &tokens[1..], p1);
         assert!(!runner.state().battlefield.contains(&tokens[1]));
         assert_eq!(set_aside(runner.state()), [true], "both tokens sacrificed");
+    }
+
+    /// CR 603.7c + CR 701.21a: Thatcher Revolt's "Sacrifice those tokens at the beginning of the
+    /// next end step", pinned to its three tokens, acts only on what is disregarded when all three
+    /// are: grown, or sacrificed to Altar of Dementia.
+    #[test]
+    fn a_pinned_tracked_set_trigger_is_set_aside_only_when_every_member_is_disregarded() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let altar = sc.add_real_card(p0, "Altar of Dementia", Zone::Battlefield, db);
+        let revolt = sc.add_real_card(p0, "Thatcher Revolt", Zone::Hand, db);
+        for _ in 0..3 {
+            sc.add_real_card(p0, "Mountain", Zone::Battlefield, db);
+        }
+        let mut runner = sc.build();
+        runner.state_mut().loop_detection = crate::types::game_state::LoopDetectionMode::Off;
+        let before = runner.state().clone();
+        let action = cast_action(runner.state(), revolt);
+        play_and_settle(&mut runner, action, &[], p0);
+        let made = runner.state().clone();
+        let tokens: Vec<ObjectId> = made
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| !before.objects.contains_key(id) && made.objects[id].is_token)
+            .collect();
+        assert_eq!(tokens.len(), 3, "reach: three Human tokens");
+        let [trigger] = &made.delayed_triggers[..] else {
+            panic!("one delayed trigger: {:?}", made.delayed_triggers);
+        };
+        assert!(
+            matches!(
+                &trigger.ability.effect,
+                crate::types::ability::Effect::Sacrifice {
+                    target: crate::types::ability::TargetFilter::TrackedSetFiltered { .. },
+                    ..
+                }
+            ),
+            "reach: the sacrifice is pinned to its tokens: {:?}",
+            trigger.ability.effect
+        );
+        let grown = |members: &[ObjectId]| {
+            delayed_trigger_acts_only_on(
+                trigger,
+                &|id| members.contains(&id),
+                &made.tracked_object_sets,
+                made.phase,
+            )
+        };
+        assert!(grown(&tokens), "all three tokens grown");
+        assert!(!grown(&tokens[..2]), "two tokens grown");
+
+        assert_eq!(set_aside(&made), [false], "all three tokens present");
+        for spent in &tokens[..2] {
+            let action = activate_action(runner.state(), altar);
+            play_and_settle(&mut runner, action, &[*spent], p1);
+            assert!(!runner.state().battlefield.contains(spent));
+        }
+        assert_eq!(set_aside(runner.state()), [false], "two tokens sacrificed");
+        let action = activate_action(runner.state(), altar);
+        play_and_settle(&mut runner, action, &tokens[2..], p1);
+        assert!(!runner.state().battlefield.contains(&tokens[2]));
+        assert_eq!(
+            set_aside(runner.state()),
+            [true],
+            "all three tokens sacrificed"
+        );
     }
 
     /// CR 732.2a + CR 603.6a + CR 608.2c: beside Twinflame's token of Grizzly Bears, Dualcaster
