@@ -10,6 +10,7 @@ import { drawAnchors, measureDrawHand, resolveDrawAim } from "../../animation/ca
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { isCardGestureHeld, useUiStore } from "../../../stores/uiStore.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildPendingCast, buildStackEntry, gameStateFactory, manaPaymentWaitingForFactory, playerFactory,
@@ -335,6 +336,108 @@ describe("mobile hand drawer reorder", () => {
     fireEvent.pointerUp(window, { ...contact, clientX: 200 });
     expect(dispatchAction).not.toHaveBeenCalled();
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
+  describe("Escape during a drag", () => {
+    function DrawerWithShortcuts() {
+      useKeyboardShortcuts();
+      return <MobileHandDrawer />;
+    }
+    const escape = { key: "Escape", code: "Escape" };
+
+    /** A drag over the second card with the player's Resolve All armed, which Escape on the board cancels. */
+    const startDrag = () => {
+      useGameStore.setState((s) => ({
+        gameState: { ...s.gameState!, auto_pass: { 0: { type: "UntilStackEmpty" } } } as never,
+      }));
+      render(<DrawerWithShortcuts />);
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(document.querySelector('[data-drawer-slot="9"]'));
+      const handle = screen.getByRole("button", { name: "Drag First to reorder" });
+      fireEvent.pointerDown(handle, contact);
+      fireEvent.pointerMove(window, { ...contact, clientX: 200 });
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+      return handle;
+    };
+
+    it.each([
+      { focus: "on the handle", target: (handle: HTMLElement) => handle },
+      { focus: "outside the drawer", target: () => document.body },
+    ])("drops only the drag while the key is held, with focus $focus", ({ target }) => {
+      const at = target(startDrag());
+      if (at === document.body) (document.activeElement as HTMLElement | null)?.blur();
+      else act(() => at.focus());
+      expect(document.activeElement).toBe(at);
+      fireEvent.keyDown(at, escape);
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+      for (let i = 0; i < 3; i++) fireEvent.keyDown(at, { ...escape, repeat: true });
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+      fireEvent.pointerUp(window, { ...contact, clientX: 200 });
+      fireEvent.keyDown(at, { ...escape, repeat: true });
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+      expect(dispatchAction).not.toHaveBeenCalled();
+
+      fireEvent.keyUp(at, escape);
+      fireEvent.keyDown(at, escape);
+      expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    });
+
+    it("keeps the first press from a menu opened during the drag", () => {
+      const handle = startDrag();
+      const menu = vi.fn();
+      window.addEventListener("keydown", menu, true);
+      try {
+        fireEvent.keyDown(handle, escape);
+        fireEvent.keyDown(handle, { ...escape, repeat: true });
+        expect(menu).not.toHaveBeenCalled();
+        fireEvent.keyUp(handle, escape);
+        fireEvent.keyDown(handle, escape);
+        expect(menu).toHaveBeenCalledTimes(1);
+      } finally {
+        window.removeEventListener("keydown", menu, true);
+      }
+    });
+
+    it("gives the key back once it comes up", () => {
+      const handle = startDrag();
+      fireEvent.keyDown(handle, escape);
+      fireEvent.keyDown(handle, { ...escape, repeat: true });
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
+      fireEvent.keyUp(handle, escape);
+      // Only a listener that is gone lets this one by: a fresh press would end the claim by itself.
+      fireEvent.keyDown(handle, { ...escape, repeat: true });
+      expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    });
+
+    it("leaves the game's own Escape working after the drawer closes", () => {
+      const handle = startDrag();
+      fireEvent.keyDown(handle, escape);
+      fireEvent.keyUp(handle, escape);
+      act(() => useUiStore.getState().setMobileHandOpen(false));
+      expect(dispatchAction).not.toHaveBeenCalled();
+      fireEvent.keyDown(document.body, escape);
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "CancelAutoPass" });
+    });
+
+    it("lets a fresh Escape through when the first one's release was never seen", () => {
+      const handle = startDrag();
+      fireEvent.keyDown(handle, escape);
+      fireEvent.keyDown(handle, escape);
+      expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    });
+
+    it("leaves a new drag alone while the key that ended the last one is still down", () => {
+      const handle = startDrag();
+      fireEvent.keyDown(handle, escape);
+      fireEvent.pointerUp(window, { ...contact, clientX: 200 });
+      expect(dispatchAction).not.toHaveBeenCalled();
+      fireEvent.pointerDown(handle, contact);
+      fireEvent.pointerMove(window, { ...contact, clientX: 200 });
+      fireEvent.keyDown(handle, { ...escape, repeat: true });
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+      fireEvent.pointerUp(window, { ...contact, clientX: 200 });
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "ReorderHand", data: { order: [9, 7, 11] } }, 0);
+      fireEvent.keyUp(handle, escape);
+    });
   });
 
   it.each([
