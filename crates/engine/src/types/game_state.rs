@@ -33191,7 +33191,11 @@ impl PreventedDamage {
                 ]
                 .into_iter(),
             );
-            self.amount = self.amount.saturating_add(other.amount);
+            self.amount = self.amount.checked_add(other.amount).unwrap_or_else(|| {
+                // The clamped total no longer equals the sum of the shares.
+                self.hits = DisplayOnly::default();
+                i32::MAX
+            });
             self.runtime_execute = self.runtime_execute.or(other.runtime_execute);
             if self.damage_source != other.damage_source {
                 self.damage_source = None;
@@ -92300,15 +92304,13 @@ mod legacy_modular_trigger_restore_tests {
 mod prevented_display_tests {
     use super::*;
 
-    fn row(
-        amount: i32,
-        hits: &[(u64, u32)],
-        is_combat: Option<bool>,
-    ) -> (
+    type Row = (
         i32,
         DisplayOnly<im::Vector<PreventedHit>>,
         DisplayOnly<Option<bool>>,
-    ) {
+    );
+
+    fn row(amount: i32, hits: &[(u64, u32)], is_combat: Option<bool>) -> Row {
         let hits = hits
             .iter()
             .map(|&(source, amount)| PreventedHit {
@@ -92319,13 +92321,7 @@ mod prevented_display_tests {
         (amount, DisplayOnly::new(hits), DisplayOnly::new(is_combat))
     }
 
-    fn combined(
-        rows: &[(
-            i32,
-            DisplayOnly<im::Vector<PreventedHit>>,
-            DisplayOnly<Option<bool>>,
-        )],
-    ) -> (Vec<(u64, u32)>, Option<bool>) {
+    fn combined(rows: &[Row]) -> (Vec<(u64, u32)>, Option<bool>) {
         let (hits, is_combat) = combine_prevented_display(rows.iter().map(|(a, h, c)| (*a, h, c)));
         (
             hits.get()
@@ -92360,7 +92356,7 @@ mod prevented_display_tests {
         );
     }
 
-    /// CR 615.5: what a shield already reported comes off the remaining rows.
+    /// CR 615.5 + CR 615.13: what was already paid for comes off the remaining row.
     #[test]
     fn an_already_reported_prefix_comes_off_the_breakdown() {
         let total = row(5, &[(1, 2), (2, 3)], Some(true)).1;
@@ -92374,5 +92370,22 @@ mod prevented_display_tests {
             vec![(2, 2)]
         );
         assert!(prevented_hits_less(&total, &DisplayOnly::default()).is_empty());
+    }
+
+    /// Shares never disagree with the amount beside them: a clamped total has none.
+    #[test]
+    fn a_clamped_total_leaves_the_breakdown_unknown() {
+        let share = |source, amount| PreventedDamage {
+            amount,
+            damage_source: None,
+            runtime_execute: None,
+            hits: PreventedHit::alone(ObjectId(source), amount as u32),
+            is_combat: DisplayOnly::new(Some(true)),
+        };
+        let mut total = share(1, i32::MAX - 1);
+        total.merge(share(2, 1));
+        assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 2));
+        total.merge(share(3, 1));
+        assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 0));
     }
 }

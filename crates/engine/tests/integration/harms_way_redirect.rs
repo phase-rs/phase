@@ -598,8 +598,12 @@ fn answer_partial_redirect(
             source_id,
             target: TargetRef::Object(id),
             amount: 2,
-            ..
+            hits,
+            is_combat: combat,
         } if *source_id == prevention_source && *id == wall
+            // The dealer is named even where `source_id` is the shield's host.
+            && hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(source, 2)])
+            && *combat.get() == Some(is_combat)
     )));
     assert!(result.events.iter().any(|event| matches!(
         event,

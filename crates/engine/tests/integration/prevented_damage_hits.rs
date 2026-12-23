@@ -3,9 +3,10 @@
 //! combat and resolution pipelines.
 
 use engine::game::combat::AttackTarget;
+use engine::game::morph::manifest_card;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::visibility::filter_events_for_viewer;
-use engine::types::ability::TargetRef;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
+use engine::types::ability::{FaceDownProfile, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
@@ -304,32 +305,45 @@ fn the_display_fields_make_no_difference_to_rules_and_load_when_absent() {
     assert_eq!(serde_json::to_value(&full).unwrap(), json);
 }
 
+/// CR 708.5: only its controller may look at a face-down attacker. A hit names it
+/// by id alone, and the opponent's state does not say which card that is.
 #[test]
-fn every_viewer_gets_the_same_ids_and_no_hidden_card() {
+fn a_face_down_attacker_is_named_by_id_and_stays_hidden() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let attacker = scenario.add_creature(P0, "Secret Attacker", 2, 2).id();
+    let attacker = scenario.add_card_to_library_top(P0, "Secret Attacker");
     let fog = scenario
         .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
         .id();
     let mut runner = scenario.build();
-    {
-        let object = runner.state_mut().objects.get_mut(&attacker).unwrap();
-        object.face_down = true;
-    }
+    manifest_card(
+        runner.state_mut(),
+        P0,
+        attacker,
+        attacker,
+        FaceDownProfile::vanilla_2_2(),
+        None,
+        &mut Vec::new(),
+    )
+    .expect("manifest");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&attacker)
+        .unwrap()
+        .summoning_sick = false;
     runner.cast(fog).resolve();
     let events = fight(&mut runner, &[attacker], &[]);
 
     let expected = vec![(TargetRef::Player(P1), 2, vec![(attacker, 2)], Some(true))];
+    let card_as_seen_by = |viewer| {
+        let seen = filter_state_for_viewer(runner.state(), viewer);
+        serde_json::to_string(&seen.objects[&attacker]).unwrap()
+    };
     for viewer in [P0, P1] {
         let seen = filter_events_for_viewer(&events, runner.state(), viewer);
         assert_eq!(prevented(&seen), expected);
-        // A hit is an id and a number: it carries no name for anyone.
-        let hits = seen
-            .iter()
-            .find(|event| matches!(event, GameEvent::DamagePrevented { .. }))
-            .map(|event| serde_json::to_string(event).unwrap())
-            .unwrap();
-        assert!(!hits.contains("Secret Attacker"), "{hits}");
     }
+    assert!(card_as_seen_by(P0).contains("Secret Attacker"));
+    assert!(!card_as_seen_by(P1).contains("Secret Attacker"));
 }
