@@ -1746,7 +1746,6 @@ face = [
   { key = "sarevok, deathbringer", class = "condition_wrong", clauses = ["At the beginning of each player's end step, if no permanents left the battlefield this turn, that player loses X life, where X is Sarevok's power."] },
   { key = "sarpadian empires, vol. vii", class = "dropped_qualifier", clauses = ["{3}, {T}: Create a 1/1 creature token of the chosen color and type."] },
   { key = "sarulf, realm eater", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, if Sarulf has one or more +1/+1 counters on it, you may remove all of them."] },
-  { key = "savage offensive", class = "wrong_object", clauses = ["If this spell was kicked, they get +1/+1 until end of turn."] },
   { key = "saving grace", class = "wrong_duration", clauses = ["When this Aura enters, all damage that would be dealt this turn to you and permanents you control is dealt to enchanted creature instead."] },
   { key = "saw", class = "dropped_qualifier", clauses = ["Whenever equipped creature attacks, you may sacrifice a permanent other than that creature or this Equipment."] },
   { key = "sawblade skinripper", class = "wrong_count", clauses = ["At the beginning of your end step, if you sacrificed one or more permanents this turn, this creature deals that much damage to any target."] },

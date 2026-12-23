@@ -32,6 +32,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -382,6 +383,30 @@ fn add_castable_bake_into_a_pie(scenario: &mut GameScenario, player: PlayerId) -
         .id()
 }
 
+/// War Flare in `player`'s hand with the four lands that pay for it.
+fn add_castable_war_flare(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    for color in [
+        ManaColor::Red,
+        ManaColor::White,
+        ManaColor::Green,
+        ManaColor::Green,
+    ] {
+        scenario.add_basic_land(player, color);
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(
+            player,
+            "War Flare",
+            true,
+            "Creatures you control get +2/+1 until end of turn. Untap those creatures.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::White],
+            generic: 2,
+        })
+        .id()
+}
+
 /// Moves to combat and attacks P1 with `attackers`.
 fn attack_with(runner: &mut GameRunner, attackers: &[ObjectId]) {
     runner.advance_to_combat();
@@ -671,26 +696,7 @@ fn motivated_pony_binds_its_own_attackers_not_an_earlier_population() {
     let bears = add_grizzly_bears(&mut scenario, P0);
     let home = add_grizzly_bears(&mut scenario, P0);
     let egg = add_castable_golden_egg(&mut scenario);
-    for color in [
-        ManaColor::Red,
-        ManaColor::White,
-        ManaColor::Green,
-        ManaColor::Green,
-    ] {
-        scenario.add_basic_land(P0, color);
-    }
-    let flare = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "War Flare",
-            true,
-            "Creatures you control get +2/+1 until end of turn. Untap those creatures.",
-        )
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red, ManaCostShard::White],
-            generic: 2,
-        })
-        .id();
+    let flare = add_castable_war_flare(&mut scenario, P0);
     let mut runner: GameRunner = scenario.build();
     runner.cast(flare).resolve();
     cast_golden_egg(&mut runner, egg);
@@ -710,6 +716,268 @@ fn motivated_pony_binds_its_own_attackers_not_an_earlier_population() {
     assert!(!tapped(state, pony) && !tapped(state, bears));
     assert_eq!(pt(state, home), (Some(4), Some(3)));
     assert!(tapped(state, home));
+}
+
+/// The only attacker dies in response, so the trigger freezes an EMPTY set. War
+/// Flare's earlier, non-empty set must not stand in for it: the creature that
+/// stayed home neither untaps nor gets the +2/+2.
+#[test]
+fn motivated_pony_with_no_attackers_left_does_not_reach_an_earlier_population() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pony = add_motivated_pony(&mut scenario);
+    let home = add_grizzly_bears(&mut scenario, P0);
+    let egg = add_castable_golden_egg(&mut scenario);
+    let flare = add_castable_war_flare(&mut scenario, P0);
+    let bake = add_castable_bake_into_a_pie(&mut scenario, P0);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(flare).resolve();
+    cast_golden_egg(&mut runner, egg);
+    // Fixture setup: tapped after War Flare's own untap.
+    runner.state_mut().objects.get_mut(&home).unwrap().tapped = true;
+    attack_with(&mut runner, &[pony]);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the attack trigger is on the stack"
+    );
+    runner.cast(bake).target_object(pony).commit();
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&pony].zone, Zone::Graveyard);
+    assert_eq!(
+        tracked_sets(state),
+        vec![ids(&[pony, home]), vec![]],
+        "reach guard: the trigger published its own empty set after War Flare's"
+    );
+    assert_eq!(pt(state, home), (Some(4), Some(3)));
+    assert!(tapped(state, home));
+}
+
+// ---------------------------------------------------------------------------
+// Rhystic Shield and Savage Offensive: the only reader of the frozen population
+// is a second mass pump ("They get ...").
+// ---------------------------------------------------------------------------
+
+/// Rhystic Shield in P0's hand with the two Plains that pay for it.
+fn add_castable_rhystic_shield(scenario: &mut GameScenario) -> ObjectId {
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Rhystic Shield",
+            true,
+            "Creatures you control get +0/+1 until end of turn. They get an additional +0/+2 until end of turn unless any player pays {2}.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id()
+}
+
+/// Two more lands for `player`: enough to pay Rhystic Shield's {2}.
+fn add_two_spare_lands(scenario: &mut GameScenario, player: PlayerId) -> [ObjectId; 2] {
+    [
+        scenario.add_basic_land(player, ManaColor::Blue),
+        scenario.add_basic_land(player, ManaColor::Blue),
+    ]
+}
+
+/// Casts Rhystic Shield and gives every payment prompt the answer `pay`.
+/// Returns the players who were asked, in order.
+fn resolve_rhystic_shield(runner: &mut GameRunner, shield: ObjectId, pay: bool) -> Vec<PlayerId> {
+    runner.cast(shield).commit();
+    runner.pass_both_players();
+    let mut asked = Vec::new();
+    while let WaitingFor::UnlessPayment { player, .. } = &runner.state().waiting_for {
+        asked.push(*player);
+        runner
+            .act(GameAction::PayUnlessCost { pay })
+            .expect("the asked player can answer the prompt");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "Rhystic Shield finished resolving"
+    );
+    assert!(runner.state().stack.is_empty());
+    evaluate_layers(runner.state_mut());
+    asked
+}
+
+/// Savage Offensive in P0's hand with the two Mountains that pay for it. Returns
+/// the spell and the Forest that pays the kicker.
+fn add_kickable_savage_offensive(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let text = "Kicker {G} (You may pay an additional {G} as you cast this spell.)\nCreatures you control gain first strike until end of turn. If this spell was kicked, they get +1/+1 until end of turn.";
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Savage Offensive", false, text)
+        .from_oracle_text_with_keywords(&["Kicker"], text)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    (spell, forest)
+}
+
+fn has_first_strike(state: &GameState, id: ObjectId) -> bool {
+    state.objects[&id].has_keyword(&Keyword::FirstStrike)
+}
+
+/// P0 passes priority so that P1 can cast War Flare, which then resolves over
+/// P1's `theirs` alone. This leaves an earlier, non-empty set on record.
+fn resolve_war_flare_for_p1(runner: &mut GameRunner, flare: ObjectId, theirs: ObjectId) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    runner.cast(flare).commit();
+    resolve_stack(runner);
+    assert_eq!(tracked_sets(runner.state()), vec![ids(&[theirs])]);
+    assert_eq!(pt(runner.state(), theirs), (Some(4), Some(3)));
+}
+
+/// CR 118.12a: every player declines, so P0's creatures get both the +0/+1 and
+/// the additional +0/+2.
+#[test]
+fn rhystic_shield_gives_the_additional_toughness_when_nobody_pays() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = add_grizzly_bears(&mut scenario, P0);
+    let b = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    add_two_spare_lands(&mut scenario, P0);
+    add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    let asked = resolve_rhystic_shield(&mut runner, shield, false);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0, P1]);
+    assert_eq!(pt(state, a), (Some(2), Some(5)));
+    assert_eq!(pt(state, b), (Some(2), Some(5)));
+    assert_eq!(pt(state, theirs), (Some(2), Some(2)));
+    assert_eq!(tracked_sets(state), vec![ids(&[a, b])]);
+}
+
+/// CR 118.12a: the first player asked pays {2}, so only the +0/+1 applies.
+#[test]
+fn rhystic_shield_gives_only_the_first_toughness_when_a_player_pays() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    let mine = add_two_spare_lands(&mut scenario, P0);
+    let theirs = add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    let asked = resolve_rhystic_shield(&mut runner, shield, true);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0], "one payment is enough");
+    assert_eq!(
+        mine.map(|land| tapped(state, land)),
+        [true, true],
+        "reach guard: P0 paid the {{2}}"
+    );
+    assert_eq!(theirs.map(|land| tapped(state, land)), [false, false]);
+    assert_eq!(pt(state, bears), (Some(2), Some(3)));
+}
+
+/// CR 608.2c + CR 611.2c: P0 controls no creatures, so "They" names an EMPTY set.
+/// The payment prompts interrupt the resolution, and the set must survive them:
+/// War Flare's earlier, non-empty set must not stand in for it.
+#[test]
+fn rhystic_shield_keeps_its_empty_population_across_the_payment_prompts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let flare = add_castable_war_flare(&mut scenario, P1);
+    let shield = add_castable_rhystic_shield(&mut scenario);
+    add_two_spare_lands(&mut scenario, P0);
+    add_two_spare_lands(&mut scenario, P1);
+    let mut runner: GameRunner = scenario.build();
+    resolve_war_flare_for_p1(&mut runner, flare, theirs);
+    let asked = resolve_rhystic_shield(&mut runner, shield, false);
+
+    let state = runner.state();
+    assert_eq!(asked, vec![P0, P1], "reach guard: both players declined");
+    assert_eq!(pt(state, theirs), (Some(4), Some(3)));
+    assert_eq!(tracked_sets(state), vec![ids(&[theirs]), vec![]]);
+}
+
+/// CR 702.33d: the kicked spell also gives +1/+1 to the creatures that gained
+/// first strike.
+#[test]
+fn savage_offensive_kicked_pumps_the_creatures_that_gained_first_strike() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = add_grizzly_bears(&mut scenario, P0);
+    let b = add_grizzly_bears(&mut scenario, P0);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(offensive).accept_optional().commit();
+    assert!(
+        tapped(runner.state(), forest),
+        "reach guard: P0 paid the kicker"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    for bears in [a, b] {
+        assert_eq!(pt(state, bears), (Some(3), Some(3)));
+        assert!(has_first_strike(state, bears));
+    }
+    assert_eq!(pt(state, theirs), (Some(2), Some(2)));
+    assert!(!has_first_strike(state, theirs));
+    assert_eq!(tracked_sets(state), vec![ids(&[a, b])]);
+}
+
+/// CR 702.33d: not kicked, so the creatures only gain first strike.
+#[test]
+fn savage_offensive_unkicked_only_gives_first_strike() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = add_grizzly_bears(&mut scenario, P0);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    runner.cast(offensive).decline_optional().commit();
+    assert!(!tapped(runner.state(), forest), "P0 did not pay the kicker");
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert!(has_first_strike(state, bears));
+    assert_eq!(pt(state, bears), (Some(2), Some(2)));
+}
+
+/// CR 608.2c + CR 611.2c: P0 controls no creatures, so the kicked "they" names an
+/// EMPTY set. War Flare's earlier, non-empty set must not stand in for it.
+#[test]
+fn savage_offensive_kicked_keeps_its_empty_population() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theirs = add_grizzly_bears(&mut scenario, P1);
+    let flare = add_castable_war_flare(&mut scenario, P1);
+    let (offensive, forest) = add_kickable_savage_offensive(&mut scenario);
+    let mut runner: GameRunner = scenario.build();
+    resolve_war_flare_for_p1(&mut runner, flare, theirs);
+    runner.cast(offensive).accept_optional().commit();
+    assert!(
+        tapped(runner.state(), forest),
+        "reach guard: P0 paid the kicker"
+    );
+    resolve_stack(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(pt(state, theirs), (Some(4), Some(3)));
+    assert!(!has_first_strike(state, theirs));
+    assert_eq!(tracked_sets(state), vec![ids(&[theirs]), vec![]]);
 }
 
 /// Suicidal Charge — the mass head feeds a `GenericEffect { affected:
