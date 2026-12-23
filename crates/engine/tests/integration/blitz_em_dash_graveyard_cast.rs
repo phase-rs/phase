@@ -2650,10 +2650,22 @@ fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_
     for id in &evidence {
         assert_eq!(cancelled.state().objects[id].zone, Zone::Graveyard);
     }
+    // CR 601.2g: a short pool keeps the mana window, as for any other spell.
     let refused = runner
         .act(GameAction::PassPriority)
-        .expect("the unfunded cast reverses");
-    assert!(matches!(refused.waiting_for, WaitingFor::Priority { .. }));
+        .expect_err("the unfunded pass is refused");
+    assert!(
+        format!("{refused:?}").contains("Cannot pay mana cost"),
+        "{refused:?}"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert!(runner.state().pending_cast.is_some());
+    runner
+        .act(GameAction::CancelCast)
+        .expect("the refused cast is cancelled");
     assert_eq!(runner.state().objects[&phoenix].zone, Zone::Graveyard);
     assert_eq!(runner.state().players[0].life, 4);
     for id in &evidence {

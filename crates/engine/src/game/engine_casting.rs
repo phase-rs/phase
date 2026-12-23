@@ -607,13 +607,22 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         })
 }
 
-/// CR 601.2g + CR 733.1: start a separate inverse immediately before
-/// spending mana. Even automatic activations in this input precede the base.
-/// Until the action finishes, the edits map its boundary to that base.
+/// CR 601.2g + CR 733.1: for a cast with no earlier payment, start a
+/// separate inverse immediately before spending mana. Even automatic
+/// activations in this input precede the base. Until the action finishes,
+/// the edits map its boundary to that base.
 pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineError> {
     let Some(root) = &state.spell_cast_reversal else {
         return Ok(());
     };
+    // CR 733.1: a payment made before this point (a cost paid at declaration,
+    // or a permanent tapped for the cost) is refunded only by the whole-cast
+    // inverse. That inverse also reverses the cast's mana abilities, which
+    // the rule lets their controller do. A separate inverse starting here
+    // would keep those abilities and lose the earlier refund.
+    if root.cost_mutations {
+        return Ok(());
+    }
     let generated_mana_since = |state: &GameState, start| {
         state
             .resolved_rules_journal
@@ -626,12 +635,6 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
                 )
             })
     };
-    // CR 733.1: an earlier paid reduction already started the spell's
-    // inverse. With no intervening mana production it contains only spell
-    // payments, so starting over here would lose the earlier refund.
-    if root.cost_mutations && !generated_mana_since(state, root.journal_start) {
-        return Ok(());
-    }
     CAST_START_BOUNDARIES.with(|boundaries| {
         let frames = boundaries.borrow();
         let Some(frame) = frames.last() else {
@@ -662,8 +665,9 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
     })
 }
 
-/// CR 733.1: a typed failure selects the payment inverse. Voluntary cancel
-/// continues to use the full cast inverse, including reversible mana actions.
+/// CR 733.1: a typed failure selects the payment inverse when the cast has
+/// one. Voluntary cancel, and a failure after an earlier payment, use the
+/// full cast inverse, including reversible mana actions.
 pub(super) fn record_failed_spell_payment(
     state: &mut GameState,
     before: &GameState,

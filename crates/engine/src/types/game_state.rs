@@ -14940,8 +14940,9 @@ impl PartialEq for SpellCastReversal {
 
 impl Eq for SpellCastReversal {}
 
-/// CR 733.1: unlike voluntary undo, a failed payment retains mana abilities.
-/// As with the full inverse, only the rules projection participates in equality.
+/// CR 733.1: unlike voluntary undo, a failed payment with no earlier payment
+/// retains mana abilities. As with the full inverse, only the rules projection
+/// participates in equality.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct SpellPaymentInverse {
     pub journal_start: usize,

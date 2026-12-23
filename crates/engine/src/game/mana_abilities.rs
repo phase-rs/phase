@@ -5148,9 +5148,7 @@ fn resume_mana_ability_root_payment(
             }
         },
         ManaAbilityResume::PhyrexianCastPayment { caster, choices } => {
-            super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-                state, caster, &choices, events,
-            )
+            super::casting_costs::resume_phyrexian_mana_payment(state, caster, &choices, events)
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
             super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)

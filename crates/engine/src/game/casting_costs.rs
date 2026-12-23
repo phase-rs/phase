@@ -8129,19 +8129,13 @@ fn commit_mixed_spell(
         Some(resume),
         events,
     )?;
-    // CR 601.2g + CR 733.1: a short pool is retryable while the caster
-    // can still activate a mana ability. A funded but impossible payment
-    // reverses the announcement, without spending any part of the pool.
+    // CR 601.2g: a short pool keeps the mana window, as it does for a
+    // spell with no other cost. The caster can add mana, tap or exile for
+    // the cost, or cancel. An automatic payer reports the failure to its
+    // trial instead. CR 733.1: only a funded but impossible payment reverses
+    // the announcement, and it does so without spending any part of the pool.
     if !spell_cost_is_payable_from_pool(state, player, pending.object_id, &pending.cost) {
-        let no_sources = with_payment_root(state, Some(&pending), |state| {
-            mana_sources::mana_actions_for_player(
-                state,
-                player,
-                mana_abilities::ManaActivationPurpose::Explicit,
-            )
-            .is_empty()
-        });
-        if no_sources || pending.payment_mode == CastPaymentMode::Auto {
+        if pending.payment_mode == CastPaymentMode::Auto {
             return Err(EngineError::SpellCastReversed {
                 player,
                 pending: Box::new(pending),
@@ -19756,35 +19750,44 @@ fn continue_except_sacrificial_mana_payment(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let keep_untapped = sacrificial_tap_sources_to_keep(state, player, cost, object_id);
-    auto_tap_non_sacrificial_mana_sources(
-        state,
-        player,
-        cost,
-        events,
-        object_id,
-        &keep_untapped,
-        Some(&ManaAbilityResume::FinalizePendingManaPayment { player }),
-    );
-    if super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
-        || super::casting::mana_ability_cost_payment_is_paused(state)
-    {
-        return Ok(state.waiting_for.clone());
-    }
-    if pending_cost_is_payable_from_pool(state, player) {
-        return finalize_automatic_mana_payment(state, player, events);
-    }
-    let options = super::mana_sources::activatable_mana_source_selections(state, player)
-        .into_iter()
-        .filter(|selection| selection.penalty == super::mana_sources::ManaSourcePenalty::Sacrifices)
-        .collect::<Vec<_>>();
-    if options.is_empty() {
-        return enter_payment_step(state, player, None, events);
-    }
-    Ok(WaitingFor::ManaSourceSelection {
-        player,
-        options,
-        convoke_mode: None,
+    try_automatic_spell_payment(state, player, events, |state, events| {
+        let keep_untapped = sacrificial_tap_sources_to_keep(state, player, cost, object_id);
+        auto_tap_non_sacrificial_mana_sources(
+            state,
+            player,
+            cost,
+            events,
+            object_id,
+            &keep_untapped,
+            Some(&ManaAbilityResume::FinalizePendingManaPayment { player }),
+        );
+        if super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
+            || super::casting::mana_ability_cost_payment_is_paused(state)
+        {
+            return Ok(state.waiting_for.clone());
+        }
+        if pending_cost_is_payable_from_pool(state, player) {
+            return finalize_mana_payment_with_resume(
+                state,
+                player,
+                ManaAbilityResume::FinalizePendingManaPayment { player },
+                events,
+            );
+        }
+        let options = super::mana_sources::activatable_mana_source_selections(state, player)
+            .into_iter()
+            .filter(|selection| {
+                selection.penalty == super::mana_sources::ManaSourcePenalty::Sacrifices
+            })
+            .collect::<Vec<_>>();
+        if options.is_empty() {
+            return enter_payment_step(state, player, None, events);
+        }
+        Ok(WaitingFor::ManaSourceSelection {
+            player,
+            options,
+            convoke_mode: None,
+        })
     })
 }
 
@@ -25891,13 +25894,6 @@ pub fn finalize_mana_payment(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if let Some(pending) = state
-        .pending_cast
-        .as_mut()
-        .filter(|p| !p.unpaid_spell_costs.is_empty())
-    {
-        pending.payment_mode = CastPaymentMode::Manual;
-    }
     let mana_resume = ManaAbilityResume::ManaPayment {
         outer_player: Some(player),
         convoke_mode: match &state.waiting_for {
@@ -25905,7 +25901,16 @@ pub fn finalize_mana_payment(
             _ => None,
         },
     };
-    finalize_mana_payment_with_resume(state, player, mana_resume, events)
+    let pay = |state: &mut GameState, events: &mut Vec<GameEvent>| {
+        finalize_mana_payment_with_resume(state, player, mana_resume.clone(), events)
+    };
+    // CR 601.2g: convoke and source choices can interrupt Auto, so a pass
+    // lets that payer activate the remaining sources. When the automatic
+    // attempt fails, the pass is judged on the payer's own activations.
+    match trial_automatic_spell_payment(state, events, &pay) {
+        Some(result) => result,
+        None => pay(state, events),
+    }
 }
 
 /// CR 601.2h + CR 605.3b: a paused automatic payment resumes into the payment
@@ -25948,45 +25953,64 @@ pub(super) fn finalize_automatic_mana_payment(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 601.2g–h: a mana-only prediction cannot establish that the
-    // chosen sources leave the other costs payable. Publish the transaction
-    // only on success (including a required payment prompt).
-    if state.pending_cast.as_deref().is_some_and(|pending| {
-        !pending.unpaid_spell_costs.is_empty()
-            && pending.payment_mode == CastPaymentMode::Auto
-            && pending.cost.mana_value() > 0
-    }) {
-        let mut trial = state.clone();
-        let mut trial_events = events.clone();
-        match finalize_mana_payment_with_resume(
-            &mut trial,
+    try_automatic_spell_payment(state, player, events, |state, events| {
+        finalize_mana_payment_with_resume(
+            state,
             player,
             ManaAbilityResume::FinalizePendingManaPayment { player },
-            &mut trial_events,
-        ) {
-            Ok(waiting) => {
-                *state = trial;
-                *events = trial_events;
-                return Ok(waiting);
-            }
-            Err(EngineError::SpellCastReversed { .. }) => {
-                if let Some(pending) = state.pending_cast.as_mut() {
-                    pending.payment_mode = CastPaymentMode::Manual;
-                }
-                return Ok(WaitingFor::ManaPayment {
-                    player,
-                    convoke_mode: None,
-                });
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    finalize_mana_payment_with_resume(
-        state,
+            events,
+        )
+    })
+}
+
+/// CR 601.2g–h: trial the entire automatic choice of sources and settlement.
+/// A required prompt commits its preceding steps. On a failed trial the
+/// payer can choose sources from the untouched position.
+fn try_automatic_spell_payment(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+    pay: impl Fn(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> Result<WaitingFor, EngineError> {
+    trial_automatic_spell_payment(state, events, &pay).unwrap_or(Ok(WaitingFor::ManaPayment {
         player,
-        ManaAbilityResume::FinalizePendingManaPayment { player },
-        events,
-    )
+        convoke_mode: None,
+    }))
+}
+
+/// CR 601.2g–h + CR 733.1: `None` when an automatic payer's attempt would
+/// reverse the spell. The position is then untouched, except that the payer
+/// is Manual. Any other outcome, and every Manual payment, is published.
+fn trial_automatic_spell_payment(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    pay: &impl Fn(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> Option<Result<WaitingFor, EngineError>> {
+    if !state.pending_cast.as_deref().is_some_and(|pending| {
+        !pending.unpaid_spell_costs.is_empty()
+            && pending.payment_mode != CastPaymentMode::Manual
+            && pending.cost.mana_value() > 0
+    }) {
+        return Some(pay(state, events));
+    }
+    let mut trial = state.clone();
+    let mut trial_events = events.clone();
+    match pay(&mut trial, &mut trial_events) {
+        Ok(waiting) => {
+            *state = trial;
+            *events = trial_events;
+            Some(Ok(waiting))
+        }
+        Err(EngineError::SpellCastReversed { .. }) => {
+            state
+                .pending_cast
+                .as_mut()
+                .expect("trial has a pending spell")
+                .payment_mode = CastPaymentMode::Manual;
+            None
+        }
+        Err(error) => Some(Err(error)),
+    }
 }
 
 fn finalize_mana_payment_with_resume(
@@ -25998,7 +26022,7 @@ fn finalize_mana_payment_with_resume(
     // CR 107.4f + CR 601.2f: Pause for per-shard Phyrexian choice if the cost contains
     // Phyrexian mana AND at least one shard has both mana and life options available.
     // `PendingCast` stays in `state.pending_cast` across the pause — the resume handler
-    // in `engine.rs` calls `finalize_mana_payment_with_phyrexian_choices`.
+    // in `engine.rs` calls `resume_phyrexian_mana_payment`.
     if let Some(pending) = state.pending_cast.as_ref() {
         // CR 601.2g-h: Keep the mana window open if the payer still needs
         // to untap. Reject before consuming mana or taking the pending cast.
@@ -26558,6 +26582,19 @@ fn stamp_convoked_creatures(
     crate::game::zones::stamp_cast(state, object_id, |stamp| {
         stamp.convoked_creatures = convoked_creatures.to_vec();
     });
+}
+
+/// CR 107.4f + CR 601.2g–h: the Phyrexian answer and a mana ability it interrupted
+/// resume through the same automatic trial as a payment with no shard choice.
+pub(super) fn resume_phyrexian_mana_payment(
+    state: &mut GameState,
+    player: PlayerId,
+    phyrexian_choices: &[crate::types::game_state::ShardChoice],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    try_automatic_spell_payment(state, player, events, |state, events| {
+        finalize_mana_payment_with_phyrexian_choices(state, player, phyrexian_choices, events)
+    })
 }
 
 /// CR 107.4f + CR 601.2f: Resume cast completion after the caster submits their

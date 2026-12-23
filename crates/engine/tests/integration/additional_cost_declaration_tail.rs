@@ -3964,6 +3964,23 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
                 trail.prompts,
                 ["TargetSelection", "DefilerPayment", "PhyrexianPayment"]
             );
+            // The automatic attempt leaves its sources untouched. Confirm
+            // the same election manually to exercise the reversal.
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert_eq!(
+                runner.state().pending_cast.as_ref().unwrap().payment_mode,
+                CastPaymentMode::Manual
+            );
+            assert_eq!(
+                (life(&runner), pool(&runner)),
+                (if defiler { 3 } else { 5 }, 4)
+            );
+            let retry = drive(&mut runner, GameAction::PassPriority, &ACCEPT_BOTH);
+            assert_eq!(retry.prompts, ["PhyrexianPayment"]);
+            assert!(!retry.refused);
             assert!(matches!(
                 runner.state().waiting_for,
                 WaitingFor::Priority { player: P0 }

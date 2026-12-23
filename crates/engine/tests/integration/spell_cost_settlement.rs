@@ -196,7 +196,7 @@ fn spend_evidence_for_mana(
         r.state().players[0]
             .mana_pool
             .units()
-            .filter(|m| m.color == color)
+            .filter(|m| m.color == color && m.source_id == source)
             .count(),
         1
     );
@@ -363,22 +363,7 @@ fn force_of_will_pitch_filters_hand_and_pays_once() {
     let mut r = s.build();
     announce(&mut r, target, CastPaymentMode::Auto);
     assert_eq!(r.state().objects[&target].zone, Zone::Stack);
-    announce(&mut r, id, CastPaymentMode::Auto);
-    if matches!(
-        r.state().waiting_for,
-        WaitingFor::AlternativeCastChoice { .. }
-    ) {
-        r.act(GameAction::ChooseAlternativeCast {
-            choice: AlternativeCastDecision::Alternative,
-        })
-        .unwrap();
-    }
-    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-        r.choose_first_legal_target().unwrap();
-    }
-    if matches!(r.state().waiting_for, WaitingFor::OptionalCostChoice { .. }) {
-        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
-    }
+    announce_force(&mut r, id, CastPaymentMode::Auto);
     exile(&mut r, id, vec![blue], 0);
     assert_eq!(r.life(P0), 19);
     assert_eq!(r.state().objects[&red].zone, Zone::Hand);
@@ -391,11 +376,7 @@ fn skaab_ruinator_exiles_only_creatures() {
         .map(|_| s.add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2).id())
         .collect();
     s.add_land_to_graveyard(P0, "Island");
-    let oracle = "As an additional cost to cast this spell, exile three creature cards from your graveyard.\nFlying\nYou may cast this card from your graveyard.";
-    let id = s
-        .add_creature_to_hand_from_oracle(P0, "Skaab Ruinator", 5, 6, oracle)
-        .with_mana_cost(cost(1, &[ManaCostShard::Blue; 2]))
-        .id();
+    let id = skaab(&mut s);
     let mut r = s.build();
     announce(&mut r, id, CastPaymentMode::Manual);
     confirm(&mut r);
@@ -688,4 +669,574 @@ fn payment_reversal_mixed_life_shortfall() {
     assert!(r.state().objects[&confluence].tapped);
     assert_eq!(r.life(P0), 259);
     assert_eq!(r.state().players[0].mana_pool, pool);
+}
+
+// CR 601.2g–h + CR 733.1: Defiler pays at declaration, so a failed spell
+// is reversed whole: its life comes back and its mana abilities are reversed.
+fn defiler_window(mode: CastPaymentMode, fifth: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.with_life(P0, 5);
+    s.add_real_card(P0, "Defiler of Flesh", Zone::Battlefield, db);
+    let mut lands: Vec<_> = (0..4)
+        .map(|_| s.add_real_card(P0, "Swamp", Zone::Battlefield, db))
+        .collect();
+    let source = s.add_real_card(P0, fifth, Zone::Battlefield, db);
+    if fifth == "Mana Confluence" {
+        lands.push(source);
+    }
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Enslave", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, spell, mode);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(terror)),
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::DefilerPayment { .. }
+    ));
+    r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    assert_eq!(r.life(P0), 3);
+    (r, spell, lands)
+}
+
+fn manual_defiler_failure(fifth: &str) {
+    let (mut r, spell, lands) = defiler_window(CastPaymentMode::Manual, fifth);
+    for land in &lands {
+        let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+        let tap = actions[land].iter().find(|action| matches!(action, GameAction::TapLandForMana {selection, ..} if selection.mana_type == ManaType::Black)).unwrap();
+        r.act(tap.clone()).unwrap();
+    }
+    r = GameRunner::from_state(crate::support::restore(&crate::support::save(&r)).unwrap());
+    let mut events = confirm(&mut r);
+    if lands.len() == 4 {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::PhyrexianPayment { .. }
+        ));
+        events.extend(
+            r.act(GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayLife],
+            })
+            .unwrap()
+            .events,
+        );
+    }
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty() && r.state().pending_cast.is_none());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.life(P0), 5);
+    assert_eq!(r.state().players[0].life_lost_this_turn, 0);
+}
+#[test]
+fn defiler_refund_after_swamps() {
+    manual_defiler_failure("K'rrik, Son of Yawgmoth");
+}
+#[test]
+fn defiler_refund_after_confluence() {
+    manual_defiler_failure("Mana Confluence");
+}
+
+fn untouched_fallback(r: &GameRunner, lands: &[ObjectId]) {
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "{}",
+        r.waiting_for_kind()
+    );
+    assert_eq!(
+        r.state().pending_cast.as_ref().unwrap().payment_mode,
+        CastPaymentMode::Manual
+    );
+    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.life(P0), 3);
+}
+#[test]
+fn phyrexian_auto_fallback() {
+    let (mut r, _, lands) = defiler_window(CastPaymentMode::Auto, "K'rrik, Son of Yawgmoth");
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::PhyrexianPayment { .. }
+    ));
+    r.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayLife],
+    })
+    .unwrap();
+    untouched_fallback(&r, &lands);
+}
+#[test]
+fn except_sacrificial_auto_fallback() {
+    let (r, _, lands) = defiler_window(
+        CastPaymentMode::AutoExceptSacrificialMana,
+        "Mana Confluence",
+    );
+    untouched_fallback(&r, &lands);
+}
+
+fn convoke_two(r: &mut GameRunner, creatures: [ObjectId; 2]) {
+    for object_id in creatures {
+        r.act(GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        r.state().pending_cast.as_ref().unwrap().payment_mode,
+        CastPaymentMode::Auto
+    );
+}
+#[test]
+fn escaped_convoke_auto_pass() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Venerated Loxodon", Zone::Graveyard, db);
+    let cards = (0..3)
+        .map(|_| s.add_land_to_graveyard(P0, "Island").id())
+        .collect();
+    let creatures = [(); 2].map(|_| s.add_real_card(P0, "Memnite", Zone::Battlefield, db));
+    let lands = [(); 3].map(|_| s.add_basic_land(P0, ManaColor::White));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Auto);
+    convoke_two(&mut r, creatures);
+    confirm(&mut r);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    exile(&mut r, spell, cards, 3);
+}
+#[test]
+fn taxed_convoke_auto_pass_and_ai_continuation() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Stoke the Flames", Zone::Hand, db);
+    let creatures = [(); 2].map(|_| s.add_real_card(P0, "Memnite", Zone::Battlefield, db));
+    let lands = [(); 2].map(|_| s.add_basic_land(P0, ManaColor::Red));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Auto);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(terror)),
+    })
+    .unwrap();
+    convoke_two(&mut r, creatures);
+    assert!(
+        engine::ai_support::witness_payment_continuation(r.state(), &GameAction::PassPriority)
+            .is_some()
+    );
+    let events = confirm(&mut r);
+    completed(&r, &events, spell, 2);
+    assert_eq!(r.life(P0), 17);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+}
+
+#[test]
+fn filtered_graveyard_exile_failure() {
+    let mut s = board(&[ManaType::Blue; 3]);
+    let (source, card) = evidence_board(&mut s);
+    for _ in 0..2 {
+        s.add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2);
+        s.add_land_to_graveyard(P0, "Island");
+    }
+    let id = skaab(&mut s);
+    let mut r = s.build();
+    announce(&mut r, id, CastPaymentMode::Manual);
+    spend_evidence_for_mana(&mut r, id, source, card, ManaType::Blue);
+    assert_eq!(r.state().players[0].mana_pool.total(), 4);
+}
+
+#[test]
+fn filtered_hand_exile_failure() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, db);
+    let familiar = s.add_real_card(P0, "Skirge Familiar", Zone::Battlefield, db);
+    let target = s.add_real_card(P0, "Memnite", Zone::Hand, db);
+    let spell = s.add_real_card(P0, "Force of Will", Zone::Hand, db);
+    let blue = s.add_real_card(P0, "Opt", Zone::Hand, db);
+    let red = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, target, CastPaymentMode::Auto);
+    announce_force(&mut r, spell, CastPaymentMode::Manual);
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::ActivateAbility {
+        source_id: familiar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::PayCost { player: P0, .. }
+    ));
+    r.act(GameAction::SelectCards { cards: vec![blue] })
+        .unwrap();
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none());
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, target);
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&red].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&blue].zone, Zone::Graveyard);
+    assert_eq!(r.life(P0), 20);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+}
+
+fn announce_force(r: &mut GameRunner, id: ObjectId, mode: CastPaymentMode) {
+    announce(r, id, mode);
+    if matches!(
+        r.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        r.act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .unwrap();
+    }
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.choose_first_legal_target().unwrap();
+    }
+    if matches!(r.state().waiting_for, WaitingFor::OptionalCostChoice { .. }) {
+        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    }
+}
+
+fn skaab(s: &mut GameScenario) -> ObjectId {
+    let oracle = "As an additional cost to cast this spell, exile three creature cards from your graveyard.\nFlying\nYou may cast this card from your graveyard.";
+    s.add_creature_to_hand_from_oracle(P0, "Skaab Ruinator", 5, 6, oracle)
+        .with_mana_cost(cost(1, &[ManaCostShard::Blue; 2]))
+        .id()
+}
+
+// CR 601.2g–h + CR 733.1: the target imposes three life. Pay a
+// declaration cost, then spend one of those three life for mana. The failed
+// spell is reversed whole, Mana Confluence's activation included.
+fn declaration_failure(name: &str, mana: &[ManaType]) -> (GameRunner, ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(mana);
+    s.with_life(P0, 3);
+    let spell = s.add_real_card(P0, name, Zone::Hand, db);
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    let creature = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let pitch = s.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db);
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    for _ in 0..6 {
+        let action = match r.state().waiting_for {
+            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 5 },
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(terror)),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::BlightChoice { .. } => GameAction::SelectCards {
+                cards: vec![creature],
+            },
+            WaitingFor::PayCost { .. } => GameAction::SelectCards { cards: vec![pitch] },
+            WaitingFor::ManaPayment { .. } => break,
+            _ => panic!("{}", r.waiting_for_kind()),
+        };
+        r.act(action).unwrap();
+    }
+    let paid = if mana.is_empty() {
+        assert_eq!(
+            r.state().objects[&creature]
+                .counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1),
+            Some(&1)
+        );
+        creature
+    } else {
+        assert_eq!(r.state().objects[&pitch].zone, Zone::Exile);
+        pitch
+    };
+    confluence_red(&mut r, confluence);
+    assert_eq!(r.life(P0), 2);
+    confirm(&mut r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty() && r.state().pending_cast.is_none());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert!(!r.state().objects[&confluence].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), mana.len());
+    assert_eq!(r.life(P0), 3);
+    assert_eq!(r.state().players[0].life_lost_this_turn, 0);
+    (r, paid)
+}
+
+#[test]
+fn declaration_blight_refund() {
+    let (r, creature) = declaration_failure("Cinder Strike", &[]);
+    assert!(r.state().objects[&creature]
+        .counters(Reader::Outside)
+        .is_empty());
+}
+
+#[test]
+fn declaration_exile_refund() {
+    let (r, pitch) = declaration_failure("March of Otherworldly Light", &[ManaType::White; 5]);
+    assert_eq!(r.state().objects[&pitch].zone, Zone::Hand);
+    assert!(r.state().players[0].hand.contains(&pitch));
+}
+
+// CR 601.2g: a pass that the automatic payer cannot complete is judged on
+// the payer's own activations. It keeps the window and taps nothing.
+fn rejected_auto_pass(r: &mut GameRunner, creatures: [ObjectId; 2], unused: [ObjectId; 2]) {
+    convoke_two(r, creatures);
+    let pool = r.state().players[0].mana_pool.clone();
+    let error = r.act(GameAction::PassPriority).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("Cannot pay mana cost"),
+        "{error:?}"
+    );
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(
+        r.state().pending_cast.as_ref().unwrap().payment_mode,
+        CastPaymentMode::Auto
+    );
+    assert!(creatures.iter().all(|id| r.state().objects[id].tapped));
+    assert!(unused.iter().all(|id| !r.state().objects[id].tapped));
+    assert_eq!(r.state().players[0].mana_pool, pool);
+}
+#[test]
+fn short_escaped_convoke_auto_pass_keeps_window() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    crate::support::add_breach(&mut s);
+    let spell = s.add_real_card(P0, "Venerated Loxodon", Zone::Graveyard, db);
+    let creatures = [(); 2].map(|_| s.add_real_card(P0, "Memnite", Zone::Battlefield, db));
+    let lands = [(); 2].map(|_| s.add_basic_land(P0, ManaColor::White));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Auto);
+    rejected_auto_pass(&mut r, creatures, lands);
+}
+
+// CR 702.51a: an untapped creature can still pay for a convoke spell, so
+// a short pass is retryable with or without a cost waiting for settlement.
+#[test]
+fn short_convoke_pass_without_lands_keeps_window() {
+    let db = crate::support::shared_card_db().unwrap();
+    for breach in [false, true] {
+        let mut s = board(&[]);
+        if breach {
+            crate::support::add_breach(&mut s);
+        }
+        let zone = if breach { Zone::Graveyard } else { Zone::Hand };
+        let spell = s.add_real_card(P0, "Venerated Loxodon", zone, db);
+        let creatures = [(); 4].map(|_| s.add_real_card(P0, "Memnite", Zone::Battlefield, db));
+        let white = s.add_real_card(P0, "Savannah Lions", Zone::Battlefield, db);
+        let mut r = s.build();
+        announce(&mut r, spell, CastPaymentMode::Auto);
+        rejected_auto_pass(
+            &mut r,
+            [creatures[0], creatures[1]],
+            [creatures[2], creatures[3]],
+        );
+        assert_eq!(r.state().pending_cast.as_ref().unwrap().object_id, spell);
+        for (object_id, mana_type) in [
+            (creatures[2], ManaType::Colorless),
+            (creatures[3], ManaType::Colorless),
+            (white, ManaType::White),
+        ] {
+            r.act(GameAction::TapForConvoke {
+                object_id,
+                mana_type,
+            })
+            .unwrap();
+        }
+        let events = confirm(&mut r);
+        if breach {
+            assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+        } else {
+            completed(&r, &events, spell, 0);
+        }
+    }
+}
+
+// CR 702.126a + CR 733.1: an artifact tapped for improvise paid part of the
+// cost, so a failed spell untaps it. The whole cast is reversed.
+#[test]
+fn improvise_taps_are_undone_when_a_later_cost_fails() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.with_life(P0, 3);
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Bottle-Cap Blast", Zone::Hand, db);
+    // The Mountain makes the spell payable. Mana Confluence is the wrong source.
+    let mountain = s.add_basic_land(P0, ManaColor::Red);
+    let confluence = s.add_real_card(P0, "Mana Confluence", Zone::Battlefield, db);
+    let artifacts = [(); 4].map(|_| s.add_real_card(P0, "Ornithopter", Zone::Battlefield, db));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(terror)),
+    })
+    .unwrap();
+    for object_id in artifacts {
+        r.act(GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        })
+        .unwrap();
+    }
+    assert!(artifacts.iter().all(|id| r.state().objects[id].tapped));
+    let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+    let red = actions[&confluence]
+        .iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection.mana_type == ManaType::Red)
+        })
+        .unwrap();
+    r.act(red.clone()).unwrap();
+    assert_eq!(r.life(P0), 2);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
+    assert!(artifacts.iter().all(|id| !r.state().objects[id].tapped));
+    assert!(!r.state().objects[&confluence].tapped && !r.state().objects[&mountain].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.life(P0), 3);
+}
+
+// CR 601.2h + CR 733.1: the automatic payment spends mana and then asks for
+// the evidence. Taking Griselbrand with a land leaves too few cards for
+// escape, so the cast is reversed whole: Defiler's life comes back and the
+// engine's own land taps are reversed.
+#[test]
+fn defiler_life_is_refunded_when_a_later_prompt_starves_escape() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let lands = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Defiler of Dreams", Zone::Battlefield, db);
+    let islands = [(); 3].map(|_| s.add_basic_land(P0, ManaColor::Blue));
+    let big = s
+        .add_creature_to_graveyard(P0, "Griselbrand", 7, 7)
+        .with_mana_cost(cost(4, &[ManaCostShard::Black; 4]))
+        .id();
+    let oracle = "As an additional cost to cast this spell, you may collect evidence 6. (Exile cards with total mana value 6 or greater from your graveyard.)\nFlying\nWhen this creature enters, tap target creature. If evidence was collected, put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
+    let spell = s
+        .add_creature_to_graveyard(P0, "Crimestopper Sprite", 2, 2)
+        .from_oracle_text(oracle)
+        .with_mana_cost(cost(2, &[ManaCostShard::Blue]))
+        .id();
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Auto);
+    for prompt in ["DefilerPayment", "OptionalCostChoice"] {
+        assert_eq!(r.waiting_for_kind(), prompt);
+        r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
+    }
+    assert_eq!(r.life(P0), 18);
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::CollectEvidenceChoice { .. }
+        ),
+        "{}",
+        r.waiting_for_kind()
+    );
+    assert!(islands.iter().any(|id| r.state().objects[id].tapped));
+    let events = r
+        .act(GameAction::SelectCards {
+            cards: vec![big, lands[0]],
+        })
+        .unwrap()
+        .events;
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    for id in [spell, big].into_iter().chain(lands) {
+        assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert_eq!(r.life(P0), 20);
+    assert!(islands.iter().all(|id| !r.state().objects[id].tapped));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
+
+// CR 601.2g: this payer taps its non-sacrificial sources before the shard
+// choice, and those legal mana abilities stand when the chosen route fails.
+// The untouched pool still pays the all-mana route.
+#[test]
+fn except_sacrificial_taps_stand_across_a_failed_phyrexian_route() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    s.with_life(P0, 4);
+    let terror = s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+    let spell = s.add_real_card(P0, "Dismember", Zone::Hand, db);
+    let lands = [(); 3].map(|_| s.add_real_card(P0, "Swamp", Zone::Battlefield, db));
+    let mut r = s.build();
+    // The only creature is chosen as the target without a prompt.
+    announce(&mut r, spell, CastPaymentMode::AutoExceptSacrificialMana);
+    assert_eq!(
+        r.state().pending_cast.as_ref().unwrap().ability.targets,
+        [TargetRef::Object(terror)]
+    );
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::PhyrexianPayment { .. }),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayMana, ShardChoice::PayLife],
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(
+        r.state().pending_cast.as_ref().unwrap().payment_mode,
+        CastPaymentMode::Manual
+    );
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    assert_eq!((r.life(P0), r.state().players[0].mana_pool.total()), (4, 3));
+    confirm(&mut r);
+    let events = r
+        .act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayMana, ShardChoice::PayMana],
+        })
+        .unwrap()
+        .events;
+    completed(&r, &events, spell, 3);
+    assert_eq!(r.life(P0), 1);
 }

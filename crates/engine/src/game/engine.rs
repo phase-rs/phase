@@ -7502,7 +7502,7 @@ fn submit_ordinary_phyrexian_choices(
     }
     // CR 118.3a: `finalize_mana_payment_with_phyrexian_choices` clears
     // `active_payment_pins` itself on every Ok/Err path; no caller clear.
-    casting_costs::finalize_mana_payment_with_phyrexian_choices(state, player, choices, events)
+    casting_costs::resume_phyrexian_mana_payment(state, player, choices, events)
 }
 
 fn begin_non_mana_activation(state: &mut GameState, player: PlayerId) -> Option<Vec<ObjectId>> {
