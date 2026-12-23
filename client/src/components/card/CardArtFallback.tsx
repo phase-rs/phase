@@ -126,7 +126,7 @@ export function CardArtFallback({
         {/* The image role sits on the name alone: an `img` hides whatever it
             contains from assistive tech, so the rules text and the reload
             button stay outside it, readable as text and reachable. */}
-        <div role="img" aria-label={name} className={classes.name} style={nameFontPx ? { fontSize: nameFontPx } : undefined}>
+        <div data-card-label={variant === "fullCard" ? "name" : undefined} role="img" aria-label={name} className={classes.name} style={nameFontPx ? { fontSize: nameFontPx } : undefined}>
           {name}
         </div>
         {classes.rules && oracleText && (

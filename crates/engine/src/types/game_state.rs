@@ -26,17 +26,18 @@ use super::ability::{
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
     AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
     CastingPermission, CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint,
-    ChosenAttribute, CoinFlipResult, CommittedDamageRecipient, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DamageInstructionResult,
-    DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
-    Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
-    KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
-    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
-    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    ChosenAttribute, CoinFlipCall, CoinFlipResult, CommittedDamageRecipient,
+    ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope, CopyScale,
+    CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot,
+    DamageInstructionResult, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
+    TargetRef, ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -30567,6 +30568,9 @@ pub enum WaitingFor {
         player: PlayerId,
         results: Vec<bool>,
         keep_count: usize,
+        /// Absent on a legacy paused run; preserve its original interpretation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<CoinFlipCall>,
     },
     /// CR 706.6 + CR 614.1a: A die-roll replacement ("instead roll that many dice
     /// plus one and ignore the lowest roll" — Barbarian Class, Pixie Guide,

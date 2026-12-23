@@ -153,6 +153,7 @@ mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
+mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
 #[cfg(feature = "proptest")]
@@ -221,6 +222,7 @@ mod face_a_dilemma;
 mod face_down_cast_offer;
 mod face_down_cause_marker;
 mod face_down_spell_cost_filter;
+mod face_down_trigger_origins;
 mod face_up_exile_and_two_other_target_witnesses;
 mod fact_or_fiction_pile_separation;
 mod fall_from_favor_monarch_untap;

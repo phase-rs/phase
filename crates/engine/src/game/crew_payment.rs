@@ -101,10 +101,12 @@ impl PriorityTapPaymentAnnouncements {
 
 /// Enumerates the tap-payment families that have a possible non-source payer.
 /// The normal reducers remain authoritative for chosen payer legality and for
-/// payment, including all threshold validation.
+/// payment, including all threshold validation. `split_second_active` is this
+/// window's `keywords::stack_has_split_second`.
 pub(in crate::game) fn priority_tap_payment_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> PriorityTapPaymentAnnouncements {
     let controller = principal.semantic_holder();
     let can_tap_creature = |object_id: ObjectId| {
@@ -135,13 +137,19 @@ pub(in crate::game) fn priority_tap_payment_announcements(
         if !has_other_tappable {
             continue;
         }
-        // CR 602.5 + CR 702.122a + CR 702.171a + CR 702.184a: Crew, Saddle, and
-        // Station are non-mana activated abilities; omit announcements when a
-        // `CantActivateDuring` static prohibits activating abilities of this
-        // permanent so `preflight_priority_window` never hits `ReducerRejected`.
-        if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-            state, controller, object_id,
-        ) {
+        // CR 602.5 + CR 702.61a + CR 702.122a + CR 702.171a + CR 702.184a: Crew,
+        // Saddle, and Station are non-mana activated abilities; omit announcements
+        // when split second or a `CantActivateDuring` static prohibits activating
+        // abilities of this permanent so `preflight_priority_window` never hits
+        // `ReducerRejected`.
+        if super::casting::non_mana_keyword_activation_block_reason(
+            state,
+            controller,
+            object_id,
+            split_second_active,
+        )
+        .is_some()
+        {
             continue;
         }
         if object

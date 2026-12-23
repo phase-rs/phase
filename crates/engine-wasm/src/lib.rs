@@ -5409,6 +5409,40 @@ mod viewer_priority_tests {
         assert!(transition.get("state").is_some());
     }
 
+    mod counter_recipient_board {
+        include!("../../engine/tests/fixtures/counter_recipient_board.rs");
+    }
+
+    /// CR 400.7 + CR 708.5: the snapshot each viewer is sent, as it is serialized.
+    #[test]
+    fn viewer_transition_carries_counter_recipient_incarnation_without_hidden_names() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let board = counter_recipient_board::board(&db);
+        let turn_controller = PlayerId(2);
+        for (state, controller) in [
+            (board.state.clone(), None),
+            (board.controlled_by(turn_controller), Some(turn_controller)),
+        ] {
+            for viewer in [0, 1, 2, 3, 255] {
+                let viewer = viewer_player_id(viewer).unwrap();
+                let filtered = filter_state_for_viewer(&state, viewer);
+                let sent = serde_json::to_value(viewer_transition_snapshot(
+                    &state,
+                    &filtered,
+                    viewer,
+                    &board.events,
+                ))
+                .unwrap();
+                board.assert_view(
+                    viewer,
+                    viewer == PlayerId(0) || Some(viewer) == controller,
+                    &sent["events"],
+                    &sent["state"]["state"],
+                );
+            }
+        }
+    }
+
     #[test]
     fn viewer_transition_rejects_unrepresentable_viewer_ids() {
         assert_eq!(viewer_player_id(255), Ok(PlayerId(255)));
