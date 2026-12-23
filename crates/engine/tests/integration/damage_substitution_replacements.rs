@@ -6957,7 +6957,7 @@ fn check_shared_shield_splits(kind: EffectKind, add_spell: impl Fn(&mut GameScen
         let mut events = cast(
             &mut runner,
             spell,
-            // The batch replaces the sources in their selected order (CR 115.1).
+            // Exercise both orders of choosing the two source targets.
             if baloth_first {
                 vec![
                     object_target(baloth),
