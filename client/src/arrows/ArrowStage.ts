@@ -253,7 +253,7 @@ export class ArrowStage {
    *  elsewhere at once, and nothing need have changed size. */
   private readonly seats = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
     this.watchSeats();
-    this.catchUp();
+    this.catchUp(true);
   });
 
   private watchSeats(): void {
@@ -289,12 +289,13 @@ export class ArrowStage {
   }
 
   /** The board fits its cards in frames of its own, which can come after this one's `tick`.
-   *  Draws again then, so no arrow is painted where its card no longer is. */
-  private catchUp(): void {
+   *  Draws again then, so no arrow is painted where its card no longer is. With `anyway`
+   *  also when no arrow's end moved: the names under a line can have. */
+  private catchUp(anyway = false): void {
     if (!this.input || this.arrows.size === 0) return;
     if (this.showsSomething(this.input)) {
       const seen = glance();
-      if (!this.findEnds(seen, this.drawnAt)) return;
+      if (!this.findEnds(seen, this.drawnAt) && !anyway) return;
       this.draw(this.input, seen, this.drawnAt, 0);
     }
     this.wake();
@@ -680,18 +681,25 @@ const dataOf = (shown: Element, name: string) => picturedData(shown)?.get(name) 
 interface LabelledCard {
   readonly ids: readonly string[];
   readonly angleDeg: number;
-  /** All of it shows, so none of its labels has to be held to the edge of a row. When none of
-   *  it does, its power box can still stick out. */
-  readonly whole: boolean;
+  /** How much of the card and what sticks out of it its row and the window let show. */
+  readonly view: LiveRect | null;
 }
 
-function readCard(card: Element, seen: Seen): LabelledCard {
-  const rect = rectOf(card, seen);
-  const { width, height } = card.getBoundingClientRect();
+/** A label sticks out of its card by less than this much of the card's width. */
+const OVERHANG = 0.5;
+
+function readCard(card: Element): LabelledCard {
+  const whole = card.getBoundingClientRect();
+  const { left, top, width, height } = whole;
+  const out = width * OVERHANG;
+  // Looked up once for a card: going through everything around each label costs far more.
+  const view = shownRect(card, () => visibleRect(
+    card, new DOMRect(left - out, top - out, width + 2 * out, height + 2 * out), picturedData(card) ? closestPictured : undefined,
+  ));
   return {
     ids: [dataOf(card, PERMANENT) ?? "", ...(dataOf(card, "data-grouped-ids")?.split(/\s+/) ?? [])],
-    angleDeg: rect?.outline?.angleDeg ?? 0,
-    whole: rect !== null && rect.width === width && rect.height === height,
+    angleDeg: outlined(card, { left, top, width, height }).outline?.angleDeg ?? 0,
+    view,
   };
 }
 
@@ -706,17 +714,22 @@ function readLabels(seen: Seen): Label[] {
     const element = picturedData(shown) ? closestPictured(shown, `[${PERMANENT}]`) : shown.closest(`[${PERMANENT}]`);
     if (!element) continue;
     let card = cards.get(element);
-    if (!card) cards.set(element, card = readCard(element, seen));
-    const rect = card.whole ? turnedRect(shown, card.angleDeg) : shownRect(shown, partRect);
-    if (rect && rect.width > 0 && rect.height > 0) labels.push({ ...boxOf(rect), ids: card.ids });
+    if (!card) cards.set(element, card = readCard(element));
+    const rect = card.view && within(turnedRect(shown, card.angleDeg), card.view);
+    if (rect) labels.push({ ...boxOf(rect), ids: card.ids });
   }
   return labels;
 }
 
-/** The part of a label that its row shows. */
-function partRect(part: Element): LiveRect {
-  const { left, top, width, height } = visibleRect(part, undefined, picturedData(part) ? closestPictured : undefined);
-  return { left, top, width, height };
+/** The part of `rect` inside `view`, or null when there is none. */
+function within(rect: LiveRect, view: LiveRect): LiveRect | null {
+  const left = Math.max(rect.left, view.left);
+  const top = Math.max(rect.top, view.top);
+  const width = Math.min(rect.left + rect.width, view.left + view.width) - left;
+  const height = Math.min(rect.top + rect.height, view.top + view.height) - top;
+  if (width <= 0 || height <= 0) return null;
+  // A label cut short no longer has its own middle to turn about.
+  return width < rect.width - 0.01 || height < rect.height - 0.01 ? { left, top, width, height } : rect;
 }
 
 /** The box of something on a card that lies turned by `angleDeg`. Working out the turn of

@@ -784,6 +784,22 @@ describe("ArrowLayer", () => {
       uncover();
     });
 
+    it("of the names of a seat no arrow starts or ends in, before the next frame when its still picture comes away", async () => {
+      const { angel } = twoAttackers();
+      const before = label(angel, new DOMRect(505, 505, 90, 14));
+      show(game({ [HILL_GIANT]: ON_JACE }));
+      settle();
+      const { uncover } = cover(angel);
+      const after = new DOMRect(525, 545, 45, 7);
+      boxes.set(angel.children[0], after);
+      settle();
+      expect([isClear(before), isClear(after)]).toEqual([true, false]);
+      uncover();
+      await act(async () => {});
+      expect([isClear(before), isClear(after)]).toEqual([false, true]);
+      settle();
+    });
+
     it("of what shows of a card scrolled halfway out of its row, and of nothing else", () => {
       const { angel } = twoAttackers();
       const row = document.createElement("div");
@@ -798,6 +814,14 @@ describe("ArrowLayer", () => {
       settle();
       expect(isClear(power)).toBe(true);
       expect(cleared(), "the name is scrolled away").toHaveLength(1);
+      // The face ends exactly at the row's edge, and only its power box sticks out.
+      boxes.set(row, new DOMRect(400, 300, 400, 320));
+      moved();
+      settle();
+      expect(cleared()).toEqual([
+        { left: 505, right: 595, top: 505, bottom: 519 }, { left: 630, right: 663, top: 600, bottom: 620 },
+      ]);
+      boxes.set(row, new DOMRect(400, 560, 400, 300));
       // Only the overhang of the power box is left of the card.
       boxes.set(angel, new DOMRect(500, 437, 160, 120));
       boxes.set(name, new DOMRect(505, 442, 90, 14));
