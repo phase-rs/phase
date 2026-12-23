@@ -9499,10 +9499,10 @@ impl IfExtraction {
     }
 }
 
-/// CR 508.1a + CR 509.1a: These conditions refer to creatures declared as
-/// attackers or blockers in the current combat, including creatures since removed
-/// from combat (CR 506.4). A creature that entered attacking or blocking never
-/// "attacked" or "blocked" (CR 508.4 + CR 509.4).
+/// CR 508.1a + CR 509.1g: These conditions refer to creatures that attacked or
+/// blocked in the current combat, including creatures since removed from combat
+/// (CR 506.4). A creature that entered attacking or blocking never "attacked" or
+/// "blocked" (CR 508.4 + CR 509.4).
 fn parse_declared_this_combat_condition(input: &str) -> OracleResult<'_, TriggerCondition> {
     use super::oracle_nom::condition::parse_ge_threshold;
 

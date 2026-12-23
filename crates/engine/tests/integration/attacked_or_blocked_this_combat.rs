@@ -1,6 +1,7 @@
 //! "At end of combat, if this creature attacked or blocked this combat, …"
-//! (CR 511.2 + CR 603.4): the condition reads which exact object was declared as
-//! an attacker or a blocker in the current combat, not what is still in combat.
+//! (CR 511.2 + CR 603.4): the condition reads which exact object attacked or
+//! blocked in the current combat, not what is still in combat. Every attack and
+//! block here is a declared one.
 //!
 //! Every card is built from its verbatim Oracle text (MTGJSON AtomicCards) and
 //! driven through public actions (`DeclareAttackers`, `DeclareBlockers`,
@@ -365,8 +366,8 @@ struct CombatRow {
     outcome: Outcome,
 }
 
-/// CR 603.4 + CR 508.1a + CR 509.1a: the ability triggers when its own source was
-/// declared as an attacker or a blocker this combat, and otherwise not.
+/// CR 603.4 + CR 508.1a + CR 509.1a: the ability triggers when its own source is
+/// the creature declared as an attacker or a blocker, and not for another creature.
 #[test]
 fn home_guard_triggers_only_after_its_own_attack_or_block() {
     let bears = Some(("Grizzly Bears", 2, 2));
@@ -623,25 +624,33 @@ fn a_block_in_an_earlier_combat_does_not_count() {
 
 /// Ruling: "You put the Deserter token onto the battlefield even if you can't put
 /// a -0/-1 counter on Kjeldoran Home Guard." CR 603.4: the recheck asks about the
-/// object that attacked, which is still true after it has left.
+/// object that attacked or blocked, which is still true after it has left.
 #[test]
 fn home_guard_returned_in_response_still_leaves_a_deserter() {
-    let mut s = scenario();
-    let guard = home_guard(&mut s, P0);
-    let unsummon = free_spell(&mut s, P0, "Unsummon", true, UNSUMMON);
-    let mut runner = s.build();
-    attack(&mut runner, 1, &[guard]);
-    to_end_of_combat(&mut runner);
-    assert_eq!(trigger_sources(&runner), vec![guard]);
-    respond(&mut runner, unsummon, guard);
-    assert_eq!(zone(&runner, guard), Zone::Hand);
-    assert_eq!(trigger_sources(&runner), vec![guard], "still on the stack");
-    finish_combat(&mut runner);
-    assert_eq!(deserter_controllers(&runner), vec![P0]);
-    assert_eq!(zone(&runner, guard), Zone::Hand);
-    assert!(runner.state().objects[&guard]
-        .counters(Reader::Outside)
-        .is_empty());
+    for controller in [P0, P1] {
+        let mut s = scenario();
+        let guard = home_guard(&mut s, controller);
+        let other = bears(&mut s, P0);
+        let unsummon = free_spell(&mut s, P0, "Unsummon", true, UNSUMMON);
+        let mut runner = s.build();
+        if controller == P0 {
+            attack(&mut runner, 1, &[guard]);
+        } else {
+            attack(&mut runner, 1, &[other]);
+            block(&mut runner, &[(guard, other)]);
+        }
+        to_end_of_combat(&mut runner);
+        assert_eq!(trigger_sources(&runner), vec![guard]);
+        respond(&mut runner, unsummon, guard);
+        assert_eq!(zone(&runner, guard), Zone::Hand);
+        assert_eq!(trigger_sources(&runner), vec![guard], "still on the stack");
+        finish_combat(&mut runner);
+        assert_eq!(deserter_controllers(&runner), vec![controller]);
+        assert_eq!(zone(&runner, guard), Zone::Hand);
+        assert!(runner.state().objects[&guard]
+            .counters(Reader::Outside)
+            .is_empty());
+    }
 }
 
 // ── R10: entered blocking ───────────────────────────────────────────────
@@ -800,6 +809,11 @@ fn dragster_destroyed_in_response_counts_the_counters_it_had() {
             hand(&runner, P0),
             before + drawn,
             "{starting_counters} velocity counter(s)"
+        );
+        assert_eq!(
+            counters(&runner, vehicle, velocity()),
+            0,
+            "no counter on the destroyed Dragster"
         );
     }
 }
