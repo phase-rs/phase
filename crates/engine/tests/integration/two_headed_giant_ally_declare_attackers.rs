@@ -228,7 +228,7 @@ fn ally_submits_the_combined_declaration() {
     );
 }
 
-/// CR 805.10b: sequential team declaration. The host stages only their own
+/// The host stages only their own
 /// creature; the step does NOT complete — the prompt moves to the ally with
 /// the staged creature excluded. The ally stages theirs, the merged set
 /// commits, and both creatures attack.

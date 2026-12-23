@@ -10901,9 +10901,10 @@ pub enum StagedAttackProgress {
     Incomplete { next: PlayerId },
 }
 
-/// CR 508.1a–e (per-share legality) + CR 508.1d (team bar at completion) +
-/// CR 805.10b (shared-team staging): stage one teammate's share of the
-/// combined attack declaration without committing anything.
+/// Stage one teammate's submission without committing it. CR 508.1a–c
+/// govern attacker and target legality. The full declaration checks
+/// requirements and bands under CR 508.1d–e and must be legal as a whole
+/// under CR 805.10b.
 ///
 /// Each living member stages exactly once (possibly empty); a resubmission is
 /// rejected so a staged share is never silently replaced. Per-submit checks

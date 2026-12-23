@@ -114,9 +114,9 @@ fn commit_validated_staged_attack_declaration(
     // changes zones during the pause is dropped on accept rather than attacking
     // from a stale id. The representative pays for the combined declaration,
     // exactly as the sole submitter always did.
-    if let Some((total_cost, per_creature)) = super::combat::compute_attack_tax(state, &attacks) {
+    if let Some((total_cost, per_creature)) = super::combat::compute_attack_tax(state, attacks) {
         let (snap_attacks, snap_bands) =
-            super::combat::snapshot_attack_declaration(state, &attacks, &bands);
+            super::combat::snapshot_attack_declaration(state, attacks, bands);
         return Ok(WaitingFor::CombatTaxPayment {
             player: state.active_player,
             context: CombatTaxContext::Attacking,
@@ -131,8 +131,8 @@ fn commit_validated_staged_attack_declaration(
 
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
-    super::combat::commit_attack_declaration(state, &attacks, &bands, events);
-    continue_declare_attackers_after_commit(state, &attacks, declaration_start, events)
+    super::combat::commit_attack_declaration(state, attacks, bands, events);
+    continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
 }
 
 /// CR 701.43d + CR 702.154: the seat that decides an optional attack cost for
@@ -1709,8 +1709,15 @@ mod tests {
 
         crate::game::perf_counters::reset();
         let mut events = Vec::new();
-        handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare attackers");
+        handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare attackers");
         let snap = crate::game::perf_counters::snapshot();
 
         assert_eq!(
