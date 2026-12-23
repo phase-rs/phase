@@ -19,7 +19,7 @@ function play(effects: ReturnType<typeof prevented>[], { pace = 1, reduceMotion 
     center: vi.fn(),
   } as unknown as ClassicPresenter;
   const context = { stepEffects: effects, pace, reduceMotion, classic } as unknown as ChoreographyContext;
-  for (const effect of effects) presentDamagePrevented(effect as never, context);
+  for (const effect of effects) presentDamagePrevented(effect as never, context as never);
   return usePreventionCues.getState().cues;
 }
 
