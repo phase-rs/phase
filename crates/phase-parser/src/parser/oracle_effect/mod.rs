@@ -11762,13 +11762,15 @@ fn rebind_controller_to_original(mut clause: ParsedEffectClause) -> ParsedEffect
     clause
 }
 
-fn all_core_type_categories() -> Vec<CoreType> {
+pub(super) fn all_core_type_categories() -> Vec<CoreType> {
+    // CR 205.2a + CR 300.1 + CR 308: All 9 standard card types in Magic.
     vec![
         CoreType::Artifact,
         CoreType::Battle,
         CoreType::Creature,
         CoreType::Enchantment,
         CoreType::Instant,
+        CoreType::Kindred,
         CoreType::Land,
         CoreType::Planeswalker,
         CoreType::Sorcery,
@@ -17415,6 +17417,7 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
             destination,
             tapped,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     }
 
@@ -17500,8 +17503,8 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
 /// [X]'s spellbook [+ destination]" and "conjure a random card from [X]'s spellbook
 /// [+ destination]". Both are the same take-one-card-from-the-spellbook operation as
 /// `draft a card from [X]'s spellbook`, so both map to `Effect::DraftFromSpellbook` — the
-/// resolver reads the spellbook list from the source object, so the printed source name in
-/// the text is irrelevant. The clause tail must be fully consumed (mirroring
+/// card data supplies the spellbook list, so the printed source name in the text is
+/// irrelevant. The clause tail must be fully consumed (mirroring
 /// `try_parse_spellbook_draft`) so an unmodeled rider falls through to `Unimplemented`
 /// rather than parsing to a subtly wrong effect.
 ///
@@ -17550,6 +17553,7 @@ fn try_parse_conjure_from_spellbook(tp: TextPair) -> Option<Effect> {
         destination,
         tapped,
         selection,
+        book: None,
     })
 }
 
@@ -43219,43 +43223,129 @@ fn is_free_cast_exile_instead_rider(input: &str) -> bool {
     .is_ok()
 }
 
-/// CR 707.12 + CR 707.12a + CR 118.9: "Cast [up to N of] {the copies | those
-/// exiled cards} without paying their mana costs" — the cast half of the
-/// "Copy [those cards]. You may cast … the copies" idiom (Baron Helmut Zemo's
-/// Boast). Produces `Effect::CastCopyOfCard` directly, carrying the optional
-/// "up to N" cap as `count` (CR 707.12a: the controller may cast UP TO N of the
-/// copies). The redundant `CopySpell` from the preceding "Copy …" clause is
-/// dropped by `fold_cast_copy_of_card_defs`.
+/// CR 118.9: Shared strict `all_consuming` free-cast rider tail (" [if able]
+/// without paying their/its mana cost(s)[.]"). Separated from the anaphor so
+/// Branch A and Branch B enforce their own allowed anaphors while both fail
+/// closed on any trailing unrecognized rider ("until end of turn", "this
+/// turn", etc.).
+fn parse_without_paying_mana_cost_tail(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(value(
+        (),
+        (
+            opt(tag(" if able")),
+            tag(" without paying "),
+            alt((tag("their"), tag("its"))),
+            tag(" mana cost"),
+            opt(tag("s")),
+            opt(tag(".")),
+            multispace0,
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 707.12a: Parse the optional count/quantifier prefix before "spell(s)" /
+/// "card(s)" inside a "cast <head> from among the copies without paying ..."
+/// clause. Rejects variable `X` (only concrete counts, "any number of", or
+/// bare plural).
+fn parse_from_among_cast_cap_prefix(input: &str) -> OracleResult<'_, Option<QuantityExpr>> {
+    alt((
+        value(None, tag("any number of ")),
+        map(
+            delimited(opt(tag("up to ")), nom_primitives::parse_number, tag(" ")),
+            |n| Some(QuantityExpr::Fixed { value: n as i32 }),
+        ),
+        // Bare plural head ("cast spells from among the copies ...") carries no prefix.
+        map(peek(alt((tag("spells"), tag("cards")))), |_| None),
+    ))
+    .parse(input)
+}
+
+/// CR 202.3 + CR 707.12a: Parse a concrete total-mana-value upper bound
+/// ("6 or less") for `ChooseFromZoneConstraint::TotalManaValue`. Rejects
+/// variable `X` (via `peek(parse_number)`) and non-`LE` comparators.
+fn parse_total_mv_le_only(input: &str) -> OracleResult<'_, ChooseFromZoneConstraint> {
+    map(
+        verify(
+            preceded(
+                peek(nom_primitives::parse_number),
+                search::parse_total_mana_value_comparator,
+            ),
+            |(cmp, _)| *cmp == Comparator::LE,
+        ),
+        |(comparator, value)| ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+    )
+    .parse(input)
+}
+
+/// CR 707.12 + CR 707.12a + CR 118.9: Recognize copy-cast clauses of the form:
+/// - Branch A (direct anaphor): "cast [up to N of | N of] {the copies | those
+///   exiled cards} [if able] without paying {their|its} mana cost[s][.]"
+/// - Branch B (`from among` copies only): "cast [any number of | [up to ]N]
+///   spell(s)/card(s) [with total mana value M or less] from among the copies
+///   [if able] without paying {their|its} mana cost[s][.]"
 ///
-/// Scoped to the copies-specific anaphors ("the copies" / "those exiled cards")
-/// plus the free-cast rider, so the long-standing `CopySpell + CastFromZone`
-/// fold path (the 13 existing cast-a-copy cards) is left untouched.
+/// The redundant `CopySpell` from the preceding "Copy …" clause is dropped by
+/// `fold_cast_copy_of_card_defs`. Branch B strictly requires `"the copies"` so
+/// non-copy `"from among those exiled cards"` stays on `try_parse_cast_effect`
+/// (`Effect::CastFromZone`). `"any number of "` is accepted only in Branch B
+/// (`parse_from_among_cast_cap_prefix`), not Branch A, so `ExiledBySource`
+/// copy-cast cards stay on their existing path. Both branches fail closed via
+/// `all_consuming` on any unrecognized filter, comparator, variable `X`, or
+/// trailing rider.
 fn try_parse_cast_copies_with_count(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("cast ").parse(lower).ok()?;
-    // CR 707.12a: optional "up to N of " / "N of " cap on how many copies to cast.
-    let (rest, count) = parse_cast_copies_count_prefix(rest);
-    // CR 707.12: the copies created by the preceding "Copy …" clause.
-    let (rest, _) = alt((
+
+    // Branch A (direct anaphor): optional "[up to ]N of " prefix followed by
+    // "the copies" or "those exiled cards" and the strict free-cast rider tail.
+    let (after_prefix, count) = parse_cast_copies_count_prefix(rest);
+    if let Ok((after_anaphor, _)) = alt((
         tag::<_, _, OracleError<'_>>("the copies"),
         tag("those exiled cards"),
     ))
-    .parse(rest)
-    .ok()?;
-    // CR 118.9: require the free-cast rider so this only matches the copy-cast
-    // idiom and never a paid cast.
-    if !scan_contains_phrase(rest, "without paying") {
-        return None;
+    .parse(after_prefix)
+    {
+        parse_without_paying_mana_cost_tail(after_anaphor).ok()?;
+        return Some(Effect::CastCopyOfCard {
+            target: tracked_set_filter(),
+            cost: ManaCost::zero(),
+            count,
+            constraint: None,
+        });
     }
+
+    // Branch B (`from among` form — STRICTLY "the copies" only): operates on
+    // `rest` right after "cast ".
+    let (_, (head, _, _, _)) = (
+        take_until::<_, _, OracleError<'_>>("from among "),
+        tag("from among "),
+        tag("the copies"),
+        parse_without_paying_mana_cost_tail,
+    )
+        .parse(rest)
+        .ok()?;
+    let (_, (count, _noun, constraint, _)) = all_consuming((
+        parse_from_among_cast_cap_prefix,
+        alt((tag("spells"), tag("spell"), tag("cards"), tag("card"))),
+        opt(preceded(
+            tag(" with total mana value "),
+            parse_total_mv_le_only,
+        )),
+        multispace0,
+    ))
+    .parse(head)
+    .ok()?;
     Some(Effect::CastCopyOfCard {
         target: tracked_set_filter(),
         cost: ManaCost::zero(),
         count,
+        constraint,
     })
 }
 
-/// Parse an optional "[up to ]N of " count prefix, returning the remainder and
-/// the captured `count` (`None` when no count prefix is present). Word and digit
-/// numbers are accepted (`nom_primitives::parse_number`: "three" → 3).
+/// Parse an optional `"[up to ]N of "` count prefix, returning the remainder
+/// and the captured `count` (`None` when no count prefix is present). Word and
+/// digit numbers are accepted (`nom_primitives::parse_number`: "three" → 3).
 fn parse_cast_copies_count_prefix(input: &str) -> (&str, Option<QuantityExpr>) {
     let after_upto = opt(tag::<_, _, OracleError<'_>>("up to "))
         .parse(input)
@@ -48809,14 +48899,21 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
         // member-driven "for each card exiled this way" loop is not a
         // multiplicity either: the resolver already covers every tracked-set
         // member in one pass (the Case 2 rationale), so it is dropped too.
-        if let Effect::CastCopyOfCard { count, .. } = &*defs[index + 1].effect {
+        if let Effect::CastCopyOfCard {
+            count, constraint, ..
+        } = &*defs[index + 1].effect
+        {
             let member_driven = matches!(
                 defs[index].repeat_for,
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. },
                 })
             );
-            let multiplicity = if count.is_none() && !member_driven {
+            // CR 707.12a: Only an uncapped, unconstrained cast carries the
+            // copy half's multiplicity — a whole-set constraint (such as total
+            // mana value 6 or less) spans all copies at once and must not be
+            // multiplied across iterations.
+            let multiplicity = if count.is_none() && constraint.is_none() && !member_driven {
                 defs[index].repeat_for.take()
             } else {
                 None
@@ -48863,6 +48960,7 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
                 target: tracked_set_filter(),
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             };
             defs[index].optional = false;
             defs[index].repeat_for = None;
@@ -64089,6 +64187,8 @@ fn try_parse_put_zone_change_parts(
             // (see `parse_total_target_constraint` in `lower.rs`).
             let stripped_mv = strip_total_mana_value_target_phrase(target_text);
             let target_text: &str = stripped_mv.as_deref().unwrap_or(target_text);
+            let stripped_distinct = lower::strip_distinct_card_types_target_phrase(target_text);
+            let target_text: &str = stripped_distinct.as_deref().unwrap_or(target_text);
             // CR 400.7 + CR 110.2a: Mass put-onto-battlefield text moves every
             // matching object from the origin zone. Strip the mass quantifier
             // before target parsing so the filter mirrors the `return all`

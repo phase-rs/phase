@@ -61,6 +61,7 @@ export function PTBox({
       : undefined;
   return (
     <div
+      data-card-label="power"
       className={`absolute bottom-0 z-20 flex items-center gap-px bg-black/80 font-bold leading-none ${position === "left" ? "left-0 rounded-tr" : "right-0 rounded-tl"}`}
       title={title}
       style={ptBoxStyle}

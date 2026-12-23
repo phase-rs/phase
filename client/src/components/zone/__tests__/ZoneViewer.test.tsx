@@ -297,7 +297,7 @@ describe("ZoneViewer", () => {
       // Another surface's refusal holds previews back; the pointer rests on the viewer's card.
       act(() => {
         useUiStore.getState().suppressCardReturnPreview("other-surface-refusal");
-        useUiStore.getState().requestInspect(7, 0, "hover", "cursor");
+        useUiStore.getState().requestInspect(7, undefined, "hover", "cursor");
       });
       expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: 7 });
 

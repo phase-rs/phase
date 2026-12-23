@@ -19,7 +19,7 @@ use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
-    GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
+    CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::{ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -27,7 +27,7 @@ use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
@@ -128,6 +128,9 @@ fn reconstruct_initial_state_for_version(
         header.player_count,
         header.seed,
     );
+    if format_version < COPIED_CARD_DATA_FORMAT_VERSION {
+        state.copied_card_data = CopiedCardData::HeldByPermanent;
+    }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
             state.format_config.topology()
@@ -3353,9 +3356,12 @@ mod tests {
 
     fn assert_coin_replay_boundary(initial: &GameState, live: &GameState, mut log: ReplayLog) {
         let settlement_index = log.actions.last().unwrap().seq;
-        let mut current = player_from(initial, log.clone());
-        assert_eq!(current.seek(current.len()).unwrap(), live);
-        log.format_version = Some(FACE_ONLY_COIN_FORMAT_VERSION - 1);
+        for version in [13, REPLAY_FORMAT_VERSION] {
+            log.format_version = Some(version);
+            let mut current = player_from(initial, log.clone());
+            assert_eq!(current.seek(current.len()).unwrap(), live, "{version}");
+        }
+        log.format_version = Some(12);
         let mut old = player_from(initial, log);
         assert!(!old.seek(settlement_index).unwrap().stack.is_empty());
         let error = old

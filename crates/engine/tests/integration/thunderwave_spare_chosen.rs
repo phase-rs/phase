@@ -4,8 +4,9 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AttackDefenderMatch, ControllerRef, Effect, FilterProp, PlayerFilter,
-    QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AttackDefenderMatch, Comparator, ControllerRef, Effect, FilterProp, PlayerFilter,
+    PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, SubAbilityLink, TargetFilter,
+    TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -212,9 +213,24 @@ fn other_not_chosen_this_way_cards_keep_their_effect_structure() {
     );
     let draw = bounce.sub_ability.as_deref().expect("draw sibling");
     assert_eq!(draw.sub_link, SubAbilityLink::SequentialSibling);
+    let hand_size = |player| QuantityRef::HandSize { player };
     assert_eq!(
-        draw.effect.unimplemented_description(),
-        Some("draw a card for each opponent who has more cards in their hand than you")
+        *draw.effect,
+        Effect::Draw {
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Opponent,
+                        attr: Box::new(hand_size(PlayerScope::ScopedPlayer)),
+                        comparator: Comparator::GT,
+                        value: Box::new(QuantityExpr::Ref {
+                            qty: hand_size(PlayerScope::Controller),
+                        }),
+                    },
+                },
+            },
+            target: TargetFilter::Controller,
+        }
     );
 
     let wanderer = oracle_face(

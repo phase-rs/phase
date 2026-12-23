@@ -3,10 +3,6 @@
 /// <reference lib="esnext.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import {
-  ARROW_ENDPOINT_GAP,
-  ARROW_HEAD_TIP_PROJECTION,
-} from "../src/components/targeting/arrowVisuals.ts";
 
 // Restore through the shipped UI and real WASM adapter, never through a mocked
 // derived map or a replacement board. Grizzly Bears' printed characteristics:
@@ -60,7 +56,7 @@ function object(id: number, owner: number, key: keyof typeof database, overrides
     counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
   };
 }
-function board(seats: 2 | 4, scene: Scene, duplicate: boolean, crowd: number) {
+function board(seats: 2 | 3 | 4, scene: Scene, duplicate: boolean, crowd: number) {
   const objects = Array.from({ length: seats }, (_, seat) => [
     ...ids(seat, duplicate, crowd).map((id, index) => object(id, seat, "grizzly bears", {
       counters: index > 0 && index < (seat === 0 ? 8 : crowd) ? { P1P1: index } : {},
@@ -109,27 +105,49 @@ interface CombatTableFixture {
   } | null;
 }
 
+/** A card with an image of 488x680 px, and where that image prints its names: left, top, right, bottom. */
+interface PrintedImage {
+  layout: string;
+  orientation: "portrait" | "landscape";
+  /** Both names of a card with two. */
+  faces?: string[];
+  names: [number, number, number, number][];
+}
+
+const oracleId = (images: Record<string, PrintedImage>, name: string) =>
+  `00000000-0000-4000-8000-${String(Object.keys(images).indexOf(name)).padStart(12, "0")}`;
+
 type LoadMotion = { reducedMotion: boolean; animationSpeed: number };
 const MOTION_OFF: LoadMotion = { reducedMotion: true, animationSpeed: 0 };
 const MOTION_ON: LoadMotion = { reducedMotion: false, animationSpeed: 1 };
-async function load(page: Page, seats: 2 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion: boolean | Partial<LoadMotion> = false, crowd = 8, prepare?: (state: CombatTableFixture) => void) {
+async function load(page: Page, seats: 2 | 3 | 4, scene: Scene = "priority", duplicate = false, display: "art_crop" | "full_card" = "art_crop", motion: boolean | Partial<LoadMotion> = false, crowd = 8, prepare?: (state: CombatTableFixture) => void, { preferences = {}, images = {} }: { preferences?: Record<string, unknown>; images?: Record<string, PrintedImage> } = {}) {
   const settings: LoadMotion = typeof motion === "boolean"
     ? (motion ? MOTION_ON : MOTION_OFF)
     : { ...MOTION_OFF, ...motion };
   await page.emulateMedia({ reducedMotion: settings.reducedMotion ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: Object.fromEntries(Object.entries(images).map(([name, { layout, orientation, faces = [name] }], index) => [oracleId(images, name), {
+    oracle_id: oracleId(images, name), name: faces.join(" // "), layout, face_names: faces.map((face) => face.toLowerCase()),
+    mana_cost: "", cmc: 0, type_line: "", colors: [], color_identity: [], keywords: [],
+    faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg`, orientation }],
+  }])) }));
+  await page.route("https://cards.scryfall.io/**", (route) => {
+    const names = Object.values(images)[Number(/(\d+)\.jpg/.exec(route.request().url())![1])].names;
+    const bars = names.map(([x0, y0, x1, y1]) => `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#fff"/>`).join("");
+    return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/>${bars}</svg>` });
+  });
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(({ display, animationSpeed }) => {
+  await page.addInitScript(({ display, animationSpeed, preferences }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
       language: "en", cardSize: "medium", multiplayerBoardLayout: "split", multiplayerSplitLayoutNudgeDismissed: true,
       battlefieldCardDisplay: display, tapRotation: "mtga", animationSpeedMultiplier: animationSpeed,
       masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode: "side", boardBackground: "none",
       nativeEngineEnabled: false, priorityPassingMode: "FullControl", logPanelLastChoice: "closed",
       dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true, telemetryEnabled: false,
+      ...preferences,
     } }));
-  }, { display, animationSpeed: settings.animationSpeed });
+  }, { display, animationSpeed: settings.animationSpeed, preferences });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   const state = board(seats, scene, duplicate, crowd);
@@ -201,33 +219,36 @@ async function outlined(target: Locator, token: "orange-400" | "sky-400") {
     return css.outlineStyle === "dashed" && parseFloat(css.outlineWidth) >= 2 && css.outlineColor === color && r.width > 0 && r.height > 0;
   }).some(Boolean), color)).toBe(true);
 }
-async function expectArc(page: Page, marker: "attack" | "block", source: Locator, destination: Locator) {
-  const arrow = page.locator(`path[marker-end="url(#${marker}-arrow-head)"]`).last();
+const arrowTone = { attack: "[data-arrow-key*='->']", block: "[data-arrow-key*=':']" };
+/** Where an arrow starts and where the tip of its head is, on screen. */
+const arrowEnds = (arrow: Locator) => arrow.evaluate((element) => {
+  const line = element.querySelector<SVGPathElement>("[data-arrow-line]")!;
+  const from = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()!);
+  const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
+  return { from: { x: from.x, y: from.y }, tip: { x: head.e, y: head.f }, length: line.getTotalLength() };
+});
+const outsideBy = (p: { x: number; y: number }, r: { x: number; y: number; width: number; height: number }) =>
+  Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.width), Math.max(r.y - p.y, 0, p.y - r.y - r.height));
+/** Room between an arrow's tip and the plate it points at, 4px at scale 1, and a pixel of rounding. */
+const PLATE_REACH = 6;
+async function expectArc(page: Page, tone: "attack" | "block", source: Locator, destination: Locator) {
+  const arrow = page.locator(arrowTone[tone]).last();
   await expect(arrow).toBeVisible();
-  // The head grows out from its source, so read the path until it has arrived.
+  // The head travels out from its source, so read it until it has arrived.
   await expect.poll(async () => {
-    const geometry = await arrow.evaluate((element) => {
-      const path = element as SVGPathElement;
-      const transform = path.getScreenCTM()!;
-      const a = path.getPointAtLength(0).matrixTransform(transform);
-      const b = path.getPointAtLength(path.getTotalLength()).matrixTransform(transform);
-      return { length: path.getTotalLength(), width: parseFloat(getComputedStyle(path).strokeWidth), a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } };
-    });
-    const gaps = [[geometry.a, await box(source)], [geometry.b, await box(destination)]].map((pair) => {
-      const [p, r] = pair as [{ x: number; y: number }, { x: number; y: number; width: number; height: number }];
-      return Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.width), Math.max(r.y - p.y, 0, p.y - r.y - r.height));
-    });
-    return geometry.length > 20 && geometry.width >= 1.5 && gaps.every((gap) => gap < 20) ? "anchored" : JSON.stringify({ geometry, gaps });
+    const { from, tip, length } = await arrowEnds(arrow);
+    const gaps = [outsideBy(from, await box(source)), outsideBy(tip, await box(destination))];
+    return length > 20 && gaps[0] === 0 && gaps[1] <= PLATE_REACH ? "anchored" : JSON.stringify({ from, tip, length, gaps });
   }, { timeout: 15_000 }).toBe("anchored");
 }
 
 // Red proof: PermanentCard.tsx's canAttackNow -> ATTACK_MARK branch, its
-// isAttacking -> AttackArrow render, or CombatArrow.tsx's coloured path/head.
+// isAttacking -> AttackArrow render, or attackRelations in arrowRelations.ts.
 test("declaring attackers outlines eligible cards and draws chosen attack arrows", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, "attack");
   for (const id of ids(0)) await outlined(card(page, id), "orange-400");
-  await expect(page.locator('path[marker-end="url(#attack-arrow-head)"]')).toHaveCount(0);
+  await expect(page.locator(arrowTone.attack)).toHaveCount(0);
   await point(page, card(page, 100));
   const chevron = card(page, 100).locator("svg").first();
   await expect(chevron).toBeVisible();
@@ -241,28 +262,10 @@ test("declaring attackers outlines eligible cards and draws chosen attack arrows
   await expectArc(page, "attack", card(page, 100), page.locator('div[data-player-hud="1"]').first());
   const plate = await box(page.locator('div[data-player-hud="1"]').first());
   const life = await box(page.locator('div[data-player-hud="1"] [data-life-total="1"]').first());
-  const arrowTip = await page.locator('path[marker-end="url(#attack-arrow-head)"]').last().evaluate((element, tipProjection) => {
-    const path = element as SVGPathElement;
-    const length = path.getTotalLength();
-    const transform = path.getScreenCTM()!;
-    const end = path.getPointAtLength(length).matrixTransform(transform);
-    const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
-    const dx = end.x - before.x;
-    const dy = end.y - before.y;
-    const magnitude = Math.hypot(dx, dy) || 1;
-    const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
-    const projection = tipProjection * strokeWidth;
-    return {
-      x: end.x + (dx / magnitude) * projection,
-      y: end.y + (dy / magnitude) * projection,
-    };
-  }, ARROW_HEAD_TIP_PROJECTION);
-  const edgeGap = Math.hypot(
-    Math.max(plate.x - arrowTip.x, 0, arrowTip.x - plate.x - plate.width),
-    Math.max(plate.y - arrowTip.y, 0, arrowTip.y - plate.y - plate.height),
-  );
+  const { tip: arrowTip } = await arrowEnds(page.locator(arrowTone.attack).last());
+  const edgeGap = outsideBy(arrowTip, plate);
   expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeGreaterThan(0);
-  expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP + 2);
+  expect(edgeGap, "the opponent-plate arrow stops at the plate's edge").toBeLessThanOrEqual(PLATE_REACH);
   expect(
     arrowTip.x > life.x && arrowTip.x < life.x + life.width
       && arrowTip.y > life.y && arrowTip.y < life.y + life.height,
@@ -316,7 +319,6 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   await page.clock.runFor(600);
   await page.clock.resume();
   expect(crossed).toEqual(row.map(() => [1, 1]));
-  expect(await arrow(100).evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0.15s");
 
   // A card without arrows says nothing about the others, however long the mouse stays.
   await page.mouse.move(stops[0].x, stops[0].y);
@@ -329,6 +331,421 @@ test("the mouse crossing nine cards fades no attack arrow; resting on an attacke
   await page.mouse.move(5, 540);
   await expect.poll(() => strength(101)).toBe(1);
 });
+
+interface ArrowLife {
+  /** Frames it was on the page, and frames it was missing between them. */
+  frames: number;
+  missing: number;
+  /** Elements that have been this arrow. */
+  drawnAs: number;
+  /** Farthest the start was from its own card, and the tip from its target once it had arrived, in px. */
+  startOff: number;
+  tipOff: number;
+  arrived: boolean;
+  /** Weakest it has been since it first stood at full strength. */
+  weakest: number | null;
+  /** Strength in the last frame, and the most it ever fell from one frame to the next. */
+  last: number;
+  fell: number;
+}
+/** Follows every arrow after every frame, from before it exists. */
+async function followArrows(page: Page) {
+  await page.evaluate((reach) => {
+    const lives: Record<string, ArrowLife> = {};
+    const elements = new Map<string, Set<Element>>();
+    (window as unknown as { __arrows: typeof lives }).__arrows = lives;
+    /** Pixels from a point to an element's own, possibly turned, box. */
+    const outside = (x: number, y: number, element: HTMLElement) => {
+      const bounds = element.getBoundingClientRect();
+      const turn = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+      const angle = Math.atan2(turn.b, turn.a);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      // The zoom a seat fits its cards with: the turned layout box against the drawn bounds.
+      const zoom = bounds.width / (element.offsetWidth * Math.abs(cos) + element.offsetHeight * Math.abs(sin));
+      const dx = x - bounds.left - bounds.width / 2;
+      const dy = y - bounds.top - bounds.height / 2;
+      return Math.hypot(
+        Math.max(0, Math.abs(dx * cos + dy * sin) - element.offsetWidth * zoom / 2),
+        Math.max(0, Math.abs(dy * cos - dx * sin) - element.offsetHeight * zoom / 2),
+      );
+    };
+    const visible = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+      .find((element) => element.getBoundingClientRect().width > 0 && !element.closest("[data-seat-hold], [data-seat-held]"));
+    // A seat that finds its size is laid out unseen under a still picture of itself. The picture keeps no ids: they are
+    // noted when it is taken, while both are alike.
+    const pictures = new Map<Element, Map<string, HTMLElement>>();
+    new MutationObserver((records) => {
+      for (const picture of records.flatMap(({ addedNodes }) => Array.from(addedNodes))) {
+        if (!(picture instanceof HTMLElement) || !picture.matches("[data-seat-hold]")) continue;
+        const [copies, lives] = [picture.firstElementChild, picture.parentElement?.querySelector(":scope > [data-seat-held]")]
+          .map((root) => Array.from(root?.querySelectorAll<HTMLElement>("*") ?? []));
+        const surfaces = new Map<string, HTMLElement>();
+        lives.forEach((live, i) => {
+          const plate = live.dataset.playerHud && `p${live.dataset.playerHud}`;
+          for (const id of [live.dataset.permanentCard, ...(live.dataset.groupedIds?.split(" ") ?? []), plate]) {
+            if (id && !surfaces.has(id)) surfaces.set(id, copies[i]);
+          }
+        });
+        pictures.set(picture, surfaces);
+      }
+    }).observe(document.body, { subtree: true, childList: true });
+    const pictureOf = (id: string) => {
+      for (const [picture, surfaces] of pictures) if (picture.isConnected && surfaces.has(id)) return surfaces.get(id);
+    };
+    (window as unknown as { __pictureOf: typeof pictureOf }).__pictureOf = pictureOf;
+    const cardOf = (id: string) => pictureOf(id) ?? visible(`[data-permanent-card="${id}"]`) ?? visible(`[data-grouped-ids~="${id}"]`);
+    const measure = () => {
+      const present = new Set<string>();
+      for (const arrow of Array.from(document.querySelectorAll<SVGGElement>("[data-arrow-key]"))) {
+        const key = arrow.dataset.arrowKey ?? "";
+        const line = arrow.querySelector<SVGPathElement>("[data-arrow-line]");
+        const head = arrow.querySelector<SVGPathElement>("[data-arrow-head]")?.getScreenCTM();
+        const [from, to] = key.split(/->|:/);
+        const source = cardOf(from);
+        const target = to.startsWith("p") ? pictureOf(to) ?? visible(`[data-player-hud="${to.slice(1)}"]`) : cardOf(to.replace("o", ""));
+        if (!line?.getAttribute("d") || !head || !source || !target) continue;
+        if ([line, arrow.querySelector("[data-arrow-head]")!].some((part) => getComputedStyle(part).visibility !== "visible")) continue;
+        present.add(key);
+        const life = lives[key] ??= { frames: 0, missing: 0, drawnAs: 0, startOff: 0, tipOff: 0, arrived: false, weakest: null, last: 0, fell: 0 };
+        const drawnAs = elements.get(key) ?? new Set();
+        elements.set(key, drawnAs.add(arrow));
+        life.drawnAs = drawnAs.size;
+        life.frames += 1;
+        const start = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()!);
+        life.startOff = Math.max(life.startOff, outside(start.x, start.y, source));
+        const tipOff = outside(head.e, head.f, target);
+        life.arrived ||= tipOff <= reach;
+        if (life.arrived) life.tipOff = Math.max(life.tipOff, tipOff);
+        const strength = Number(getComputedStyle(arrow).opacity);
+        life.fell = Math.max(life.fell, life.last - strength);
+        life.last = strength;
+        if (life.weakest !== null || strength === 1) life.weakest = Math.min(life.weakest ?? 1, strength);
+      }
+      for (const [key, life] of Object.entries(lives)) if (!present.has(key)) life.missing += 1;
+    };
+    // Measured in a task after the frame, when every arrow has been drawn for it.
+    const channel = new MessageChannel();
+    channel.port1.onmessage = measure;
+    const tick = () => { channel.port2.postMessage(0); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }, PLATE_REACH);
+}
+async function expectSteadyArrows(page: Page, count: number) {
+  const lives = await page.evaluate(() => (window as unknown as { __arrows: Record<string, ArrowLife> }).__arrows);
+  const report = JSON.stringify(lives);
+  expect(Object.keys(lives), report).toHaveLength(count);
+  for (const [key, life] of Object.entries(lives)) {
+    expect.soft(life.frames, `${key} was followed for a while`).toBeGreaterThan(10);
+    expect.soft(life.arrived, `${key} reached its target`).toBe(true);
+    // A pixel for the browser's rounding.
+    expect.soft(life.startOff, `${key} starts on its own card: ${report}`).toBeLessThanOrEqual(1);
+    expect.soft(life.tipOff, `${key} stays on its target: ${report}`).toBeLessThanOrEqual(PLATE_REACH);
+    expect.soft([life.missing, life.drawnAs, life.weakest, life.fell], `${key} is born once and never blinks: ${report}`).toEqual([0, 1, 1, 0]);
+  }
+}
+
+// Red proof: tailPoint in arrowGeometry.ts for the start, rectOf in ArrowStage.ts for following the cards.
+test("every attack arrow starts on its own card, reaches its target and never blinks, also while the cards turn", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 4, "attack", false, "art_crop", true);
+  await followArrows(page);
+  await point(page, page.getByRole("button", { name: "Attack with All", exact: true }));
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (8)", exact: true });
+  await settledCornerButton(page, confirm);
+  await point(page, confirm);
+  await point(page, page.getByRole("button", { name: "Distribute", exact: true }));
+  await point(page, page.getByRole("button", { name: "Even Split All", exact: true }));
+  await point(page, page.getByRole("button", { name: "Declare 8 Attackers", exact: true }));
+  await expect(page.locator(arrowTone.attack)).toHaveCount(8);
+  await settle(page);
+  await expectSteadyArrows(page, 8);
+
+  // Embers, glows and the hand's bouncing hint go on, and the arrows sleep through them.
+  const looks = await page.evaluate(async () => {
+    const real = document.querySelectorAll.bind(document);
+    let count = 0;
+    document.querySelectorAll = ((selector: string) => {
+      if (selector.startsWith("[data-pile-count]")) count += 1;
+      return real(selector);
+    }) as typeof document.querySelectorAll;
+    // A real wait: it shows that nothing happens.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return count;
+  });
+  expect(looks, "times the arrows were measured on a board at rest").toBeLessThan(10);
+});
+
+// Red proof: ArrowStage.update making a new arrow for a relation it already draws.
+for (const seats of [2, 3, 4] as const) {
+  test(`${seats} players: block arrows hold still from the first choice through the confirmation`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await load(page, seats, "block", false, "art_crop", true);
+    await followArrows(page);
+    for (const [blocker, attacker] of [[100, 200], [101, 200], [102, 203]]) {
+      await point(page, card(page, blocker));
+      await point(page, card(page, attacker));
+      await expect(page.locator(`[data-arrow-key="${blocker}:${attacker}"]`)).toHaveCount(1);
+    }
+    const confirm = page.getByRole("button", { name: "Confirm Blockers (3)", exact: true });
+    await settledCornerButton(page, confirm);
+    await point(page, confirm);
+    await expect(confirm).toHaveCount(0);
+    await settle(page);
+    // Eight attacks on this player go without saying in a two-player game.
+    await expectSteadyArrows(page, seats === 2 ? 3 : 11);
+  });
+}
+
+/** The names and power boxes on the table that lines don't turn see-through over, wholly or in part. Each is found by
+ *  what it says, and only the part of it that shows has to be kept clear. */
+const uncleared = (page: Page) => page.evaluate(() => {
+  const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+  const canvas = document.createElement("canvas").getContext("2d")!;
+  const says = (node: Element | null) => node?.textContent?.trim() ?? "";
+  const labels = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
+    const parts = Array.from(card.querySelectorAll<HTMLElement>("*"));
+    // A name bar comes first on its card. The full cards here have no picture, so their name is a heading on them.
+    const name = parts.find((part) => /^(Grizzly Bears|Forest)$/.test(says(part)) && part.childElementCount === 0);
+    // The box around the numbers, not a layer inside it.
+    const power = parts.find((part) => /^\d+\/\d+$/.test(says(part)));
+    return [name, power].flatMap((part) => (part ? [{ label: part, card: card.getAttribute("data-permanent-card") }] : []));
+  });
+  const all = labels.flatMap(({ label, card }) => {
+    let { left, top, right, bottom } = label.getBoundingClientRect();
+    for (let node = label.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY === "visible") continue;
+      const frame = node.getBoundingClientRect();
+      [left, top, right, bottom] = [Math.max(left, frame.left), Math.max(top, frame.top), Math.min(right, frame.right), Math.min(bottom, frame.bottom)];
+    }
+    // Half a pixel for rounding.
+    [left, top, right, bottom] = [Math.max(left, 0) + 0.5, Math.max(top, 0) + 0.5, Math.min(right, innerWidth) - 0.5, Math.min(bottom, innerHeight) - 0.5];
+    if (right <= left || bottom <= top) return [];
+    const points = [0, 0.25, 0.5, 0.75, 1].flatMap((u) => [0, 0.5, 1].map((v) => [left + u * (right - left), top + v * (bottom - top)]));
+    return [{ card, says: label.textContent, box: [left, top, right, bottom].map(Math.round), clear: points.every(([x, y]) => canvas.isPointInPath(outline, x, y)) }];
+  });
+  return { count: all.length, uncleared: all.filter(({ clear }) => !clear), mine: all.filter(({ card }) => card === "100") };
+});
+
+// Red proof: readLabels in ArrowStage.ts, with shares of the card's own box in place of the real name and power box.
+for (const display of ["art_crop", "full_card"] as const) {
+  test(`${display}: lines are see-through over the whole name and power box, on narrow cards and on cards scrolled halfway out`, async ({ page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    await load(page, 4, "block", false, display);
+    await expect(page.locator(arrowTone.attack).first()).toBeVisible();
+    const mine = await box(card(page, 100));
+    expect(mine.width, "premise: a narrow card").toBeLessThan(65);
+    const whole = await uncleared(page);
+    expect(whole.uncleared).toEqual([]);
+    expect(whole.mine.map(({ says }) => says)).toEqual(["Grizzly Bears", "2/2"]);
+    const power = whole.mine[1].box;
+
+    // The viewer's row as a crowded one scrolls, until only `rest` px of the first card's power box show at its top.
+    const scrollTo = (rest: number) => card(page, 100).evaluate((element, { bottom, rest }) => {
+      const row = element.closest<HTMLElement>("[data-battlefield-row]")!;
+      row.scrollTop = 0;
+      const { height, top } = element.getBoundingClientRect();
+      Object.assign(row.style, { overflowY: "auto", height: `${height}px`, maxHeight: `${height}px`, paddingBottom: "300px", boxSizing: "border-box", alignContent: "flex-start" });
+      const shift = element.getBoundingClientRect().top - top;
+      row.scrollTop = bottom + shift - row.getBoundingClientRect().top - rest;
+      return row.scrollTop;
+    }, { bottom: power[3], rest });
+    // Halfway through the power box, then only what sticks out below the card.
+    for (const rest of display === "art_crop" ? [7, 2] : [7]) {
+      expect(await scrollTo(rest), "premise: the row scrolls").toBeGreaterThan(5);
+      await settle(page);
+      const cut = await uncleared(page);
+      expect(cut.mine.map(({ says }) => says), `the first card's power box still shows, ${rest}px of it`).toEqual(["2/2"]);
+      expect(cut.mine[0].box[3] - cut.mine[0].box[1], "and only in part").toBeLessThan(power[3] - power[1]);
+      expect(cut.uncleared).toEqual([]);
+    }
+  });
+}
+
+/** Has `attacker` attack `target` on a board loaded at priority, declared and accepted. */
+function declareAttack(state: CombatTableFixture, attacker: number, target: { type: "Player" | "Battle"; data: number }, defender: number) {
+  Object.assign(state, {
+    active_player: state.objects[attacker].controller, phase: "DeclareAttackers",
+    combat: {
+      attackers: [{ object_id: attacker, defending_player: defender, attack_target: target }],
+      attacked_permanents: target.type === "Battle" ? { [attacker]: { object_id: target.data, incarnation: 0 } } : {},
+      blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+      pending_blocker_declaration_events: [], damage_assignments: {},
+      first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+    },
+  });
+  state.objects[attacker].tapped = true;
+}
+
+// Red proof: CardImage.tsx marking the strip along the top of every image.
+test("full_card: lines are see-through over the whole name of an attacked battle, and over the names of a Room and a flip card", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Measured on Scryfall's images of these cards.
+  const images: Record<string, PrintedImage> = {
+    "Grizzly Bears": { layout: "normal", orientation: "portrait", names: [[44, 40, 200, 68]] },
+    "Invasion of Zendikar": { layout: "transform", orientation: "landscape", faces: ["Invasion of Zendikar", "Awakened Skyclave"], names: [[24, 312, 60, 556]] },
+    "Bottomless Pool": { layout: "split", orientation: "landscape", faces: ["Bottomless Pool", "Locker Room"], names: [[28, 436, 58, 608], [28, 152, 58, 300]] },
+    "Akki Lavarunner": { layout: "flip", orientation: "portrait", faces: ["Akki Lavarunner", "Tok-Tok, Volcano Born"], names: [[44, 46, 244, 74], [168, 584, 448, 612]] },
+  };
+  const [BEARS, BATTLE, ROOM, FLIP] = [100, 190, 191, 192];
+  // As in a real game, a card finds its image by its printing. A Room with both doors locked has no name (CR 709.5).
+  const printed = (name: string) => ({ printed_ref: { oracle_id: oracleId(images, name), face_name: name } });
+  const permanent = (id: number, name: string, core: string, subtypes: string[], more: Record<string, unknown> = {}) => {
+    const types = { supertypes: [], core_types: [core], subtypes };
+    return object(id, 0, "forest", { name, base_name: name, card_types: types, base_card_types: types, ...printed(name), ...more });
+  };
+  await load(page, 2, "priority", false, "full_card", false, 1, (state) => {
+    for (let id = 101; id < 108; id++) delete state.objects[id];
+    Object.assign(state.objects[BEARS], printed("Grizzly Bears"));
+    Object.assign(state.objects, {
+      // The other player protects it, so its controller can attack it (CR 310.9b).
+      [BATTLE]: permanent(BATTLE, "Invasion of Zendikar", "Battle", ["Siege"], {
+        defense: 3, base_defense: 3, counters: { defense: 3 }, chosen_attributes: [{ type: "Player", value: 1 }],
+      }),
+      [ROOM]: permanent(ROOM, "Bottomless Pool", "Enchantment", ["Room"], { tapped: true }),
+      [FLIP]: permanent(FLIP, "Akki Lavarunner", "Creature", ["Goblin", "Warrior"], { power: 1, base_power: 1, toughness: 1, base_toughness: 1 }),
+    });
+    const table = state as unknown as { battlefield: number[] };
+    table.battlefield = [...table.battlefield.filter((id) => id < 101 || id > 107), BATTLE, ROOM, FLIP];
+    declareAttack(state, BEARS, { type: "Battle", data: BATTLE }, 1);
+  }, { images });
+  const line = page.locator(`[data-arrow-key="${BEARS}->o${BATTLE}"]`);
+  await expect(line).toHaveCount(1);
+  // The battle to the right of the Bears and a little above, so that the line comes in over its left edge.
+  await page.evaluate(([bears, battle]) => {
+    const [from, to] = [bears, battle].map((id) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!);
+    const [a, b] = [from, to].map((element) => element.getBoundingClientRect());
+    const zoom = b.width / to.offsetWidth;
+    to.style.translate = `${(a.right + b.width - b.left) / zoom}px ${(a.top - b.height * 0.3 - b.top) / zoom}px`;
+    window.dispatchEvent(new Event("resize"));
+  }, [BEARS, BATTLE]);
+  await settle(page);
+  const names = await page.evaluate((cards) => {
+    const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+    const canvas = document.createElement("canvas").getContext("2d")!;
+    const lines = Array.from(document.querySelectorAll<SVGPathElement>("[data-arrow-line]"));
+    const drawn = lines.flatMap((path) => Array.from({ length: 401 }, (_, i) => path.getPointAtLength(path.getTotalLength() * i / 400)));
+    return cards.flatMap(({ id, names }) => {
+      const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+      const image = Array.from(card.querySelectorAll("img")).find((img) => img.src.includes("cards.scryfall.io"));
+      // The image, not its card: the card reaches a little below it.
+      const face = image ?? card;
+      const bounds = face.getBoundingClientRect();
+      const { a, b } = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+      const angle = Math.atan2(b, a);
+      const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+      const zoom = bounds.width / (face.offsetWidth * Math.abs(cos) + face.offsetHeight * Math.abs(sin));
+      const [width, height] = [face.offsetWidth * zoom, face.offsetHeight * zoom];
+      const [x, y] = [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
+      return names.map(([x0, y0, x1, y1]) => {
+        const spots = [0, 0.25, 0.5, 0.75, 1].flatMap((u) => [0, 0.25, 0.5, 0.75, 1].map((v) => {
+          const [dx, dy] = [((x0 + u * (x1 - x0)) / 488 - 0.5) * width, ((y0 + v * (y1 - y0)) / 680 - 0.5) * height];
+          return [x + dx * cos - dy * sin, y + dx * sin + dy * cos];
+        }));
+        const crossings = drawn.filter((point) => {
+          const [dx, dy] = [(point.x - x) * cos + (point.y - y) * sin, (point.y - y) * cos - (point.x - x) * sin];
+          const [px, py] = [(dx / width + 0.5) * 488, (dy / height + 0.5) * 680];
+          return px >= x0 && px <= x1 && py >= y0 && py <= y1;
+        }).length;
+        return { id, loaded: (image?.naturalWidth ?? 0) > 0, turned: Math.abs(sin) > 0.05, crossings, clear: spots.every(([sx, sy]) => canvas.isPointInPath(outline, sx, sy)) };
+      });
+    });
+  }, [[BEARS, "Grizzly Bears"], [BATTLE, "Invasion of Zendikar"], [ROOM, "Bottomless Pool"], [FLIP, "Akki Lavarunner"]].map(([id, name]) => ({ id, names: images[name].names })));
+  const report = JSON.stringify(names);
+  expect(names, report).toHaveLength(6);
+  expect(names.filter(({ loaded }) => !loaded), "premise: every card shows its image").toEqual([]);
+  expect(names.find(({ id }) => id === BATTLE)!.crossings, `premise: the line crosses the battle's name: ${report}`).toBeGreaterThan(0);
+  expect(names.find(({ id }) => id === ROOM)!.turned, "premise: the tapped Room lies turned").toBe(true);
+  expect(names.filter(({ clear }) => !clear)).toEqual([]);
+});
+
+// Red proof: alongEdge in arrowGeometry.ts given the tab's middle for a side edge.
+for (const density of ["comfortable", "compact"] as const) {
+  for (const [attacker, defender] of [[2, 3], [3, 2]] as const) {
+    test(`${density} opponent tabs: an attack from seat ${attacker} on seat ${defender} ends beside the tab, level with its life total`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await load(page, 4, "priority", false, "art_crop", false, 2, (state) => {
+        declareAttack(state, 100 + attacker * 100, { type: "Player", data: defender }, defender);
+      }, { preferences: { multiplayerBoardLayout: "focused", opponentHudDensity: density } });
+      await page.locator('button[data-player-hud="1"]').click();
+      await expect(page.getByTestId("player-area-1")).toBeVisible();
+      await settle(page);
+      const arrow = page.locator(`[data-arrow-key="${100 + attacker * 100}->p${defender}"]`);
+      await expect(arrow).toHaveCount(1);
+      const tab = await box(page.locator(`button[data-player-hud="${defender}"]`));
+      const life = await box(page.locator(`button[data-player-hud="${defender}"] [data-life-total="${defender}"]`));
+      const middle = life.y + life.height / 2;
+      if (density === "comfortable") {
+        expect(Math.abs(middle - tab.y - tab.height / 2), "premise: the life total is away from the tab's middle").toBeGreaterThan(3);
+      }
+      await expect.poll(async () => Math.abs((await arrowEnds(arrow)).tip.y - middle)).toBeLessThan(1);
+      const { tip } = await arrowEnds(arrow);
+      expect(attacker < defender ? tab.x - tip.x : tip.x - tab.x - tab.width, "outside the tab").toBeGreaterThan(0);
+      expect(outsideBy(tip, tab)).toBeLessThanOrEqual(PLATE_REACH);
+    });
+  }
+}
+
+// Red proof: surfacesOf in ArrowStage.ts naming what lies unseen: the first line then starts or ends there, and
+// expectSteadyArrows, which measures the picture too, says so.
+for (const [end, seat, width, height] of [["source", 1, 1440, 900], ["target", 0, 812, 375]] as const) {
+  test(`an attack declared while its ${end}'s seat is behind a still picture keeps to what the picture shows`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 4, "priority", false, "art_crop", true, 4, (state) => {
+      // The opponent on seat 1 attacks by itself once the viewer lets the beginning of combat pass; nobody can block.
+      const table = state as unknown as { objects: Record<string, { controller: number; tapped: boolean }> };
+      for (const permanent of Object.values(table.objects)) permanent.tapped = permanent.controller !== 1;
+      Object.assign(state, { active_player: 1, phase: "BeginCombat", priority_passes: [1, 2, 3], priority_pass_count: 3 });
+    });
+    await expect(page.locator(arrowTone.attack)).toHaveCount(0);
+    // A shrunk seat tries its full size again behind its still picture, as when a pile is opened. It waits there for its
+    // cards to rest; those frames are kept back until the attack is on screen.
+    await page.evaluate((id) => {
+      const seat = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      const real = window.requestAnimationFrame.bind(window);
+      const waiting: FrameRequestCallback[] = [];
+      window.requestAnimationFrame = (frame) => {
+        if (!seat.querySelector(":scope > [data-seat-hold]") || !String(frame).includes("[data-permanent-card]")) return real(frame);
+        waiting.push(frame);
+        return 0;
+      };
+      (window as unknown as { goOn: () => void }).goOn = () => {
+        window.requestAnimationFrame = real;
+        for (const frame of waiting) real(frame);
+      };
+    }, `player-area-${seat}`);
+    await followArrows(page);
+    await page.getByTestId(`player-area-${seat}`).locator(":scope > [data-tap-through], :scope > .flex-col").first().evaluate((content: HTMLElement) => {
+      content.style.zoom = "0.5";
+      content.setAttribute("data-expanded-groups", "opened");
+    });
+    const cover = page.locator(`[data-testid="player-area-${seat}"] > [data-seat-hold]`);
+    await expect(cover).toHaveCount(1);
+    await page.keyboard.press("Space");
+    await expect(page.locator(arrowTone.attack)).not.toHaveCount(0);
+    // Long enough for every arrow to come out and be followed for a while.
+    await page.waitForFunction(() => {
+      const lives = Object.values((window as unknown as { __arrows: Record<string, ArrowLife> }).__arrows);
+      return lives.length > 0 && lives.every(({ frames, last }) => frames > 30 && last === 1);
+    });
+    await expect(cover).toHaveCount(1);
+    const keys = await page.locator(arrowTone.attack).evaluateAll((all) => all.map((arrow) => (arrow as SVGGElement).dataset.arrowKey!));
+    // What shows and what lies unseen under it, for the end in the covered seat.
+    const apart = await page.evaluate(({ keys, end }) => keys.map((key) => {
+      const id = key.split("->")[end === "source" ? 0 : 1];
+      const shown = (window as unknown as { __pictureOf: (id: string) => HTMLElement | undefined }).__pictureOf(id)!.getBoundingClientRect();
+      const live = document.querySelector(`[data-seat-held] ${end === "source" ? `[data-permanent-card="${id}"]` : `[data-player-hud="${id.slice(1)}"]`}`)!
+        .getBoundingClientRect();
+      return Math.hypot(live.x - shown.x, live.y - shown.y);
+    }), { keys, end });
+    expect(Math.min(...apart), "premise: it lies elsewhere under its picture").toBeGreaterThan(10);
+    await expectSteadyArrows(page, keys.length);
+    await page.evaluate(() => (window as unknown as { goOn: () => void }).goOn());
+    await expect(cover).toHaveCount(0);
+    await settle(page);
+    await expectSteadyArrows(page, keys.length);
+  });
+}
 
 for (const [width, height] of [[1920, 1080], [1440, 900], [1024, 768]] as const) {
   // Red proof: freeAttackRoom in attackSlide.ts, which shortens the step to what is free inside the attacker's own area
