@@ -21,6 +21,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -211,6 +212,136 @@ fn cast_and_cascade(board: &mut CascadeBoard, target: Option<ObjectId>) {
     pass_until_offer(&mut board.runner, &mut Vec::new());
     assert_offered_hit(board);
     cast_hit_and_resolve(board);
+}
+
+fn cascade_miss_rows(log: &[GameLogEntry]) -> Vec<&GameLogEntry> {
+    log.iter().filter(|row| row.segments.iter().any(
+        |segment| matches!(segment, LogSegment::Text(text) if text.contains("cascaded but found no eligible card")),
+    )).collect()
+}
+
+#[test]
+fn public_log_cascade_counts_exiled_cards_on_a_miss_but_not_on_an_eligible_decline() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    for (cards, noun) in [
+        (&["Forest"][..], " card exiled)"),
+        (&["Forest", "Mountain"][..], " cards exiled)"),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "Bloodbraid Elf", Zone::Hand, db);
+        let lands: Vec<_> = cards
+            .iter()
+            .map(|card| scenario.add_real_card(P0, card, Zone::Library, db))
+            .collect();
+        scenario.with_mana_pool(P0, pool(&[Red, Green, Colorless, Colorless]));
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        runner.cast(spell).commit();
+        assert_cascade_trigger_above_spell(runner.state(), spell);
+        runner.act(GameAction::PassPriority).expect("caster passes");
+        let resolved = runner
+            .act(GameAction::PassPriority)
+            .expect("settle cascade");
+        // CR 702.85a: a land is never eligible; the exiled lands return to the library.
+        assert_eq!(
+            resolved
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::CascadeMissed { source_id, controller: P0, exiled_count }
+                        if *source_id == spell && *exiled_count as usize == cards.len()
+                ))
+                .count(),
+            1
+        );
+        assert!(lands
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Library));
+        assert!(matches!(resolved.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "only the cascade spell remains"
+        );
+
+        let rows = cascade_miss_rows(&resolved.log_entries);
+        let [row] = rows.as_slice() else {
+            panic!("expected exactly one cascade miss row, got {rows:?}");
+        };
+        assert_eq!(
+            row.segments,
+            [
+                LogSegment::PlayerName {
+                    player_id: P0,
+                    name: "Player 1".into()
+                },
+                LogSegment::Text(" cascaded but found no eligible card (".into()),
+                LogSegment::Number(cards.len() as i32),
+                LogSegment::Text(noun.into()),
+            ]
+        );
+        assert_eq!(row.category, LogCategory::Trigger);
+        assert_eq!(row.presentation.importance, LogImportance::Context);
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+        assert_eq!(
+            resolved
+                .log_entries
+                .iter()
+                .filter(|row| {
+                    row.category == LogCategory::Trigger
+                        && row.presentation.importance == LogImportance::Context
+                })
+                .count(),
+            1,
+            "the miss is not repeated as generic effect narration"
+        );
+        runner.advance_until_stack_empty();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+    }
+
+    let mut board = board(
+        "Bloodbraid Elf",
+        &[Red, Green, Colorless, Colorless],
+        |_| {},
+    );
+    let runner = &mut board.runner;
+    runner.cast(board.spell).commit();
+    assert_cascade_trigger_above_spell(runner.state(), board.spell);
+    let pass = runner.act(GameAction::PassPriority).expect("caster passes");
+    let offer = runner
+        .act(GameAction::PassPriority)
+        .expect("settle the cascade offer");
+    // CR 702.85a: only the caster may choose whether to cast the eligible hit.
+    assert_offered_hit(&board);
+    let declined = board
+        .runner
+        .act(GameAction::CascadeChoice {
+            choice: CastChoice::Decline,
+        })
+        .expect("decline the eligible hit");
+
+    for result in [&pass, &offer, &declined] {
+        assert!(!result
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CascadeMissed { .. })));
+        assert!(cascade_miss_rows(&result.log_entries).is_empty());
+    }
+    assert!(matches!(declined.waiting_for, WaitingFor::Priority { .. }));
+    let state = board.runner.state();
+    assert_eq!(state.objects[&board.hit].zone, Zone::Library);
+    assert_eq!(state.objects[&board.miss].zone, Zone::Library);
+    assert_eq!(state.stack.len(), 1, "declining never casts the hit");
+    board.runner.advance_until_stack_empty();
+    assert!(board.runner.state().stack.is_empty());
+    assert_eq!(
+        board.runner.state().objects[&board.spell].zone,
+        Zone::Battlefield
+    );
 }
 
 #[test]
