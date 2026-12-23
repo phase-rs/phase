@@ -6555,7 +6555,7 @@ pub(super) fn parse_choose_ast(
                 && ctx.clause_player_scope.is_none()
                 && ctx.clause_subject_chooser.is_none()
                 && !nom_primitives::scan_contains(rest_lower, "target ")
-                && is_you_controlled_target(&target)
+                && (is_you_controlled_target(&target) || super::chooses_among_saddlers(&target))
                 && !target.is_context_ref()
                 && !target.denotes_player_target()
                 // A filter that reads an earlier object ("that shares a creature

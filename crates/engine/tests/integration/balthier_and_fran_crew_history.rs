@@ -9,8 +9,8 @@
 //!   turn attacks, if it's the first combat phase of the turn, you may pay
 //!   {1}{R}{G}. If you do, after this phase, there is an additional combat
 //!   phase." (CR 603.4 + CR 500.8)
-//! - Getaway Car, Golden Argosy, Subterranean Schooner, Turtle Van: "… creature
-//!   that crewed it this turn …"
+//! - Getaway Car, Golden Argosy, Leisure Bicycle, Subterranean Schooner, Turtle
+//!   Van: "… creature that crewed it this turn …"
 //! - Luxurious Locomotive: "for each creature that crewed it this turn" counts the
 //!   crew ledger, departed crewers included (`QuantityRef::CrewHistoryCount`).
 //! - Smogbelcher Chariot ("perpetually gains your choice of …") fails closed.
@@ -878,6 +878,44 @@ fn turtle_van_counters_a_turtle_crewer_and_doubles_them() {
     assert_eq!(counters(bear), 0);
 }
 
+/// Leisure Bicycle: only a crewer may explore; it reveals a land, which goes to
+/// its controller's hand (CR 701.44a).
+#[test]
+fn leisure_bicycle_crewer_explores() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bicycle = add_vehicle(&mut s, P0, "Leisure Bicycle", LEISURE_BICYCLE, 3, 1);
+    let crewer = s.add_creature(P0, "Crewer", 1, 1).id();
+    let second_crewer = s.add_creature(P0, "Second Crewer", 1, 1).id();
+    let non_crewer = s.add_creature(P0, "Non-crewer", 1, 1).id();
+    let forest = s.add_land_to_library_top(P0, "Forest").id();
+    let mut r = s.build();
+
+    // Two crewers, so the single-target trigger asks rather than auto-targets.
+    crew(&mut r, bicycle, &[crewer, second_crewer]);
+    let log = drive_to_end_step(
+        &mut r,
+        &Script {
+            attackers: &|_| vec![bicycle],
+            accept_optional: true,
+            resolve_first: None,
+            choose_target: &|_| Some(TargetRef::Object(crewer)),
+        },
+    );
+    let legal = log
+        .target_prompts
+        .first()
+        .expect("reach: the attack trigger asked for a target");
+    assert!(legal.contains(&TargetRef::Object(crewer)));
+    assert!(!legal.contains(&TargetRef::Object(non_crewer)));
+    assert!(!legal.contains(&TargetRef::Object(bicycle)));
+    assert_eq!(
+        r.state().objects[&forest].zone,
+        Zone::Hand,
+        "the crewer explored"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Luxurious Locomotive — "for each creature that crewed it this turn"
 // ---------------------------------------------------------------------------
@@ -1049,7 +1087,8 @@ fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("serializes")
 }
 
-/// The complete turn-scoped clause reaches every target-filter carrier.
+/// The complete turn-scoped clause reaches every target-filter carrier, and the
+/// swallow audit reads that carrier as the clause's "this turn" (CR 702.122c).
 #[test]
 fn crewed_it_this_turn_lands_in_each_target_filter() {
     let crewed_source = json(&FilterProp::CrewedThisTurn {
@@ -1067,6 +1106,11 @@ fn crewed_it_this_turn_lands_in_each_target_filter() {
         let trigger = json(&parsed.triggers[0]);
         assert!(trigger.contains(&crewed_source), "{name}: {trigger}");
         assert!(!trigger.contains("Unimplemented"), "{name}: {trigger}");
+        let warnings = json(&parsed.parse_warnings);
+        assert!(
+            !warnings.contains("Duration_ThisTurn"),
+            "{name}: {warnings}"
+        );
     }
 
     let parsed = engine::parser::oracle::parse_oracle_text(
@@ -1083,6 +1127,8 @@ fn crewed_it_this_turn_lands_in_each_target_filter() {
             relation: CrewRelation::CrewedBySource,
         }))
     );
+    let warnings = json(&parsed.parse_warnings);
+    assert!(!warnings.contains("Duration_ThisTurn"), "{warnings}");
 }
 
 /// Luxurious Locomotive's count is the crew ledger's, with no honesty residual.
