@@ -117,7 +117,7 @@ fn four_players_are_placed_by_when_they_left() {
     assert_eq!(early.departures[0].turn, Some(5));
     assert_eq!(departed(&early.departures[0]), [(P3, Some(4), false)]);
 
-    runner.state_mut().turn_number = 9;
+    runner.state_mut().turn_number = 8;
     set_life(&mut runner, &[P1, P2], 0);
     // CR 104.3: P1 also lost by drawing from an empty library, in the same check.
     runner.state_mut().players[1].drew_from_empty_library = true;
@@ -127,7 +127,7 @@ fn four_players_are_placed_by_when_they_left() {
     let result = only_result(&runner);
     assert_eq!(result.game_number, 1);
     assert_eq!(result.winners, [P0]);
-    assert_eq!(result.turn, Some(9));
+    assert_eq!(result.turn, Some(8));
     assert!(!result.partial);
     assert_eq!(
         places(&result),
@@ -141,7 +141,7 @@ fn four_players_are_placed_by_when_they_left() {
     assert_eq!(lives(&result), [Some(20), Some(0), Some(0), Some(17)]);
     assert_eq!(result.departures.len(), 2, "P1 and P2 left together");
     let last = &result.departures[1];
-    assert_eq!(last.turn, Some(9));
+    assert_eq!(last.turn, Some(8));
     assert_eq!(departed(last), [(P1, Some(2), false), (P2, Some(2), false)]);
     assert_eq!(
         last.players[0].reasons,
@@ -279,7 +279,7 @@ fn beaten_horde() -> GameState {
             create_object(&mut state, card, survivor, "Card".into(), Zone::Library);
         }
     }
-    state.turn_number = 4;
+    state.turn_number = 5;
     state.phase = Phase::Upkeep;
     state.active_player = P1;
     state.priority_player = P1;
