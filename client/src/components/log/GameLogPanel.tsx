@@ -238,7 +238,7 @@ export function GameLogPanel() {
 
   const inspectLogCardSticky = useCallback(
     (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => {
-      inspectObjectSticky(objectId, 0, "cursor", fallbackCardName, undefined, undefined, pointerType);
+      inspectObjectSticky(objectId, fallbackCardName, "cursor", fallbackCardName, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
