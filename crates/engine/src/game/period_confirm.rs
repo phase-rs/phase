@@ -5846,9 +5846,12 @@ fn in_class_reads<'a>(
         let stacked = frame.stack.iter().flat_map(|entry| {
             crate::analysis::repetition_delta::stack_entry_comparators(entry, frame)
         });
-        for record in crate::analysis::resource::functioning_comparators(frame)
-            .into_iter()
-            .chain(stacked)
+        for record in crate::analysis::resource::functioning_comparators(
+            frame,
+            crate::game::ability_scan::DefinitionPart::Whole,
+        )
+        .into_iter()
+        .chain(stacked)
         {
             let in_class = matches!(
                 &record.read,
@@ -9896,18 +9899,20 @@ mod tests {
         let six = frame("The Necrobloom", NECROBLOOM, 2, 7, &names[..6]);
         let seven = frame("The Necrobloom", NECROBLOOM, 2, 7, &names);
         let answers = |state: &GameState| -> Vec<Option<bool>> {
-            crate::analysis::resource::functioning_comparators(state)
-                .iter()
-                .map(|record| {
-                    let crate::game::ability_scan::ComparatorRead::Stated(read) = &record.read
-                    else {
-                        return None;
-                    };
-                    record
-                        .sides(state)
-                        .map(|(lhs, rhs)| read.comparator.evaluate(lhs, rhs))
-                })
-                .collect()
+            crate::analysis::resource::functioning_comparators(
+                state,
+                crate::game::ability_scan::DefinitionPart::Whole,
+            )
+            .iter()
+            .map(|record| {
+                let crate::game::ability_scan::ComparatorRead::Stated(read) = &record.read else {
+                    return None;
+                };
+                record
+                    .sides(state)
+                    .map(|(lhs, rhs)| read.comparator.evaluate(lhs, rhs))
+            })
+            .collect()
         };
         assert_eq!(
             (answers(&six), answers(&seven)),
@@ -9940,8 +9945,10 @@ mod tests {
             .from_oracle_text(COMMAND_THE_STAGE);
         let command_state = command_scenario.build().state().clone();
 
-        let command_comparators =
-            crate::analysis::resource::functioning_comparators(&command_state);
+        let command_comparators = crate::analysis::resource::functioning_comparators(
+            &command_state,
+            crate::game::ability_scan::DefinitionPart::Whole,
+        );
         let last_turn_qty = command_comparators
             .iter()
             .find_map(|record| match &record.read {
@@ -9971,7 +9978,10 @@ mod tests {
         wall_scenario.add_creature_from_oracle(P0, "Wall of Resistance", 0, 3, WALL_OF_RESISTANCE);
         let wall_state = wall_scenario.build().state().clone();
 
-        let wall_comparators = crate::analysis::resource::functioning_comparators(&wall_state);
+        let wall_comparators = crate::analysis::resource::functioning_comparators(
+            &wall_state,
+            crate::game::ability_scan::DefinitionPart::Whole,
+        );
         let this_turn_qty = wall_comparators
             .iter()
             .find_map(|record| match &record.read {
@@ -10043,7 +10053,11 @@ mod tests {
         };
         let (two, three) = (frame(2), frame(3));
         assert_eq!(three.stack.len(), 1, "reach: Dispatch waits on the stack");
-        assert!(crate::analysis::resource::functioning_comparators(&three).is_empty());
+        assert!(crate::analysis::resource::functioning_comparators(
+            &three,
+            crate::game::ability_scan::DefinitionPart::Whole
+        )
+        .is_empty());
         assert!(crossing_explains(&[two], &[three]));
     }
 

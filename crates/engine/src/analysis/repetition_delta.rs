@@ -20,6 +20,7 @@ use crate::analysis::resource::{
     bound_comparators, functioning_comparators, AnnouncedLead, ChargeBound, FunctioningComparator,
     ObjectGrowthVerdict, PeriodicDelta, RecurrenceCover, ResourceVector, SegmentLegs,
 };
+use crate::game::ability_scan::DefinitionPart;
 use crate::game::combat::{
     AttackTarget, AttackerInfo, BlockHistoryPair, CombatParticipation, DamageAssignment,
     DamageTarget,
@@ -11099,12 +11100,16 @@ pub fn two_frame(frames: [&GameState; 3]) -> Option<MeasuredRepetition> {
     let mut reads: Vec<FunctioningComparator> = Vec::new();
     let pushed = [slice_between(s0, s1), slice_between(s1, s2)];
     for frame in frames {
-        let found = functioning_comparators(frame).into_iter().chain(
-            pushed
-                .iter()
-                .flatten()
-                .flat_map(|slice| pushed_comparators(slice, frame)),
-        );
+        // CR 603.4 + CR 608.2c: a fired trigger's effect conditions are read from its pushed entry
+        // below.
+        let found = functioning_comparators(frame, DefinitionPart::Gate)
+            .into_iter()
+            .chain(
+                pushed
+                    .iter()
+                    .flatten()
+                    .flat_map(|slice| pushed_comparators(slice, frame)),
+            );
         for record in found {
             if !reads.contains(&record) {
                 reads.push(record);
@@ -11384,7 +11389,9 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
     }
     let [s0, s1, s2] = frames;
     let mut watches = Vec::new();
-    for record in functioning_comparators(s2)
+    // CR 603.4 + CR 608.2c: a fired trigger's effect conditions are read from its pushed entry
+    // below.
+    for record in functioning_comparators(s2, DefinitionPart::Gate)
         .into_iter()
         .chain(pushed_comparators(slice, s2))
     {
