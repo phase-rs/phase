@@ -2761,6 +2761,37 @@ pub(crate) fn continue_copy_token_entry_after_aura_host(
     )
 }
 
+/// CR 614.12a + CR 800.4a: retire a token copy whose as-enters choice nobody will
+/// answer, when its resolution is abandoned: the rest of its entry, the copy batch
+/// waiting below it, and the token. The token is on the battlefield before its
+/// birth is recorded, so it has not entered and does not leave.
+pub(crate) fn abandon_unentered_copy_token(state: &mut GameState) {
+    let entrant = state
+        .active_counter_additions()
+        .and_then(|queue| queue.completion.as_ref())
+        .and_then(|completion| {
+            completion
+                .post_actions
+                .iter()
+                .find_map(|action| match action {
+                    PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
+                        object_id,
+                        tail,
+                    } => Some((*object_id, tail.owner)),
+                    _ => None,
+                })
+        });
+    let Some((token_id, owner)) = entrant else {
+        return;
+    };
+    let _ = state.take_active_counter_additions();
+    if state.active_copy_token().is_some() {
+        let _ = state.take_active_copy_token();
+    }
+    super::token::uncreate_unentered_aura_token(state, token_id, owner);
+    crate::game::layers::mark_layers_full(state);
+}
+
 /// CR 614.12a + CR 707.2: resume a non-liminal copy-token entry that paused on
 /// its copied as-enters life payment or color choice. The answer is already
 /// latched onto the live entrant; everything the loop

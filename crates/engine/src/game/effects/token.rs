@@ -3158,7 +3158,8 @@ pub(crate) fn continue_liminal_copy_token_batch_after_counter_pause(
 }
 
 /// CR 303.4g / CR 303.4i: undo a token battlefield entry the Aura-entry rules
-/// say was never created.
+/// say was never created. A token copy whose as-enters choice is abandoned (CR
+/// 800.4a) is undone the same way.
 ///
 /// The ONLY unhosted-entry disposition the liminal seam has, because the only
 /// entrant that seam can hold is a [`crate::types::game_state::TokenProjection`]

@@ -215,7 +215,14 @@ pub(super) fn abandon_active_resolution_carrier(
                 .take_active_change_zone_frame()
                 .expect("the checked ChangeZone owner is the active frame");
         }
+        // CR 614.12a + CR 800.4a: so are the copy batch whose token asked for the
+        // choice, and that token's projection, which has not entered.
+        if state.active_copy_token().is_some() {
+            let _ = state.take_active_copy_token();
+            state.liminal_entries.clear();
+        }
     }
+    super::effects::token_copy::abandon_unentered_copy_token(state);
     let _ = state
         .clear_active_ability_continuation()
         .expect("resolution abandonment cannot clear a buried ability continuation");

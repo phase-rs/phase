@@ -2539,3 +2539,239 @@ fn mirror_match_mare_first_attacker_both_copies_block() {
 fn mirror_match_mare_second_attacker_both_copies_block() {
     mirror_match_copies_an_attacking_mare(false);
 }
+
+// ---------------------------------------------------------------------------
+// A player leaves a three-player game while a token copy waits for its color.
+// ---------------------------------------------------------------------------
+
+/// P1's main phase with a Mare that chose red, P2 with a Soul Warden, and one
+/// free spell in each other player's hand. `cards` are added for their players.
+struct ColorPromptBoard {
+    runner: GameRunner,
+    mare: ObjectId,
+    cards: Vec<ObjectId>,
+    p0_spell: ObjectId,
+    p2_spell: ObjectId,
+}
+
+fn color_prompt_board(cards: &[(PlayerId, &str, Zone)]) -> ColorPromptBoard {
+    let mut scenario = stocked(GameScenario::new_n_player(3, 42), &[P0, P1, P2], P1);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+    );
+    let mare = scenario.add_real_card(P1, MARE, Zone::Hand, db());
+    scenario.add_real_card(P2, "Soul Warden", Zone::Battlefield, db());
+    let cards = cards
+        .iter()
+        .map(|&(player, name, zone)| scenario.add_real_card(player, name, zone, db()))
+        .collect();
+    let p0_spell = filler(&mut scenario, P0, &[]);
+    let p2_spell = filler(&mut scenario, P2, &[]);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    enter_real(&mut runner, mare, "Red");
+    ColorPromptBoard {
+        runner,
+        mare,
+        cards,
+        p0_spell,
+        p2_spell,
+    }
+}
+
+/// P0 casts Saw in Half on P1's Mare, up to the first token's color prompt.
+fn saw_in_half_board() -> ColorPromptBoard {
+    let mut board = color_prompt_board(&[(P0, "Saw in Half", Zone::Hand)]);
+    let runner = &mut board.runner;
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ) {
+        runner.act(GameAction::PassPriority).expect("pass to P0");
+    }
+    begin_cast(runner, board.cards[0]);
+    play_on(runner, board.mare, &mut Vec::new());
+    board
+}
+
+/// The token whose color P1 is asked for.
+fn asked_token(runner: &GameRunner) -> ObjectId {
+    let (player, token) = color_prompt(runner)
+        .unwrap_or_else(|| panic!("reached: a prompt, got {}", runner.waiting_for_kind()));
+    assert_eq!(player, P1, "reached: P1 is asked");
+    token
+}
+
+/// P1 leaves at the open prompt. The other two play on, and no token, resolution
+/// frame or parked entry is left over. Returns the life P2's Soul Warden gained.
+fn p1_leaves_and_the_others_play_on(board: &mut ColorPromptBoard) -> i32 {
+    let runner = &mut board.runner;
+    let life = runner.life(P2);
+    let pending = asked_token(runner);
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede at the color prompt")
+        .events;
+    let moved = events.iter().any(
+        |event| matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == pending),
+    );
+    assert!(!moved, "claim: a token that never entered does not leave");
+    let state = runner.state();
+    assert_eq!(state.resolution_stack.iter().count(), 0, "claim: no frame");
+    assert!(
+        state.resolving_stack_entry.is_none(),
+        "claim: nothing is resolving"
+    );
+    assert!(
+        state.deferred_entry_events.is_empty(),
+        "claim: no parked entry"
+    );
+    assert!(
+        state.liminal_entries.is_empty(),
+        "claim: no token waiting to enter"
+    );
+    assert!(
+        !state.objects.values().any(|object| object.is_token),
+        "claim: no token"
+    );
+    drive(runner, None, &[]);
+    let gained = runner.life(P2) - life;
+    for (turn, spell) in [(P2, board.p0_spell), (P0, board.p2_spell)] {
+        pass_until(runner, |state| {
+            state.active_player == turn && state.phase == Phase::PreCombatMain
+        });
+        cast_probe(runner, spell);
+        resolve_probe(runner, false);
+        assert_eq!(
+            runner.state().objects[&spell].zone,
+            Zone::Graveyard,
+            "claim: the others play on in {turn:?}'s turn"
+        );
+    }
+    gained
+}
+
+/// CR 800.4a: the token's controller leaves instead of choosing its color. The
+/// token never entered, so no Soul Warden sees it.
+#[test]
+fn conceding_at_the_mirrorlake_color_prompt_leaves_nothing_behind() {
+    let mut board = color_prompt_board(&[(P1, "Littjara Mirrorlake", Zone::Battlefield)]);
+    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
+    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 0);
+}
+
+/// The same at the second of two tokens, with the first already entered.
+#[test]
+fn conceding_at_the_second_mirrorlake_color_prompt_leaves_nothing_behind() {
+    let mut board = color_prompt_board(&[
+        (P1, "Littjara Mirrorlake", Zone::Battlefield),
+        (P1, "Parallel Lives", Zone::Battlefield),
+    ]);
+    copy_with_mirrorlake(&mut board.runner, board.cards[0], board.mare);
+    let first = asked_token(&board.runner);
+    choose(&mut board.runner, "Green");
+    assert_ne!(asked_token(&board.runner), first, "reached: second prompt");
+    assert_eq!(p1_leaves_and_the_others_play_on(&mut board), 1);
+}
+
+/// Another player leaves at the prompt: the choice and the token's entry stand.
+#[test]
+fn another_player_conceding_at_the_mirrorlake_color_prompt_changes_nothing() {
+    let mut board = color_prompt_board(&[(P1, "Littjara Mirrorlake", Zone::Battlefield)]);
+    let runner = &mut board.runner;
+    copy_with_mirrorlake(runner, board.cards[0], board.mare);
+    let token = asked_token(runner);
+    let life = runner.life(P2);
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("concede");
+    assert_eq!(asked_token(runner), token, "claim: P1 is still asked");
+    choose(runner, "Green");
+    drive(runner, None, &[]);
+    assert_eq!(
+        (
+            only_token(runner),
+            growth(runner, token),
+            runner.life(P2) - life
+        ),
+        (token, 1, 1),
+        "claim: one token, one counter, one Soul Warden life"
+    );
+    assert_eq!(
+        runner.state().objects[&token].chosen_color(),
+        Some(ManaColor::Green)
+    );
+}
+
+/// Quasiduplicate's tokens ask through their own entry: the controller leaves at
+/// the first and at the second prompt.
+#[test]
+fn conceding_at_a_quasiduplicate_color_prompt_leaves_nothing_behind() {
+    for answered in 0..2 {
+        let mut board = color_prompt_board(&[
+            (P1, "Quasiduplicate", Zone::Hand),
+            (P1, "Parallel Lives", Zone::Battlefield),
+        ]);
+        begin_cast(&mut board.runner, board.cards[0]);
+        play_on(&mut board.runner, board.mare, &mut Vec::new());
+        for _ in 0..answered {
+            asked_token(&board.runner);
+            choose(&mut board.runner, "Green");
+        }
+        let gained = p1_leaves_and_the_others_play_on(&mut board);
+        assert_eq!(gained, answered, "after {answered} answers");
+    }
+}
+
+/// Saw in Half asks the creature's controller, not the spell's: that player leaves
+/// at the first and at the second prompt.
+#[test]
+fn conceding_at_a_saw_in_half_color_prompt_leaves_nothing_behind() {
+    for answered in 0..2 {
+        let mut board = saw_in_half_board();
+        for _ in 0..answered {
+            asked_token(&board.runner);
+            choose(&mut board.runner, "Green");
+        }
+        let gained = p1_leaves_and_the_others_play_on(&mut board);
+        assert_eq!(gained, answered, "after {answered} answers");
+        assert_eq!(
+            board.runner.state().objects[&board.cards[0]].zone,
+            Zone::Graveyard,
+            "claim: Saw in Half finishes resolving"
+        );
+    }
+}
+
+/// CR 608.2m: Saw in Half's caster leaves at the prompt, and the spell still
+/// resolves: P1 chooses for both tokens.
+#[test]
+fn saw_in_halfs_caster_conceding_at_the_color_prompt_changes_nothing() {
+    let mut board = saw_in_half_board();
+    let runner = &mut board.runner;
+    let life = runner.life(P2);
+    let first = asked_token(runner);
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("concede");
+    let mut tokens = Vec::new();
+    for color in ["Green", "Blue"] {
+        tokens.push(asked_token(runner));
+        choose(runner, color);
+    }
+    drive(runner, None, &[]);
+    assert_eq!(tokens[0], first, "claim: P1 is still asked");
+    assert_eq!(
+        (token_count(runner), runner.life(P2) - life),
+        (2, 2),
+        "claim: both tokens entered once"
+    );
+    let colors = tokens
+        .iter()
+        .map(|token| runner.state().objects[token].chosen_color());
+    assert!(colors.eq([Some(ManaColor::Green), Some(ManaColor::Blue)]));
+}
