@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "GameEvent::CounterAdded and CounterRemoved gain an optional zone (where the object was when its counters changed); an older peer reading a newer state drops it and reads the live zone"
+  "reason": "GameEvent::CounterAdded and CounterRemoved gain an optional zone (where the object was when its counters changed); an older peer ignores it and has no battlefield check for counter triggers"
 }
