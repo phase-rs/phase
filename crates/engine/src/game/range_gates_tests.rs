@@ -810,16 +810,29 @@ fn scenario_add_vanilla_owned_by(state: &mut GameState, owner: PlayerId) -> Obje
 
 /// V-P2-07: the Opponent fallback resolves the first IN-RANGE opponent
 /// (CR 801.10, G5 via the G7 opponents gate). Direct pin: no
-/// announcing/targeted opponent on a 5-seat range-1 board for P0 → P1
-/// (seat-order first in-range), not P2.
-/// Revert-failing: revert the opponents gate and the fallback names P2/P4
-/// seat-first among all opponents.
+/// announcing/targeted opponent on a 5-seat range-1 board for P0 with
+/// rotated seat order [P2,P3,P4,P0,P1] → P4 (seat-order first in-range),
+/// not P2. Rotation (not elimination) is the discriminator: the living
+/// ring closes over departed seats (CR 801.2c), so eliminating P1 would
+/// bring P2 into range and the row would pass either way; rotating
+/// preserves adjacency while moving an out-of-range seat first.
+/// Revert-failing: revert the opponents gate and the fallback names P2
+/// (seat-first among all opponents [P2,P3,P4,P1]).
 #[test]
 fn opponent_fallback_resolves_first_in_range_opponent() {
     let mut scenario = five_seat_range_one();
     let probe = scenario.add_vanilla(p(0), 2, 2);
     let mut runner = scenario.build();
+    // Rotate BEFORE the turn-begin snapshot: the ring keeps P0 adjacent
+    // to P1/P4, but seat-order iteration now starts at P2, so gated
+    // opponents(P0) = [P4,P1] while ungated = [P2,P3,P4,P1].
+    runner.state_mut().seat_order.rotate_left(2);
     begin_limited(&mut runner);
+    assert_eq!(
+        players::opponents(runner.state(), p(0)),
+        vec![p(4), p(1)],
+        "gated opponents(P0) must be [P4,P1] on the rotated ring"
+    );
     let ability = ResolvedAbility::new(
         Effect::Draw {
             count: QuantityExpr::Fixed { value: 1 },
@@ -833,8 +846,8 @@ fn opponent_fallback_resolves_first_in_range_opponent() {
         targeting::resolve_effect_player_ref(runner.state(), &ability, &TargetFilter::Opponent);
     assert_eq!(
         resolved,
-        Some(p(1)),
-        "Opponent fallback must be P1 (seat-first in-range), not P2"
+        Some(p(4)),
+        "Opponent fallback must be P4 (seat-first in-range), not P2"
     );
 }
 
