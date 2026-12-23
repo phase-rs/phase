@@ -298,6 +298,31 @@ impl AiSession {
         Arc::new(Self::from_game(state))
     }
 
+    /// This session's deck analysis and state-keyed memos, without what it learned or owes in
+    /// the game it played.
+    pub fn without_game_state(&self) -> Self {
+        Self {
+            deck_profile: self.deck_profile.clone(),
+            features: self.features.clone(),
+            plan: self.plan.clone(),
+            strategy: self.strategy.clone(),
+            synergy: self.synergy.clone(),
+            memory: Arc::default(),
+            projection_cache: Arc::clone(&self.projection_cache),
+            reachable_lines_cache: Arc::clone(&self.reachable_lines_cache),
+            prospective_fetch_prompt: Arc::default(),
+            prospective_fetch_follow_up: Arc::default(),
+            prospective_fetch_proposals: Arc::default(),
+            pact_routes: Arc::default(),
+            pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
+            #[cfg(test)]
+            policy_registry_override: self.policy_registry_override.clone(),
+            #[cfg(test)]
+            projection_deadline_log: Arc::clone(&self.projection_deadline_log),
+        }
+    }
+
     /// Populate per-player features on demand. No-op if already populated.
     /// Used by callers that build a session incrementally (e.g., via
     /// `AiContext::analyze_with`, which only seeds the AI's own deck).
@@ -528,6 +553,13 @@ impl SessionCache {
 
     pub fn clear(&mut self) {
         self.entry = None;
+    }
+
+    /// Keeps the cached deck analysis for another game state installed over the same decks.
+    pub fn forget_game_state(&mut self) {
+        if let Some((_, session)) = &mut self.entry {
+            *session = Arc::new(session.without_game_state());
+        }
     }
 }
 

@@ -842,8 +842,9 @@ thread_local! {
     /// fingerprint. The WASM bridge cannot hold the session on the stack across
     /// JS round-trips (unlike native `run_ai_actions`), so it caches here and
     /// reuses whenever `deck_pools` are unchanged. Invalidated on game
-    /// init/clear/resume; deliberately NOT invalidated on `restore_game_state`
-    /// so per-decision pool workers reuse the session.
+    /// init/clear/resume. A restore keeps its deck analysis and state-keyed
+    /// memos and drops the rest (`forget_ai_game_state`), so per-decision pool
+    /// workers reuse them.
     static AI_SESSION_CACHE: Cell<SessionCache> = const { Cell::new(SessionCache::new_empty()) };
     /// In-progress recording of GAME_STATE's actions for the Replay system.
     /// Auto-started by `initialize_game` and appended to by `submit_action` on
@@ -1208,6 +1209,17 @@ fn clear_ai_session_cache() {
     AI_SESSION_CACHE.with(|cell| {
         let mut cache = cell.take();
         cache.clear();
+        cell.set(cache);
+    });
+    clear_llm_memories();
+}
+
+/// Drop what the cached session learned or owes in the replaced game, keeping its deck analysis
+/// for the restored one: a pool worker restores before every decision.
+fn forget_ai_game_state() {
+    AI_SESSION_CACHE.with(|cell| {
+        let mut cache = cell.take();
+        cache.forget_game_state();
         cell.set(cache);
     });
     clear_llm_memories();
@@ -5858,7 +5870,7 @@ fn restore_local_game_state_with_intent(
     // state's history no longer matches the recorded action sequence.
     REPLAY_LOG.with(|cell| cell.set(None));
     invalidate_ai_proposals();
-    clear_llm_memories();
+    forget_ai_game_state();
     Ok(())
 }
 
@@ -7546,6 +7558,138 @@ mod restored_card_db_requirements_tests {
             }
         }
         set_multiplayer_mode(false);
+        clear_game_state();
+    }
+
+    /// Installs P0's Familiar offer and returns its checkpoint and local scope once P0 declares and
+    /// P1 shortens to its zero place, queueing Lightning Bolt.
+    fn queue_zero_place_bolt(case: &str) -> (String, String) {
+        install_game_state(Some(familiar_bolt_offer()));
+        let LocalCheckpointCapture::Captured {
+            json: checkpoint, ..
+        } = capture_local_checkpoint_inner(None).expect("the offer is captured")
+        else {
+            panic!("{case}: a fresh capture is not stale");
+        };
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), declare_twelve()),
+            Ok(SubmittedAction::Applied { .. })
+        ));
+        let (token, actor, shorten) = heuristic_route(PlayerId(1)).expect("P1 answers");
+        assert_eq!(shorten, shorten_at(0), "{case}");
+        assert!(matches!(
+            submit_ai_action_proposal_inner(&token, actor, shorten),
+            AiProposalSubmission::Applied { .. }
+        ));
+        assert!(
+            owes_bolt(),
+            "{case}: reach-guard: P1 owes the Bolt before the restore"
+        );
+        let scope = local_game_position_inner()
+            .expect("a position")
+            .and_then(|position| position.scope)
+            .expect("a local scope");
+        (checkpoint, scope)
+    }
+
+    /// Whether the main engine's session hands P1 Lightning Bolt as its next step.
+    fn owes_bolt() -> bool {
+        let state = installed_state();
+        let owed = phase_ai::take_session_follow_up(
+            &state,
+            &ai_session_for(&state),
+            &AiDecisionContract::issue(&state, PlayerId(1)),
+        );
+        matches!(&owed, Some(GameAction::CastSpell { object_id, .. })
+            if state.objects[object_id].name == "Lightning Bolt")
+    }
+
+    /// From the restored offer, P0 declines the shortcut and passes; at P1's priority, with Bolt
+    /// castable, nothing is owed.
+    fn assert_nothing_owed_at_p1_priority(case: &str) {
+        for pick in [
+            (|action: &GameAction| matches!(action, GameAction::DeclineShortcut))
+                as fn(&GameAction) -> bool,
+            |action| matches!(action, GameAction::PassPriority),
+        ] {
+            let action = issued_actions(AiDecisionContract::issue(&installed_state(), PlayerId(0)))
+                .into_iter()
+                .find(pick)
+                .expect("P0's contract issues the step");
+            assert!(matches!(
+                submit_action_inner(PlayerId(0), action),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+        }
+        let state = installed_state();
+        let contract = AiDecisionContract::issue(&state, PlayerId(1));
+        assert!(
+            contract.candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::CastSpell { object_id, .. }
+                    if state.objects[object_id].name == "Lightning Bolt")
+            }),
+            "{case}: reach-guard: Bolt is castable at P1's priority"
+        );
+        assert_eq!(
+            phase_ai::take_session_follow_up(&state, &ai_session_for(&state), &contract),
+            None,
+            "{case}"
+        );
+    }
+
+    /// P1 shortens P0's Familiar loop to its zero place and queues Lightning Bolt on Samwise; an
+    /// undo or a restore to P0's offer leaves that answer unowed and reuses the session's memos.
+    #[test]
+    fn a_restore_drops_the_zero_place_answer_the_replaced_game_queued() {
+        type Restore = fn(&str, &str);
+        let undo: Restore = |checkpoint, scope| {
+            assert_eq!(
+                undo_to_checkpoint_inner(checkpoint, scope),
+                Ok(UndoOutcome::Restored)
+            );
+        };
+        let restore: Restore = |checkpoint, _| {
+            restore_game_state_inner(checkpoint).expect("the checkpoint restores");
+        };
+        for (route, restore_to) in [("undo", undo), ("restore", restore)] {
+            let (checkpoint, scope) = queue_zero_place_bolt(route);
+            let before = ai_session_for(&installed_state());
+            restore_to(&checkpoint, &scope);
+            assert_nothing_owed_at_p1_priority(route);
+            assert!(
+                Arc::ptr_eq(
+                    &before.projection_cache,
+                    &ai_session_for(&installed_state()).projection_cache
+                ),
+                "{route}: the restore does not rebuild the session"
+            );
+        }
+        clear_game_state();
+    }
+
+    /// A pool worker restores the exported game in its own instance before scoring; that leaves
+    /// P1's queued Bolt owed on the main engine, and an undo there drops it.
+    #[test]
+    fn a_pool_workers_restore_leaves_the_main_engines_queued_answer() {
+        let (checkpoint, scope) = queue_zero_place_bolt("pool");
+        let exported =
+            with_installed_state_mut(serialize_trusted_game_state).expect("a game is installed");
+        let worker_restore = move || {
+            let exported = exported.expect("the game exports");
+            load_minimal_test_card_database();
+            restore_game_state_inner(&exported).expect("the worker restores");
+            let _ = ai_session_for(&installed_state());
+            restore_game_state_inner(&exported).expect("the worker restores again");
+        };
+        std::thread::spawn(worker_restore)
+            .join()
+            .expect("the worker thread completes");
+        assert!(owes_bolt(), "the worker's restore leaves P1's answer owed");
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_nothing_owed_at_p1_priority("pool");
         clear_game_state();
     }
 
