@@ -57,6 +57,7 @@ use super::restrictions;
 use super::sacrifice::{self, SacrificeConsult, SacrificeDelivery};
 use super::stack;
 use super::triggers::trigger_matcher;
+use super::x_funding::{GainedLife, LifeUse, ManaSourceYield, XFunding};
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
 use super::ability_utils::{
@@ -16366,11 +16367,13 @@ fn pay_additional_cost_with_source(
             // CR 107.3a + CR 601.2h: one X is announced for the whole cost, so a
             // spell with {X} in its mana cost also caps it by the mana it can pay.
             let max = if cost_has_x(&pending.cost) {
-                cost_max.min(max_x_value(
+                cost_max.min(max_x_value_beside(
                     state,
                     player,
                     &pending.cost,
                     Some(pending.object_id),
+                    &HashSet::new(),
+                    Some(&cost),
                 ))
             } else {
                 cost_max
@@ -24538,7 +24541,39 @@ pub(super) fn max_x_value_excluding(
     object_id: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
 ) -> u32 {
-    let counted = counted_max_x_value(state, player, cost, object_id, excluded_sources);
+    let rest_of_cost = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| object_id == Some(pending.object_id))
+        .and_then(|pending| pending.activation_cost.as_ref());
+    max_x_value_beside(
+        state,
+        player,
+        cost,
+        object_id,
+        excluded_sources,
+        rest_of_cost,
+    )
+}
+
+/// [`max_x_value_excluding`] for a `cost` paid together with `rest_of_cost`, whose life
+/// (Bond of Agony's "pay X life") the mana can't use as well.
+fn max_x_value_beside(
+    state: &GameState,
+    player: PlayerId,
+    cost: &ManaCost,
+    object_id: Option<ObjectId>,
+    excluded_sources: &HashSet<ObjectId>,
+    rest_of_cost: Option<&AbilityCost>,
+) -> u32 {
+    let counted = counted_max_x_value(
+        state,
+        player,
+        cost,
+        object_id,
+        excluded_sources,
+        rest_of_cost,
+    );
     let Some(pending) = state.pending_cast.as_deref().filter(|pending| {
         object_id == Some(pending.object_id)
             && cost_has_x(&pending.cost)
@@ -24564,12 +24599,14 @@ pub(super) fn max_x_value_excluding(
 
 /// The arithmetic bound of [`max_x_value_excluding`]: the mana the player's sources are
 /// each good for, less the part of `cost` other than {X} that has to be paid with mana.
+/// Mana and life are counted from the same use of the sources ([`XFunding`]).
 fn counted_max_x_value(
     state: &GameState,
     player: PlayerId,
     cost: &ManaCost,
     object_id: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
+    rest_of_cost: Option<&AbilityCost>,
 ) -> u32 {
     let ManaCost::Cost { shards, .. } = cost else {
         return 0;
@@ -24606,13 +24643,20 @@ fn counted_max_x_value(
     // CR 107.4f + CR 119.4: a symbol the player may pay with 2 life (a Phyrexian symbol,
     // or {B} under K'rrik, Son of Yawgmoth) takes no mana away from X.
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
-    let life_payments = if mana_payment::cost_has_life_payable_shard(cost, life_colors) {
-        super::casting::x_cap_life_payments(state, player, object_id, payment_ctx.as_ref())
-    } else {
-        0
+    let life_pays_symbols = mana_payment::cost_has_life_payable_shard(cost, life_colors)
+        && super::life_costs::can_pay_symbols_with_life(state, player, payment_ctx.as_ref());
+    let payable_symbols = |by_life: u32| if life_pays_symbols { by_life } else { 0 };
+    let least_mana = |total: &ManaCost, by_life: u32| {
+        mana_payment::least_mana_with_life(total, life_colors, payable_symbols(by_life))
     };
-    let least_mana =
-        |total: &ManaCost| mana_payment::least_mana_with_life(total, life_colors, life_payments);
+    // CR 119.4 + CR 601.2h: life the rest of the cost pays at a given X is gone too.
+    let rest_life = |x: u32| {
+        rest_of_cost.zip(object_id).map_or(0, |(rest, source_id)| {
+            let rest = concretize_chosen_x_cost(rest, x);
+            super::x_funding::life_paid_for(state, player, source_id, &rest)
+        })
+    };
+    let rest_pays_life = rest_life(1) > 0;
     let pool = state
         .players
         .iter()
@@ -24638,7 +24682,7 @@ fn counted_max_x_value(
     // max(mana yield, tap-keyword yield), never the sum, or the X cap inflates
     // above what the caster can actually pay.
     //
-    // CR 117.1d + CR 601.2g: Use `x_ceiling_mana_capacity` (the feasible
+    // CR 117.1d + CR 601.2g: Use `x_ceiling_mana_abilities` (the feasible
     // capacity, not the auto-tap-only `max_mana_yield`) so sacrifice-/discard-/
     // life-cost mana abilities the controller could activate manually are
     // counted. Without this, KCI (and similar non-tap mana sources) understate
@@ -24646,50 +24690,40 @@ fn counted_max_x_value(
     // color it is activated for is left out (fails closed). The per-permanent
     // sum can over-count chain-sacrifice configurations (tracked in #1235);
     // colored-shard non-tap feasibility is deferred separately (tracked in #1234).
-    let permanent_capacity: u32 = state
+    let abilities_of = |id: ObjectId| {
+        mana_sources::x_ceiling_mana_abilities(state, id, player, payment_ctx.as_ref(), spell_id)
+    };
+    let permanents = state
         .battlefield
         .iter()
         .filter(|id| !excluded_sources.contains(id))
-        .map(|&id| {
-            let mana = mana_sources::x_ceiling_mana_capacity(
-                state,
-                id,
-                player,
-                payment_ctx.as_ref(),
-                spell_id,
-            );
-            if mana != 0 {
-                return mana;
-            }
+        .map(|&id| ManaSourceYield {
+            id,
+            abilities: abilities_of(id),
             // CR 101.2 + CR 701.26a: a prohibition on tapping overrides tap-payment permission.
-            u32::from(tap_mode.is_some_and(|mode| {
+            tap_payment: u32::from(tap_mode.is_some_and(|mode| {
                 state.objects.get(&id).is_some_and(|object| {
                     super::casting::tap_payment_eligible(state, object, player, mode)
                         && !super::restrictions::object_cant_tap(state, id)
                 })
-            }))
-        })
-        .sum();
+            })),
+        });
     // CR 605.3a + CR 702.62a: the suspend payment window also offers the mana
     // abilities of the other cards in hand (Simian Spirit Guide;
     // `mana_sources::mana_actions_for_player`).
-    let hand_capacity: u32 = super::casting::reserved_suspend_card(state, player)
+    let hand = super::casting::reserved_suspend_card(state, player)
         .filter(|_| suspends)
-        .map_or(0, |reserved| {
+        .into_iter()
+        .flat_map(|reserved| {
             state.players[player.0 as usize]
                 .hand
                 .iter()
-                .filter(|&&id| id != reserved && !excluded_sources.contains(&id))
-                .map(|&id| {
-                    mana_sources::x_ceiling_mana_capacity(
-                        state,
-                        id,
-                        player,
-                        payment_ctx.as_ref(),
-                        spell_id,
-                    )
-                })
-                .sum()
+                .filter(move |&&id| id != reserved && !excluded_sources.contains(&id))
+        })
+        .map(|&id| ManaSourceYield {
+            id,
+            abilities: abilities_of(id),
+            tap_payment: 0,
         });
     // CR 702.66a-b: Delve applies after total cost is determined and can pay
     // only generic mana by exiling cards from the caster's graveyard. Unlike
@@ -24721,19 +24755,49 @@ fn counted_max_x_value(
     let exile_reduction_capacity = spell_id
         .map(|spell_id| exile_any_number_cost_reduction_capacity(state, player, spell_id))
         .unwrap_or(0);
-    let available =
-        pool + permanent_capacity + hand_capacity + delve_capacity + exile_reduction_capacity;
+    let pending = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| object_id == Some(pending.object_id));
+    let funding = XFunding::reach(
+        state,
+        player,
+        permanents.chain(hand).collect(),
+        pool + delve_capacity + exile_reduction_capacity,
+        // CR 601.2g: only a manual payment can spend life that a mana ability gains.
+        if pending.is_some_and(|pending| {
+            super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
+        }) {
+            GainedLife::Spendable
+        } else {
+            GainedLife::TooLate
+        },
+        if life_pays_symbols || rest_pays_life {
+            LifeUse::PaysCost
+        } else {
+            LifeUse::OnlyManaAbilities
+        },
+    );
     // The symbolic {X} itself has no mana value here (CR 202.3e), so `least_mana(cost)`
     // is the fixed part.
-    let formula_max = available.saturating_sub(least_mana(cost)) / x_count;
+    let mana_max = funding.most_spare_mana(|by_life| least_mana(cost, by_life)) / x_count;
+    let formula_max = if rest_pays_life {
+        largest_x_satisfying_at_most(mana_max, |x| {
+            funding.covers(rest_life(x), |by_life| {
+                Some(least_mana(cost, by_life).saturating_add(x.saturating_mul(x_count)))
+            })
+        })
+    } else {
+        mana_max
+    };
 
     // An object-less X cost (the `max_x_value` public path used by the
     // resolution-time probe in `effects/pay.rs`) is never a cast-time spell, so
     // no cast-time cost modifier or floor can apply: return the unfloored
     // arithmetic bound unchanged.
-    let Some(object_id) = object_id else {
+    if object_id.is_none() {
         return formula_max;
-    };
+    }
 
     // CR 601.2f: When this object is the pending spell being announced, the
     // arithmetic `formula_max` (which uses the symbolic, mana-value-0 cost,
@@ -24748,11 +24812,7 @@ fn counted_max_x_value(
     // We only have the captured tax-inclusive base for the pending spell; for
     // any other object (e.g. a separate trial cost) fall back to the arithmetic
     // bound, preserving prior behavior.
-    let Some(pending) = state
-        .pending_cast
-        .as_ref()
-        .filter(|p| p.object_id == object_id)
-    else {
+    let Some(pending) = pending else {
         return formula_max;
     };
     // CR 601.2b + CR 601.2f: an activation whose mana `{X}` deferred its cost
@@ -24765,8 +24825,14 @@ fn counted_max_x_value(
     // player may still pay with life are not counted as mana.
     if super::casting::deferred_activation_mana_for_x(pending, 0).is_some() {
         return largest_x_satisfying(formula_max, |x| {
-            super::casting::deferred_activation_x_cap_mana(state, player, pending, x)
-                .is_some_and(|total| least_mana(&total) <= available)
+            funding.covers(rest_life(x), |by_life| {
+                super::casting::deferred_activation_least_mana(
+                    pending,
+                    x,
+                    life_colors,
+                    payable_symbols(by_life),
+                )
+            })
         });
     }
     let Some(base_cost) = pending.base_cost.as_ref() else {
@@ -24800,7 +24866,7 @@ fn counted_max_x_value(
     // bound and the bounded search is used instead of an unbounded probe.
     let predicate = |x| {
         let total = super::casting::recompute_pending_mana_total(state, player, pending, Some(x));
-        least_mana(&total) <= available
+        funding.covers(rest_life(x), |by_life| Some(least_mana(&total, by_life)))
     };
     let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
     if x_in_mana {
@@ -25102,23 +25168,10 @@ pub fn enter_payment_step(
             let mana_max = if cost_has_x(&pending.cost)
                 && !(tap_x_max.is_some() && (mana_can_change_taps || target_dependent_mana))
             {
-                // CR 601.2b + CR 118.13a: X is announced before an
-                // activation's printed Phyrexian symbols, so the cap must admit
-                // every symbol the player may still pay with 2 life: an upper
-                // bound, never a price (the locked total is paid later).
-                let x_cap_cost = mana_payment::native_selected_mana(
-                    &pending.cost,
-                    &super::casting::activation_x_cap_life_announcement(
-                        state,
-                        player,
-                        pending,
-                        &pending.cost,
-                    ),
-                );
                 max_x_value_excluding(
                     state,
                     player,
-                    &x_cap_cost,
+                    &pending.cost,
                     Some(pending.object_id),
                     &excluded_sources,
                 )

@@ -2865,7 +2865,7 @@ pub fn can_activate_mana_ability_now_gated(
     // only pre-announcement checks it lacks are CR 605.3c (an ability begun
     // beneath this decision can't be activated again) and the CR 601.2g
     // reserved sacrifice. Simulating instead would compute the X cap, whose
-    // capacity scan (`x_ceiling_mana_capacity` -> `mana_ability_usable_for_payment`)
+    // capacity scan (`x_ceiling_mana_abilities` -> `mana_ability_usable_for_payment`)
     // reads every other source's `Current` readiness, so a second X-announcing
     // source would simulate its own announcement and read this source's
     // readiness back, without end.
