@@ -2332,6 +2332,18 @@
       "more": "再支付一次（共{{total}}次）",
       "stop": "支付{{declared}}次后停止"
     },
+    "teamwork": {
+      "question": "使用团队合作{{power}}？",
+      "pay": "使用团队合作{{power}}",
+      "description": "横置任意数量由你操控且力量总和为{{power}}或以上的生物",
+      "without": "不使用团队合作并继续"
+    },
+    "conspire": {
+      "question": "协力？",
+      "pay": "协力",
+      "description": "横置两个由你操控且各自与此咒语有共通颜色的未横置生物",
+      "without": "不协力并继续"
+    },
     "casualty": {
       "question": "支付催命{{power}}？",
       "pay": "支付催命{{power}}",
