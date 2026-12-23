@@ -153,7 +153,7 @@ fn coin_flips(events: &[GameEvent]) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => {
+            GameEvent::CoinFlipped { player_id, won, .. } => {
                 assert_eq!(*player_id, P0, "the ability's controller flips");
                 Some(*won)
             }

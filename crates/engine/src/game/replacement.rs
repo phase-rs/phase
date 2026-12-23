@@ -6440,7 +6440,7 @@ fn coin_flip_applier(
             // `UntilLoss` run is not a "flip N coins instead" count, so both fall to the
             // unchanged `_ => count`.
             Effect::FlipCoins {
-                flips: flips @ CoinFlipRun::Exactly { count: qty },
+                flips: flips @ CoinFlipRun::Exactly { count: qty, .. },
                 ..
             } if !flips.is_single_flip() => resolve_event_replacement_quantity(qty, count)
                 .map(|resolved| resolved.max(0) as u32)
@@ -20748,7 +20748,7 @@ fn candidate_materiality(
             // count to scale, so it is not a count write.
             (
                 Effect::FlipCoins {
-                    flips: flips @ CoinFlipRun::Exactly { count },
+                    flips: flips @ CoinFlipRun::Exactly { count, .. },
                     ..
                 },
                 ProposedEvent::CoinFlip { .. },

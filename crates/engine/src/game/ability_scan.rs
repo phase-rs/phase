@@ -2505,7 +2505,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             flipper,
         } => {
             let flips = match flips {
-                CoinFlipRun::Exactly { count } => scan_quantity_expr(count, mode),
+                CoinFlipRun::Exactly { count, .. } => scan_quantity_expr(count, mode),
                 CoinFlipRun::UntilLoss => Axes::NONE,
             };
             [win_effect, lose_effect].into_iter().flatten().fold(

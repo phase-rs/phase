@@ -4383,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -21341,6 +21344,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -25292,6 +25296,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -25303,6 +25308,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),

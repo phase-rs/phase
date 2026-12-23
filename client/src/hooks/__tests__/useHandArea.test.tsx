@@ -5,7 +5,7 @@ import type { GameAction } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
-import { useCastableZoneObjects } from "../useCastableZoneObjects.ts";
+import { useHandArea } from "../useHandArea.ts";
 
 const flashback: GameAction = {
   type: "CastSpell",
@@ -35,18 +35,18 @@ afterEach(() => {
   useGameStore.setState({ gameState: null, legalActionsByObject: {} });
 });
 
-describe("useCastableZoneObjects graveyard", () => {
+describe("useHandArea graveyard", () => {
   it("offers the shared graveyard's castable cards to the seat that does not hold it", () => {
     seed(0);
-    const { result } = renderHook(() => useCastableZoneObjects("graveyard", 1));
+    const { result } = renderHook(() => useHandArea(1).graveyard);
     expect(result.current.map((obj) => obj.id)).toEqual([7]);
   });
 
   it("reads only the seat's own graveyard when nothing is shared", () => {
     seed(null);
     expect(
-      renderHook(() => useCastableZoneObjects("graveyard", 0)).result.current.map((obj) => obj.id),
+      renderHook(() => useHandArea(0).graveyard).result.current.map((obj) => obj.id),
     ).toEqual([7]);
-    expect(renderHook(() => useCastableZoneObjects("graveyard", 1)).result.current).toEqual([]);
+    expect(renderHook(() => useHandArea(1).graveyard).result.current).toEqual([]);
   });
 });

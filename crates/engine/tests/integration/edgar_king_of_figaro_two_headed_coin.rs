@@ -79,7 +79,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()
@@ -688,6 +688,16 @@ fn ral_zarek_ultimate_is_one_fixed_set() {
         vec![(P0, W); 5],
         "all five coins of the set are won"
     );
+    // CR 705.3: the indicated result grants the win even though Ral only reads the face.
+    for event in outcome.events() {
+        if matches!(event, GameEvent::CoinFlipped { .. }) {
+            let wire = serde_json::to_value(event).expect("serialize a settled coin flip");
+            assert_eq!(
+                wire["data"]["reading"],
+                serde_json::json!({"type": "FaceOnly", "face": "Heads", "result": "Won"})
+            );
+        }
+    }
     assert_eq!(runner.state().extra_turns.len(), 5, "five extra turns");
     assert_eq!(
         luck_counters(&runner, chance),
