@@ -511,7 +511,7 @@ pub(crate) struct PlayTrace {
     /// Each node's first play, since the node last read legal, that its pending read found
     /// consumed or made from a source that has ceased to exist and was not made again.
     spent_from: im::HashMap<usize, usize>,
-    /// Each node named `Restored`, with its first play since: `None` until that play.
+    /// Each consumed node named `Restored`, with its first play since: `None` until that play.
     restored: im::HashMap<usize, Option<usize>>,
     pending_reads: im::Vector<PendingRead>,
     named: im::Vector<NamedSpan>,
