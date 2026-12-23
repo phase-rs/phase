@@ -3,9 +3,10 @@
 //!
 //! Every test casts the printed card through the production pipeline, answers
 //! the number prompt it raises, and reads the board afterwards. A number the
-//! engine never asks for fails the test, and each "this one survives" sits
-//! beside something the same resolution destroyed, so a spell that did not
-//! resolve cannot pass.
+//! engine never asks for fails the test. Each "this one survives" sits beside
+//! something the same resolution destroyed, except at 7 and 10, which no
+//! creature reaches: there the answered prompt and the spell in the graveyard
+//! show that it resolved.
 
 use std::collections::BTreeSet;
 

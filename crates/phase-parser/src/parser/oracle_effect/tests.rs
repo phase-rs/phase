@@ -40835,6 +40835,26 @@ fn expel_the_interlopers_compares_power_with_the_number_its_controller_chose() {
         alone.effect.as_ref(),
         &destroys_by(QuantityRef::ChosenNumber)
     );
+
+    // Control: after the choice, a comparison with any other quantity keeps that quantity. No
+    // printed card has this pair of sentences.
+    let hand_size = parse_effect_chain(
+        "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the number of cards in your hand.",
+        AbilityKind::Spell,
+    );
+    let destruction = hand_size
+        .sub_ability
+        .as_deref()
+        .expect("the second sentence");
+    assert_eq!(
+        destruction.effect.as_ref(),
+        &destroys_by(QuantityRef::ZoneCardCount {
+            zone: ZoneRef::Hand,
+            card_types: Vec::new(),
+            scope: CountScope::Controller,
+            filter: None,
+        })
+    );
 }
 
 /// CR 607.2d: the choice Talion makes as it enters and "the chosen number" in its trigger are
