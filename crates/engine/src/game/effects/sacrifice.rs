@@ -259,14 +259,17 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
+    // CR 614.13a/b: restrict to objects present before the devourer co-entry
+    // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
+    // General replacement sacrifices such as Land Equilibrium ("puts that land
+    // onto the battlefield then sacrifices a land", CR 701.21a) must still see
+    // the entering land itself even if another co-entrant captured a snapshot.
+    let devour_snapshot =
+        crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability)
+            .then(|| state.active_devour_eligible_snapshot())
+            .flatten();
     state.battlefield.iter().copied().filter(move |id| {
-        // CR 614.13a/b: restrict to objects present before the devourer co-entry
-        // began; vacuous when None. (Pool is built from LIVE battlefield, so an
-        // object an earlier co-entering devourer already sacrificed is excluded by
-        // the live basis, and the devourers themselves by the snapshot.)
-        state
-            .active_devour_eligible_snapshot()
-            .is_none_or(|snapshot| snapshot.contains(id))
+        devour_snapshot.is_none_or(|snapshot| snapshot.contains(id))
             && state.objects.get(id).is_some_and(|obj| {
                 obj.controller == chooser
                     && !obj.is_emblem
@@ -1138,7 +1141,8 @@ pub fn resolve(
         // which `count` permanents out of the eligible pool. Clamped to pool
         // size for safety; the branch above handles the mandatory-all case.
         let choice_count = count.min(eligible.len());
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: chooser,
             cards: eligible,
@@ -1169,7 +1173,7 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
-        };
+        });
 
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -1368,10 +1372,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&a).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // B: base 3/3, current 3/3. Base power 3 and base toughness 3 ⇒ NOT eligible.
@@ -1385,10 +1389,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&b).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         // C: base 0/1 ⇒ eligible (base power 0 ≤ 1). A second eligible creature
@@ -1404,10 +1408,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(0);
-            obj.base_toughness = Some(1);
-            obj.power = Some(0);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(0));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(0));
+            obj.set_toughness(Some(1));
         }
 
         let filter =
@@ -1565,7 +1569,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == obj_id && *player_id == PlayerId(0))));
+        assert!(events.iter().any(|e| matches!(e, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == obj_id && *player_id == PlayerId(0))));
     }
 
     #[test]
@@ -1608,6 +1612,83 @@ mod tests {
             }
             other => panic!("expected EffectZoneChoice, got {other:?}"),
         }
+    }
+
+    /// CR 701.21a + CR 614.13a: an active pre-entry battlefield snapshot
+    /// narrows only the entering devourer's own Devour-shaped sacrifice. Any
+    /// other sacrifice that resolves while the snapshot is active (Land
+    /// Equilibrium's "puts that land onto the battlefield then sacrifices a
+    /// land") still offers the permanent that has just entered, so the
+    /// mandatory sacrifice is not cancelled.
+    #[test]
+    fn pre_entry_snapshot_narrows_only_the_devourers_own_sacrifice() {
+        use crate::types::ability::{AbilityDefinition, ReplacementDefinition};
+        use crate::types::replacements::ReplacementEvent;
+
+        let mut state = GameState::new_two_player(42);
+        let resident = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Resident".to_string(),
+            Zone::Battlefield,
+        );
+        // The battlefield as it stood before the simultaneous entry began.
+        state.push_devour_change_zone_snapshot(state.battlefield.iter().copied().collect());
+        let arriving = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Arriving".to_string(),
+            Zone::Battlefield,
+        );
+        let devour_effect = Effect::Sacrifice {
+            target: TargetFilter::Any,
+            count: QuantityExpr::up_to(QuantityExpr::Fixed { value: 2 }).into(),
+            min_count: 0,
+        };
+        let devourer = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Devourer".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&devourer)
+            .unwrap()
+            .replacement_definitions = vec![ReplacementDefinition::new(ReplacementEvent::Moved)
+            .valid_card(TargetFilter::SelfRef)
+            .destination_zone(Zone::Battlefield)
+            .execute(AbilityDefinition::new(
+                AbilityKind::Spell,
+                devour_effect.clone(),
+            ))]
+        .into();
+        assert!(
+            state.active_devour_eligible_snapshot().is_some(),
+            "reach: the pre-entry snapshot is active"
+        );
+
+        // Land Equilibrium-shaped sacrifice from an unrelated source.
+        let general = make_choice_sacrifice_ability(false);
+        let offered: Vec<ObjectId> =
+            sacrifice_candidates(&state, &general, &TargetFilter::Any, PlayerId(0)).collect();
+        assert!(
+            offered.contains(&resident) && offered.contains(&arriving),
+            "a non-Devour sacrifice offers the permanent that just entered: {offered:?}"
+        );
+
+        // CR 614.13a: the devourer's own sacrifice sees only the pre-entry board.
+        let devour = ResolvedAbility::new(devour_effect, vec![], devourer, PlayerId(0));
+        let offered: Vec<ObjectId> =
+            sacrifice_candidates(&state, &devour, &TargetFilter::Any, PlayerId(0)).collect();
+        assert_eq!(
+            offered,
+            vec![resident],
+            "Devour may sacrifice only what was on the battlefield before the entry"
+        );
     }
 
     #[test]
@@ -2637,7 +2718,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).expect("object exists");
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
             id
         };
 
@@ -2864,10 +2945,10 @@ mod tests {
         crate::types::game_state::LKISnapshot {
             name: name.to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -2877,7 +2958,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: std::collections::HashMap::new(),
+            counters: (std::collections::HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -2903,10 +2984,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         id
     }
 
@@ -3452,10 +3533,10 @@ mod tests {
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.card_types.subtypes = vec!["Human".to_string()];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(2);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(2));
             obj.mana_cost = crate::types::mana::parse_mtgjson_mana_cost("{2}{R}");
             obj.base_mana_cost = obj.mana_cost.clone();
             obj.static_definitions

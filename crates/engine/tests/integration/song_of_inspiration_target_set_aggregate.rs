@@ -7,6 +7,7 @@
 //! rejection is falsified — PR C re-plans and PR B stands unchanged.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::parse_oracle_text;
@@ -612,6 +613,7 @@ fn resumed_keep_choice_modifier_reads_the_parked_targets() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         // No creating ability: a directly pushed frame has no chain-root
         // target list for counter-gated branch readers.
@@ -720,6 +722,7 @@ fn parked_indexed_roll_resolves_slot_against_chain_root_despite_earlier_illegal_
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -789,6 +792,7 @@ fn parked_indexed_roll_drops_selected_slot_stamped_illegal() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -884,6 +888,7 @@ fn parked_indexed_roll_reads_departure_lki_for_selected_slot_with_stale_pin() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -978,6 +983,7 @@ fn parked_indexed_roll_does_not_judge_local_fallback_by_root_pins() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -1039,6 +1045,7 @@ fn parked_indexed_roll_root_only_frame_keeps_legacy_selection() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Object(condemned), TargetRef::Object(brute)],
         trigger_context: None,
@@ -1105,6 +1112,7 @@ fn parked_indexed_roll_resolves_modal_slot_against_its_base() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Object(condemned), TargetRef::Object(brute)],
         trigger_context: None,
@@ -1201,6 +1209,7 @@ fn parked_indexed_roll_reads_repeated_id_through_its_own_pin() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -1245,7 +1254,10 @@ fn parked_unslotted_roll_reads_departed_member_from_departure_lki() {
     runner.cast(growth).target_objects(&[brute]).resolve();
     let pumped = runner.state().objects.get(&brute).expect("Brute stands");
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(5), Some(5)),
         "reach guard: Giant Growth must resolve to 5/5"
     );
@@ -1306,6 +1318,7 @@ fn parked_unslotted_roll_reads_departed_member_from_departure_lki() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Object(brute)],
         trigger_context: None,
@@ -1369,6 +1382,7 @@ fn parked_indexed_roll_counts_player_slots_in_declared_numbering() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -1460,6 +1474,7 @@ fn parked_max_aggregate_resolves_target_opponent_axis_from_declared_player() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -1519,6 +1534,7 @@ fn parked_declared_player_prefers_local_over_root() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Player(P0)],
         trigger_context: None,
@@ -1576,6 +1592,7 @@ fn parked_declared_player_honors_chain_illegal_stamp() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Object(foe), TargetRef::Player(P0)],
         trigger_context: None,
@@ -1640,6 +1657,7 @@ fn parked_declared_player_recorded_illegal_ignores_lists() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Player(P1)],
         trigger_context: None,
@@ -1693,6 +1711,7 @@ fn parked_declared_player_ignores_root_numbered_stamp_on_local() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -1745,6 +1764,7 @@ fn parked_declared_player_absent_matches_nothing() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -2105,7 +2125,7 @@ fn modal_pause_resolves_root_player_not_mode_player() {
         "the survivor adds the root-first player's power (P0's 9 + 1); a mode-relative misread adds P1's pumped 6"
     );
     assert_eq!(
-        runner.state().objects[&foe].power,
+        runner.state().objects[&foe].power(Reader::Outside),
         Some(6),
         "reach-guard: mode 1's pump bound the foe, so the roll node holds only objects"
     );
@@ -2553,6 +2573,7 @@ fn legacy_frame_without_capture_still_falls_back_to_local() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![],
         trigger_context: None,
@@ -2778,7 +2799,11 @@ fn snapshot_pause_reads_parked_declared_player() {
         .expect("reach-guard: the departure stamps LKI");
     let incarnation = *history.keys().max().expect("a departure incarnation");
     let snap = history.get(&incarnation).expect("the stamped snapshot");
-    assert_eq!(snap.power, Some(5), "the snapshot keeps departure power");
+    assert_eq!(
+        snap.power.read(Reader::Outside),
+        Some(5),
+        "the snapshot keeps departure power"
+    );
     assert_eq!(snap.controller, P1, "the snapshot keeps its controller");
 
     stage_tracked_departure_set(runner.state_mut(), doomed, incarnation);
@@ -3011,6 +3036,7 @@ fn snapshot_pause_illegal_player_contributes_nothing() {
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         forced_ignored: vec![],
         chain_root_targets: vec![TargetRef::Player(P1)],
         trigger_context: None,

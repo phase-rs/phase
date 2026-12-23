@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -164,11 +165,20 @@ fn a_spawn_whose_creating_effect_gives_no_ability_has_none() {
     for creature in fodder {
         assert_eq!(state.objects[&creature].zone, Zone::Graveyard);
     }
-    assert!(state.objects[&pit].counters.values().all(|n| *n == 0));
+    assert!(state.objects[&pit]
+        .counters(Reader::Outside)
+        .values()
+        .all(|n| *n == 0));
     let made = spawns(state);
     assert_eq!(made.len(), 1);
     let token = &state.objects[&made[0]];
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     for core in [CoreType::Artifact, CoreType::Creature] {
         assert!(token.card_types.core_types.contains(&core), "{core:?}");
     }
@@ -243,7 +253,10 @@ fn a_copy_of_the_creator_makes_spawns_with_the_ability_its_effect_defines() {
     let mut runner = scenario.build();
     runner.cast(weave).target_object(one).resolve();
     let copy = &runner.state().objects[&instigator];
-    assert_eq!((copy.name.as_str(), copy.power), ("Rapacious One", Some(5)));
+    assert_eq!(
+        (copy.name.as_str(), copy.power(Reader::Outside)),
+        ("Rapacious One", Some(5))
+    );
     connect(&mut runner, instigator);
 
     let state = runner.state();

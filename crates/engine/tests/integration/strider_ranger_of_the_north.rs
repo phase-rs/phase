@@ -23,6 +23,7 @@
 //! fails it closed as `Unimplemented`, so first strike is never granted, the
 //! Grove never transforms, and the Bloomsage never becomes prepared.
 
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -160,7 +161,7 @@ fn adds_power(modification: &ContinuousModification) -> bool {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 /// Strider on P0's battlefield, a Forest in P0's hand, and the extra creatures
@@ -310,7 +311,7 @@ fn dormant_grove_combat(power: i32, toughness: i32) -> (GameRunner, ObjectId, Ob
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -328,7 +329,7 @@ fn dormant_grove_toughness_six_transforms() {
         "reach guard: the counter landed on the declared creature"
     );
     assert_eq!(
-        runner.state().objects[&creature].toughness,
+        runner.state().objects[&creature].toughness(Reader::Outside),
         Some(6),
         "reach guard: the declared creature has toughness 6"
     );
@@ -353,7 +354,7 @@ fn dormant_grove_toughness_five_does_not_transform() {
         "reach guard: the counter landed on the declared creature"
     );
     assert_eq!(
-        runner.state().objects[&creature].toughness,
+        runner.state().objects[&creature].toughness(Reader::Outside),
         Some(5),
         "reach guard: the declared creature has toughness 5"
     );

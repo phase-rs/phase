@@ -14,6 +14,7 @@ use super::mana::{ManaPipId, ManaSourceSelection, ManaType};
 use super::match_config::DeckCardCount;
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
+use super::un_actions::SayPhraseReport;
 use super::zones::Zone;
 use crate::analysis::decision_template::{
     AnnouncementSubject, DecisionSlot, DecisionTemplate, PinnedDecision, Ranking, TargetPin,
@@ -300,6 +301,16 @@ pub enum GameAction {
     },
     TapLandForMana {
         selection: ManaSourceSelection,
+        /// CR 605.3a + CR 602.2b + CR 601.2g-h: the land mana ability's
+        /// mana-payment preference, the same opt-in as `ActivateAbility`'s.
+        /// `Manual` stops in the ability's own `ManaAbilityManaPayment` window
+        /// before its mana cost is paid; a land ability with no mana in its cost
+        /// has nothing to direct. Only a land ability whose mana cost is generic
+        /// only (Overflowing Basin's {1}) honours Manual; any other mana cost
+        /// (Sunken Ruins' {U/B}, Arena of Glory's {R}) is paid automatically in
+        /// every mode (see `casting::ManaAbilityPaymentModes::AutoOnly`).
+        #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
+        payment_mode: CastPaymentMode,
     },
     /// CR 605.3a: Activate one exact engine-authored mana-source capability.
     /// Unlike the legacy land-only action, this covers mana abilities on every
@@ -444,21 +455,19 @@ pub enum GameAction {
     ///
     /// CR 107.3d: "If a cost associated with a special action, such as a suspend cost or a
     /// morph cost, has an {X} or an X in it, the value of X is chosen by the player taking
-    /// the special action **immediately before they pay that cost**." Because the rules put
-    /// that choice inside the action itself — with no pause between choosing and paying —
-    /// X rides on the action rather than on a `WaitingFor` round-trip (which would model a
-    /// window the rules do not have).
+    /// the special action **immediately before they pay that cost**." `None` (explicit
+    /// null on the wire) requests a private announcement. Answering commits and pays
+    /// in one step, just like submitting an already chosen `Some(x)` directly.
     ///
-    /// `x` is ignored when the turn-face-up cost has no `{X}` (it must then be 0). For a cost
+    /// `x` must be `Some(0)` when the turn-face-up cost has no `{X}`. For a cost
     /// that does have one, `x` is the announced value bound by CR 702.37f (morph) /
     /// CR 702.168e (disguise): "other abilities of that permanent may also refer to X."
     ///
-    /// `#[serde(default)]`: a client that omits the field announces **X = 0**, which is a legal
-    /// choice under CR 107.3d — never an error.
+    /// A client that omits the field still announces **X = 0**.
     TurnFaceUp {
         object_id: ObjectId,
-        #[serde(default)]
-        x: u32,
+        #[serde(default = "default_turn_face_up_x")]
+        x: Option<u32>,
     },
     SubmitSideboard {
         main: Vec<DeckCardCount>,
@@ -663,6 +672,30 @@ pub enum GameAction {
     /// CR 118.12: Pay or decline an "unless pays" cost (e.g., Mana Leak, No More Lies).
     PayUnlessCost {
         pay: bool,
+    },
+    /// Un-card (no CR entry): one host-stamped saying of an in-flight spoken
+    /// unless-cost whose pace is timed (Toy Boat's "Say \"Toy Boat\" quickly").
+    ///
+    /// A timed payment is answered with this instead of
+    /// `PayUnlessCost { pay: true }`, because the engine validates each saying's
+    /// host-stamped instant against the window it stores
+    /// (`types::un_actions::SayPhrasePayment`). The division of responsibility
+    /// is the one `WaitingFor::PhysicalContest` uses: the host observes the
+    /// human's wall clock, the deterministic engine decides. `payment` names
+    /// the engine-authored instance (a delayed frame from an earlier payment is
+    /// ignored), `seq`/`at_ms` are the host's observation (epoch milliseconds),
+    /// and `report` says whether the host observed a saying or only that its
+    /// clock passed the window — an expiry can lapse the payment but never pay
+    /// it. A host that relays this action from a remote seat replaces `at_ms`
+    /// with its own clock ([`GameAction::stamped_by_host`]).
+    SayPhrase {
+        payment: u64,
+        #[serde(default)]
+        seq: u32,
+        #[serde(deserialize_with = "super::un_actions::deserialize_host_ms")]
+        at_ms: u64,
+        #[serde(default)]
+        report: SayPhraseReport,
     },
     /// CR 118.12a: Choose **which** sub-cost branch to pay from a disjunctive
     /// unless-cost ("unless they X or Y"). The `UnlessCostBranch` discriminant
@@ -885,9 +918,10 @@ pub enum GameAction {
     ChooseCounterMoveDistribution {
         selections: Vec<CounterMoveChoice>,
     },
-    /// CR 107.1c + CR 608.2d: Submit the resolution-time "remove any number of
-    /// counters" selection (Rhys, the Evermore; Tetravus). Answers a
-    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election.
+    /// CR 107.1c + CR 608.2d: Submit the resolution-time counter-removal
+    /// selection (Rhys, the Evermore; Tetravus; Thrull Parasite). Answers a
+    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election
+    /// only when the effect lets the player choose how many to remove.
     ChooseCountersToRemove {
         response: CounterRemovalResponse,
     },
@@ -1981,6 +2015,10 @@ impl DebugAction {
     }
 }
 
+fn default_turn_face_up_x() -> Option<u32> {
+    Some(0)
+}
+
 /// Serde default for `GameAction::ChooseManaColor::count` — a single activation
 /// when the field is absent (every pre-batch client/serialized action).
 fn default_one() -> u32 {
@@ -2081,6 +2119,7 @@ fn push_decision_template(ids: &mut Vec<ObjectId>, template: &DecisionTemplate) 
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot }
             | PinnedDecision::ManaColor { slot, .. } => {
                 push_decision_slot(ids, slot);
             }
@@ -2089,6 +2128,31 @@ fn push_decision_template(ids: &mut Vec<ObjectId>, template: &DecisionTemplate) 
 }
 
 impl GameAction {
+    /// Un-card (no CR entry): stamp a host-observed action with the host's own
+    /// clock (epoch milliseconds).
+    ///
+    /// The instant of a spoken observation is evidence the engine judges, so a
+    /// host must never trust one supplied by a remote seat: it relays the
+    /// action stamped at its own receipt, exactly as a contest click is
+    /// stamped at the host. Every other action carries no host instant and is
+    /// returned unchanged.
+    pub fn stamped_by_host(self, now_ms: u64) -> Self {
+        match self {
+            Self::SayPhrase {
+                payment,
+                seq,
+                report,
+                ..
+            } => Self::SayPhrase {
+                payment,
+                seq,
+                at_ms: now_ms,
+                report,
+            },
+            other => other,
+        }
+    }
+
     /// Returns the enum variant name as a static string (e.g., `"CastSpell"`, `"PassPriority"`).
     /// Useful for structured logging without the full `Debug` representation.
     pub fn variant_name(&self) -> &'static str {
@@ -2112,8 +2176,7 @@ impl GameAction {
 
     /// Whether this is an actor-scoped UI preference action.
     ///
-    /// These mutations are legal in every `WaitingFor` state except an open
-    /// shortcut window (`preference_frozen`, hand order excepted), do not change
+    /// These mutations are legal in every `WaitingFor` state, do not change
     /// game progression, and must not trigger auto-pass advancement at the engine
     /// boundary. The authenticated actor is the only preference owner.
     pub fn is_actor_scoped_preference(&self) -> bool {
@@ -2142,12 +2205,11 @@ impl GameAction {
     /// capability grant authorizes the submitting connection — neither is such
     /// a choice, so controlling a player must not redirect either one.
     ///
-    /// Not `game::interaction::action_interaction_continuity`, which answers a
-    /// different question: this one decides whether an action may skip the seat
-    /// check, that one whether an action leaves an open interaction standing.
-    /// Every non-`Fresh` continuity implies this predicate (pinned by
-    /// `continuity_table_is_exhaustive_and_exact`), but not the reverse: `Debug`,
-    /// `SayGotcha` and `TouchObject` at Priority are submitter-scoped yet `Fresh`.
+    /// The non-`Fresh` entries in `game::interaction::kind_continuity` are
+    /// submitter-scoped (`continuity_table_is_exhaustive_and_exact`). At a
+    /// declaration, `SetAutoPass` can preserve the open interaction while
+    /// still requiring the normal seat check. `Debug`, `SayGotcha`, and
+    /// `TouchObject` at Priority are submitter-scoped with `Fresh` continuity.
     pub fn is_submitter_scoped(&self) -> bool {
         self.is_actor_scoped_preference()
             || matches!(
@@ -2190,11 +2252,13 @@ impl GameAction {
     }
 
     /// The payment preference carried by this action, if it is one of the
-    /// cast-family variants (CR 601.2g) or an activation (CR 602.2b).
+    /// cast-family variants (CR 601.2g) or an activation (CR 602.2b), including
+    /// a land's mana ability (CR 605.3a).
     pub(crate) fn payment_mode_mut(&mut self) -> Option<&mut CastPaymentMode> {
         match self {
             GameAction::CastSpell { payment_mode, .. }
             | GameAction::ActivateAbility { payment_mode, .. }
+            | GameAction::TapLandForMana { payment_mode, .. }
             | GameAction::CastSpellForFree { payment_mode, .. }
             | GameAction::CastSpellAsMiracle { payment_mode, .. }
             | GameAction::CastSpellAsMadness { payment_mode, .. }
@@ -2253,6 +2317,7 @@ impl GameAction {
             | Self::ChooseResolutionOptionalPaymentBranch { .. }
             | Self::DecideOptionalEffectAndRemember { .. }
             | Self::PayUnlessCost { .. }
+            | Self::SayPhrase { .. }
             | Self::ChooseUnlessCostBranch { .. }
             | Self::ChooseActivationCostBranch { .. }
             | Self::PayCombatTax { .. }
@@ -2380,7 +2445,7 @@ impl GameAction {
                     push_related_object_id(&mut ids, *object_id);
                 }
             }
-            Self::TapLandForMana { selection } | Self::ActivateManaSource { selection } => {
+            Self::TapLandForMana { selection, .. } | Self::ActivateManaSource { selection } => {
                 push_related_object_id(&mut ids, selection.source.object_id);
             }
             Self::ChooseRemoveCounterCostDistribution { distribution } => {
@@ -2545,7 +2610,7 @@ impl GameAction {
             | GameAction::CastSpellAsMiracle { object_id, .. }
             | GameAction::CastSpellAsMadness { object_id, .. } => Some(*object_id),
             GameAction::ActivateAbility { source_id, .. } => Some(*source_id),
-            GameAction::TapLandForMana { selection } => Some(selection.source.object_id),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.source.object_id),
             GameAction::ActivateManaSource { selection } => Some(selection.source.object_id),
             GameAction::UntapLandForMana { object_id } => Some(*object_id),
             // CR 118.3a: act on a pool pip, not a battlefield object.
@@ -2614,6 +2679,7 @@ impl GameAction {
             | GameAction::ChooseResolutionOptionalPaymentBranch { .. }
             | GameAction::DecideOptionalEffectAndRemember { .. }
             | GameAction::PayUnlessCost { .. }
+            | GameAction::SayPhrase { .. }
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::PayCombatTax { .. }
             | GameAction::ChooseDungeon { .. }
@@ -2960,6 +3026,7 @@ mod tests {
                         penalty: crate::types::mana::ManaSourcePenalty::None,
                         taps_for_mana: Vec::new(),
                     },
+                    payment_mode: CastPaymentMode::Auto,
                 },
                 Some(oid),
             ),
@@ -3003,7 +3070,7 @@ mod tests {
             (
                 GameAction::TurnFaceUp {
                     object_id: oid,
-                    x: 0,
+                    x: Some(0),
                 },
                 Some(oid),
             ),

@@ -22,6 +22,7 @@ import type {
   DraftPlayerView,
   DraftRarityGroupKind,
   DraftSourceView,
+  GrantableCommanderFiller,
   PackDistribution,
   SeatPublicView,
   SharedStackDecisionRecord,
@@ -1805,6 +1806,56 @@ function normalizePlayFirstChooser(raw: unknown, seatCount: number): number | nu
   return raw;
 }
 
+// A peer's view names the deck workspace's additions, and the workspace's
+// engine policy and analysis read every name, so a guest bounds both lists and
+// every name before the view reaches the builder or the draft WASM.
+// @sync-with: crates/draft-core/src/types.rs `MAX_VIEW_ADDABLE_CARDS`
+const MAX_VIEW_ADDABLE_CARDS = 1011;
+// @sync-with: crates/draft-core/src/view.rs `MAX_VIEW_GRANTABLE_COMMANDER_FILLERS`
+const MAX_VIEW_GRANTABLE_COMMANDER_FILLERS = 16;
+// A UTF-8 name of at most this many bytes is at most this many UTF-16 units,
+// so no name the engine admits is refused here.
+// @sync-with: crates/engine/src/types/card_printing.rs `MAX_DECK_CARD_NAME_LEN`
+const MAX_DRAFT_CARD_NAME_LENGTH = 256;
+
+function requireCardName(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_DRAFT_CARD_NAME_LENGTH) {
+    throw new Error(
+      `Invalid draft message: ${field} must be a card name of 1..${MAX_DRAFT_CARD_NAME_LENGTH} characters`,
+    );
+  }
+  return value;
+}
+
+function requireBoundedArray(value: unknown, field: string, max: number): unknown[] {
+  if (!Array.isArray(value) || value.length > max) {
+    throw new Error(`Invalid draft message: ${field} must be an array of at most ${max} entries`);
+  }
+  return value;
+}
+
+/** The view's `addable_cards`: at most `MAX_VIEW_ADDABLE_CARDS` card names. */
+function normalizeAddableCards(value: unknown): string[] {
+  return requireBoundedArray(value, "addable_cards", MAX_VIEW_ADDABLE_CARDS)
+    .map((name) => requireCardName(name, "addable_cards"));
+}
+
+/** CR 903.13e: the view's grants, each a card name and its u32 cap. */
+function normalizeGrantableCommanderFillers(value: unknown): GrantableCommanderFiller[] | null {
+  if (value === null) return null;
+  return requireBoundedArray(value, "grantable_commander_fillers", MAX_VIEW_GRANTABLE_COMMANDER_FILLERS)
+    .map((entry) => {
+      if (typeof entry !== "object" || entry === null) {
+        throw new Error("Invalid draft message: malformed grantable_commander_fillers entry");
+      }
+      const grant = entry as Record<string, unknown>;
+      return {
+        card_name: requireCardName(grant.card_name, "grantable_commander_fillers.card_name"),
+        max_copies: requireBoundedInt(grant, "max_copies", "grantable_commander_fillers", 0, U32_MAX),
+      };
+    });
+}
+
 function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
@@ -1870,6 +1921,15 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
     ...(source !== undefined ? { source } : {}),
     draft_effects: normalizeArrayField(view, "draft_effects"),
     seats,
+    // Bounded, validated, and listed AFTER the spread so the checked value is
+    // the one that survives. `addable_cards` is REQUIRED: every engine view
+    // publishes it (an empty list when nothing is addable), and the deck
+    // builder reads it as it renders, so a frame without it is malformed and
+    // never installed. Absent grants stay absent; the builder reads them `?? []`.
+    addable_cards: normalizeAddableCards(view.addable_cards),
+    ...(view.grantable_commander_fillers !== undefined
+      ? { grantable_commander_fillers: normalizeGrantableCommanderFillers(view.grantable_commander_fillers) }
+      : {}),
     // The v30 fields, validated rather than spread. Listed AFTER the spread so
     // the checked value is the one that survives -- a raw `view.distribution`
     // riding the spread would otherwise win.

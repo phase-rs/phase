@@ -300,11 +300,11 @@ pub fn resolve(
         let Some(prompt_player) = prompt_recipient else {
             return Ok(());
         };
-        state.waiting_for = WaitingFor::ChooseManaColor {
+        state.set_waiting_for(WaitingFor::ChooseManaColor {
             player: prompt_player,
             choice,
             context: ManaChoiceContext::ResolvingEffect(Box::new(ability.clone())),
-        };
+        });
         return Ok(());
     }
 
@@ -600,9 +600,9 @@ pub fn handle_choose_mana_effect(
     // player receiving mana does not thereby gain priority). Kept as prior
     // behavior rather than migrated to the active player (CR 117.3b) to stay
     // scoped to the mana-recipient fix.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: ability.controller,
-    };
+    });
     state.priority_player = ability.controller;
     super::drain_pending_continuation(state, events);
     Ok(state.waiting_for.clone())
@@ -2179,7 +2179,7 @@ mod tests {
             "Firebender".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
         let mut ability = ResolvedAbility::new(
             Effect::Mana {
                 produced: ManaProduction::AnyOneColor {
@@ -3925,7 +3925,7 @@ mod tests {
             crate::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection }
                     if selection.source.object_id == chamber)
                 })

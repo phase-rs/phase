@@ -353,6 +353,7 @@ fn step_is_information_safe(
                 } | GameEvent::CardDrawn { .. }
                     | GameEvent::CardsDrawn { .. }
                     | GameEvent::Milled { .. }
+                    | GameEvent::LibraryPileDisclosed(_)
                     | GameEvent::HiddenSearchViewed { .. }
                     | GameEvent::Clash { .. }
                     | GameEvent::DieRolled { .. }
@@ -523,6 +524,7 @@ fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1924,6 +1926,7 @@ mod tests {
             paused_at_index: 0,
             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                 frame: Box::new(OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: Box::new(ResolvedAbility::new(
                         Effect::NoOp,
@@ -1943,6 +1946,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
 
         assert_eq!(

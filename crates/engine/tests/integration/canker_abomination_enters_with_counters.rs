@@ -12,6 +12,7 @@
 //! back to the controller's own creature count instead of the chosen
 //! opponent's.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -178,7 +179,7 @@ fn no_opponent_creatures_no_counters() {
     );
     assert_eq!(
         abomination
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -186,7 +187,10 @@ fn no_opponent_creatures_no_counters() {
         "the chosen opponent controls no creatures, so no -1/-1 counters"
     );
     assert_eq!(
-        (abomination.power, abomination.toughness),
+        (
+            abomination.power(Reader::Outside),
+            abomination.toughness(Reader::Outside)
+        ),
         (Some(6), Some(6))
     );
     assert!(
@@ -268,7 +272,7 @@ fn surfaces_opponent_choice_before_entry_completes() {
     let abomination = &runner.state().objects[&canker];
     assert_eq!(
         abomination
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),

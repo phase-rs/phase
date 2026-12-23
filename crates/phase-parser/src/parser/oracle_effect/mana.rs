@@ -3,8 +3,10 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{anychar, char};
-use nom::combinator::{all_consuming, map, map_opt, not, opt, recognize, rest as nom_rest, value};
-use nom::multi::{many1, separated_list1};
+use nom::combinator::{
+    all_consuming, map, map_opt, not, opt, peek, recognize, rest as nom_rest, value,
+};
+use nom::multi::many1;
 use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
@@ -52,12 +54,29 @@ pub(super) fn try_parse_for_each_color_mana_public(text: &str) -> Option<Effect>
     try_parse_for_each_color_mana(text, &lower)
 }
 
-/// CR 106.7 + CR 106.1b / CR 105.1: the head of a "could produce" clause,
-/// "mana of any [one] (type|color) [that] ", selecting what the clause
-/// measures: mana *types* (colorless included) or mana *colors* (colorless
-/// excluded). Input is lowercase.
-fn parse_could_produce_head(input: &str) -> OracleResult<'_, CouldProduceMeasure> {
-    terminated(
+/// CR 608.2k: whether a "could produce" clause introduced its subject with the
+/// demonstrative "that " (Benthic Explorers' "that land"), which the subject
+/// grammar owns and only a sole cost-paid-object context may bind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CouldProduceConnector {
+    Demonstrative,
+    Bare,
+}
+
+/// CR 106.7 + CR 106.1b / CR 105.1 + CR 608.2k: the head of a "could produce"
+/// clause, "mana of any [one] (type|color) [that] ", selecting the measure
+/// (mana *types*, colorless included, or mana *colors*, colorless excluded) and
+/// whether the following subject carried the demonstrative "that ". The head
+/// peeks "that " without consuming it so the subject grammar owns it. Input is
+/// lowercase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CouldProduceHead {
+    measure: CouldProduceMeasure,
+    connector: CouldProduceConnector,
+}
+
+fn parse_could_produce_head(input: &str) -> OracleResult<'_, CouldProduceHead> {
+    let (rest, measure) = terminated(
         preceded(
             (tag("mana of any "), opt(tag("one "))),
             alt((
@@ -65,18 +84,70 @@ fn parse_could_produce_head(input: &str) -> OracleResult<'_, CouldProduceMeasure
                 value(CouldProduceMeasure::Colors, tag("color")),
             )),
         ),
-        (tag(" "), opt(tag("that "))),
+        tag(" "),
+    )
+    .parse(input)?;
+    let (rest, connector) = map(opt(peek(tag("that "))), |that| {
+        if that.is_some() {
+            CouldProduceConnector::Demonstrative
+        } else {
+            CouldProduceConnector::Bare
+        }
+    })
+    .parse(rest)?;
+    Ok((rest, CouldProduceHead { measure, connector }))
+}
+
+/// CR 106.7: the census subject of a "could produce" clause, "a/an <type
+/// phrase>" with an optional leading demonstrative "that " — "a land you
+/// control", "a basic land you control", "a Gate you control", "a land an
+/// opponent controls". The type phrase carries the controller scope, so one
+/// filter covers every census population. Input is lowercase.
+fn parse_could_produce_census_subject(input: &str) -> OracleResult<'_, TargetFilter> {
+    preceded(
+        opt(tag("that ")),
+        preceded(nom_primitives::parse_article, parse_type_phrase),
     )
     .parse(input)
 }
 
-/// CR 106.7: the census subject of a "could produce" clause, "a/an <type
-/// phrase>" — "a land you control", "a basic land you control", "a Gate you
-/// control", "a land an opponent controls". The type phrase carries the
-/// controller scope, so one filter covers every census population. Input is
-/// lowercase.
-fn parse_could_produce_census_subject(input: &str) -> OracleResult<'_, TargetFilter> {
-    preceded(nom_primitives::parse_article, parse_type_phrase).parse(input)
+/// CR 106.7 + CR 608.2k + CR 106.5: parse a "mana of any (type|color) [that]
+/// <subject> could produce" clause. The demonstrative connector tries the
+/// gated cost-paid-object arm first ("that land" under a sole untap cost), then
+/// preserves every existing "that " + cost-paid reference ("that the sacrificed
+/// creature", "that the exiled card", "that sacrificed land"), then census
+/// ("that a/an ..."). A bare connector is either census or an existing
+/// cost-paid reference ("the sacrificed land"); a demonstrative with no bound
+/// referent is declined.
+fn parse_could_produce_clause<'a>(
+    input: &'a str,
+    cost_context: &ParseContext,
+) -> OracleResult<'a, (CouldProduceMeasure, TargetFilter)> {
+    let (rest, head) = parse_could_produce_head(input)?;
+    let (rest, land_filter) = match head.connector {
+        CouldProduceConnector::Demonstrative => terminated(
+            alt((
+                |i| parse_cost_paid_object_reference(i, cost_context),
+                |i| {
+                    preceded(tag("that "), |j| {
+                        parse_cost_paid_object_reference(j, cost_context)
+                    })
+                    .parse(i)
+                },
+                parse_could_produce_census_subject,
+            )),
+            tag(" could produce"),
+        )
+        .parse(rest)?,
+        CouldProduceConnector::Bare => terminated(
+            alt((parse_could_produce_census_subject, |i| {
+                parse_cost_paid_object_reference(i, cost_context)
+            })),
+            tag(" could produce"),
+        )
+        .parse(rest)?,
+    };
+    Ok((rest, (head.measure, land_filter)))
 }
 
 /// CR 106.1 + CR 109.1: Parse the permanent filter tail of
@@ -500,19 +571,13 @@ pub(super) fn try_parse_add_mana_effect_with_context(
         // - CR 608.2k + CR 400.7j: the cost referent, "the sacrificed land" —
         //   Squandered Resources. `parse_cost_paid_object_reference` is the
         //   shared authority for that phrase, so the noun and participle axes
-        //   (and the exile-cost gate) stay in one place.
+        //   (and the exile-cost gate) stay in one place. Under a sole
+        //   single-object Untap `TapCreatures` cost its gated demonstrative arm
+        //   also binds "that land" (Benthic Explorers); multi-object untap
+        //   costs leave it unbound.
         let cost_context: &ParseContext = ctx;
         if let Some(((measure, land_filter), _)) = nom_on_lower(rest, &rest_lower, |i| {
-            (
-                parse_could_produce_head,
-                terminated(
-                    alt((parse_could_produce_census_subject, |input| {
-                        parse_cost_paid_object_reference(input, cost_context)
-                    })),
-                    tag(" could produce"),
-                ),
-            )
-                .parse(i)
+            parse_could_produce_clause(i, cost_context)
         }) {
             return Some(Effect::Mana {
                 produced: ManaProduction::AnyProduceableBy {
@@ -526,10 +591,7 @@ pub(super) fn try_parse_add_mana_effect_with_context(
                 target: where_x_target,
             });
         }
-        // CR 106.7: a could-produce clause whose subject neither form names
-        // (Benthic Explorers' "that land", bound by a cost the parser does not
-        // carry) stays unparsed. Falling through would reach the any-color
-        // branch below and offer every color the clause restricts.
+        // CR 106.7 + CR 608.2k: a could-produce clause whose demonstrative subject has no matching sole cost-paid-object context (default-context "that land") stays unparsed. Falling through would reach the any-color branch below and offer every color the clause restricts.
         if nom_on_lower(rest, &rest_lower, |i| {
             value(
                 (),
@@ -1526,9 +1588,9 @@ fn scan_mana_production_type(
                     parse_could_produce_head,
                     terminated(parse_could_produce_census_subject, tag(" could produce")),
                 ),
-                |(measure, land_filter)| ManaProduction::AnyProduceableBy {
+                |(head, land_filter)| ManaProduction::AnyProduceableBy {
                     count: count.clone(),
-                    measure,
+                    measure: head.measure,
                     land_filter,
                 },
             ),
@@ -2010,6 +2072,9 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 
 /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
 /// Parse the static spell-property spend clauses:
+/// - "noncreature spell(s)" (Chandra, Chill of Compliance; CR 205.2a)
+/// - "kicked spell(s)" (Elfhame Druid; CR 702.33a + CR 702.33d)
+/// - "multicolored spell(s)" (Obsidian Obelisk; CR 105.2b color count)
 /// - "your commander" (Jeweled Lotus, Queen's Diamond)
 /// - "spells you don't own" / "a spell you don't own" (Thieving Varmint)
 /// - "[creature] spells with no abilities" (Jasmine Boreal of the Seven)
@@ -2024,6 +2089,67 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 /// the possessive forms accept both `'` (U+0027) and `’` (U+2019).
 fn parse_spell_property_clause(rest: &str) -> Option<Vec<ManaSpendRestriction>> {
     let rest_lower = rest.to_lowercase();
+
+    // CR 106.6 + CR 205.2a: "noncreature spell(s)" is a spell-property leaf, not
+    // the card-type name "Noncreature" (which no spell carries).
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("noncreature "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::Noncreature,
+        )]);
+    }
+
+    // CR 702.33a + CR 702.33d + CR 106.6: "kicked spell(s)" is a spell-property
+    // leaf read from the cast's kicker declarations, not a card type.
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("kicked "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellProperty(
+            SpellProperty::Kicked,
+        )]);
+    }
+
+    // CR 105.2b + CR 106.6: "multicolored spell(s)" is a spell with two or more
+    // colors — the existing color-count leaf rather than a card-type name.
+    if nom_on_lower(rest, &rest_lower, |i| {
+        value(
+            (),
+            all_consuming((
+                opt(nom_primitives::parse_article),
+                tag("multicolored "),
+                alt((tag("spells"), tag("spell"))),
+            )),
+        )
+        .parse(i)
+    })
+    .is_some()
+    {
+        return Some(vec![ManaSpendRestriction::SpellWithColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        }]);
+    }
 
     // CR 903.3d: "your commander".
     if nom_on_lower(rest, &rest_lower, |i| {
@@ -2422,44 +2548,63 @@ fn parse_one_disjunction_clause(input: &str) -> OracleResult<'_, &str> {
     .parse(input)
 }
 
-fn parse_disjunctive_cast_clauses(rest: &str) -> Option<ManaSpendRestriction> {
-    // CR 106.6: Split the remainder into top-level disjunction clauses with a nom
-    // separated list — delimiters are " or ", " and ", and the Oxford-comma forms
-    // (", " / ", or " / ", and "). Longest delimiter first so ", or "/", and "
-    // win over their ", " prefix. Each clause is the run of input up to the next
-    // delimiter; a type union inside one clause ("instant or sorcery spells",
-    // "instant and sorcery spells") never reaches here because the caller tries
-    // the whole remainder as a single clause first.
-    let (_, fragments) = all_consuming(separated_list1(
-        alt((
-            tag(", or "),
+/// Parse one disjunction sequence by trying each delimiter position as a split
+/// boundary. A type union ("an instant or sorcery spell or a kicked spell") has
+/// an internal ` or ` that does not split clauses, so a left fragment that does
+/// not parse is extended to the next delimiter before trying again.
+fn parse_disjunctive_clause_sequence(input: &str) -> Option<Vec<ManaSpendRestriction>> {
+    let mut cursor = input;
+    let mut saw_delimiter = false;
+    while !cursor.is_empty() {
+        let (after_clause, _clause) = parse_one_disjunction_clause(cursor).ok()?;
+        if after_clause.is_empty() {
+            break;
+        }
+        let (after_delimiter, _delimiter) = alt((
+            tag::<_, _, OracleError<'_>>(", or "),
             tag(", and "),
             tag(", "),
             tag(" or "),
             tag(" and "),
-        )),
-        parse_one_disjunction_clause,
-    ))
-    .parse(rest)
-    .ok()?;
-
-    if fragments.len() < 2 {
+        ))
+        .parse(after_clause)
+        .ok()?;
+        saw_delimiter = true;
+        let split_end = input.len() - after_clause.len();
+        let left = &input[..split_end];
+        if let Some(first) = parse_disjunctive_clause(left) {
+            if let Some(mut tail) = parse_disjunctive_clause_sequence(after_delimiter) {
+                tail.insert(0, first);
+                return Some(tail);
+            }
+        }
+        cursor = after_delimiter;
+    }
+    if saw_delimiter {
         return None;
     }
+    parse_disjunctive_clause(input).map(|restriction| vec![restriction])
+}
 
-    let mut subs = Vec::with_capacity(fragments.len());
-    for fragment in fragments {
-        let restriction = parse_disjunctive_clause(fragment)?;
-        // CR 106.6: XCostOnly defers full {X}-cost detection to its call site and
-        // cannot be self-evaluated inside a disjunction — drop the whole thing.
-        if matches!(restriction, ManaSpendRestriction::XCostOnly) {
-            return None;
-        }
-        subs.push(restriction);
+fn parse_disjunctive_cast_clauses(rest: &str) -> Option<ManaSpendRestriction> {
+    // CR 106.6: Split the remainder into top-level disjunction clauses with nom
+    // delimiters (" or ", " and ", and the Oxford-comma forms). Delimiter
+    // positions are only split points when the resulting left side is itself a
+    // valid clause, so internal "or"/"and" in a type union ("instant or sorcery
+    // spell") stays inside one `SpellType` clause.
+    let subs = parse_disjunctive_clause_sequence(rest)?;
+    if subs.len() < 2 {
+        return None;
     }
-
-    // Only emit a disjunction for ≥2 successfully-parsed clauses.
-    (subs.len() >= 2).then_some(ManaSpendRestriction::Any(subs))
+    // CR 106.6: XCostOnly defers full {X}-cost detection to its call site and
+    // cannot be self-evaluated inside a disjunction — drop the whole thing.
+    if subs
+        .iter()
+        .any(|restriction| matches!(restriction, ManaSpendRestriction::XCostOnly))
+    {
+        return None;
+    }
+    Some(ManaSpendRestriction::Any(subs))
 }
 
 /// CR 106.6 + CR 702: Parse "[a spell|spells] [with|that has|that have]
@@ -3715,11 +3860,7 @@ mod tests {
         assert_eq!(land_filter, TargetFilter::CostPaidObject);
     }
 
-    /// Benthic Explorers' "that land" is an `EffectCost` referent this parser
-    /// does not bind, and "the exiled card" is an effect participle unless the
-    /// ability has an exile cost. Both must stay unparsed (coverage honest-red)
-    /// rather than fall into the census or the cost-referent arm. The
-    /// sacrificed-land form on the same parser is the paired positive.
+    /// In default context, "that land" is unbound and "the exiled card" is an effect participle unless the ability has an exile cost; Phase 2 binds "that land" only under sole CostCategory::UntapsOtherPermanents cost context, while the default-context negative must stay unparsed (coverage honest-red) rather than fall into the census or the cost-referent arm. The sacrificed-land form is the paired positive.
     #[test]
     fn unbound_could_produce_referents_stay_unparsed() {
         assert!(
@@ -3734,6 +3875,248 @@ mod tests {
             "Add one mana of any type the exiled card could produce"
         )
         .is_none());
+    }
+
+    /// CR 106.7 + CR 608.2k + CR 106.5: Benthic Explorers' "that land" lowers
+    /// only under the sole Untap-slot cost context, and the verbatim full-card
+    /// parse produces the supported mana-ability form (no `Unimplemented`).
+    #[test]
+    fn benthic_that_land_cost_referent_lowers() {
+        use crate::types::ability::{
+            is_mana_ability, AbilityCost, ControllerRef, CostCategory, TapCreaturesRequirement,
+            TapStateChange, TypeFilter,
+        };
+
+        let cost_ctx = || ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::TapsSelf, CostCategory::ManaOnly],
+                vec![CostCategory::UntapsOtherPermanents],
+            ],
+            current_ability_single_object_cost_binding: Some(CostCategory::UntapsOtherPermanents),
+            ..ParseContext::default()
+        };
+
+        let clause = "Add one mana of any type that land could produce";
+        let mut ctx = cost_ctx();
+        let effect = try_parse_add_mana_effect_with_context(clause, &mut ctx)
+            .expect("sole Untap cost context binds \"that land\"");
+        let expected_produced = ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Types,
+            land_filter: TargetFilter::CostPaidObject,
+        };
+        assert_eq!(
+            effect,
+            Effect::Mana {
+                produced: expected_produced.clone(),
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+            "lowered effect must use AnyProduceableBy Types + CostPaidObject"
+        );
+
+        // Paired negatives: another binding cost kind, two slot-binding
+        // components, and a phrase without the demonstrative all stay unparsed.
+        let mut tap_ctx = ParseContext {
+            current_ability_cost_components: vec![vec![CostCategory::TapsOtherCreatures]],
+            ..ParseContext::default()
+        };
+        assert!(
+            try_parse_add_mana_effect_with_context(clause, &mut tap_ctx).is_none(),
+            "Tap cost context must not bind \"that land\""
+        );
+        let mut ambiguous_ctx = ParseContext {
+            current_ability_cost_components: vec![
+                vec![CostCategory::UntapsOtherPermanents],
+                vec![CostCategory::SacrificesPermanent],
+            ],
+            ..ParseContext::default()
+        };
+        assert!(
+            try_parse_add_mana_effect_with_context(clause, &mut ambiguous_ctx).is_none(),
+            "two slot-binding components are ambiguous"
+        );
+        let mut missing_that_ctx = cost_ctx();
+        assert!(
+            try_parse_add_mana_effect_with_context(
+                "Add one mana of any type land could produce",
+                &mut missing_that_ctx,
+            )
+            .is_none(),
+            "the demonstrative connector is required"
+        );
+
+        // Paired positives keep the census and existing cost-referent forms.
+        let mut census_ctx = cost_ctx();
+        let census = try_parse_add_mana_effect_with_context(
+            "Add one mana of any type that a land you control could produce",
+            &mut census_ctx,
+        )
+        .expect("census positive must stay green");
+        assert!(matches!(
+            census,
+            Effect::Mana {
+                produced: ManaProduction::AnyProduceableBy {
+                    measure: CouldProduceMeasure::Types,
+                    land_filter: TargetFilter::Typed(_),
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            try_parse_add_mana_effect("Add one mana of any type the sacrificed land could produce"),
+            Some(Effect::Mana {
+                produced: ManaProduction::AnyProduceableBy {
+                    land_filter: TargetFilter::CostPaidObject,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            try_parse_add_mana_effect(
+                "Add one mana of any type that the sacrificed creature could produce"
+            ),
+            Some(Effect::Mana {
+                produced: ManaProduction::AnyProduceableBy {
+                    land_filter: TargetFilter::CostPaidObject,
+                    ..
+                },
+                ..
+            })
+        ));
+        // Colors-measure unbound demonstrative stays unparsed in default context,
+        // paired with the default-context census positive.
+        assert!(
+            try_parse_add_mana_effect("Add one mana of any color that land could produce")
+                .is_none()
+        );
+        assert!(try_parse_add_mana_effect(
+            "Add one mana of any color that a land you control could produce"
+        )
+        .is_some());
+
+        const BENTHIC_ORACLE: &str =
+            "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            BENTHIC_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        assert_eq!(parsed.abilities.len(), 1);
+        let ability = &parsed.abilities[0];
+        assert_eq!(
+            *ability.effect,
+            Effect::Mana {
+                produced: expected_produced.clone(),
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+            "verbatim Benthic must lower to the supported effect"
+        );
+        assert!(is_mana_ability(ability), "Benthic must be a mana ability");
+        let Some(AbilityCost::Composite { costs }) = &ability.cost else {
+            panic!("Benthic cost must be Composite, got {:?}", ability.cost);
+        };
+        assert!(costs.iter().any(|cost| matches!(
+            cost,
+            AbilityCost::TapCreatures {
+                direction: TapStateChange::Untap,
+                requirement: TapCreaturesRequirement::Count { count: 1 },
+                filter: TargetFilter::Typed(typed),
+            } if typed.type_filters.contains(&TypeFilter::Land)
+                && typed.controller == Some(ControllerRef::Opponent)
+        )));
+        let round_trip: Effect =
+            serde_json::from_value(serde_json::to_value(ability.effect.as_ref()).unwrap())
+                .expect("Effect::Mana serialization round-trips");
+        assert_eq!(round_trip, *ability.effect);
+    }
+
+    /// CR 106.7 + CR 608.2k + CR 701.26b: a multi-object untap cost must not
+    /// lower a demonstrative "that land could produce" to `CostPaidObject`,
+    /// because runtime capture (`capture_single_untap_cost_paid_object`) binds
+    /// only a singular selection.
+    ///
+    /// No printed card combines a multi-object untap cost with a "that land
+    /// could produce" mana clause. Nearest printed cards: Halo Fountain
+    /// ("Untap two tapped creatures you control" — verbatim multi-object untap
+    /// cost) and Benthic Explorers ("Untap a tapped land an opponent controls:
+    /// Add one mana of any type that land could produce" — the singular
+    /// reach-guard clause). The synthetic full card below pairs only those two
+    /// printed pieces to exercise the negative direction.
+    #[test]
+    fn multi_object_untap_cost_leaves_that_land_unbound() {
+        use crate::types::ability::{
+            AbilityCost, TapCreaturesRequirement, TapStateChange, TargetFilter,
+        };
+
+        const BENTHIC_ORACLE: &str =
+            "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+        let benthic = crate::parser::oracle::parse_oracle_text(
+            BENTHIC_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        assert_eq!(
+            benthic.abilities.len(),
+            1,
+            "reach-guard: Benthic must parse one ability"
+        );
+        assert!(
+            matches!(
+                *benthic.abilities[0].effect,
+                Effect::Mana {
+                    produced: ManaProduction::AnyProduceableBy {
+                        land_filter: TargetFilter::CostPaidObject,
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "reach-guard: Benthic's Count1 untap phrase still lowers, got {:?}",
+            benthic.abilities[0].effect
+        );
+
+        const SYNTHETIC_MULTI_UNTAP: &str =
+            "Untap two tapped creatures you control: Add one mana of any type that land could produce.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            SYNTHETIC_MULTI_UNTAP,
+            "Multi Object Untap Referent Probe",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        assert_eq!(parsed.abilities.len(), 1);
+        let ability = &parsed.abilities[0];
+        let Some(cost) = &ability.cost else {
+            panic!("multi-object untap cost must parse, got no cost");
+        };
+        assert!(
+            cost.payment_components().into_iter().any(|cost| matches!(
+                cost,
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::Count { count: 2 },
+                    direction: TapStateChange::Untap,
+                    ..
+                }
+            )),
+            "reach-guard: the multi-object untap cost parsed"
+        );
+        assert!(
+            matches!(*ability.effect, Effect::Unimplemented { .. }),
+            "multi-object untap cost must leave \"that land\" unbound, got {:?}",
+            ability.effect
+        );
     }
 
     /// CR 106.7 + CR 106.1b / CR 105.1: every census phrase of the class

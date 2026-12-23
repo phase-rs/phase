@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/2355
 
 use engine::ai_support::legal_actions_full;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::attack_trigger_matches_attack;
 use engine::parser::oracle::parse_oracle_text;
@@ -311,7 +312,7 @@ fn scourge_checks_the_actual_attacked_player_at_detection_and_resolution() {
         assert_eq!(!runner.state().extra_phases.is_empty(), grants_combat);
         assert_eq!(!runner.state().objects[&scourge].tapped, grants_combat);
         let counters = runner.state().objects[&scourge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default();
@@ -397,7 +398,7 @@ fn scourge_removed_from_combat_before_resolution_grants_no_extra_combat() {
     assert!(runner.state().objects[&ally].tapped);
     assert_eq!(
         runner.state().objects[&scourge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -467,7 +468,7 @@ fn scourge_attacking_a_planeswalker_spends_its_first_declaration() {
     assert!(runner.state().objects[&scourge].tapped);
     assert_eq!(
         runner.state().objects[&scourge]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

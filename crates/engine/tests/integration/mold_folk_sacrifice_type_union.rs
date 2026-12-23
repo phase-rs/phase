@@ -27,6 +27,7 @@
 //! activation pipeline (`GameAction::ActivateAbility` → cost payment → stack →
 //! resolution) rather than asserting a parsed filter shape.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
@@ -75,7 +76,7 @@ fn mold_folk_pays_its_cost_by_sacrificing_an_artifact() {
 
     assert_eq!(
         state.objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -116,7 +117,7 @@ fn mold_folk_still_pays_its_cost_by_sacrificing_a_creature() {
 
     assert_eq!(
         state.objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -262,7 +263,7 @@ fn mold_folk_cannot_sacrifice_itself_while_it_is_only_a_creature() {
     );
     assert_eq!(
         state.objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -287,7 +288,10 @@ fn suspended_gargadon() -> (GameScenario, ObjectId) {
 fn gargadon_activation(runner: &GameRunner, source: ObjectId) -> GameAction {
     let card = &runner.state().objects[&source];
     assert_eq!(card.zone, Zone::Exile);
-    assert_eq!(card.counters.get(&CounterType::Time), Some(&2));
+    assert_eq!(
+        card.counters(Reader::Outside).get(&CounterType::Time),
+        Some(&2)
+    );
     GameAction::ActivateAbility {
         source_id: source,
         ability_index: card
@@ -344,7 +348,9 @@ fn finish_gargadon_payment(
     }
     assert_eq!(state.objects[&source].zone, Zone::Exile);
     assert_eq!(
-        state.objects[&source].counters.get(&CounterType::Time),
+        state.objects[&source]
+            .counters(Reader::Outside)
+            .get(&CounterType::Time),
         Some(&2)
     );
     assert_eq!(state.stack.len(), 1);
@@ -525,7 +531,7 @@ fn greater_gargadon_activates_from_its_exile_row_after_suspend() {
     assert_eq!(runner.state().priority_player, P0, "CR 116.3");
     assert_eq!(runner.state().objects[&gargadon].zone, Zone::Exile);
     assert_eq!(
-        runner.state().objects[&gargadon].counters[&CounterType::Time],
+        runner.state().objects[&gargadon].counters(Reader::Outside)[&CounterType::Time],
         10
     );
     let exile = public_activations(&runner, gargadon);
@@ -544,13 +550,13 @@ fn greater_gargadon_activates_from_its_exile_row_after_suspend() {
         .unwrap();
     assert_eq!(runner.state().objects[&mountain].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&gargadon].counters[&CounterType::Time],
+        runner.state().objects[&gargadon].counters(Reader::Outside)[&CounterType::Time],
         10
     );
     assert_eq!(runner.state().stack.len(), 1);
     runner.resolve_top();
     assert_eq!(
-        runner.state().objects[&gargadon].counters[&CounterType::Time],
+        runner.state().objects[&gargadon].counters(Reader::Outside)[&CounterType::Time],
         9
     );
 }
@@ -585,7 +591,8 @@ fn suspended_activation_checks_this_face_its_keyword_and_its_time_counter() {
             let card = runner.state_mut().objects.get_mut(&source).unwrap();
             match change {
                 "last counter" => {
-                    card.counters.remove(&CounterType::Time);
+                    card.counters_mut(Reader::Outside)
+                        .remove(&CounterType::Time);
                 }
                 "lost suspend" => {
                     card.keywords.clear();
@@ -646,15 +653,17 @@ fn paid_sacrifice_removes_a_counter_only_from_the_announced_incarnation() {
             }
             let reentered = pending.state_mut().objects.get_mut(&source).unwrap();
             assert_ne!(reentered.incarnation, old);
-            reentered.counters.insert(CounterType::Time, 7);
+            reentered
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Time, 7);
         }
         pending.resolve_top();
         assert_eq!(
-            pending.state().objects[&source].counters[&CounterType::Time],
+            pending.state().objects[&source].counters(Reader::Outside)[&CounterType::Time],
             if leave { 7 } else { 1 }
         );
         assert_eq!(
-            pending.state().objects[&sibling].counters[&CounterType::Time],
+            pending.state().objects[&sibling].counters(Reader::Outside)[&CounterType::Time],
             4
         );
         assert_eq!(pending.state().objects[&land].zone, Zone::Graveyard);
@@ -920,7 +929,7 @@ fn an_independent_exile_cast_and_the_sacrifice_are_separate_choices() {
         .objects
         .get_mut(&card)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Time, 4);
     let (_, _, grouped) = engine::ai_support::legal_actions_for_viewer(runner.state(), P0);
     let row = &grouped[&card];
@@ -971,7 +980,9 @@ fn suspend_generates_no_activation_event_or_history() {
     assert!(r.state().stack.is_empty());
     assert!(r.state().objects[&mountain].tapped);
     assert_eq!(r.state().objects[&spare].zone, Zone::Hand);
-    assert!(r.state().objects[&spare].counters.is_empty());
+    assert!(r.state().objects[&spare]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(!r.state().objects[&card].face_down);
     assert!(r.state().abilities_activated_this_turn_by_player.is_empty());
     assert!(finished.events.iter().any(|event| matches!(event,
@@ -1009,7 +1020,13 @@ fn suspend_generates_no_activation_event_or_history() {
     let life = r.state().players[P0.0 as usize].life;
     r.resolve_top();
     assert_eq!(r.state().players[P0.0 as usize].life, life - 1);
-    assert_eq!(r.state().objects[&card].counters[&CounterType::Time], 10);
+    assert_eq!(
+        r.state().objects[&card].counters(Reader::Outside)[&CounterType::Time],
+        10
+    );
     r.resolve_top();
-    assert_eq!(r.state().objects[&card].counters[&CounterType::Time], 9);
+    assert_eq!(
+        r.state().objects[&card].counters(Reader::Outside)[&CounterType::Time],
+        9
+    );
 }

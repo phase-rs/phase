@@ -128,6 +128,7 @@ pub(crate) fn turn_permanent_face_down(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         FaceDownBody, FilterProp, MultiTargetSpec, TargetFilter, TypedFilter,
@@ -148,10 +149,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -203,8 +204,8 @@ mod tests {
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(
             obj.card_types.core_types,
             vec![CoreType::Creature, CoreType::Artifact]
@@ -230,8 +231,8 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.face_down);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert!(obj.card_types.subtypes.is_empty());
     }
@@ -330,8 +331,8 @@ mod tests {
         // Simulate a continuous +1/+1 effect: live fields inflated but base unchanged.
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             // base_power / base_toughness remain Some(2) as set by setup_face_up_creature.
         }
 
@@ -373,12 +374,12 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down, "must be face up after restoration");
         assert_eq!(
-            obj.base_power,
+            obj.copiable_base_power(Reader::Outside),
             Some(2),
             "restored base_power must be the printed 2/2, not 3/3"
         );
         assert_eq!(
-            obj.base_toughness,
+            obj.copiable_base_toughness(Reader::Outside),
             Some(2),
             "restored base_toughness must be the printed 2/2, not 3/3"
         );

@@ -21,6 +21,7 @@
 //! The "three distinct players / skip the third if fewer than three players"
 //! behavior is a Gluntch card ruling, not a CR rule.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -45,7 +46,7 @@ fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

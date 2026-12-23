@@ -11,6 +11,10 @@ documentation = "https://github.com/phase-rs/phase"
 [lib]
 name = "engine"
 
+# Bins and integration tests are not linted; `lib.rs` warns for the non-test library.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [features]
 cli = ["tracing-subscriber", "phase-parser/cli"]
 audit = []

@@ -18,6 +18,8 @@
  * drag offset, and both must survive the nudge untouched.
  */
 
+import { animate, type MotionValue } from "framer-motion";
+
 /** The rose edge: 2px ring plus a soft 14px glow. */
 export const UNPLAYABLE_ROSE_EDGE =
   "shadow-[0_0_0_2px_#e8a0a8,0_0_14px_3px_rgba(232,160,168,0.4)]";
@@ -33,6 +35,21 @@ export const UNPLAYABLE_SHAKE_PX = 5;
 export const UNPLAYABLE_HOP_PX = 9;
 /** How long a click keeps the rose edge, in milliseconds. */
 export const UNPLAYABLE_ROSE_MS = 900;
+/** How long the rose edge fades out, in milliseconds. It ends where the edge used to be cut. */
+const UNPLAYABLE_ROSE_FADE_MS = 340;
+export const UNPLAYABLE_ROSE_SHADOW = "0 0 0 2px #e8a0a8, 0 0 14px 3px rgba(232, 160, 168, 0.4)";
+const CLEAR_ROSE_SHADOW = "0 0 0 2px rgba(232, 160, 168, 0), 0 0 14px 3px rgba(232, 160, 168, 0)";
+
+/** Restart at full strength and fade during the last 340ms of the cue. */
+export function fadeUnplayableRose(shadow: MotionValue<string>, cueMs: number, onComplete?: () => void) {
+  shadow.jump(UNPLAYABLE_ROSE_SHADOW);
+  return animate(shadow, CLEAR_ROSE_SHADOW, {
+    delay: (cueMs - UNPLAYABLE_ROSE_FADE_MS) / 1000,
+    duration: UNPLAYABLE_ROSE_FADE_MS / 1000,
+    ease: [0, 0, 0.2, 1],
+    onComplete,
+  });
+}
 /** `1 - (1 - t) ** 3`, as a cubic-bezier. */
 export const UNPLAYABLE_GLIDE_EASE: [number, number, number, number] = [0.215, 0.61, 0.355, 1];
 
@@ -97,6 +114,21 @@ export function playUnplayableShake(
       () => {},
     ),
     stop: () => animation.cancel(),
+  };
+}
+
+/** The release shake for a surface that binds its own Motion `x`. */
+export function shakeUnplayableX(x: MotionValue<number>): UnplayableShakeHandle {
+  const animation = animate(x, unplayableShakeFrames(), { duration: UNPLAYABLE_SHAKE_MS / 1000, ease: "linear" });
+  return {
+    promise: Promise.resolve(animation).then(
+      () => {},
+      () => {},
+    ),
+    stop: () => {
+      animation.stop();
+      x.set(0);
+    },
   };
 }
 

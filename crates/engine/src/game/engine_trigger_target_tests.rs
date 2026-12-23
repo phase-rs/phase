@@ -463,6 +463,7 @@ fn vindictive_lich_discard_mode() -> AbilityDefinition {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )
 }

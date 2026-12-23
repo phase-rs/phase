@@ -19,6 +19,8 @@ describe("clearPromptOverlayState", () => {
       enchantmentsDialogPlayer: null,
       manualManaOverride: false,
       mobileHandGesture: null,
+      cardCarrySettleOwners: new Set(),
+      cardReturnPreviewOwners: new Set(),
       scryOutcome: null,
     });
   });
@@ -100,7 +102,7 @@ describe("clearPromptOverlayState", () => {
     expect(useUiStore.getState().handZoomOwner).toBeNull();
   });
 
-  it("clears an in-flight mobile hand gesture at a game boundary", () => {
+  it("clears the mobile hand pose and both kinds of return suppression at a game boundary", () => {
     useUiStore.setState({
       mobileHandGesture: {
         objectId: 1,
@@ -118,11 +120,15 @@ describe("clearPromptOverlayState", () => {
         playable: true,
         castReady: true,
       },
+      cardCarrySettleOwners: new Set([Symbol("carry")]),
+      cardReturnPreviewOwners: new Set(["refusal"]),
     });
 
     clearPromptOverlayState();
 
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0);
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
   });
 
   it("clears active and queued roll overlays at a game boundary", () => {

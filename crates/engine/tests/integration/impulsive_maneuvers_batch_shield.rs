@@ -3,6 +3,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::create_damage_replacement;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, DamageModification, Effect, PreventionAmount, RedirectionLifetime,
@@ -344,7 +345,7 @@ fn trample_case(won: bool) {
     // instance, so doubling must change both portions to 4/6.
     // CR 615.8: losing instead prevents the entire next instance, not just 2.
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "reach guard: the blocker's independent combat damage must occur"
     );
@@ -365,7 +366,10 @@ fn trample_case(won: bool) {
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
     } else {
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
+            0
+        );
         assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
         assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
     }
@@ -436,7 +440,7 @@ fn chosen_source_one_shot_damage_replacement_doubles_every_trample_recipient() {
     events.extend(assign_trample(&mut runner, attacker, &[(blocker, 2)], 3));
     assert_damage_complete(&runner);
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "reach guard: the blocker's independent combat damage must occur"
     );
@@ -487,7 +491,10 @@ fn multiple_blockers_case(won: bool) {
     ));
     assert_damage_complete(&runner);
     // CR 510.2 + CR 700.1 + CR 615.8: all three portions share one instance.
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        4
+    );
     for blocker in [first, second] {
         assert_eq!(
             damage_amounts(&events, blocker, TargetRef::Object(attacker)),
@@ -495,7 +502,7 @@ fn multiple_blockers_case(won: bool) {
         );
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
         assert_eq!(
-            runner.state().objects[&blocker].damage_marked,
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
             if won { 4 } else { 0 }
         );
         assert_eq!(
@@ -565,13 +572,29 @@ fn goblin_psychopath_loss_redirects_every_blocked_portion_to_its_controller() {
     // simultaneous combat damage instance go to its controller instead.
     assert_eq!(runner.life(P0), 15);
     assert_eq!(runner.life(P1), 20);
-    let mut redirected = damage_amounts(&events, attacker, TargetRef::Player(P0));
-    redirected.sort_unstable();
-    assert_eq!(redirected, vec![2, 3]);
+    // CR 510.2 + CR 614.9 + CR 120.4b: after redirection the same source
+    // deals both assignments to one player in a single combat damage hit.
+    assert_eq!(
+        damage_amounts(&events, attacker, TargetRef::Player(P0)),
+        [5]
+    );
+    let player_hits: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id,
+                source_amounts,
+                total_damage,
+                ..
+            } => Some((*player_id, source_amounts.as_slice(), *total_damage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(player_hits, [(P0, &[(attacker, 5)][..], 5)]);
     assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
     assert_eq!(runner.state().objects[&attacker].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         4,
         "reach guard: both blockers must still deal their independent combat damage"
     );
@@ -581,7 +604,10 @@ fn goblin_psychopath_loss_redirects_every_blocked_portion_to_its_controller() {
             vec![2]
         );
         assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&blocker].damage_marked(Reader::Outside),
+            0
+        );
         assert!(damage_amounts(&events, attacker, TargetRef::Object(blocker)).is_empty());
     }
 }
@@ -732,7 +758,10 @@ fn impulsive_maneuvers_first_striker_does_not_consume_an_ordinary_attackers_shie
                 .expect("combat exists")
                 .first_strike_done
         );
-        assert_eq!(runner.state().objects[&ordinary].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&ordinary].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(
             damage_amounts(&events, blocker, TargetRef::Object(ordinary)),
             vec![2]
@@ -751,7 +780,10 @@ fn impulsive_maneuvers_first_striker_does_not_consume_an_ordinary_attackers_shie
             assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
         } else {
             assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
-            assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&blocker].damage_marked(Reader::Outside),
+                0
+            );
             for (source, expected) in [(first, 2), (ordinary, 5)] {
                 assert!(events.iter().any(|event| matches!(event,
                     GameEvent::DamagePrevented { source_id, amount, .. }

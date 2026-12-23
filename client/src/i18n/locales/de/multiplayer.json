@@ -328,7 +328,7 @@
     "anonymous": "Anonym",
     "joining": "Tritt bei",
     "joinNeedsServer": "Wähle einen Server, bevor du einem Spiel beitrittst.",
-    "serverDraftJoinUnsupported": "Serverseitig gehosteten Draft-Pods kannst du nicht aus der Lobby beitreten.",
+    "serverDraftHostUnavailable": "Derzeit kann kein dedizierter Server einen Draft-Pod hosten.",
     "p2pDraftSpectateUnsupported": "Spielergehostete Draft-Pods können nicht beobachtet werden.",
     "alreadyInDraftPod": "Du bist bereits in einem Draft-Pod. Verlasse ihn, bevor du einem anderen beitrittst.",
     "invalidGameLink": "Dieser Spiellink ist ungültig oder unvollständig.",

@@ -31,6 +31,7 @@
 //! carry a zone-less type description in `valid_card`, 9 carry no `valid_card`
 //! and read as a permanent (or a player).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::apply_resolved_zone_change;
 use engine::parser::oracle::parse_oracle_text;
@@ -204,7 +205,7 @@ fn delay_against_with(
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)
@@ -415,7 +416,7 @@ fn doubling_season_still_doubles_counters_on_a_permanent_on_the_battlefield() {
         .expect("the counter spell must cast and resolve");
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -483,7 +484,7 @@ fn vorinclex_still_halves_an_opponents_counter_on_a_permanent_on_the_battlefield
         .expect("the counter spell must cast and resolve");
     assert_eq!(
         runner.state().objects[&bear]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

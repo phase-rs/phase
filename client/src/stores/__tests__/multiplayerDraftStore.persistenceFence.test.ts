@@ -1,70 +1,326 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftProcedureFixture } from "../../adapter/__tests__/draftProcedureFixture";
 
+const idbState = vi.hoisted(() => ({
+  store: new Map<string, unknown>(),
+  writes: [] as Array<{ key: string; value: unknown }>,
+  deletes: [] as string[],
+  getHook: null as ((key: string, fallback: () => Promise<unknown>) => Promise<unknown>) | null,
+  setHook: null as ((key: string, value: unknown, fallback: () => Promise<void>) => Promise<void>) | null,
+  delHook: null as ((key: string, fallback: () => Promise<void>) => Promise<void>) | null,
+}));
+
+vi.mock("idb-keyval", () => {
+  const get = vi.fn(async (key: string) => {
+    const fallback = async () => structuredClone(idbState.store.get(key));
+    return idbState.getHook ? idbState.getHook(key, fallback) : fallback();
+  });
+  const set = vi.fn(async (key: string, value: unknown) => {
+    const fallback = async () => {
+      const cloned = structuredClone(value);
+      idbState.store.set(key, cloned);
+      idbState.writes.push({ key, value: cloned });
+    };
+    return idbState.setHook ? idbState.setHook(key, value, fallback) : fallback();
+  });
+  const del = vi.fn(async (key: string) => {
+    const fallback = async () => {
+      idbState.store.delete(key);
+      idbState.deletes.push(key);
+    };
+    return idbState.delHook ? idbState.delHook(key, fallback) : fallback();
+  });
+  const setMany = vi.fn(async (entries: Array<[string, unknown]>) => {
+    for (const [key, value] of entries) {
+      const cloned = structuredClone(value);
+      idbState.store.set(key, cloned);
+      idbState.writes.push({ key, value: cloned });
+    }
+  });
+  const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    const writes: Array<Promise<unknown>> = [];
+    const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
+    const objectStore = {
+      transaction,
+      get(key: string) {
+        const request: { result?: unknown; error?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
+        void get(key).then(
+          (value) => { request.result = value; request.onsuccess?.(); },
+          (error: unknown) => { request.error = error; request.onerror?.(); },
+        );
+        return request;
+      },
+      put(value: unknown, key: string) { writes.push(set(key, value)); },
+      delete(key: string) { writes.push(del(key)); },
+    };
+    return run(objectStore);
+  };
+  return {
+    createStore: vi.fn(() => fakeStore),
+    get,
+    set,
+    del,
+    setMany,
+    promisifyRequest: (transaction: { done: Promise<void> }) => transaction.done,
+  };
+});
+
 const {
   checkRestorableSession,
-  clearDraftHostSession,
-  engine,
+  guestState,
   hostRoom,
   joinRoom,
-  loadDraftHostSession,
-  saveActiveDraftPod,
-  saveDraftHostSession,
+  wasmState,
 } = vi.hoisted(() => ({
   checkRestorableSession: vi.fn(),
-  clearDraftHostSession: vi.fn(async () => {}),
+  guestState: {
+    listeners: [] as Array<(event: unknown) => void>,
+    submitPick: vi.fn(async () => {}),
+    submitPickWithDraftEffect: vi.fn(async () => {}),
+  },
+  hostRoom: vi.fn(),
+  joinRoom: vi.fn(),
   /**
    * The draft engine holds one installed session, which every `DraftAdapter`
    * shares: an import writes it and an export reads it. A failed import
    * installs nothing.
    */
-  engine: {
-    session: null as string | null,
+  wasmState: {
+    sessionJson: null as string | null,
     imports: [] as string[],
     atImport: null as (() => void) | null,
     importFailure: null as Error | null,
     afterImport: null as (() => Promise<void>) | null,
+    importHook: null as ((json: string, difficulty: number, fallback: () => unknown) => unknown) | null,
+    exportFailure: null as Error | null,
+    inAdapterImport: false,
+    submitPickHook: null as ((seat: number, cardIdsJson: string, fallback: () => unknown) => unknown) | null,
   },
-  hostRoom: vi.fn(),
-  joinRoom: vi.fn(),
-  loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
-  saveActiveDraftPod: vi.fn(),
-  saveDraftHostSession: vi.fn(async () => {}),
 }));
 
-vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../adapter/draft-adapter")>();
+function makeDraftView(
+  overrides: Partial<{
+    status: string;
+    pool: Array<{
+      instance_id: string;
+      name: string;
+      set_code: string;
+      collector_number: string;
+      rarity: string;
+      colors: string[];
+      cmc: number;
+      type_line: string;
+    }>;
+    current_pack: Array<{
+      instance_id: string;
+      name: string;
+      set_code: string;
+      collector_number: string;
+      rarity: string;
+      colors: string[];
+      cmc: number;
+      type_line: string;
+    }> | null;
+    current_round: number;
+    pairings: unknown[];
+  }> = {},
+) {
   return {
-    ...actual,
-    DraftAdapter: vi.fn().mockImplementation(function () {
-      return {
-        draftProcedure: vi.fn(async () => draftProcedureFixture({
-          pod_size: 8,
-          human_seats: 8,
-          min_pod_size: 2,
-          max_pod_size: 8,
-          allowed_pod_sizes: [2, 3, 4, 5, 6, 7, 8],
-          packs_per_player: 3,
-          cards_per_pick: 1,
-          distribution: "PickAndPass",
-          min_deck_size: 40,
-          match_config: { match_type: "Bo1" },
-        })),
-        checkRestorableSession,
-        importSession: vi.fn(async (json: string) => {
-          engine.imports.push(json);
-          engine.atImport?.();
-          if (engine.importFailure) throw engine.importFailure;
-          engine.session = json;
-          await engine.afterImport?.();
-          return {
-            status: "Deckbuilding", kind: "Premier", pool: [], pairings: [], current_round: 0,
-            seats: [{ seat_index: 0 }], pack_count: 3, cards_per_pack: 14, min_deck_size: 40,
-          };
+    status: overrides.status ?? "Deckbuilding",
+    kind: "Premier",
+    launch_capability: "None",
+    distribution: "PickAndPass",
+    commanders_required: 0,
+    current_pack: overrides.current_pack ?? null,
+    draft_effects: [],
+    pool: overrides.pool ?? [],
+    pool_groups: {
+      color_groups: [],
+      type_groups: [],
+      cmc_groups: [],
+      rarity_groups: [],
+      type_filter_options: [],
+      color_filter_options: [],
+      color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+      workspace_capabilities: { rarity_group_order: null },
+      workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+    },
+    seats: [{
+      seat_index: 0,
+      display_name: "Host",
+      is_bot: false,
+      connected: true,
+      has_submitted_deck: false,
+      pick_status: "Pending",
+      active_pack_count: 1,
+      drafted_card_count: 0,
+      face_up_draft_cards: [],
+    }],
+    current_pack_number: 1,
+    pick_number: 1,
+    pass_direction: "Left",
+    cards_per_pack: 14,
+    required_pick_count: 1,
+    pick_selection_mode: "Direct",
+    pick_steps_per_pack: 14,
+    pack_count: 3,
+    min_deck_size: 40,
+    addable_cards: ["Island", "Forest"],
+    timer_remaining_ms: null,
+    standings: [],
+    current_round: overrides.current_round ?? 0,
+    next_pairing_round: 1,
+    tournament_format: "Swiss",
+    pod_policy: "Competitive",
+    pairings: overrides.pairings ?? [],
+    match_config: { match_type: "Bo1" },
+  };
+}
+
+function viewFromSessionJson(json: string | null) {
+  if (!json) return makeDraftView();
+  try {
+    const parsed = JSON.parse(json) as {
+      status?: string;
+      pool?: Array<{
+        instance_id: string;
+        name: string;
+        set_code: string;
+        collector_number: string;
+        rarity: string;
+        colors: string[];
+        cmc: number;
+        type_line: string;
+      }>;
+      current_pack?: Array<{
+        instance_id: string;
+        name: string;
+        set_code: string;
+        collector_number: string;
+        rarity: string;
+        colors: string[];
+        cmc: number;
+        type_line: string;
+      }> | null;
+      current_round?: number;
+      pairings?: unknown[];
+    };
+    return makeDraftView({
+      status: parsed.status ?? "Deckbuilding",
+      pool: parsed.pool,
+      current_pack: parsed.current_pack,
+      current_round: parsed.current_round,
+      pairings: parsed.pairings,
+    });
+  } catch {
+    return makeDraftView();
+  }
+}
+
+const wasmMock = vi.hoisted(() => ({
+  default: vi.fn(async () => undefined),
+  draft_procedure: vi.fn(() => draftProcedureFixture({
+    pod_size: 8,
+    human_seats: 8,
+    min_pod_size: 2,
+    max_pod_size: 8,
+    allowed_pod_sizes: [2, 3, 4, 5, 6, 7, 8],
+    packs_per_player: 3,
+    cards_per_pick: 1,
+    distribution: "PickAndPass",
+    min_deck_size: 40,
+    match_config: { match_type: "Bo1" },
+  })),
+  check_restorable_draft_session: vi.fn((json: string) => checkRestorableSession(json)),
+  create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
+    wasmState.sessionJson = JSON.stringify({ status: "Drafting", code });
+    return viewFromSessionJson(wasmState.sessionJson);
+  }),
+  import_draft_session: vi.fn((json: string, difficulty: number) => {
+    const fallback = () => {
+      if (wasmState.inAdapterImport && wasmState.importFailure) {
+        throw wasmState.importFailure;
+      }
+      wasmState.sessionJson = json;
+      return viewFromSessionJson(json);
+    };
+    return wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback();
+  }),
+  export_draft_session: vi.fn(() => {
+    if (wasmState.exportFailure) throw wasmState.exportFailure;
+    if (!wasmState.sessionJson) throw new Error("No active draft session");
+    return wasmState.sessionJson;
+  }),
+  get_view_for_seat: vi.fn(() => viewFromSessionJson(wasmState.sessionJson)),
+  submit_pick_for_seat: vi.fn((seat: number, cardIdsJson: string) => {
+    const fallback = () => {
+      const picked = JSON.parse(cardIdsJson) as string[];
+      const parsed = wasmState.sessionJson
+        ? JSON.parse(wasmState.sessionJson) as {
+            status?: string;
+            pool?: Array<{
+              instance_id: string;
+              name: string;
+              set_code: string;
+              collector_number: string;
+              rarity: string;
+              colors: string[];
+              cmc: number;
+              type_line: string;
+            }>;
+            current_pack?: Array<{
+              instance_id: string;
+              name: string;
+              set_code: string;
+              collector_number: string;
+              rarity: string;
+              colors: string[];
+              cmc: number;
+              type_line: string;
+            }> | null;
+          }
+        : {};
+      const existingPool = parsed.pool ?? [];
+      const pack = parsed.current_pack ?? [];
+      const nextPool = [
+        ...existingPool,
+        ...picked.map((id) => {
+          const card = pack.find((c) => c.instance_id === id);
+          if (!card) throw new Error(`Card ${id} is not in the current pack`);
+          return card;
         }),
-        exportSession: vi.fn(async () => engine.session),
-      };
-    }),
+      ];
+      const nextPack = pack.filter((c) => !picked.includes(c.instance_id));
+      wasmState.sessionJson = JSON.stringify({
+        ...parsed,
+        status: "Drafting",
+        pool: nextPool,
+        current_pack: nextPack,
+      });
+      return viewFromSessionJson(wasmState.sessionJson);
+    };
+    return wasmState.submitPickHook ? wasmState.submitPickHook(seat, cardIdsJson, fallback) : fallback();
+  }),
+  all_picks_submitted: vi.fn(() => false),
+  set_seat_connected: vi.fn(() => viewFromSessionJson(wasmState.sessionJson)),
+  suggest_lands_for_seat: vi.fn(() => ({ Island: 17 })),
+  apply_draft_action: vi.fn(() => viewFromSessionJson(wasmState.sessionJson)),
+}));
+
+vi.mock("@wasm/draft", async () => {
+  const {
+    analyzeWorkspaceDeckFake,
+    planWorkspaceSuggestionFake,
+    resolveDeckRegistrationFake,
+    resolveWorkspacePolicyFake,
+  } = await import("../../test/helpers/draftWorkspaceEngineFake");
+  return {
+    ...wasmMock,
+    card_database_loaded: vi.fn(() => true),
+    resolve_workspace_policy: vi.fn((json: string) => resolveWorkspacePolicyFake(JSON.parse(json))),
+    plan_workspace_suggestion: vi.fn((json: string) => planWorkspaceSuggestionFake(JSON.parse(json))),
+    resolve_deck_registration: vi.fn((json: string) => resolveDeckRegistrationFake(JSON.parse(json))),
+    analyze_workspace_deck: vi.fn((json: string) => analyzeWorkspaceDeckFake(JSON.parse(json))),
   };
 });
 
@@ -77,30 +333,27 @@ vi.mock("../../network/connection", async (importOriginal) => {
 vi.mock("../../adapter/p2p-draft-guest", () => ({
   P2PDraftGuest: vi.fn().mockImplementation(function () {
     return {
-      onEvent: () => () => {},
+      onEvent: (listener: (event: unknown) => void) => {
+        guestState.listeners.push(listener);
+        return () => {
+          guestState.listeners = guestState.listeners.filter((l) => l !== listener);
+        };
+      },
       initialize: vi.fn(async () => {}),
+      submitPick: guestState.submitPick,
+      submitPickWithDraftEffect: guestState.submitPickWithDraftEffect,
+      updateWorkspace: vi.fn(async () => {}),
       leave: vi.fn(async () => {}),
       dispose: vi.fn(),
       get isRecoveryRevoked() {
         return false;
       },
       view: null,
-      seat: null,
-      token: null,
+      seat: 1,
+      token: "guest-token",
     };
   }),
 }));
-
-vi.mock("../../services/draftPersistence", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../services/draftPersistence")>();
-  return {
-    ...actual,
-    clearDraftHostSession,
-    loadDraftHostSession,
-    saveActiveDraftPod,
-    saveDraftHostSession,
-  };
-});
 
 import {
   DRAFT_OFFLINE_ERROR,
@@ -109,13 +362,36 @@ import {
   currentDraftOwnerGeneration,
   useMultiplayerDraftStore,
 } from "../multiplayerDraftStore";
-import { isHostedPodRecoveryFailureCurrent, useDraftPodStore } from "../draftPodStore";
+import { isDraftPodSessionHeld, isHostedPodRecoveryFailureCurrent, useDraftPodStore } from "../draftPodStore";
 import { useConnectivityStore } from "../connectivityStore";
+import { DraftAdapter, drainDraftEngineOperations, withDraftEngineOperation, type DraftPlayerView } from "../../adapter/draft-adapter";
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
 import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
-import { inspectActiveDraftPod } from "../../services/draftPersistence";
+import { draftMatchGameId, inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
+
+const realImportSession = DraftAdapter.prototype.importSession;
+
+function installImportSpy(): void {
+  vi.spyOn(DraftAdapter.prototype, "importSession").mockImplementation(
+    async function (this: DraftAdapter, json: string, difficulty: number) {
+      wasmState.imports.push(json);
+      wasmState.atImport?.();
+      let view: DraftPlayerView;
+      wasmState.inAdapterImport = true;
+      try {
+        view = await realImportSession.call(this, json, difficulty);
+      } finally {
+        wasmState.inAdapterImport = false;
+      }
+      await wasmState.afterImport?.();
+      return view;
+    },
+  );
+}
 
 const installedSession = JSON.stringify({ status: "Drafting", config: { rng_seed: 1 } });
 const recoveredSession = JSON.stringify({ status: "Drafting", config: { rng_seed: 2 } });
@@ -141,16 +417,37 @@ const recoveredHost: PersistedDraftHostSession = {
   poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
 };
 
+/**
+ * Leads the stored host locator to a saved host, as that host's last progress
+ * write left it a minute ago, and returns the stored text.
+ */
+function storeLocatorOf(session: PersistedDraftHostSession): string {
+  saveActiveDraftPod({
+    id: session.persistenceId,
+    roomCode: session.roomCode,
+    kind: session.kind,
+    podSize: session.podSize,
+    hostDisplayName: session.hostDisplayName,
+    tournamentFormat: session.tournamentFormat,
+    podPolicy: session.podPolicy,
+    phase: "drafting",
+    pickCount: 0,
+    updatedAt: Date.now() - 60_000,
+  });
+  return localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!;
+}
+
 /** The draft sessions saved under one persistence id, in order. */
 function savedUnder(persistenceId: string): (string | null)[] {
-  return saveDraftHostSession.mock.calls
-    .filter((call) => (call as unknown[])[0] === persistenceId)
-    .map((call) => ((call as unknown[])[1] as PersistedDraftHostSession).draftSessionJson);
+  const targetKey = `phase-draft-host:${persistenceId}`;
+  return idbState.writes
+    .filter((entry) => entry.key === targetKey)
+    .map((entry) => (entry.value as PersistedDraftHostSession).draftSessionJson);
 }
 
 /** Hosts A, starts it on its own draft session, and runs A's own save path once. */
-async function startInstalledHost(): Promise<{ saveA: () => Promise<void> }> {
-  const started = vi.spyOn(P2PDraftHost.prototype, "initialize");
+async function startInstalledHost(): Promise<{ hostA: P2PDraftHost; saveA: () => Promise<void> }> {
+  const started = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation");
   await expect(useMultiplayerDraftStore.getState().hostDraft({
     poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
     kind: "Premier",
@@ -161,30 +458,64 @@ async function startInstalledHost(): Promise<{ saveA: () => Promise<void> }> {
     persistenceId: "installed-owner",
   })).resolves.toEqual({ status: "opened" });
   const hostA = started.mock.contexts[0] as P2PDraftHost;
+  const boundAdapter = Reflect.get(hostA, "boundAdapter") as DraftAdapter;
+  await boundAdapter.importSession(installedSession, 2);
+  wasmState.imports.length = 0;
   Reflect.set(hostA, "draftStarted", true);
-  engine.session = installedSession;
   const saveA = () => (Reflect.get(hostA, "persistSessionStrict") as () => Promise<void>).call(hostA);
   await saveA();
   // Reach: A's own save path saves A's session under A's id.
   expect(savedUnder("installed-owner")).toContain(installedSession);
-  return { saveA };
+  return { hostA, saveA };
+}
+
+/**
+ * Every hold a case has taken and not yet released. A case that fails between
+ * its hold and its release would otherwise leave the engine queue or a peer
+ * allocation held, and every later case would time out behind it.
+ */
+const openHolds = new Set<() => void>();
+
+/** Registers a hold's release, which stays safe to call again after the hold ends. */
+function registerHold(open: () => void): () => void {
+  const release = () => {
+    openHolds.delete(release);
+    open();
+  };
+  openHolds.add(release);
+  return release;
+}
+
+/** Releases every hold still open, then puts every engine and storage hook back to idle. */
+function releaseOpenHoldsAndResetHooks(): void {
+  for (const release of [...openHolds]) release();
+  wasmState.importHook = null;
+  wasmState.exportFailure = null;
+  wasmState.importFailure = null;
+  wasmState.afterImport = null;
+  wasmState.atImport = null;
+  wasmState.inAdapterImport = false;
+  wasmState.submitPickHook = null;
+  idbState.getHook = null;
+  idbState.setHook = null;
+  idbState.delHook = null;
 }
 
 /** Holds the recovering host after its import has written the engine's session. */
 function holdAfterImport(): { release: () => void; reached: Promise<void> } {
-  let release!: () => void;
+  let open!: () => void;
   let reach!: () => void;
   const released = new Promise<void>((resolve) => {
-    release = resolve;
+    open = resolve;
   });
   const reached = new Promise<void>((resolve) => {
     reach = resolve;
   });
-  engine.afterImport = () => {
+  wasmState.afterImport = () => {
     reach();
     return released;
   };
-  return { release, reached };
+  return { release: registerHold(open), reached };
 }
 
 /** The typed refusal a restore raises for a draft this client does not admit. */
@@ -195,14 +526,45 @@ function incompatibleRestore(): Draft27IncompatibilityError {
 }
 
 describe("multiplayerDraftStore recovered-host persistence fence", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    // A hold left open by an earlier case would keep the queue from draining,
+    // so the holds go and the hooks reset before the drain waits on them.
+    releaseOpenHoldsAndResetHooks();
+    await drainDraftEngineOperations();
+    wasmState.sessionJson = '{"status":"Lobby"}';
+    await withDraftEngineOperation((lease) => {
+      lease.beginInstallation().commit();
+    });
+    idbState.store.clear();
+    idbState.writes.length = 0;
+    idbState.deletes.length = 0;
+    idbState.getHook = null;
+    idbState.setHook = null;
+    idbState.delHook = null;
+    wasmState.sessionJson = null;
+    wasmState.imports.length = 0;
+    wasmState.submitPickHook = null;
+    guestState.listeners.length = 0;
+    guestState.submitPick.mockReset().mockResolvedValue(undefined);
+    guestState.submitPickWithDraftEffect.mockReset().mockResolvedValue(undefined);
+    checkRestorableSession.mockReset().mockReturnValue({ type: "Admitted" });
+    localStorage.clear();
+    useConnectivityStore.getState().setForcedOffline(false);
+    useDraftPodStore.getState().reset();
+    installImportSpy();
+    // A queued one-shot implementation a case never reached must not answer the next case.
+    hostRoom.mockReset();
+    joinRoom.mockReset();
     let hostNumber = 0;
-    hostRoom.mockImplementation(async () => {
+    // A resumed host asks for its saved code; any other host gets the next
+    // one, so no two hosts share a code unless a case says so.
+    hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
       hostNumber++;
+      const roomCode = options.preferredRoomCode ?? `HSTA${hostNumber + 1}`;
       return {
-        roomCode: "ABCDE",
-        peerId: `phase2-ABCDE-${hostNumber}`,
+        roomCode,
+        peerId: `phase2-${roomCode}-${hostNumber}`,
         peer: { destroy: vi.fn() } as never,
         onGuestConnected: vi.fn(() => vi.fn()),
         destroy: vi.fn(),
@@ -211,16 +573,31 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
   });
 
   afterEach(async () => {
+    releaseOpenHoldsAndResetHooks();
     await useMultiplayerDraftStore.getState().leave(true);
   });
 
   it("holds a replacement recovery until a route-aborted host's in-flight save drains", async () => {
+    let markSaving!: () => void;
+    const saving = new Promise<void>((resolve) => { markSaving = resolve; });
     let releaseStaleSave!: () => void;
-    saveDraftHostSession.mockImplementationOnce(
-      () => new Promise<void>((resolve) => {
-        releaseStaleSave = resolve;
-      }),
-    );
+    let heldOnce = false;
+    // Held at the read of the record promotion, which is the third read of the
+    // key: the preflight, the transfer's checkpoint, then the promotion's.
+    let hostReads = 0;
+    idbState.getHook = async (key, fallback) => {
+      if (!heldOnce && key === "phase-draft-host:shared-recovery" && ++hostReads === 3) {
+        heldOnce = true;
+        markSaving();
+        await new Promise<void>((resolve) => {
+          releaseStaleSave = resolve;
+          registerHold(() => resolve());
+        });
+      }
+      return fallback();
+    };
+
+    const hostInitSpy = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation");
     const config = {
       poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
       kind: "Premier" as const,
@@ -232,26 +609,62 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     };
     const controller = new AbortController();
 
-    await expect(useMultiplayerDraftStore.getState().hostDraft({
-      ...config,
-      signal: controller.signal,
-    })).resolves.toEqual({ status: "opened" });
-    await Promise.resolve();
-    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    let oldSettled = false;
+    try {
+      const stale = useMultiplayerDraftStore.getState().hostDraft({
+        ...config,
+        signal: controller.signal,
+      }).finally(() => {
+        oldSettled = true;
+      });
 
-    controller.abort();
-    const replacement = useMultiplayerDraftStore.getState().hostDraft(config);
-    await Promise.resolve();
-    await Promise.resolve();
+      await saving;
+      await Promise.resolve();
+      const oldResult = await hostRoom.mock.results[0]!.value;
+      const oldHost = hostInitSpy.mock.contexts[0] as P2PDraftHost;
 
-    expect(hostRoom).toHaveBeenCalledOnce();
-    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(oldSettled).toBe(false);
+      expect(useMultiplayerDraftStore.getState().phase).toBe("connecting");
+      // The held write is the promotion's: no record has been committed yet.
+      expect(idbState.store.has("phase-draft-host:shared-recovery")).toBe(false);
 
-    releaseStaleSave();
+      let markClosed!: () => void;
+      const closed = new Promise<void>((resolve) => { markClosed = resolve; });
+      const originalDispose = oldHost.dispose.bind(oldHost);
+      vi.spyOn(oldHost, "dispose").mockImplementation(() => {
+        const drain = originalDispose();
+        markClosed();
+        return drain;
+      });
 
-    await expect(replacement).resolves.toEqual({ status: "opened" });
-    expect(hostRoom).toHaveBeenCalledTimes(2);
-    expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      controller.abort();
+      await closed;
+      await expect(oldHost.startDraft()).rejects.toThrow("Draft host is closed");
+      expect(oldResult.destroy).toHaveBeenCalledOnce();
+
+      const replacement = useMultiplayerDraftStore.getState().hostDraft({
+        ...config,
+        hostDisplayName: "Replacement",
+      });
+      const waiting = Promise.resolve().then(() => Promise.resolve());
+      await waiting;
+
+      expect(hostRoom).toHaveBeenCalledOnce();
+
+      releaseStaleSave();
+
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toEqual({ status: "opened" });
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect(inspectActiveDraftPod()).toMatchObject({
+        type: "present",
+        meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
+      });
+    } finally {
+      idbState.getHook = null;
+      releaseStaleSave?.();
+      hostInitSpy.mockRestore();
+    }
   });
 
   it("holds a replacement recovery until a route-aborted delayed hostRoom is destroyed", async () => {
@@ -267,6 +680,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     hostRoom.mockImplementationOnce(
       () => new Promise<typeof staleHostResult>((resolve) => {
         resolveStaleHostRoom = resolve;
+        registerHold(() => resolve(staleHostResult));
       }),
     );
     hostRoom.mockImplementationOnce(async () => {
@@ -364,7 +778,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     }
 
     it("reports a refused recovery as incompatible before it builds a host or touches the installed one", async () => {
-      checkRestorableSession.mockResolvedValueOnce({ type: "Incompatible" });
+      checkRestorableSession.mockReturnValueOnce({ type: "Incompatible" });
 
       const { outcome, initialize, installedPeer } = await recoverBesideInstalledHost();
 
@@ -378,7 +792,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
     it("reports an unreadable saved session as unreadable before it builds a host or touches the installed one", async () => {
       // The draft engine answers one session text alike at every check.
-      checkRestorableSession.mockResolvedValue({ type: "Unreadable" });
+      checkRestorableSession.mockReturnValue({ type: "Unreadable" });
 
       const { outcome, initialize, installedPeer } = await recoverBesideInstalledHost();
 
@@ -398,8 +812,8 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       // lifecycle's check to drive the host wrapper's own check, which is its
       // own boundary.
       checkRestorableSession
-        .mockResolvedValueOnce({ type: "Admitted" })
-        .mockResolvedValueOnce({ type: "Unreadable" });
+        .mockReturnValueOnce({ type: "Admitted" })
+        .mockReturnValueOnce({ type: "Unreadable" });
 
       const { outcome, initialize, installedPeer } = await recoverBesideInstalledHost();
 
@@ -415,7 +829,9 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     });
 
     it("reports an unanswered check as an initialization failure before it builds a host or touches the installed one", async () => {
-      checkRestorableSession.mockRejectedValueOnce(new Error("draft engine unavailable"));
+      checkRestorableSession.mockImplementationOnce(() => {
+        throw new Error("draft engine unavailable");
+      });
 
       const { outcome, initialize, installedPeer } = await recoverBesideInstalledHost();
 
@@ -430,12 +846,16 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
   describe("a recovery whose saved draft session meets an installed host's draft engine session", () => {
     beforeEach(() => {
-      engine.session = null;
-      engine.imports = [];
-      engine.atImport = null;
-      engine.importFailure = null;
-      engine.afterImport = null;
-      checkRestorableSession.mockResolvedValue({ type: "Admitted" });
+      wasmState.sessionJson = null;
+      wasmState.imports.length = 0;
+      wasmState.atImport = null;
+      wasmState.importFailure = null;
+      wasmState.afterImport = null;
+      wasmState.importHook = null;
+      wasmState.exportFailure = null;
+      checkRestorableSession.mockReturnValue({ type: "Admitted" });
+      idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+      installImportSpy();
     });
 
     afterEach(() => {
@@ -466,53 +886,79 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       const { role, hostPersistenceId } = useMultiplayerDraftStore.getState();
       return {
         role,
-        onOwnSession: hostPersistenceId !== null && engine.session === ownSession[hostPersistenceId],
+        onOwnSession: hostPersistenceId !== null && wasmState.sessionJson === ownSession[hostPersistenceId],
       };
     }
 
     it("never lets the installed host save the recovering host's draft session", async () => {
       const { saveA } = await startInstalledHost();
+      storeLocatorOf(recoveredHost);
       const held = holdAfterImport();
-      const outcome = recover();
-      await held.reached;
-      // Reach: B's restore reached the import with B's exact saved session.
-      expect(engine.imports).toEqual([recoveredSession]);
+      try {
+        const outcome = recover();
+        await held.reached;
+        // Reach: B's restore reached the import with B's exact saved session.
+        expect(wasmState.imports).toEqual([recoveredSession]);
 
-      await saveA();
-      held.release();
-      await outcome;
+        const storedBefore = structuredClone(idbState.store.get("phase-draft-host:installed-owner"));
+        expect(storedBefore).toMatchObject({ draftSessionJson: installedSession });
+        const saving = saveA();
+        held.release();
+        const recoveryOutcome = await outcome;
+        // The in-window save is an observed outcome: the engine binding refuses it
+        // before storage is reached, and the installed host's record is untouched.
+        await expect(saving).rejects.toThrow("Stale draft engine binding");
 
-      expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "recovered-b" });
+        expect(recoveryOutcome).toBe("resumed");
+        expect(idbState.store.get("phase-draft-host:installed-owner")).toEqual(storedBefore);
+        expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "recovered-b" });
+      } finally {
+        held.release();
+      }
     });
 
     it("leaves the installed host on its own draft session when the recovery is superseded after its import", async () => {
-      await startInstalledHost();
+      const { hostA, saveA } = await startInstalledHost();
       let current = true;
       const held = holdAfterImport();
       const outcome = recover({ isCurrent: () => current });
       await held.reached;
       // Reach: B's restore reached the import with B's exact saved session.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
 
       current = false;
       held.release();
-      await outcome;
+      await expect(outcome).resolves.toBe("superseded");
 
       expect(installedOwner()).toEqual({ role: "host", onOwnSession: true });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        hostPersistenceId: "installed-owner",
+        pickInteractionLocked: false,
+      });
+
+      // The compensation left the installed host able to write again.
+      expect(Reflect.get(hostA, "lifecycle")).toBe("installed");
+      Reflect.set(hostA, "draftCode", "after-compensation-code");
+      await expect(saveA()).resolves.toBeUndefined();
+      expect(idbState.store.get("phase-draft-host:installed-owner")).toMatchObject({
+        draftCode: "after-compensation-code",
+        draftSessionJson: installedSession,
+      });
     });
 
     it("leaves the installed host untouched when the recovery ends during its peer allocation", async () => {
       await startInstalledHost();
       let releaseRoom!: () => void;
       hostRoom.mockImplementationOnce(() => new Promise((resolve) => {
-        releaseRoom = () => resolve({
+        releaseRoom = registerHold(() => resolve({
           roomCode: "BBBBB",
           peerId: "host-BBBBB-held",
           peer: { destroy: vi.fn() } as never,
           onGuestConnected: vi.fn(() => vi.fn()),
           destroy: vi.fn(),
-        });
+        }));
       }));
       let current = true;
       const outcome = recover({ isCurrent: () => current });
@@ -528,26 +974,34 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       await expect(outcome).resolves.toBe("superseded");
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
-      expect(engine.session).toBe(installedSession);
-      expect(engine.imports).toEqual([]);
+      expect(wasmState.sessionJson).toBe(installedSession);
+      expect(wasmState.imports).toEqual([]);
     });
 
     it.each([
       ["an error", () => new Error("Invalid draft snapshot: restore refused"), "initializationFailure"],
       ["a compatibility refusal", incompatibleRestore, "incompatible"],
-    ] as const)("ends a recovering host whose restore fails with %s and keeps both saved records", async (_label, failure, expected) => {
+    ] as const)("ends a recovering host whose restore fails with %s and keeps the predecessor running and both saved records", async (_label, failure, expected) => {
       const { saveA } = await startInstalledHost();
-      engine.importFailure = failure();
+      wasmState.importFailure = failure();
 
       const outcome = await recover();
 
       // Reach: B's exact saved session reached the import.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(outcome).toBe(expected);
-      expect(useMultiplayerDraftStore.getState().hostPersistenceId).not.toBe("recovered-b");
-      expect(clearDraftHostSession).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        hostPersistenceId: "installed-owner",
+        pickInteractionLocked: false,
+      });
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+      expect(wasmState.sessionJson).toBe(installedSession);
+      expect(idbState.store.has("phase-draft-host:recovered-b")).toBe(true);
+      expect(idbState.deletes).not.toContain("phase-draft-host:recovered-b");
       await saveA();
       expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
+      expect(savedUnder("installed-owner")).toContain(installedSession);
     });
 
     it("leaves the installed host on its own draft session when the recovery attempt is aborted after its import", async () => {
@@ -557,13 +1011,18 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       const outcome = recover({ signal: attempt.signal });
       await held.reached;
       // Reach: B's restore reached the import with B's exact saved session.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
 
       attempt.abort();
       held.release();
-      await outcome;
+      await expect(outcome).resolves.toBe("aborted");
 
       expect(installedOwner()).toEqual({ role: "host", onOwnSession: true });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        hostPersistenceId: "installed-owner",
+        pickInteractionLocked: false,
+      });
     });
 
     /** Holds the next peer allocation until released, and returns the room it then answers with. */
@@ -575,11 +1034,11 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         onGuestConnected: vi.fn(() => vi.fn()),
         destroy: vi.fn(),
       };
-      let release!: () => void;
+      let open!: () => void;
       hostRoom.mockImplementationOnce(() => new Promise((resolve) => {
-        release = () => resolve(room);
+        open = () => resolve(room);
       }));
-      return { room, release: () => release() };
+      return { room, release: registerHold(() => open?.()) };
     }
 
     async function untilRoomRequests(count: number) {
@@ -604,13 +1063,14 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       await expect(outcome).resolves.toBe("superseded");
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
-      expect(engine.imports).toEqual([]);
+      expect(wasmState.imports).toEqual([]);
       expect(held.room.destroy).toHaveBeenCalledOnce();
     });
 
-    it("a second recovery started during the first's peer allocation supersedes it and keeps the installed host until its own handover", async () => {
+    it("a second recovery started during the first's peer allocation supersedes it and keeps the installed host until its own commit", async () => {
       const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
       await startInstalledHost();
+      storeLocatorOf(recoveredHost);
       const held = holdNextRoom();
       const first = recover();
       await untilRoomRequests(2);
@@ -635,42 +1095,49 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await vi.waitFor(() => expect(disposals).toHaveLength(1));
       // Identity, not equality: two adapters can be deep-equal.
       expect(disposals[0]!.receiver).toBe(provisionalB);
-      const beforeHandover = currentDraftOwnerGeneration();
+      const beforeCommit = currentDraftOwnerGeneration();
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
 
       held.release();
       await expect(first).resolves.toBe("superseded");
       await expect(second).resolves.toBe("resumed");
-      // A is disposed once, and only after C's handover retired it.
-      const disposalsOfA = disposals.filter(({ receiver }) => receiver === installedA);
-      expect(disposalsOfA).toHaveLength(1);
-      expect(disposalsOfA[0]!.generation).toBeGreaterThan(beforeHandover);
+      // A is disposed once, and only after C's commit retired it.
+      await vi.waitFor(() => {
+        const disposalsOfA = disposals.filter(({ receiver }) => receiver === installedA);
+        expect(disposalsOfA).toHaveLength(1);
+        expect(disposalsOfA[0]!.generation).toBeGreaterThan(beforeCommit);
+      });
       expect(disposals.filter(({ receiver }) => receiver === provisionalB)).toHaveLength(1);
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "recovered-b", error: null });
     });
 
     it("a recovery's commit is seen whole once its synchronous block ends", async () => {
       await startInstalledHost();
+      const installedRoomCode = useMultiplayerDraftStore.getState().roomCode;
+      storeLocatorOf(recoveredHost);
       const held = holdAfterImport();
       let sawRecovered = false;
-      let roomCodeAfterCommit: string | null | undefined;
+      let roomCodeAtCommit: string | null | undefined;
       const unsubscribe = useMultiplayerDraftStore.subscribe((state) => {
         if (sawRecovered || state.hostPersistenceId !== "recovered-b") return;
         sawRecovered = true;
-        queueMicrotask(() => {
-          roomCodeAfterCommit = useMultiplayerDraftStore.getState().roomCode;
-        });
+        roomCodeAtCommit = state.roomCode;
       });
       try {
         const outcome = recover();
         await held.reached;
-        // Reach: a subscriber saw B installed.
-        expect(sawRecovered).toBe(true);
-        expect(roomCodeAfterCommit).toBe("ABCDE");
+        // Pre-commit: B has not replaced A while import is still held.
+        expect(sawRecovered).toBe(false);
         held.release();
-        await outcome;
+        await expect(outcome).resolves.toBe("resumed");
+        // Reach: a subscriber saw B installed with its room code atomically.
+        expect(sawRecovered).toBe(true);
+        expect(roomCodeAtCommit).toBe(recoveredHost.roomCode);
+        // Reach: the installed host held a different code, so a notification that carried the old one fails here.
+        expect(installedRoomCode).not.toBe(recoveredHost.roomCode);
       } finally {
+        held.release();
         unsubscribe();
       }
     });
@@ -697,26 +1164,22 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     let lifecycleResume: ReturnType<typeof useMultiplayerDraftStore.getState>["resumeHostedDraft"];
 
     beforeEach(async () => {
-      const actual = await vi.importActual<typeof import("../../services/draftPersistence")>("../../services/draftPersistence");
-      // These rows run the real saved pod record writer.
-      saveActiveDraftPod.mockImplementation(actual.saveActiveDraftPod);
       localStorage.clear();
       useDraftPodStore.getState().reset();
-      engine.session = null;
-      engine.imports = [];
-      engine.atImport = null;
-      engine.importFailure = null;
-      engine.afterImport = null;
+      wasmState.sessionJson = null;
+      wasmState.imports.length = 0;
+      wasmState.atImport = null;
+      wasmState.importFailure = null;
+      wasmState.afterImport = null;
+      wasmState.importHook = null;
+      wasmState.exportFailure = null;
       roomRequests.length = 0;
       roomGate = null;
       roomFailure = null;
       startFailure = null;
-      checkRestorableSession.mockResolvedValue({ type: "Admitted" });
-      loadDraftHostSession.mockImplementation(async (...args: unknown[]) => (
-        args[0] === recoveredHost.persistenceId
-          ? { type: "admitted", session: recoveredHost }
-          : { type: "absent" }
-      ));
+      checkRestorableSession.mockReturnValue({ type: "Admitted" });
+      idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+      installImportSpy();
       hostRoom.mockImplementation(async (_signal: AbortSignal | undefined, options: { preferredRoomCode?: string } = {}) => {
         roomRequests.push(options.preferredRoomCode);
         if (roomGate) await roomGate;
@@ -755,8 +1218,6 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     afterEach(() => {
       useMultiplayerDraftStore.setState({ resumeHostedDraft: lifecycleResume });
       useConnectivityStore.getState().setForcedOffline(false);
-      saveActiveDraftPod.mockReset();
-      loadDraftHostSession.mockReset();
       vi.restoreAllMocks();
       localStorage.clear();
     });
@@ -781,7 +1242,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       [
         "the import rejects",
         () => {
-          engine.importFailure = new Error("Invalid draft snapshot: restore refused");
+          wasmState.importFailure = new Error("Invalid draft snapshot: restore refused");
         },
         "initializationFailure",
         DRAFT_RECOVERY_CONNECTION_ERROR,
@@ -789,7 +1250,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       [
         "the import rejects as incompatible",
         () => {
-          engine.importFailure = incompatibleRestore();
+          wasmState.importFailure = incompatibleRestore();
         },
         "incompatible",
         DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
@@ -802,13 +1263,13 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         "initializationFailure",
         DRAFT_RECOVERY_CONNECTION_ERROR,
       ],
-    ] as const)("reports a failure after the handover, with its retry, when %s", async (_label, arrange, kind, configError) => {
+    ] as const)("reports a failure during restore, with its retry, when %s", async (_label, arrange, kind, configError) => {
       arrange();
 
       const outcome = await useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 1 });
 
       // Reach: B's exact saved session reached the import.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(outcome).toBe(kind);
       expect(lifecycleOutcomes).toEqual([kind]);
       expect(afterRecovery(1)).toEqual({
@@ -819,17 +1280,18 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         recordNames: "recovered-b",
       });
       expect(useMultiplayerDraftStore.getState().hostPersistenceId).not.toBe("recovered-b");
-      expect(clearDraftHostSession).not.toHaveBeenCalled();
+      expect(idbState.store.has("phase-draft-host:recovered-b")).toBe(true);
+      expect(idbState.deletes).not.toContain("phase-draft-host:recovered-b");
     });
 
-    it("reports an offline recovery whose import rejects after the handover without a failure", async () => {
-      engine.atImport = () => useConnectivityStore.getState().setForcedOffline(true);
-      engine.importFailure = new Error("Invalid draft snapshot: restore refused");
+    it("reports an offline recovery whose import rejects without a failure", async () => {
+      wasmState.atImport = () => useConnectivityStore.getState().setForcedOffline(true);
+      wasmState.importFailure = new Error("Invalid draft snapshot: restore refused");
 
       const outcome = await useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 2 });
 
       // Reach: B's exact saved session reached the import.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(outcome).toBe("offline");
       expect(lifecycleOutcomes).toEqual(["offline"]);
       expect(afterRecovery(2)).toEqual({
@@ -840,10 +1302,11 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         recordNames: "recovered-b",
       });
       expect(useMultiplayerDraftStore.getState().hostPersistenceId).not.toBe("recovered-b");
-      expect(clearDraftHostSession).not.toHaveBeenCalled();
+      expect(idbState.store.has("phase-draft-host:recovered-b")).toBe(true);
+      expect(idbState.deletes).not.toContain("phase-draft-host:recovered-b");
     });
 
-    it.each(["an installed host", "a held guest seat"] as const)("reports a failure after the handover, with its retry, beside %s", async (owner) => {
+    it.each(["an installed host", "a held guest seat"] as const)("reports a failure during restore, with its retry, and keeps %s running and held", async (owner) => {
       let saveA: (() => Promise<void>) | null = null;
       if (owner === "an installed host") {
         ({ saveA } = await startInstalledHost());
@@ -858,12 +1321,12 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(useMultiplayerDraftStore.getState().role).toBe(owner === "an installed host" ? "host" : "guest");
       // Another tab records B's saved pod after the owner's own.
       saveActiveDraftPod({ ...savedPod, updatedAt: savedAt });
-      engine.importFailure = new Error("Invalid draft snapshot: restore refused");
+      wasmState.importFailure = new Error("Invalid draft snapshot: restore refused");
 
       const outcome = await useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 3 });
 
       // Reach: B's exact saved session reached the import.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(outcome).toBe("initializationFailure");
       expect(lifecycleOutcomes).toEqual(["initializationFailure"]);
       expect(afterRecovery(3)).toEqual({
@@ -873,25 +1336,29 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
         configError: DRAFT_RECOVERY_CONNECTION_ERROR,
         recordNames: "recovered-b",
       });
-      expect(useMultiplayerDraftStore.getState().hostPersistenceId).not.toBe("recovered-b");
-      expect(clearDraftHostSession).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState().role).toBe(owner === "an installed host" ? "host" : "guest");
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+      expect(idbState.store.has("phase-draft-host:recovered-b")).toBe(true);
+      expect(idbState.deletes).not.toContain("phase-draft-host:recovered-b");
       if (saveA) {
+        expect(useMultiplayerDraftStore.getState().hostPersistenceId).toBe("installed-owner");
+        expect(wasmState.sessionJson).toBe(installedSession);
         await saveA();
         expect(savedUnder("installed-owner")).not.toContain(recoveredSession);
       }
     });
 
-    it("resumes on the retry after a recovery failed past the handover", async () => {
-      engine.importFailure = new Error("Invalid draft snapshot: restore refused");
+    it("resumes on the retry after a recovery failed during restore", async () => {
+      wasmState.importFailure = new Error("Invalid draft snapshot: restore refused");
       const first = await useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 4 });
       // Reach: B's exact saved session reached the import.
-      expect(engine.imports).toEqual([recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession]);
       expect(first).toBe("initializationFailure");
       const failure = useDraftPodStore.getState().hostRecoveryFailure;
       // Reach: the failure was current, and no setup was published, before the retry.
       expect(isHostedPodRecoveryFailureCurrent(failure, 4)).toBe(true);
       expect(useDraftPodStore.getState().config.setCode).toBe("");
-      engine.importFailure = null;
+      wasmState.importFailure = null;
 
       // The page retries on a new route token, naming the failure it shows.
       const outcome = await useDraftPodStore.getState().resumeHostedPod({
@@ -902,13 +1369,13 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(outcome).toBe("resumed");
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: "recovered-b" });
       expect(useDraftPodStore.getState()).toMatchObject({ hostRecoveryFailure: null, config: { setCode: "TST" } });
-      expect(engine.imports).toEqual([recoveredSession, recoveredSession]);
+      expect(wasmState.imports).toEqual([recoveredSession, recoveredSession]);
     });
 
     it("a guest reconnect started during a recovery's peer allocation keeps the tab, and neither store records a failure", async () => {
       let releaseRoom!: () => void;
       roomGate = new Promise<void>((resolve) => {
-        releaseRoom = resolve;
+        releaseRoom = registerHold(() => resolve());
       });
       const pending = useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 7 });
       for (let turn = 0; turn < 50 && roomRequests.length === 0; turn++) {
@@ -934,15 +1401,15 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
 
       await expect(pending).resolves.toBe("superseded");
       expect(lifecycleOutcomes).toEqual(["superseded"]);
-      expect(engine.imports).toEqual([]);
+      expect(wasmState.imports).toEqual([]);
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", error: null, guestRecoveryFailure: null });
       expect(useDraftPodStore.getState()).toMatchObject({ hostRecoveryFailure: null, configError: null });
     });
 
-    it.each(["released", "rejected"] as const)("supersedes a recovery whose saved pod record is rewritten before the handover, the peer then %s", async (end) => {
+    it.each(["released", "rejected"] as const)("supersedes a recovery whose saved pod record is rewritten before commit, the peer then %s", async (end) => {
       let releaseRoom!: () => void;
       roomGate = new Promise<void>((resolve) => {
-        releaseRoom = resolve;
+        releaseRoom = registerHold(() => resolve());
       });
       if (end === "rejected") roomFailure = new Error("Peer unavailable");
       const pending = useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 6 });
@@ -958,9 +1425,1835 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       const outcome = await pending;
 
       expect(outcome).toBe("superseded");
-      expect(engine.imports).toEqual([]);
+      expect(wasmState.imports).toEqual([]);
       expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
       expect(useMultiplayerDraftStore.getState().role).toBeNull();
+    });
+  });
+
+  describe("owned installation transaction guarantees on both store paths", () => {
+    beforeEach(() => {
+      idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+      installImportSpy();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function recover(options: { isCurrent?: () => boolean; signal?: AbortSignal } = {}) {
+      return useMultiplayerDraftStore.getState().resumeHostedDraft({
+        config: {
+          poolInput: recoveredHost.poolInput,
+          kind: recoveredHost.kind,
+          podSize: recoveredHost.podSize,
+          hostDisplayName: recoveredHost.hostDisplayName,
+          tournamentFormat: recoveredHost.tournamentFormat,
+          podPolicy: recoveredHost.podPolicy,
+          persistenceId: recoveredHost.persistenceId,
+          preferredRoomCode: recoveredHost.roomCode,
+          signal: options.signal,
+          recovery: { session: recoveredHost },
+        },
+        isCurrent: options.isCurrent ?? (() => true),
+        routeSignal: new AbortController().signal,
+      });
+    }
+
+    it("hostDraft installs through the owned transaction and rolls back its locator when publication is superseded", async () => {
+      saveActiveDraftPod({
+        id: "other-tab-pod",
+        roomCode: "DDDDD",
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Other Tab",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        phase: "lobby",
+        pickCount: 0,
+        updatedAt: Date.now() - 5_000,
+      });
+      const previous = inspectActiveDraftPod();
+      expect(previous.type).toBe("present");
+      const previousCapture = previous.type === "present" ? previous.capture : null;
+
+      let installedDuringPrepare: boolean | null = null;
+      const realPrepare = P2PDraftHost.prototype.prepareInstallation;
+      const prepareSpy = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation").mockImplementationOnce(
+        async function (this: P2PDraftHost, lease, transfer, session) {
+          installedDuringPrepare = useMultiplayerDraftStore.getState().phase === "lobby";
+          const result = await realPrepare.call(this, lease, transfer, session);
+          // External tab mutates ACTIVE_DRAFT_POD_KEY between enter() and publishDraftHostLocator().
+          saveActiveDraftPod({
+            id: "external-race",
+            roomCode: "EEEEE",
+            kind: "Premier",
+            podSize: 8,
+            hostDisplayName: "External",
+            tournamentFormat: "Swiss",
+            podPolicy: "Competitive",
+            phase: "lobby",
+            pickCount: 0,
+            updatedAt: Date.now(),
+          });
+          return result;
+        },
+      );
+
+      const failed = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        persistenceId: "host-txn-pod",
+      });
+
+      expect(installedDuringPrepare).toBe(false);
+      expect(failed).toMatchObject({ status: "failed", error: expect.stringContaining("Draft host locator changed") });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "error" });
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(false);
+      const afterRace = inspectActiveDraftPod();
+      expect(afterRace).toMatchObject({ type: "present", capture: expect.objectContaining({ id: "external-race" }) });
+      expect(previousCapture).not.toBeNull();
+      // The declined attempt left no provisional record behind.
+      expect(idbState.store.has("phase-draft-host:host-txn-pod")).toBe(false);
+
+      // Paired positive leg: when publication is current, hostDraft commits atomically and owns storage.
+      const opened = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Committed Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        persistenceId: "host-txn-pod",
+      });
+      expect(opened).toEqual({ status: "opened" });
+      const openedRoomCode = ((await hostRoom.mock.results.at(-1)!.value) as { roomCode: string }).roomCode;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        phase: "lobby",
+        hostPersistenceId: "host-txn-pod",
+        roomCode: openedRoomCode,
+      });
+      expect(inspectActiveDraftPod()).toMatchObject({
+        type: "present",
+        meta: expect.objectContaining({
+          id: "host-txn-pod",
+          roomCode: openedRoomCode,
+          hostDisplayName: "Committed Host",
+        }),
+      });
+      expect(idbState.store.get("phase-draft-host:host-txn-pod")).toMatchObject({ generation: 1 });
+
+      // The installed owner holds the promoted record's stamp: its next write lands.
+      const committedHost = prepareSpy.mock.contexts.at(-1) as P2PDraftHost;
+      const owner = committedHost.installedStorageOwner!;
+      await saveOwnedDraftHostSession(owner, { ...recoveredHost, persistenceId: "host-txn-pod", draftCode: "after-install" });
+      expect(idbState.store.get("phase-draft-host:host-txn-pod")).toMatchObject({
+        draftCode: "after-install",
+        generation: 2,
+      });
+    });
+
+    it("keeps a committed recovery installed and disposes its predecessor even when a post-commit subscriber throws", async () => {
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      await startInstalledHost();
+      storeLocatorOf(recoveredHost);
+      const adapterA = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      const disposeSpy = vi.spyOn(adapterA, "dispose");
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      let threw = false;
+      const unsubscribe = useMultiplayerDraftStore.subscribe((state) => {
+        if (!threw && state.hostPersistenceId === "recovered-b") {
+          threw = true;
+          throw new Error("subscriber boom");
+        }
+      });
+      try {
+        const outcome = await recover();
+        expect(threw).toBe(true);
+        expect(outcome).toBe("resumed");
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({
+          role: "host",
+          hostPersistenceId: "recovered-b",
+          pickInteractionLocked: false,
+        });
+        await vi.waitFor(() => expect(disposeSpy).toHaveBeenCalledOnce());
+      } finally {
+        unsubscribe();
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("locks pick/workspace interaction while a recovery quiesces a host predecessor and unlocks on successful compensation", async () => {
+      const { hostA } = await startInstalledHost();
+      const pickable = (id: string, name: string, number: string) => ({
+        instance_id: id,
+        name,
+        set_code: "TST",
+        collector_number: number,
+        rarity: "common",
+        colors: ["U"],
+        cmc: 1,
+        type_line: "Instant",
+      });
+      const cardA = pickable("card-a", "Opt", "1");
+      const cardB = pickable("card-b", "Consider", "2");
+      const cardC = pickable("card-c", "Preordain", "3");
+      const draftingSession = JSON.stringify({
+        status: "Drafting",
+        pool: [],
+        current_pack: [cardA, cardB, cardC],
+      });
+      const boundAdapter = Reflect.get(hostA, "boundAdapter") as DraftAdapter;
+      await boundAdapter.importSession(draftingSession, 2);
+      wasmState.imports.length = 0;
+      useMultiplayerDraftStore.setState({
+        phase: "drafting",
+        view: makeDraftView({ status: "Drafting", pool: [], current_pack: [cardA, cardB, cardC] }) as never,
+        workspaceState: { placements: {}, virtualBasics: [], boardGeometry: null } as never,
+      });
+
+      const order: string[] = [];
+      const origQuiesce = hostA.quiesceInstallation.bind(hostA);
+      vi.spyOn(hostA, "quiesceInstallation").mockImplementation(async () => {
+        order.push("quiesce-entered");
+        return origQuiesce();
+      });
+
+      /**
+       * A recovery admitted behind one in-flight host pick: it must not
+       * quiesce the host until that pick settles, and it is superseded while
+       * its import is held, so the host is compensated.
+       */
+      async function recoverBehindPick(pickId: string, otherId: string) {
+        order.length = 0;
+        const roomRequests = hostRoom.mock.calls.length;
+        let releasePick!: () => void;
+        const pickEntered = new Promise<void>((resolve) => {
+          const origSubmit = DraftPodHostAdapter.prototype.submitPick;
+          vi.spyOn(DraftPodHostAdapter.prototype, "submitPick").mockImplementationOnce(async function (
+            this: DraftPodHostAdapter,
+            ids: string[],
+          ) {
+            resolve();
+            await new Promise<void>((r) => { releasePick = r; });
+            const view = await origSubmit.call(this, ids);
+            order.push("pick-settled");
+            return view;
+          });
+        });
+        const held = holdAfterImport();
+        let current = true;
+        try {
+          const inflightPick = useMultiplayerDraftStore.getState().submitPick(pickId, "deck");
+          await pickEntered;
+          const recovery = recover({ isCurrent: () => current });
+          // Reach: the recovery has allocated its peer; that it is inside the installation wait is shown below, once the pick settles.
+          await vi.waitFor(() => expect(hostRoom.mock.calls.length).toBe(roomRequests + 1));
+          expect(order).toEqual([]);
+          releasePick();
+          await expect(inflightPick).resolves.toEqual({ status: "acknowledged" });
+          // Reach: the settled pick left the lock set, which its cleanup does only when a host installation already holds the turn.
+          expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
+
+          await held.reached;
+          expect(order).toEqual(["pick-settled", "quiesce-entered"]);
+          expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
+          await expect(useMultiplayerDraftStore.getState().submitPick(otherId, "deck"))
+            .resolves.toEqual({ status: "ignored", reason: "busy" });
+
+          current = false;
+          held.release();
+          await expect(recovery).resolves.toBe("superseded");
+          expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(false);
+        } finally {
+          current = false;
+          held.release();
+          releasePick?.();
+        }
+      }
+
+      await recoverBehindPick("card-a", "card-b");
+      await recoverBehindPick("card-b", "card-c");
+
+      // Post-compensation pick succeeds, and the compensated host's own record carries every pick.
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-c", "deck"))
+        .resolves.toEqual({ status: "acknowledged" });
+      const persisted = savedUnder("installed-owner").at(-1);
+      const poolOf = (json: string | null | undefined) =>
+        (JSON.parse(json ?? "{}") as { pool?: Array<{ instance_id: string }> }).pool?.map((c) => c.instance_id);
+      expect(poolOf(persisted)).toEqual(["card-a", "card-b", "card-c"]);
+      expect(poolOf(wasmState.sessionJson)).toEqual(["card-a", "card-b", "card-c"]);
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-a", "card-b", "card-c"]);
+
+      // A card that is in no pack is refused by the engine, and nothing about the pool changes.
+      const sessionBefore = wasmState.sessionJson;
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-z", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+      expect(wasmState.sessionJson).toBe(sessionBefore);
+      expect(poolOf(wasmState.sessionJson)).toEqual(["card-a", "card-b", "card-c"]);
+      expect(poolOf(savedUnder("installed-owner").at(-1))).toEqual(["card-a", "card-b", "card-c"]);
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-a", "card-b", "card-c"]);
+    });
+
+    it("does not deadlock resumeHostedDraft or leave when a guest predecessor has an unacknowledged pick", async () => {
+      joinRoom.mockResolvedValue({
+        conn: { peer: "host-GUEST" },
+        peer: { id: "guest-peer", destroy: vi.fn() },
+        closeConn: vi.fn(),
+        destroyPeer: vi.fn(),
+      });
+      await expect(useMultiplayerDraftStore.getState().joinDraft({
+        kind: "new",
+        roomCode: "GUEST",
+        displayName: "Alice",
+      })).resolves.toEqual({ status: "opened" });
+
+      const packCard = {
+        instance_id: "guest-card-1",
+        name: "Opt",
+        set_code: "TST",
+        collector_number: "1",
+        rarity: "common",
+        colors: ["U"],
+        cmc: 1,
+        type_line: "Instant",
+      };
+      const guestView = makeDraftView({ status: "Drafting", pool: [], current_pack: [packCard] });
+      useMultiplayerDraftStore.setState({
+        phase: "drafting",
+        view: guestView as never,
+        workspaceState: { placements: {}, virtualBasics: [], boardGeometry: null } as never,
+      });
+
+      // Unacknowledged guest pick remains parked on pendingGuestPick.
+      const unackedPick = useMultiplayerDraftStore.getState().submitPick("guest-card-1", "deck");
+      await vi.waitFor(() => expect(guestState.submitPick).toHaveBeenCalledOnce());
+      expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
+
+      // Failed recovery completes without waiting on pendingGuestPick and preserves the guest's pick lock.
+      storeLocatorOf(recoveredHost);
+      wasmState.importFailure = new Error("restore failed");
+      await expect(recover()).resolves.toBe("initializationFailure");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "guest",
+        pickInteractionLocked: true,
+      });
+
+      // Leave during a held recovery beside the unacknowledged guest pick also does not deadlock.
+      wasmState.importFailure = null;
+      const heldForLeave = holdAfterImport();
+      const heldRecovery = recover();
+      await heldForLeave.reached;
+      const leaving = useMultiplayerDraftStore.getState().leave(true);
+      heldForLeave.release();
+      await expect(heldRecovery).resolves.toBe("superseded");
+      await expect(leaving).resolves.toBeUndefined();
+      await expect(unackedPick).resolves.toEqual({ status: "ignored", reason: "stale" });
+
+      // Succeeding recovery beside a fresh unacknowledged guest pick cancels pendingGuestPick and commits.
+      await expect(useMultiplayerDraftStore.getState().joinDraft({
+        kind: "new",
+        roomCode: "GUEST",
+        displayName: "Alice",
+      })).resolves.toEqual({ status: "opened" });
+      useMultiplayerDraftStore.setState({
+        phase: "drafting",
+        view: guestView as never,
+        workspaceState: { placements: {}, virtualBasics: [], boardGeometry: null } as never,
+      });
+      wasmState.afterImport = null;
+      const unackedPick2 = useMultiplayerDraftStore.getState().submitPick("guest-card-1", "deck");
+      await vi.waitFor(() => expect(guestState.submitPick).toHaveBeenCalledTimes(2));
+
+      await expect(recover()).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        hostPersistenceId: "recovered-b",
+        pickInteractionLocked: false,
+      });
+      await expect(unackedPick2).resolves.toEqual({ status: "ignored", reason: "stale" });
+    });
+
+    it("leave beside an installed host waits for an in-flight recovery transaction to compensate before disposing the host", async () => {
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      await startInstalledHost();
+      const adapterA = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      const order: string[] = [];
+      const origDisposeA = adapterA.dispose.bind(adapterA);
+      vi.spyOn(adapterA, "dispose").mockImplementation(async (opts) => {
+        order.push("dispose-host-A");
+        return origDisposeA(opts);
+      });
+
+      const held = holdAfterImport();
+      const recovering = recover();
+      await held.reached;
+
+      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual([]);
+
+      held.release();
+      await expect(recovering).resolves.toBe("superseded");
+      order.push("rollback-settled");
+      await expect(leaving).resolves.toBeUndefined();
+
+      // dispose-host-A ran only after B rolled back; assert exact order using resumeInstallation.
+      expect(order).toContain("dispose-host-A");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+      expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(false);
+      expect(inspectActiveDraftPod()).toEqual({ type: "absent" });
+    });
+
+    it("orders host predecessor resume ahead of leave disposal when leave waits on hostInstallationSettlement", async () => {
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      const { hostA } = await startInstalledHost();
+      const adapterA = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      const order: string[] = [];
+      const origResume = hostA.resumeInstallation.bind(hostA);
+      vi.spyOn(hostA, "resumeInstallation").mockImplementation((owner, engineOwner) => {
+        origResume(owner, engineOwner);
+        order.push("rollback-settled");
+      });
+      const origDisposeA = adapterA.dispose.bind(adapterA);
+      vi.spyOn(adapterA, "dispose").mockImplementation(async (opts) => {
+        order.push("dispose-host-A");
+        return origDisposeA(opts);
+      });
+
+      const held = holdAfterImport();
+      const recovering = recover();
+      await held.reached;
+
+      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(order).toEqual([]);
+
+      held.release();
+      await expect(recovering).resolves.toBe("superseded");
+      await expect(leaving).resolves.toBeUndefined();
+
+      expect(order).toEqual(["rollback-settled", "dispose-host-A"]);
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it.each(["hostDraft", "joinDraft"] as const)(
+      "a retire-first %s waits for an in-flight recovery transaction to compensate without wiping the predecessor on abort",
+      async (startKind) => {
+        joinRoom.mockResolvedValue({
+          conn: { peer: "host-NEW" },
+          peer: { id: "guest-peer", destroy: vi.fn() },
+          closeConn: vi.fn(),
+          destroyPeer: vi.fn(),
+        });
+        await startInstalledHost();
+        const held = holdAfterImport();
+        const recovering = recover();
+        await held.reached;
+
+        const controller = new AbortController();
+        const waitingStart = startKind === "hostDraft"
+          ? useMultiplayerDraftStore.getState().hostDraft({
+              poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+              kind: "Premier",
+              podSize: 8,
+              hostDisplayName: "Aborted Start",
+              tournamentFormat: "Swiss",
+              podPolicy: "Competitive",
+              persistenceId: "aborted-start",
+              signal: controller.signal,
+            })
+          : useMultiplayerDraftStore.getState().joinDraft({
+              kind: "new",
+              roomCode: "NEWWW",
+              displayName: "Guest",
+              signal: controller.signal,
+            });
+        await Promise.resolve();
+        controller.abort();
+
+        held.release();
+        await expect(recovering).resolves.toBe("superseded");
+        await expect(waitingStart).resolves.toEqual({ status: "superseded" });
+
+        // Predecessor A was never detached or wiped.
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({
+          role: "host",
+          hostPersistenceId: "installed-owner",
+          pickInteractionLocked: false,
+        });
+        expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+
+        // Positive leg: a non-aborted retire-first start waits and opens cleanly.
+        const held2 = holdAfterImport();
+        const recovering2 = recover();
+        await held2.reached;
+        const openingStart = startKind === "hostDraft"
+          ? useMultiplayerDraftStore.getState().hostDraft({
+              poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+              kind: "Premier",
+              podSize: 8,
+              hostDisplayName: "Opened Start",
+              tournamentFormat: "Swiss",
+              podPolicy: "Competitive",
+              persistenceId: "opened-start",
+            })
+          : useMultiplayerDraftStore.getState().joinDraft({
+              kind: "new",
+              roomCode: "NEWWW",
+              displayName: "Guest",
+            });
+        held2.release();
+        await expect(recovering2).resolves.toBe("superseded");
+        await expect(openingStart).resolves.toEqual({ status: "opened" });
+        expect(useMultiplayerDraftStore.getState().role).toBe(startKind === "hostDraft" ? "host" : "guest");
+      },
+    );
+
+    it.each(["hostDraft", "joinDraft"] as const)(
+      "a newer %s started while leave waits on hostInstallationSettlement wakes the older leave and opens cleanly",
+      async (startKind) => {
+        joinRoom.mockResolvedValue({
+          conn: { peer: "host-WAKE" },
+          peer: { id: "guest-peer", destroy: vi.fn() },
+          closeConn: vi.fn(),
+          destroyPeer: vi.fn(),
+        });
+        await startInstalledHost();
+        const held = holdAfterImport();
+        const recovering = recover();
+        await held.reached;
+
+        const leaving = useMultiplayerDraftStore.getState().leave(false);
+        const genDuringLeave = currentDraftOwnerGeneration();
+
+        const newerStart = startKind === "hostDraft"
+          ? useMultiplayerDraftStore.getState().hostDraft({
+              poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+              kind: "Premier",
+              podSize: 8,
+              hostDisplayName: "Waker Host",
+              tournamentFormat: "Swiss",
+              podPolicy: "Competitive",
+              persistenceId: "waker-host",
+            })
+          : useMultiplayerDraftStore.getState().joinDraft({
+              kind: "new",
+              roomCode: "WAKER",
+              displayName: "Guest",
+            });
+        // Synchronous advanceDraftAdapterEpoch("replaced") moved draftOwnerGeneration before hostInstallationSettlement resolved.
+        expect(currentDraftOwnerGeneration()).toBe(genDuringLeave + 1);
+
+        // Older leave wakes immediately without waiting for held.release() and exits cleanly.
+        await expect(leaving).resolves.toBeUndefined();
+
+        held.release();
+        await expect(recovering).resolves.toBe("superseded");
+        await expect(newerStart).resolves.toEqual({ status: "opened" });
+        if (startKind === "hostDraft") {
+          expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            role: "host",
+            hostPersistenceId: "waker-host",
+          });
+        } else {
+          expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            role: "guest",
+          });
+        }
+      },
+    );
+
+    const blockedOwnerResume = (id: string) => ({
+      config: {
+        poolInput: recoveredHost.poolInput,
+        kind: recoveredHost.kind,
+        podSize: recoveredHost.podSize,
+        hostDisplayName: recoveredHost.hostDisplayName,
+        tournamentFormat: recoveredHost.tournamentFormat,
+        podPolicy: recoveredHost.podPolicy,
+        persistenceId: id,
+        preferredRoomCode: recoveredHost.roomCode,
+        recovery: { session: { ...recoveredHost, persistenceId: id } },
+      },
+      isCurrent: () => true,
+      routeSignal: new AbortController().signal,
+    });
+
+    // Installs a host owner over the recovered-host harness.
+    async function installOwner() {
+      vi.resetModules();
+      const storeMod = await import("../multiplayerDraftStore");
+      const hostMod = await import("../../adapter/p2p-draft-host");
+      const store = storeMod.useMultiplayerDraftStore;
+      idbState.store.clear();
+      idbState.writes.length = 0;
+      idbState.deletes.length = 0;
+      idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+      wasmState.sessionJson = null;
+      wasmState.imports.length = 0;
+      wasmState.importFailure = null;
+      wasmState.afterImport = null;
+      wasmState.importHook = null;
+      checkRestorableSession.mockReturnValue({ type: "Admitted" });
+      const started = vi.spyOn(hostMod.P2PDraftHost.prototype, "prepareInstallation");
+      await expect(store.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 8,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Competitive",
+        persistenceId: "installed-owner",
+      })).resolves.toEqual({ status: "opened" });
+      const hostA = started.mock.contexts[0] as InstanceType<typeof hostMod.P2PDraftHost>;
+      const boundAdapter = Reflect.get(hostA, "boundAdapter") as DraftAdapter;
+      await boundAdapter.importSession(installedSession, 2);
+      Reflect.set(hostA, "draftStarted", true);
+      await (Reflect.get(hostA, "persistSessionStrict") as () => Promise<void>).call(hostA);
+      return { store, hostMod, hostA };
+    }
+
+    // Fails a replacement's compensation so the installed owner's host has its
+    // installation blocked while it stays installed.
+    async function blockInstalledOwner(arrange?: (installed: Awaited<ReturnType<typeof installOwner>>) => void) {
+      const installed = await installOwner();
+      arrange?.(installed);
+      const { store } = installed;
+      let restoreFailed = false;
+      wasmState.importHook = (json, _difficulty, fallback) => {
+        if (json === installedSession && !restoreFailed) {
+          restoreFailed = true;
+          throw new Error("engine restore corrupted");
+        }
+        return fallback();
+      };
+      hostRoom.mockImplementationOnce(async () => ({
+        roomCode: "BBBBB",
+        peerId: "host-BBBBB-block",
+        peer: { destroy: vi.fn() } as never,
+        onGuestConnected: vi.fn(() => {
+          throw new Error("subscribe failed after import");
+        }),
+        destroy: vi.fn(),
+      }));
+      const outcome = await store.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"));
+      expect(restoreFailed).toBe(true);
+      expect(outcome).toBe("initializationFailure");
+      expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner", pickInteractionLocked: true });
+      return installed;
+    }
+
+    // A write finds the owner race lost: the host's result is blocked while its
+    // installation stays installed.
+    async function loseStorageAuthority(arrange?: (installed: Awaited<ReturnType<typeof installOwner>>) => void) {
+      const installed = await installOwner();
+      arrange?.(installed);
+      idbState.setHook = async () => {
+        throw Object.assign(new Error("record lost"), { name: "DraftHostRecordConflictError" });
+      };
+      await expect(
+        (Reflect.get(installed.hostA, "persistSessionStrict") as () => Promise<void>).call(installed.hostA),
+      ).rejects.toThrow("record lost");
+      idbState.setHook = null;
+      expect(Reflect.get(installed.hostA, "resultState")).toMatchObject({ kind: "blocked" });
+      return installed;
+    }
+
+    // The page's saved-host entry, as DraftPodPage calls it, against the
+    // installed owner of the saved pod the locator names: refused, with the
+    // recovery failure the page shows and retries, and nothing written.
+    async function expectSavedHostEntryRefused(store: typeof useMultiplayerDraftStore, routeToken: number) {
+      const podMod = await import("../draftPodStore");
+      const pod = podMod.useDraftPodStore;
+      expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: "installed-owner" } });
+      const writesBefore = idbState.writes.length;
+      await expect(pod.getState().resumeHostedPod({ entry: "host", routeToken })).resolves.toBe("initializationFailure");
+      const failure = pod.getState().hostRecoveryFailure;
+      expect(failure).toMatchObject({ kind: "initializationFailure", routeToken });
+      expect(podMod.isHostedPodRecoveryFailureCurrent(failure, routeToken)).toBe(true);
+      expect(pod.getState().configError).toBe(DRAFT_RECOVERY_CONNECTION_ERROR);
+      // The failure's retry reads the same refusal.
+      await expect(pod.getState().resumeHostedPod({ routeToken: routeToken + 1, expectedFailure: failure! }))
+        .resolves.toBe("initializationFailure");
+      expect(podMod.isHostedPodRecoveryFailureCurrent(pod.getState().hostRecoveryFailure, routeToken + 1)).toBe(true);
+      expect(idbState.writes.length).toBe(writesBefore);
+      // The blocked owner stays installed, and reads as held at the failure's exit.
+      expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
+      expect(podMod.isDraftPodSessionHeld(store.getState())).toBe(true);
+    }
+
+    it("leaves a blocked installed owner without ending its draft, deleting its record, or touching its locator, and repeats", async () => {
+      try {
+        const { store, hostMod } = await blockInstalledOwner();
+        await expectSavedHostEntryRefused(store, 40);
+        const terminate = vi.spyOn(hostMod.P2PDraftHost.prototype, "terminateDraft");
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        idbState.deletes.length = 0;
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(terminate).not.toHaveBeenCalled();
+        expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
+        expect(idbState.deletes.filter((key) => String(key).includes("installed-owner"))).toEqual([]);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(store.getState()).toMatchObject({ role: null, phase: "idle", pickInteractionLocked: false });
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(terminate).not.toHaveBeenCalled();
+        expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
+        wasmState.importHook = null;
+        const refused = await store.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier",
+          podSize: 8,
+          hostDisplayName: "After Block",
+          tournamentFormat: "Swiss",
+          podPolicy: "Competitive",
+          persistenceId: "after-block",
+        });
+        expect(refused).toMatchObject({ status: "failed" });
+        expect(String(refused.status === "failed" ? refused.error : "")).toMatch(
+          /Draft engine authority blocked|Draft engine installation is not ready/,
+        );
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("refuses a same-owner resume while the installed owner is blocked, with and without a reset in between", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        // The page-facing entry reads the same predicate.
+        await expectSavedHostEntryRefused(store, 50);
+        // The lock is read through the store's own blocked predicate: a pick is ignored as busy.
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        store.getState().reset();
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("keeps refusing the same owner after a blocked Leave and a reset, because the engine itself stays blocked", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        store.getState().reset();
+        expect(store.getState()).toMatchObject({ role: null, pickInteractionLocked: false });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        // The cause is the blocked engine, not a leftover owner: a new host is refused the same way.
+        wasmState.importHook = null;
+        const refused = await store.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Again", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId: "again",
+        });
+        expect(refused).toMatchObject({ status: "failed", error: "Draft engine authority blocked" });
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("treats a host whose write found its storage authority lost as blocked: Leave keeps the record, the lock and the resume refuse", async () => {
+      try {
+        const { store } = await loseStorageAuthority();
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+        await expectSavedHostEntryRefused(store, 60);
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        idbState.deletes.length = 0;
+        await expect(store.getState().leave(false)).resolves.toBeUndefined();
+        expect(idbState.store.has("phase-draft-host:installed-owner")).toBe(true);
+        expect(idbState.deletes.filter((key) => String(key).includes("installed-owner"))).toEqual([]);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(store.getState().role).toBeNull();
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("clears an ownerless block when its draft is left, so a later pick reads the ordinary refusal", async () => {
+      try {
+        vi.resetModules();
+        const ownerlessStoreMod = await import("../multiplayerDraftStore");
+        const ownerless = ownerlessStoreMod.useMultiplayerDraftStore;
+        idbState.store.clear();
+        idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+        wasmState.sessionJson = null;
+        wasmState.importHook = null;
+        storeLocatorOf(recoveredHost);
+        const originalSetItem = localStorage.setItem.bind(localStorage);
+        const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+          originalSetItem(key, value);
+          if (key === ACTIVE_DRAFT_POD_KEY) throw new Error("locator quota after write");
+        });
+        const keepLocator = vi.spyOn(localStorage, "removeItem").mockImplementation(() => {});
+        try {
+          await expect(ownerless.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"))).resolves.toBe("initializationFailure");
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+          // Leave is the exit here: no reset has run.
+          await expect(ownerless.getState().leave(false)).resolves.toBeUndefined();
+          expect(ownerless.getState().pickInteractionLocked).toBe(false);
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "rejected", reason: "invalid-request" });
+        } finally {
+          keepLocator.mockRestore();
+          publishThrows.mockRestore();
+        }
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("still resumes an installed owner that is not blocked (reach control)", async () => {
+      try {
+        vi.resetModules();
+        const storeMod = await import("../multiplayerDraftStore");
+        const store = storeMod.useMultiplayerDraftStore;
+        idbState.store.clear();
+        wasmState.importHook = null;
+        checkRestorableSession.mockReturnValue({ type: "Admitted" });
+        await expect(store.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId: "installed-owner",
+        })).resolves.toEqual({ status: "opened" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("resumed");
+        const pod = (await import("../draftPodStore")).useDraftPodStore;
+        await expect(pod.getState().resumeHostedPod({ entry: "host", routeToken: 70 })).resolves.toBe("resumed");
+        expect(pod.getState().hostRecoveryFailure).toBeNull();
+      } finally {
+        vi.resetModules();
+      }
+    });
+
+    /** A Bo1 room launch for the host's own seat, as a pairing's match launch carries it. */
+    function hostRoomLaunch(binding = {
+      podId: "installed-owner", matchId: "r1-t0", round: 1, sessionKey: crypto.randomUUID(),
+      lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+    }) {
+      const deck = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      return {
+        type: "HumanHost" as const, matchId: "r1-t0", round: 1, localSeat: 0, opponentSeat: 1,
+        matchRoomCode: "MATCH", matchHostPeerId: "phase2-MATCH", opponentName: "Opponent",
+        matchConfig: { match_type: "Bo1" as const }, binding,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+        roomAdmission: {
+          binding: {
+            route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
+            lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+            gameToPod: [0, 1] as [number, number],
+            podToGame: { 0: 0 as const, 1: 1 as const },
+          },
+          guestVerifier: crypto.randomUUID(),
+          registrations: [null, null] as [null, null],
+        },
+      };
+    }
+    // The host's own seat receives its launch through the host's seat send.
+    const launchToHostSeat = (launch: ReturnType<typeof hostRoomLaunch>) => (installed: Awaited<ReturnType<typeof installOwner>>) => {
+      (Reflect.get(installed.hostA, "sendToSeat") as (seat: number, msg: unknown) => unknown)
+        .call(installed.hostA, 0, { type: "draft_match_start", launch });
+      expect(installed.store.getState()).toMatchObject({ phase: "matchInProgress", matchPairing: { matchId: launch.matchId } });
+    };
+    const roomRequests = (launch: ReturnType<typeof hostRoomLaunch>) => hostRoom.mock.calls
+      .filter(([, options]) => (options as { preferredRoomCode?: string } | undefined)?.preferredRoomCode === launch.roomAdmission.binding.hostEndpoint.roomId);
+
+    it.each([
+      ["a failed replacement", blockInstalledOwner],
+      ["a write that found its storage authority lost", loseStorageAuthority],
+    ] as const)("opens no match room for a host blocked by %s, from Start Match or its match route", async (_cause, block) => {
+      try {
+        const launch = hostRoomLaunch();
+        const { store } = await block(launchToHostSeat(launch));
+        expect(store.getState().matchPairing).toMatchObject({ matchId: launch.matchId });
+        await expect(store.getState().startMatch(new AbortController().signal)).resolves.toBeNull();
+        await expect(store.getState().recoverDraftMatch(draftMatchGameId(launch), new AbortController().signal))
+          .resolves.toEqual({ status: "unavailable" });
+        expect(roomRequests(launch)).toEqual([]);
+      } finally {
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it.each(["startMatch", "recoverDraftMatch"] as const)("still opens the match room of a host that is not blocked through %s (reach control)", async (entry) => {
+      try {
+        const launch = hostRoomLaunch();
+        const installed = await installOwner();
+        launchToHostSeat(launch)(installed);
+        const route = new AbortController();
+        const opening = entry === "startMatch"
+          ? installed.store.getState().startMatch(route.signal)
+          : installed.store.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(roomRequests(launch)).toHaveLength(1));
+        route.abort();
+        await opening.catch(() => undefined);
+      } finally {
+        vi.resetModules();
+      }
+    });
+
+    /**
+     * Another context starts hosting `persistenceId` over the stored locator and
+     * stops right after its real locator publication, before its record lands,
+     * until `release` settles (never, by default).
+     */
+    async function stopHostInstallationAfterPublication(
+      persistenceId: string,
+      release: Promise<void> = new Promise<never>(() => {}),
+    ) {
+      vi.resetModules();
+      let published = false;
+      let hosting!: ReturnType<ReturnType<typeof useMultiplayerDraftStore.getState>["hostDraft"]>;
+      vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+        const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+        return {
+          ...real,
+          publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+            await real.publishDraftHostLocator(...args);
+            published = true;
+            await release;
+          },
+        };
+      });
+      try {
+        const other = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        hosting = other.getState().hostDraft({
+          poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+          kind: "Premier", podSize: 8, hostDisplayName: "Other", tournamentFormat: "Swiss",
+          podPolicy: "Competitive", persistenceId,
+        });
+        await vi.waitFor(() => expect(published).toBe(true), { timeout: 2000 });
+      } finally {
+        vi.doUnmock("../../services/draftPersistence");
+      }
+      expect(loadActiveDraftPod()?.id).toBe(persistenceId);
+      expect(idbState.store.has(`phase-draft-host:${persistenceId}`)).toBe(false);
+      return { hosting };
+    }
+
+    it.each(["intact", "left by a newer installation that stopped after publishing it"] as const)(
+      "opens the committed pod's host from its match route behind a locator %s",
+      async (locator) => {
+        try {
+          const launch = hostRoomLaunch();
+          const installed = await installOwner();
+          await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+            .call(installed.hostA, 0, launch);
+          expect(installed.store.getState()).toMatchObject({ phase: "matchInProgress", matchPairing: { matchId: launch.matchId } });
+          const record = idbState.store.get("phase-draft-host:installed-owner") as PersistedDraftHostSession | undefined;
+          expect(record?.matchLaunches?.some(({ seat, launch: saved }) =>
+            seat === 0 && draftMatchGameId(saved) === draftMatchGameId(launch))).toBe(true);
+          const ownerRoom = loadActiveDraftPod()?.roomCode;
+          expect(ownerRoom).toEqual(expect.any(String));
+          if (locator !== "intact") await stopHostInstallationAfterPublication("pod-B");
+
+          vi.resetModules();
+          const fresh = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+          const podRoomRequests = () => hostRoom.mock.calls
+            .filter(([, options]) => (options as { preferredRoomCode?: string } | undefined)?.preferredRoomCode === ownerRoom)
+            .length;
+          const before = podRoomRequests();
+          const route = new AbortController();
+          const opening = fresh.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+          let settled = false;
+          void opening.then(() => { settled = true; }, () => { settled = true; });
+          await vi.waitFor(() => expect(podRoomRequests() > before || settled).toBe(true));
+          // The route reached the committed pod's host with its own id and room.
+          expect(podRoomRequests() - before).toBe(1);
+          route.abort();
+          await opening.catch(() => undefined);
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+          vi.resetModules();
+        }
+      },
+    );
+
+    it("keeps a newer pod's locator when a match route that resolved to the committed pod publishes after the newer record landed", async () => {
+      const route = new AbortController();
+      try {
+        const installed = await installOwner();
+        // The host binds its round-1 pairing (match authority seat 0) before it launches the match.
+        const binding = (Reflect.get(installed.hostA, "matchBindingFor") as (
+          pairing: { match_id: string; round: number },
+          matchAuthoritySeat: number,
+        ) => ReturnType<typeof hostRoomLaunch>["binding"]).call(installed.hostA, { match_id: "r1-t0", round: 1 }, 0);
+        const launch = hostRoomLaunch(binding);
+        await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+          .call(installed.hostA, 0, launch);
+        const record = idbState.store.get("phase-draft-host:installed-owner") as PersistedDraftHostSession | undefined;
+        expect(record?.matchLaunches?.some(({ seat, launch: saved }) =>
+          seat === 0 && draftMatchGameId(saved) === draftMatchGameId(launch))).toBe(true);
+        expect(record?.matchBindings).toEqual([binding]);
+        let releaseB!: () => void;
+        await stopHostInstallationAfterPublication("pod-B", new Promise<void>((resolve) => { releaseB = resolve; }));
+
+        vi.resetModules();
+        let releaseResolution!: () => void;
+        const resolutionHeld = new Promise<void>((resolve) => { releaseResolution = resolve; });
+        let resolutions = 0;
+        const publications: Array<{ next: string }> = [];
+        let publicationSettled: unknown = null;
+        let storedAfterPublication: string | undefined;
+        vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+          const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+          return {
+            ...real,
+            resolveActiveDraftPod: async (...args: Parameters<typeof real.resolveActiveDraftPod>) => {
+              const result = await real.resolveActiveDraftPod(...args);
+              resolutions += 1;
+              if (resolutions === 1) await resolutionHeld;
+              return result;
+            },
+            publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+              publications.push(args[0]);
+              try {
+                await real.publishDraftHostLocator(...args);
+                publicationSettled = "resolved";
+              } catch (error) {
+                publicationSettled = error;
+                throw error;
+              } finally {
+                storedAfterPublication = real.loadActiveDraftPod()?.id;
+              }
+            },
+          };
+        });
+        let matchRoute: typeof useMultiplayerDraftStore;
+        try {
+          matchRoute = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+        }
+        const recovering = matchRoute.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(resolutions).toBe(1));
+        releaseB();
+        await vi.waitFor(() => {
+          expect(idbState.store.has("phase-draft-host:pod-B")).toBe(true);
+          const stored = JSON.parse(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)!) as Record<string, unknown>;
+          expect(stored.id).toBe("pod-B");
+          expect(stored).not.toHaveProperty("predecessor");
+        }, { timeout: 30_000 });
+        releaseResolution();
+        await vi.waitFor(() => expect(publicationSettled).not.toBeNull(), { timeout: 20_000 });
+
+        // Reach: the route got past its launch check and reached its installation's publication.
+        expect(publications).toHaveLength(1);
+        expect((JSON.parse(publications[0]!.next) as { id: string }).id).toBe("installed-owner");
+        expect(storedAfterPublication).toBe("pod-B");
+        expect(publicationSettled).toMatchObject({ message: "Draft host locator changed" });
+        await expect(recovering).resolves.toEqual({ status: "unavailable" });
+        expect(loadActiveDraftPod()?.id).toBe("pod-B");
+
+        vi.resetModules();
+        const reader = await import("../draftPodStore");
+        await expect(reader.useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 1 }))
+          .resolves.toBe("resumed");
+        expect((await import("../multiplayerDraftStore")).useMultiplayerDraftStore.getState().hostPersistenceId)
+          .toBe("pod-B");
+      } finally {
+        route.abort();
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    }, 60_000);
+
+    it("keeps a newer pod's landing out of a match route's locator publication held after reading its record and the landing mark", async () => {
+      const route = new AbortController();
+      let releaseRead!: () => void;
+      const readReleased = new Promise<void>((resolve) => { releaseRead = resolve; });
+      let releaseB!: () => void;
+      try {
+        const installed = await installOwner();
+        const binding = (Reflect.get(installed.hostA, "matchBindingFor") as (
+          pairing: { match_id: string; round: number },
+          matchAuthoritySeat: number,
+        ) => ReturnType<typeof hostRoomLaunch>["binding"]).call(installed.hostA, { match_id: "r1-t0", round: 1 }, 0);
+        const launch = hostRoomLaunch(binding);
+        await (Reflect.get(installed.hostA, "sendMatchLaunch") as (seat: number, sent: unknown) => Promise<void>)
+          .call(installed.hostA, 0, launch);
+        const locks = new FifoWebLocks();
+        Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: locks });
+        const { hosting: hostingB } = await stopHostInstallationAfterPublication(
+          "pod-B",
+          new Promise<void>((resolve) => { releaseB = resolve; }),
+        );
+        let startedB: unknown = null;
+        void hostingB.then((outcome) => { startedB = outcome; }, (error: unknown) => { startedB = error; });
+
+        vi.resetModules();
+        let heldReads = 0;
+        const publications: Array<{ next: string }> = [];
+        let publicationSettled: unknown = null;
+        vi.doMock("../../services/draftPersistence", async (importOriginal) => {
+          const real = await importOriginal<typeof import("../../services/draftPersistence")>();
+          return {
+            ...real,
+            publishDraftHostLocator: async (...args: Parameters<typeof real.publishDraftHostLocator>) => {
+              publications.push(args[0]);
+              // The guarded resolution reads the newer pod's record and the
+              // landing mark, then the committed pod's record: that last read waits.
+              let armed = true;
+              idbState.getHook = async (key, fallback) => {
+                if (armed && key === "phase-draft-host:installed-owner") {
+                  armed = false;
+                  heldReads += 1;
+                  await readReleased;
+                }
+                return fallback();
+              };
+              try {
+                await real.publishDraftHostLocator(...args);
+                publicationSettled = "resolved";
+              } catch (error) {
+                publicationSettled = error;
+                throw error;
+              }
+            },
+          };
+        });
+        let matchRoute: typeof useMultiplayerDraftStore;
+        try {
+          matchRoute = (await import("../multiplayerDraftStore")).useMultiplayerDraftStore;
+        } finally {
+          vi.doUnmock("../../services/draftPersistence");
+        }
+        const recovering = matchRoute.getState().recoverDraftMatch(draftMatchGameId(launch), route.signal);
+        await vi.waitFor(() => expect(heldReads).toBe(1), { timeout: 20_000 });
+        releaseB();
+        await vi.waitFor(async () => {
+          const { pending } = await locks.query();
+          expect(pending.some(({ name }) => name === "phase-active-draft-pod")).toBe(true);
+        }, { timeout: 20_000 });
+        // While the route's step is held, the newer pod's record has not landed
+        // and its start has not returned.
+        expect(idbState.store.has("phase-draft-host:pod-B")).toBe(false);
+        expect(startedB).toBeNull();
+        releaseRead();
+        await vi.waitFor(() => expect(publicationSettled).not.toBeNull(), { timeout: 20_000 });
+        await vi.waitFor(() => expect(startedB).not.toBeNull(), { timeout: 20_000 });
+        await recovering.catch(() => undefined);
+
+        // Reach: the route published the committed pod over the newer pod's locator.
+        expect(publications).toHaveLength(1);
+        expect((JSON.parse(publications[0]!.next) as { id: string }).id).toBe("installed-owner");
+        const stored = loadActiveDraftPod();
+        const recordB = idbState.store.has("phase-draft-host:pod-B");
+        expect(recordB).toBe(stored?.id === "pod-B");
+        expect(stored?.id).toBe("installed-owner");
+        expect(startedB).toMatchObject({ status: "failed" });
+
+        idbState.getHook = null;
+        vi.resetModules();
+        const reader = await import("../draftPodStore");
+        await expect(reader.useDraftPodStore.getState().resumeHostedPod({ entry: "host", routeToken: 1 }))
+          .resolves.toBe("resumed");
+        expect((await import("../multiplayerDraftStore")).useMultiplayerDraftStore.getState().hostPersistenceId)
+          .toBe(stored?.id);
+      } finally {
+        releaseRead();
+        releaseB?.();
+        route.abort();
+        idbState.getHook = null;
+        Reflect.deleteProperty(globalThis.navigator, "locks");
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    }, 60_000);
+
+    it("refuses the saved-host entry whose locator leads back to a blocked installed owner", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        const podMod = await import("../draftPodStore");
+        const pod = podMod.useDraftPodStore;
+        await stopHostInstallationAfterPublication("pod-B");
+        const locatorBefore = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+        const writesBefore = idbState.writes.length;
+        const checksBefore = checkRestorableSession.mock.calls.length;
+
+        const outcome = await pod.getState().resumeHostedPod({ entry: "host", routeToken: 90 });
+
+        expect(checkRestorableSession.mock.calls.length).toBe(checksBefore);
+        expect(outcome).toBe("initializationFailure");
+        expect(podMod.isHostedPodRecoveryFailureCurrent(pod.getState().hostRecoveryFailure, 90)).toBe(true);
+        expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locatorBefore);
+        expect(idbState.writes.length).toBe(writesBefore);
+        expect(store.getState()).toMatchObject({ role: "host", hostPersistenceId: "installed-owner" });
+      } finally {
+        wasmState.importHook = null;
+        vi.doUnmock("../../services/draftPersistence");
+        vi.resetModules();
+      }
+    });
+
+    it("keeps a blocked installed owner blocked when reset runs without a prior Leave, and clears an ownerless block on reset", async () => {
+      try {
+        const { store } = await blockInstalledOwner();
+        store.getState().reset();
+        expect(store.getState().role).toBeNull();
+        // The state flag is clear after reset; the readers still refuse, because the host stays blocked.
+        expect(store.getState().pickInteractionLocked).toBe(false);
+        await expect(store.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+        await expect(store.getState().resumeHostedDraft(blockedOwnerResume("installed-owner"))).resolves.toBe("initializationFailure");
+
+        vi.resetModules();
+        const ownerlessStoreMod = await import("../multiplayerDraftStore");
+        const ownerless = ownerlessStoreMod.useMultiplayerDraftStore;
+        idbState.store.clear();
+        idbState.store.set("phase-draft-host:recovered-b", structuredClone(recoveredHost));
+        wasmState.sessionJson = null;
+        wasmState.importHook = null;
+        storeLocatorOf(recoveredHost);
+        const originalSetItem = localStorage.setItem.bind(localStorage);
+        const publishThrows = vi.spyOn(localStorage, "setItem").mockImplementation((key: string, value: string) => {
+          originalSetItem(key, value);
+          if (key === ACTIVE_DRAFT_POD_KEY) throw new Error("locator quota after write");
+        });
+        const keepLocator = vi.spyOn(localStorage, "removeItem").mockImplementation(() => {});
+        try {
+          await expect(ownerless.getState().resumeHostedDraft(blockedOwnerResume("recovered-b"))).resolves.toBe("initializationFailure");
+          expect(ownerless.getState().pickInteractionLocked).toBe(true);
+          // Reset is the only exit here: no Leave has run.
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "ignored", reason: "busy" });
+          ownerless.getState().reset();
+          expect(ownerless.getState().pickInteractionLocked).toBe(false);
+          await expect(ownerless.getState().submitPick("")).resolves.toMatchObject({ status: "rejected", reason: "invalid-request" });
+        } finally {
+          keepLocator.mockRestore();
+          publishThrows.mockRestore();
+        }
+      } finally {
+        wasmState.importHook = null;
+        vi.resetModules();
+      }
+    });
+
+    it("holds an uncommitted P2P host pick behind durable persistence across export and storage failures and blocks on uncompensated rollback", async () => {
+      const card0 = {
+        instance_id: "card-0", name: "Opt", set_code: "TST", collector_number: "0",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Instant",
+      };
+      const card1 = {
+        instance_id: "card-1", name: "Consider", set_code: "TST", collector_number: "1",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Instant",
+      };
+      const card2 = {
+        instance_id: "card-2", name: "Ponder", set_code: "TST", collector_number: "2",
+        rarity: "common", colors: ["U"], cmc: 1, type_line: "Sorcery",
+      };
+
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      const opened = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 2,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Casual",
+        persistenceId: "store-durability-pod",
+      });
+      expect(opened).toMatchObject({ status: "opened" });
+
+      wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
+        wasmState.sessionJson = JSON.stringify({
+          status: "Drafting",
+          pool: [],
+          current_pack: [card0, card1, card2],
+        });
+        return viewFromSessionJson(wasmState.sessionJson);
+      });
+      await useMultiplayerDraftStore.getState().startDraft(true);
+
+      const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      const host = Reflect.get(hostAdapter, "host") as P2PDraftHost;
+
+      // Positive control: a healthy pick writes to owned storage and updates the store view.
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
+        .resolves.toEqual({ status: "acknowledged" });
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0"]);
+      expect(idbState.store.has("phase-draft-host:store-durability-pod")).toBe(true);
+
+      // Export failure: pick stays dirty, store view does NOT publish card-1, synchronous getter refuses.
+      wasmMock.submit_pick_for_seat.mockClear();
+      wasmState.submitPickHook = (_seat, _ids, fallback) => {
+        wasmState.submitPickHook = null;
+        const result = fallback();
+        wasmState.exportFailure = new Error("export offline");
+        return result;
+      };
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-1", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+      expect(wasmMock.submit_pick_for_seat).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0"]);
+      expect(() => host.isStarted).toThrow("awaiting durability");
+
+      // Clearing exportFailure and reading host view flushes card-1 without re-reducing.
+      wasmState.exportFailure = null;
+      const recoveredAfterExport = await host.getHostView();
+      await Reflect.get(host, "mutationQueue");
+      expect(recoveredAfterExport.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+      expect(wasmMock.submit_pick_for_seat).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+      const savedAfterExport = idbState.store.get("phase-draft-host:store-durability-pod") as {
+        draftSessionJson?: string;
+      };
+      expect(savedAfterExport.draftSessionJson).toContain("card-1");
+
+      // Storage save failure: snapshot captured once, store view does NOT publish card-2 until retry.
+      let blockWrites = false;
+      let exportsAtRecoveredSave = -1;
+      wasmState.submitPickHook = (_seat, _ids, fallback) => {
+        wasmState.submitPickHook = null;
+        wasmMock.export_draft_session.mockClear();
+        blockWrites = true;
+        return fallback();
+      };
+      idbState.setHook = async (_key, _value, fallback) => {
+        if (blockWrites) {
+          throw new Error("storage offline");
+        }
+        if (exportsAtRecoveredSave === -1) {
+          exportsAtRecoveredSave = wasmMock.export_draft_session.mock.calls.length;
+        }
+        await fallback();
+      };
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-2", "deck"))
+        .resolves.toEqual({ status: "rejected", reason: "adapter" });
+      await Reflect.get(host, "mutationQueue");
+      expect(wasmMock.export_draft_session).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
+
+      blockWrites = false;
+      const recoveredAfterSave = await host.getHostView();
+      await Reflect.get(host, "mutationQueue");
+      idbState.setHook = null;
+      expect(recoveredAfterSave.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1", "card-2"]);
+      expect(exportsAtRecoveredSave).toBe(1);
+      expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1", "card-2"]);
+
+      // Uncompensated leave engine rollback transitions host to blocked and refuses reads & picks.
+      const priv = host as unknown as {
+        guestSessions: Map<number, unknown>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        handleGuestMessage: (seat: number, msg: unknown, session: unknown) => Promise<void>;
+      };
+      const guestSession = {
+        onDisconnect: vi.fn(() => vi.fn()),
+        send: vi.fn(async () => {}),
+        close: vi.fn(),
+      };
+      priv.guestSessions.set(1, guestSession);
+      priv.seatTokens.set(1, "seat-1-leave-token");
+      priv.seatNames.set(1, "Guest");
+
+      idbState.setHook = async () => {
+        throw new Error("leave save failed");
+      };
+      wasmMock.set_seat_connected
+        .mockImplementationOnce(() => viewFromSessionJson(wasmState.sessionJson))
+        .mockImplementationOnce(() => {
+          throw new Error("engine reconnect rollback failed");
+        });
+
+      await expect(priv.handleGuestMessage(1, {
+        type: "draft_leave",
+        draftProtocolVersion: 30,
+        draftToken: "seat-1-leave-token",
+      }, guestSession)).rejects.toThrow("leave save failed");
+
+      idbState.setHook = null;
+      await expect(host.getHostView()).rejects.toThrow("Leave engine compensation failed");
+      await expect(useMultiplayerDraftStore.getState().submitPick("card-0", "deck"))
+        .resolves.toEqual({ status: "ignored", reason: "busy" });
+    });
+  });
+
+  describe("a recovery past its decision to install", () => {
+    const hostKey = "phase-draft-host:recovered-b";
+
+    beforeEach(() => {
+      idbState.store.set(hostKey, structuredClone(recoveredHost));
+      installImportSpy();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** Holds the promotion's write, which is the first write to the record. */
+    function holdPromotionWrite() {
+      let reached!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => { reached = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey) {
+          reached();
+          await gate;
+        }
+        await fallback();
+      };
+      return { entered, release: registerHold(release) };
+    }
+
+    function recoverWith(options: {
+      attempt?: AbortController;
+      route?: AbortController;
+      onCommitted?: () => void;
+      isCurrent?: () => boolean;
+      withoutRoute?: boolean;
+    }) {
+      const attempt = options.attempt ?? new AbortController();
+      const route = options.route ?? new AbortController();
+      const stored = storeLocatorOf(recoveredHost);
+      const outcome = useMultiplayerDraftStore.getState().resumeHostedDraft({
+        config: {
+          poolInput: recoveredHost.poolInput,
+          kind: recoveredHost.kind,
+          podSize: recoveredHost.podSize,
+          hostDisplayName: recoveredHost.hostDisplayName,
+          tournamentFormat: recoveredHost.tournamentFormat,
+          podPolicy: recoveredHost.podPolicy,
+          persistenceId: recoveredHost.persistenceId,
+          preferredRoomCode: recoveredHost.roomCode,
+          signal: attempt.signal,
+          recovery: { session: recoveredHost },
+        },
+        // As the pod store's: the attempt is current only until the recovery's
+        // own locator has been published.
+        isCurrent: options.isCurrent ?? (() => localStorage.getItem(ACTIVE_DRAFT_POD_KEY) === stored),
+        ...(options.withoutRoute ? {} : { routeSignal: route.signal }),
+        ...(options.onCommitted ? { onCommitted: options.onCommitted } : {}),
+      });
+      return { outcome, attempt, route };
+    }
+
+    const roomResult = async (index = 0) => (await hostRoom.mock.results[index]!.value) as { destroy: ReturnType<typeof vi.fn> };
+    const idleState = { role: null, phase: "idle" } as const;
+
+    it("resumes and leaves the host running when nothing arrives in the gap", async () => {
+      const { entered, release } = holdPromotionWrite();
+      const { outcome } = recoverWith({});
+      await entered;
+      release();
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+      expect(idbState.store.get(hostKey)).toMatchObject({ generation: 1 });
+    });
+
+    it.each([
+      ["route abort", "aborted"],
+      ["attempt abort", "aborted"],
+      ["leave", "superseded"],
+      ["reset", "superseded"],
+    ] as const)("ends the host it installs when a %s arrives after the decision and before the handover", async (trigger, expected) => {
+      const adapterDispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
+      const { entered, release } = holdPromotionWrite();
+      const { outcome, attempt, route } = recoverWith({});
+      await entered;
+      // Nothing has torn the provisional host down in the gap.
+      let leaving: Promise<void> | null = null;
+      if (trigger === "route abort") route.abort();
+      else if (trigger === "attempt abort") attempt.abort();
+      else if (trigger === "reset") useMultiplayerDraftStore.getState().reset();
+      else leaving = useMultiplayerDraftStore.getState().leave(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+      expect(adapterDispose).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toBe(expected);
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+      // The host was committed, so the record is the promoted one and the host is ended once.
+      expect(idbState.store.get(hostKey)).toMatchObject({ generation: 1 });
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends the host a recovery installs when its attempt aborts in the gap and no route signal is held", async () => {
+      // The shape `recoverDraftMatch` recovers with: an attempt signal alone, and
+      // a currency that stays true after the recovery's locator is published.
+      const { entered, release } = holdPromotionWrite();
+      const { outcome, attempt } = recoverWith({ withoutRoute: true, isCurrent: () => true });
+      await entered;
+      attempt.abort();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toBe("aborted");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("leaves a committed recovered host running when its attempt aborts after the handover", async () => {
+      const attempt = new AbortController();
+      const route = new AbortController();
+      const { outcome } = recoverWith({ attempt, route });
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+
+      attempt.abort();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+
+      // Reach: the route's end still ends the committed host.
+      route.abort();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+      await vi.waitFor(async () => {
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("keeps a committed recovered host when its attempt aborts from the committed notification", async () => {
+      const attempt = new AbortController();
+      const { outcome } = recoverWith({ attempt, onCommitted: () => attempt.abort() });
+      await expect(outcome).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "drafting" });
+      expect((await roomResult()).destroy).not.toHaveBeenCalled();
+    });
+
+    it.each(["attempt", "route"] as const)(
+      "declines a recovery whose %s ends before the decision and leaves the record as it was",
+      async (which) => {
+        const before = structuredClone(idbState.store.get(hostKey));
+        let hostReads = 0;
+        let reached!: () => void;
+        let release!: () => void;
+        const entered = new Promise<void>((resolve) => { reached = resolve; });
+        const gate = new Promise<void>((resolve) => { release = registerHold(() => resolve()); });
+        // The second read of the record is the promotion's own (the first is the checkpoint).
+        idbState.getHook = async (key, fallback) => {
+          if (key === hostKey && ++hostReads === 2) {
+            reached();
+            await gate;
+          }
+          return fallback();
+        };
+        const { outcome, attempt, route } = recoverWith({});
+        await entered;
+        (which === "attempt" ? attempt : route).abort();
+        release();
+        await expect(outcome).resolves.toBe("aborted");
+        expect(idbState.store.get(hostKey)).toEqual(before);
+        expect(idbState.writes.filter((write) => write.key === hostKey)).toHaveLength(0);
+        expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
+        expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  describe("a host start whose installation is past its decision to install", () => {
+    const hostKey = "phase-draft-host:shared-recovery";
+    const config = {
+      poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "Premier" as const,
+      podSize: 8,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss" as const,
+      podPolicy: "Competitive" as const,
+      persistenceId: "shared-recovery",
+    };
+
+    afterEach(() => {
+      idbState.setHook = null;
+    });
+
+    /** Holds the first write to the record: the promotion's, between the decision and the handover. */
+    function holdFirstHostWrite() {
+      let reached!: () => void;
+      let release!: () => void;
+      let held = false;
+      const entered = new Promise<void>((resolve) => { reached = resolve; });
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      idbState.setHook = async (key, _value, fallback) => {
+        if (key === hostKey && !held) {
+          held = true;
+          reached();
+          await gate;
+        }
+        await fallback();
+      };
+      return { entered, release: registerHold(release) };
+    }
+
+    /** Lets every queued continuation run, so a waiting call has reached its wait. */
+    async function flush() {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    }
+
+    const roomResult = async (index: number) =>
+      (await hostRoom.mock.results[index]!.value) as { destroy: ReturnType<typeof vi.fn> };
+
+    /**
+     * A recovery of the same host, as a replacement start. It carries no saved
+     * draft session to check, so its preflight does not queue behind the held
+     * installation's engine operation and it reaches its wait for that turn.
+     */
+    function resumeReplacement() {
+      return useMultiplayerDraftStore.getState().resumeHostedDraft({
+        config: { ...config, hostDisplayName: "Replacement" },
+        isCurrent: () => true,
+        routeSignal: new AbortController().signal,
+      });
+    }
+
+    it.each([
+      ["aborts in the gap", true],
+      ["has nothing arrive in the gap but the replacement", false],
+    ] as const)("opens a replacement hostDraft after the ended host's teardown when the stale start %s", async (_name, abort) => {
+      // The ended host's draft host closes only when released, so a replacement
+      // that built its host before that settled would show as a second hostRoom call.
+      let settleDispose!: () => void;
+      const disposed = new Promise<void>((resolve) => { settleDispose = registerHold(() => resolve()); });
+      const originalDispose = P2PDraftHost.prototype.dispose;
+      let disposeCalls = 0;
+      const disposeSpy = vi.spyOn(P2PDraftHost.prototype, "dispose").mockImplementation(async function (this: P2PDraftHost) {
+        const drain = originalDispose.call(this);
+        if (++disposeCalls === 1) await disposed;
+        return drain;
+      });
+      try {
+        const { entered, release } = holdFirstHostWrite();
+        const controller = new AbortController();
+        const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+        await entered;
+        if (abort) controller.abort();
+        const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
+        await flush();
+        expect(hostRoom).toHaveBeenCalledOnce();
+
+        release();
+        await vi.waitFor(() => { expect(disposeCalls).toBe(1); });
+        await flush();
+        expect((await roomResult(0)).destroy).not.toHaveBeenCalled();
+        expect(hostRoom).toHaveBeenCalledOnce();
+
+        settleDispose();
+        await expect(stale).resolves.toEqual({ status: "superseded" });
+        await expect(replacement).resolves.toEqual({ status: "opened" });
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "lobby" });
+        expect(hostRoom).toHaveBeenCalledTimes(2);
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+        expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
+        expect(inspectActiveDraftPod()).toMatchObject({
+          type: "present",
+          meta: expect.objectContaining({ hostDisplayName: "Replacement" }),
+        });
+        expect(idbState.store.get(hostKey)).toMatchObject({ hostDisplayName: "Replacement" });
+      } finally {
+        settleDispose();
+        disposeSpy.mockRestore();
+      }
+    });
+
+    it("resumes a replacement recovery after the ended host's teardown when the stale start aborts in the gap", async () => {
+      const { entered, release } = holdFirstHostWrite();
+      const controller = new AbortController();
+      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+      await entered;
+      controller.abort();
+      const replacement = resumeReplacement();
+      await flush();
+
+      release();
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toBe("resumed");
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host" });
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      expect((await roomResult(1)).destroy).not.toHaveBeenCalled();
+    });
+
+    it("supersedes a replacement hostDraft that waits when a leave arrives in the gap", async () => {
+      const { entered, release } = holdFirstHostWrite();
+      const stale = useMultiplayerDraftStore.getState().hostDraft({ ...config });
+      await entered;
+      const replacement = useMultiplayerDraftStore.getState().hostDraft({ ...config, hostDisplayName: "Replacement" });
+      await flush();
+      const leaving = useMultiplayerDraftStore.getState().leave(true);
+      await flush();
+      expect(hostRoom).toHaveBeenCalledOnce();
+
+      release();
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toEqual({ status: "superseded" });
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+      expect(hostRoom).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => {
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it.each([
+      ["route abort"],
+      ["leave"],
+    ] as const)("ends the host a hostDraft installs when a %s arrives after the decision and before the handover", async (trigger) => {
+      const { entered, release } = holdFirstHostWrite();
+      const controller = new AbortController();
+      const outcome = useMultiplayerDraftStore.getState().hostDraft({ ...config, signal: controller.signal });
+      await entered;
+      let leaving: Promise<void> | null = null;
+      if (trigger === "route abort") controller.abort();
+      else leaving = useMultiplayerDraftStore.getState().leave(true);
+      await flush();
+      // Nothing has torn the provisional host down in the gap.
+      expect((await roomResult(0)).destroy).not.toHaveBeenCalled();
+
+      release();
+      await expect(outcome).resolves.toEqual({ status: "superseded" });
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
+      expect(hostRoom).toHaveBeenCalledOnce();
+      await vi.waitFor(async () => {
+        expect((await roomResult(0)).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+  });
+
+  describe("a host whose publication gate is shut", () => {
+    const pairing = {
+      round: 2, table: 0, seat_a: 0, name_a: "Host", seat_b: 1, name_b: "Guest", match_id: "m-owed",
+      status: "Pending", winner_seat: null, score_a: null, score_b: null,
+    };
+
+    async function attachedHost() {
+      const initialized = vi.spyOn(DraftPodHostAdapter.prototype, "initialize");
+      const opened = await useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        kind: "Premier",
+        podSize: 2,
+        hostDisplayName: "Host",
+        tournamentFormat: "Swiss",
+        podPolicy: "Casual",
+        persistenceId: "store-owed-pod",
+      });
+      expect(opened).toMatchObject({ status: "opened" });
+      wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
+        wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_pack: [] });
+        return viewFromSessionJson(wasmState.sessionJson);
+      });
+      await useMultiplayerDraftStore.getState().startDraft(true);
+      const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;
+      return Reflect.get(hostAdapter, "host") as P2PDraftHost;
+    }
+
+    type GatedHost = {
+      emit: (event: unknown) => void;
+      broadcastViews: () => Promise<void>;
+      persistSessionStrict: () => Promise<void>;
+      mutationQueue: Promise<void>;
+      owed: Map<string, unknown>;
+    };
+
+    async function shutGate(host: P2PDraftHost) {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = registerHold(() => resolve()); });
+      idbState.setHook = async (_key, _value, fallback) => {
+        idbState.setHook = null;
+        await held;
+        await fallback();
+      };
+      const overlap = (host as unknown as GatedHost).persistSessionStrict();
+      return async () => {
+        release();
+        await overlap;
+        await (host as unknown as GatedHost).mutationQueue;
+      };
+    }
+
+    it("installs the round and pairings of a dropped host event from the owed host view", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const reopen = await shutGate(host);
+      wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_round: 2, pairings: [pairing] });
+      gated.emit({ type: "pairingsGenerated", round: 2, pairings: [pairing] });
+      const broadcast = gated.broadcastViews();
+      await Promise.resolve();
+      // Nothing reached the store while the gate was shut.
+      expect(useMultiplayerDraftStore.getState().currentRound).toBe(0);
+      expect(useMultiplayerDraftStore.getState().pairings).toEqual([]);
+      await reopen();
+      await broadcast;
+      await vi.waitFor(() => expect(useMultiplayerDraftStore.getState().currentRound).toBe(2));
+      expect(useMultiplayerDraftStore.getState().pairings).toEqual([pairing]);
+    });
+
+    it("installs the current view when a dropped start announcement drains after a host pick", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const card = (id: string) => ({
+        instance_id: id, name: id, set_code: "TST", collector_number: "1", rarity: "common",
+        colors: [], cmc: 1, type_line: "Creature",
+      });
+      const opening = JSON.stringify({ status: "Drafting", pool: [], current_pack: [card("a"), card("b")] });
+      wasmState.sessionJson = opening;
+      const reopen = await shutGate(host);
+      gated.emit({ type: "draftStarted", view: viewFromSessionJson(opening) });
+      const picking = useMultiplayerDraftStore.getState().submitPick("a", "deck");
+      await Promise.resolve();
+      expect(useMultiplayerDraftStore.getState().view?.pool ?? []).toHaveLength(0);
+      expect(gated.owed.has("event:draftStarted")).toBe(true);
+      await reopen();
+      await picking;
+      await vi.waitFor(() => expect(gated.owed.size).toBe(0));
+      expect(useMultiplayerDraftStore.getState().view?.pool).toHaveLength(1);
+      expect(loadActiveDraftPod()?.pickCount).toBe(1);
+    });
+
+    it("leaves the store's state alone for every informational host event", async () => {
+      const host = await attachedHost();
+      const gated = host as unknown as GatedHost;
+      const noop = [
+        { type: "seatJoined", seat: 1, name: "Guest" },
+        { type: "seatReconnected", seat: 1, name: "Guest" },
+        { type: "seatDisconnected", seat: 1, name: "Guest" },
+        { type: "seatKicked", seat: 1, name: "Guest" },
+        { type: "pickReceived", seat: 1 },
+        { type: "deckSubmitted", seat: 1 },
+        { type: "allDecksSubmitted" },
+        { type: "lobbyFull" },
+        { type: "matchResultReceived", matchId: "m", winnerSeat: 0 },
+      ];
+      const snapshot = () => {
+        const { view, phase, pairings, seats, timerRemainingMs, currentRound } = useMultiplayerDraftStore.getState();
+        return structuredClone({ view, phase, pairings, seats, timerRemainingMs, currentRound });
+      };
+      const before = snapshot();
+      for (const event of noop) {
+        gated.emit(event);
+        expect(snapshot()).toEqual(before);
+      }
+      // A twin event on the same host does change the state.
+      gated.emit({ type: "timerTick", remainingMs: 4_000 });
+      expect(useMultiplayerDraftStore.getState().timerRemainingMs).toBe(4_000);
     });
   });
 });

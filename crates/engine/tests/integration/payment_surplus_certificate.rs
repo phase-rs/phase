@@ -20,6 +20,7 @@ use engine::ai_support::{
 use engine::game::casting::activated_ability_definitions;
 use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::mana_sources::activatable_mana_actions_for_player;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::AbilityDefinition;
 use engine::types::ability::TargetRef;
@@ -60,7 +61,7 @@ fn mana_action(state: &GameState, source: ObjectId, color: Option<ManaType>) -> 
     activatable_mana_actions_for_player(state, P0)
         .into_iter()
         .find(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => {
                 selection.source.object_id == source
                     && color.is_none_or(|color| selection.mana_type == color)
@@ -830,7 +831,7 @@ fn islet_board() -> (GameRunner, GameAction) {
     );
     let second = mana_action(runner.state(), islets[1], Some(ManaType::Red));
     assert!(
-        matches!(&second, GameAction::TapLandForMana { selection } if selection.ability_index.is_some()),
+        matches!(&second, GameAction::TapLandForMana { selection, .. } if selection.ability_index.is_some()),
         "reach: the Islet's costed ability is an indexed TapLandForMana: {second:?}"
     );
     (runner, second)
@@ -1934,8 +1935,8 @@ fn islet_life_payment_that_turns_off_liberator_is_not_certified() {
     );
     assert_eq!(
         (
-            without.objects[&liberator].power,
-            with.objects[&liberator].power
+            without.objects[&liberator].power(Reader::Outside),
+            with.objects[&liberator].power(Reader::Outside)
         ),
         (Some(1), Some(3)),
         "reach: fateful hour makes Liberator 3/4 only after the activation"

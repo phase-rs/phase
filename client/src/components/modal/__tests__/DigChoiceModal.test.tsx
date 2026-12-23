@@ -55,6 +55,7 @@ describe("DigChoice modal", () => {
       {
         type: "DigChoice",
         data: {
+          mode: "Select",
           player: 0,
           cards: [42],
           keep_count: 1,
@@ -78,6 +79,7 @@ describe("DigChoice modal", () => {
       {
         type: "DigChoice",
         data: {
+          mode: "Select",
           player: 0,
           cards: [42, 43, 44],
           keep_count: 3,

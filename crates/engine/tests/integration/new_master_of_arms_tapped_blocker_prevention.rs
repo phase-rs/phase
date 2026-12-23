@@ -18,6 +18,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TapStateChange};
@@ -203,12 +204,12 @@ fn new_master_of_arms_tapped_blocker_damage_is_prevented() {
         "CR 615.1a: the tapped blocker's combat damage must be prevented, so the 2/2 survives"
     );
     assert_eq!(
-        runner.state().objects[&master].damage_marked,
+        runner.state().objects[&master].damage_marked(Reader::Outside),
         0,
         "the blocker's 3 combat damage must not be marked on New Master of Arms"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         2,
         "CR 702.7b: New Master of Arms' first-strike damage to the blocker is dealt"
     );
@@ -250,7 +251,7 @@ fn new_master_of_arms_untapped_blocker_damage_is_dealt() {
         "the untapped blocker's 3 combat damage kills the 2/2"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         2,
         "reach guard: New Master of Arms' first-strike damage was dealt"
     );
@@ -297,7 +298,7 @@ fn new_master_of_arms_tapped_nonblocker_damage_is_dealt() {
         "the tapped creature is not a blocking creature, so its 3 damage is dealt"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         2,
         "reach guard: New Master of Arms' first-strike damage was dealt"
     );

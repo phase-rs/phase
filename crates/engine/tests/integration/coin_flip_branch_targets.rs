@@ -10,6 +10,7 @@ use engine::game::effects;
 use engine::game::effects::attach::attach_to;
 use engine::game::effects::flip_coin;
 use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::stack::stack_display_groups;
 use engine::game::visibility::filter_state_for_viewer;
@@ -26,6 +27,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -55,7 +57,6 @@ fn pin_outcomes(runner: &mut GameRunner, outcomes: &[bool]) {
         .expect("bounded seed search finds the requested outcome sequence");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -545,6 +546,202 @@ const CROOKED_SCALES: &str = "{4}, {T}: Flip a coin. If you win the flip, destro
 // Byte-identical to the "Goblin Bangchuckers" oracle_text in the exported MTGJSON card data.
 const GOBLIN_BANGCHUCKERS: &str = "{T}: Flip a coin. If you win the flip, this creature deals 2 damage to any target. If you lose the flip, this creature deals 2 damage to itself.";
 
+// Verbatim Oracle text (Scryfall).
+const ORCISH_CAPTAIN: &str = "{1}: Flip a coin. If you win the flip, target Orc creature gets +2/+0 until end of turn. If you lose the flip, it gets -0/-2 until end of turn.";
+const GOBLIN_KABOOMIST: &str = "At the beginning of your upkeep, create a colorless artifact token named Land Mine with \"{R}, Sacrifice this token: This token deals 2 damage to target attacking creature without flying.\" Then flip a coin. If you lose the flip, this creature deals 2 damage to itself.";
+
+fn swords_response(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Swords to Plowshares",
+            true,
+            "Exile target creature. Its controller gains life equal to its power.",
+        )
+        .id()
+}
+
+fn coin_branch_exile_in_response(
+    runner: &mut GameRunner,
+    response: ObjectId,
+    target: ObjectId,
+    events: &mut Vec<GameEvent>,
+) {
+    runner.cast(response).target_object(target).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    for _ in 0..runner.state().players.len() {
+        if runner.state().stack.len() == 1 {
+            break;
+        }
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().objects[&target].zone, Zone::Exile);
+}
+
+fn orcish_captain_announce(
+    won: bool,
+) -> (GameRunner, Vec<GameEvent>, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Orcish Captain", 1, 1, ORCISH_CAPTAIN)
+        .with_subtypes(vec!["Orc", "Warrior"])
+        .id();
+    let orc = scenario
+        .add_creature(P1, "Other Orc", 3, 4)
+        .with_subtypes(vec!["Orc"])
+        .id();
+    let non_orc = scenario.add_creature(P1, "Non-Orc", 3, 4).id();
+    let response = swords_response(&mut scenario);
+    mana(&mut scenario, 1);
+    let mut runner = scenario.build();
+    pin_outcomes(&mut runner, &[won]);
+
+    let mut events = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
+    // CR 602.2b + CR 601.2c: announce one Orc before flipping, regardless of the result.
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected an Orc target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let [slot] = target_slots.as_slice() else {
+        panic!("expected exactly one Orc target slot, got {target_slots:?}");
+    };
+    assert!(slot.legal_targets.contains(&TargetRef::Object(orc)));
+    assert!(!slot.legal_targets.contains(&TargetRef::Object(non_orc)));
+    events.extend(
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(orc)),
+            })
+            .unwrap()
+            .events,
+    );
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(pool(&runner), 0);
+    assert!(flips(&events).is_empty());
+    (runner, events, source, orc, response)
+}
+
+fn creature_pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
+    let object = &runner.state().objects[&id];
+    (
+        object.power(Reader::Outside).unwrap(),
+        object.toughness(Reader::Outside).unwrap(),
+    )
+}
+
+// CR 608.2c + CR 705.2: "it" in the lost outcome is the announced Orc, not the Captain.
+#[test]
+fn orcish_captain_loss_shrinks_the_announced_orc() {
+    let (mut runner, mut events, captain, orc, _) = orcish_captain_announce(false);
+    finish(&mut runner, &mut events);
+    assert_eq!(flips(&events), [false]);
+    assert_eq!(creature_pt(&runner, orc), (3, 2));
+    assert_eq!(runner.state().objects[&captain].zone, Zone::Battlefield);
+    assert_eq!(creature_pt(&runner, captain), (1, 1));
+    assert_finished(&runner);
+}
+
+// CR 608.2c + CR 705.2: a won flip pumps only the announced Orc.
+#[test]
+fn orcish_captain_win_pumps_the_announced_orc() {
+    let (mut runner, mut events, captain, orc, _) = orcish_captain_announce(true);
+    finish(&mut runner, &mut events);
+    assert_eq!(flips(&events), [true]);
+    assert_eq!(creature_pt(&runner, orc), (5, 4));
+    assert_eq!(creature_pt(&runner, captain), (1, 1));
+    assert_finished(&runner);
+}
+
+// CR 608.2b: if the only target leaves, neither the flip nor the pump happens.
+#[test]
+fn orcish_captain_does_not_flip_if_the_announced_orc_is_gone() {
+    let (mut runner, mut events, captain, orc, response) = orcish_captain_announce(false);
+    coin_branch_exile_in_response(&mut runner, response, orc, &mut events);
+    finish(&mut runner, &mut events);
+    assert!(flips(&events).is_empty());
+    assert_eq!(creature_pt(&runner, captain), (1, 1));
+    assert_finished(&runner);
+}
+
+#[test]
+fn goblin_kaboomist_creates_a_land_mine_before_the_flip_and_damages_itself_on_loss() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Untap);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Goblin Kaboomist", 1, 2, GOBLIN_KABOOMIST)
+        .id();
+    let mut runner = scenario.build();
+    pin_outcomes(&mut runner, &[false]);
+    let mut events = runner.advance_to_phase_collecting_events(Phase::Upkeep);
+    // CR 503.1a: the upkeep trigger queues before the player receives priority.
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().stack.len(), 1);
+    finish(&mut runner, &mut events);
+
+    // CR 608.2c + CR 705.2 + CR 120.2b: the token precedes the flip; on a
+    // loss the Kaboomist (not the Land Mine) deals 2 damage to itself.
+    assert_eq!(flips(&events), [false]);
+    let land_mine = events
+        .iter()
+        .position(|event| {
+            matches!(event,
+                GameEvent::TokenCreated { name, source_id, .. }
+                    if name == "Land Mine" && *source_id == source
+            )
+        })
+        .expect("the upkeep trigger creates a Land Mine");
+    let coin = events
+        .iter()
+        .position(|event| matches!(event, GameEvent::CoinFlipped { .. }))
+        .unwrap();
+    assert!(land_mine < coin);
+    let mut damage = events.iter().filter_map(|event| match event {
+        GameEvent::DamageDealt {
+            source_id,
+            target,
+            amount,
+            ..
+        } => Some((*source_id, target, *amount)),
+        _ => None,
+    });
+    assert_eq!(damage.next(), Some((source, &TargetRef::Object(source), 2)));
+    assert_eq!(damage.next(), None);
+    assert_finished(&runner);
+}
+
+#[test]
+fn resolved_coin_branch_cards_are_not_marked_wrong_object() {
+    let misparses = ConfirmedMisparses::committed();
+    let marked: Vec<_> = ["goblin bangchuckers", "goblin kaboomist", "orcish captain"]
+        .into_iter()
+        .filter(|key| misparses.get(key).is_some())
+        .collect();
+    assert!(
+        marked.is_empty(),
+        "stale confirmed-misparse marks: {marked:?}"
+    );
+}
+
 /// Real card: Crooked Scales with its printed Oracle text. CR 602.2b + CR 601.2c: both outcome
 /// targets are announced on activation, before the flip; CR 705.2 + CR 608.2c: a won flip
 /// destroys only the announced opponent's creature; the losing outcome's unless-pay {3} is never
@@ -892,14 +1089,20 @@ fn text_substitution_reaches_both_live_coin_branch_filters() {
                 let chosen_object = &runner.state().objects[&chosen];
                 assert_eq!(
                     (
-                        chosen_object.power.unwrap(),
-                        chosen_object.toughness.unwrap()
+                        chosen_object.power(Reader::Outside).unwrap(),
+                        chosen_object.toughness(Reader::Outside).unwrap()
                     ),
                     (expected, expected),
                     "won={won}, changed={changed}, color={chosen_color:?}"
                 );
                 let other = &runner.state().objects[&distractor];
-                assert_eq!((other.power.unwrap(), other.toughness.unwrap()), (4, 4));
+                assert_eq!(
+                    (
+                        other.power(Reader::Outside).unwrap(),
+                        other.toughness(Reader::Outside).unwrap()
+                    ),
+                    (4, 4)
+                );
                 assert_finished(&runner);
             }
         }
@@ -1032,7 +1235,6 @@ fn installed_coin_replacements_round_trip_and_execute_the_selected_bound_branch(
                     .expect("seed pins planar symbol followed by coin outcome");
                 let state = runner.state_mut();
                 state.rng_seed = seed;
-                state.rng_word_pos = 0;
                 state.rng = GameRng::seed_from_u64(seed);
                 events.extend(
                     runner
@@ -1155,7 +1357,7 @@ fn delayed_parent_referent_never_reads_an_unselected_coin_siblings_declaration()
         // object announced solely for the other random outcome.
         assert_eq!(
             runner.state().objects[&sibling]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1163,7 +1365,7 @@ fn delayed_parent_referent_never_reads_an_unselected_coin_siblings_declaration()
         );
         assert_eq!(
             runner.state().objects[&ancestor]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1389,7 +1591,7 @@ fn typed_owner_coin_binding_scenario(remove_b: bool, delayed_phase: Option<Phase
     for id in [a, b, ally, h] {
         assert_eq!(
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1574,7 +1776,9 @@ fn delayed_death_condition_never_widens_an_unavailable_announcement() {
             assert_eq!(runner.state().objects[&b].zone, Zone::Exile);
         }
         assert_eq!(runner.state().objects[&a].zone, Zone::Battlefield);
-        assert!(runner.state().objects[&a].counters.is_empty());
+        assert!(runner.state().objects[&a]
+            .counters(Reader::Outside)
+            .is_empty());
         assert_finished(&runner);
     }
 }
@@ -1666,7 +1870,7 @@ fn empty_coin_binding_scenario(
                     .prevention_shield(PreventionAmount::All)
                     .valid_card(TargetFilter::SelfRef),
             ),
-            target: TargetFilter::ParentTarget,
+            target: TargetFilter::ParentTarget.into(),
         },
         EmptyCoinRider::Saddle => Effect::BecomeSaddled {
             target: TargetFilter::ParentTarget,
@@ -2163,7 +2367,7 @@ fn empty_coin_binding_scenario(
             | EmptyCoinRider::OptionalCounter
             | EmptyCoinRider::NestedCoinCounter => assert_eq!(
                 runner.state().objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -2702,10 +2906,7 @@ fn malformed_coin_carrier_refuses_before_rng_or_mutation_and_canonical_executes(
 // runs the first two rows. Its loss clause lowers to a SelfRef damage with no `DamageSource`,
 // which resolves to the source itself; the third row is a made-up SelfRef AST control for the
 // same printed meaning, asserting the printed parse and the explicit control take the same path.
-// Orcish Captain ("{1}: Flip a coin. If you win the flip, target Orc
-// creature gets +2/+0 until end of turn. If you lose the flip, it gets -0/-2 until end of turn.")
-// has a loss clause whose "it" refers to the win clause's target; this test does not model that and
-// the PR body lists it as a known limitation.
+// Orcish Captain's distinct bare "it" case is covered by `orcish_captain_loss_shrinks_the_announced_orc`.
 #[test]
 fn bangchuckers_shaped_loss_never_borrows_the_win_only_target() {
     for (won, self_damage) in [(true, false), (false, false), (false, true)] {
@@ -2892,10 +3093,13 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
             }
         );
         assert_eq!(
-            runner.state().objects[&target].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&target].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             16
         );
-        assert_eq!(runner.state().objects[&distractor].power, Some(7));
+        assert_eq!(
+            runner.state().objects[&distractor].power(Reader::Outside),
+            Some(7)
+        );
         assert_eq!(coin_terminals(outcome.events(), spell), 1);
         assert_finished(&runner);
     }
@@ -2940,7 +3144,10 @@ fn independent_coin_declaration_owns_its_pins_even_when_incoming_id_is_reused() 
         assert_eq!(flips(&events), if stale { vec![] } else { vec![true] });
         let pt = |id: ObjectId| {
             let object = &runner.state().objects[&id];
-            (object.power.unwrap(), object.toughness.unwrap())
+            (
+                object.power(Reader::Outside).unwrap(),
+                object.toughness(Reader::Outside).unwrap(),
+            )
         };
         // Chaotic Strike's win pumps +1/+1 until end of turn; a stale pin pumps nothing.
         assert_eq!(pt(target), if stale { (2, 2) } else { (3, 3) });
@@ -4317,6 +4524,9 @@ fn separate_piles_materializes_targetless_coin_children_before_execution() {
             .add_spell_to_hand(P0, "Synthetic pile coin", false)
             .with_ability(Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Typed(TypedFilter::creature()),
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(coin),
@@ -5380,8 +5590,14 @@ fn both_coin_branch_targets_emit_events_and_the_heroic_target_triggers_once() {
     finish(&mut runner, &mut events);
     assert_eq!(runner.life(P0), 22, "one heroic reward");
     assert_eq!(flips(&events), vec![true]);
-    assert_eq!(runner.state().objects[&hero].power, Some(3));
-    assert_eq!(runner.state().objects[&other].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&hero].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&other].power(Reader::Outside),
+        Some(3)
+    );
     assert_finished(&runner);
 }
 
@@ -5888,12 +6104,12 @@ fn non_coin_forwarded_parent_target_resolution_rider_keeps_its_bound_object() {
     );
     assert_eq!(
         runner.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     assert!(!runner.state().objects[&other]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
     assert_finished(&runner);
 }
@@ -6087,7 +6303,7 @@ fn coin_lost_numbered_reference_keeps_branch_base_and_outer_legality_across_rest
             {
                 assert_eq!(
                     runner.state().objects[&target]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -6144,7 +6360,7 @@ fn declaring_root_delayed_pin_still_guards_its_inherited_counter_rider() {
         .unwrap();
         assert_eq!(
             runner.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7944,7 +8160,7 @@ fn choose_then_flip_outcome_reads_the_published_choice() {
         counted: TargetFilter::Typed(
             TypedFilter::creature()
                 .controller(ControllerRef::You)
-                .properties(vec![FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         board: vec![
             ("Chosen type A", vec!["Wolf"]),
@@ -9190,7 +9406,7 @@ fn divided_damage_coin_chain_is_refused_not_mis_assigned_when_the_pool_caps_the_
         );
         for (id, name) in [(damage_target, "damage target"), (distractor, "distractor")] {
             assert_eq!(
-                runner.state().objects[&id].damage_marked,
+                runner.state().objects[&id].damage_marked(Reader::Outside),
                 0,
                 "{label}: {name} was not damaged"
             );

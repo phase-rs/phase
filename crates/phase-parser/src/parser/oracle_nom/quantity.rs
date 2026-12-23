@@ -41,14 +41,15 @@ use crate::parser::oracle_target::{
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr, QuantityRef,
-    RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
+    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
+    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
+    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
     TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
@@ -79,7 +80,7 @@ pub(super) fn named_game_cycling_quantity(name: &str) -> Option<QuantityExpr> {
     Some(QuantityExpr::Ref {
         qty: QuantityRef::CardsCycled {
             scope: CountScope::Controller,
-            window: crate::types::ability::CyclingHistoryWindow::ThisGame,
+            window: crate::types::ability::HistoryWindow::ThisGame,
             name: Some(name),
         },
     })
@@ -783,8 +784,8 @@ fn controller_you_or_they<'a>(
 fn parse_pre_controller_chosen_filter_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     alt((
         // CR 105.4: "of the chosen color" filters by the source's chosen color.
-        value(FilterProp::IsChosenColor, tag(" of the chosen color")),
-        value(FilterProp::IsChosenColor, tag(" of that color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of the chosen color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of that color")),
     ))
     .parse(input)
 }
@@ -981,6 +982,21 @@ pub fn parse_quantity_expr_number(input: &str) -> OracleResult<'_, QuantityExpr>
             },
         }),
         map(parse_number, |n| QuantityExpr::Fixed { value: n as i32 }),
+    ))
+    .parse(input)
+}
+
+/// Parse a choice quantifier that opens a chosen-object count ("one or more ",
+/// "any number of ") and return the fewest objects the chooser may select.
+/// Shared by "sacrifice one or more ..." and "discard one or more / any number
+/// of ..." so both consumers read the same floor.
+///
+/// Input must be lowercase; the trailing space is part of each tag.
+pub(crate) fn parse_selection_floor_quantifier(input: &str) -> OracleResult<'_, usize> {
+    alt((
+        value(1usize, tag("one or more ")),
+        // CR 107.1c: "any number" lets the player choose any positive number or zero.
+        value(0usize, tag("any number of ")),
     ))
     .parse(input)
 }
@@ -2728,6 +2744,10 @@ fn parse_number_of_inner(input: &str) -> OracleResult<'_, QuantityRef> {
             parse_entered_this_turn_ref,
             parse_number_of_creatures_died_this_turn,
             parse_number_of_objects_exiled_under_controller_this_turn,
+            // CR 400.7 + CR 608.2h: "<type> that were put into graveyards from
+            // the battlefield this turn"; after the creature-died arm above so
+            // the creature phrasings keep their existing lowering.
+            parse_number_of_objects_put_into_graveyards_from_battlefield,
             parse_number_of_sacrificed_this_turn,
             parse_number_of_descended_this_turn,
             // CR 404.1 + CR 111.7 + CR 303.4b: "cards put into [possessive]
@@ -3244,7 +3264,7 @@ fn require_relative_population<'a>(
 
 fn parse_chosen_creature_type_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     value(
-        FilterProp::IsChosenCreatureType,
+        FilterProp::CHOSEN_CREATURE_TYPE,
         alt((tag(" of that type"), tag(" of the chosen type"))),
     )
     .parse(input)
@@ -3254,7 +3274,7 @@ pub(crate) fn where_x_names_player_population(input: &str) -> bool {
     bind_where_x_player_population(input, &PlayerAntecedents::default()).is_some()
 }
 
-pub(crate) fn bind_where_x_player_population(
+fn bind_where_x_player_population(
     input: &str,
     antecedents: &PlayerAntecedents,
 ) -> Option<BoundPopulation<QuantityRef>> {
@@ -3279,7 +3299,7 @@ pub(crate) fn bind_where_x_player_population(
     .map(|(_, bound)| bound)
 }
 
-/// A recognized where-X population whose player antecedent could not be bound.
+/// A recognized where-X quantity whose player antecedent could not be bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidWhereXPlayerPopulation;
 
@@ -3351,7 +3371,7 @@ fn parse_number_of_chosen_type_on_battlefield(input: &str) -> OracleResult<'_, Q
             filter: TargetFilter::Typed(TypedFilter {
                 type_filters: vec![head],
                 controller: None,
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
             }),
         },
     ))
@@ -3766,9 +3786,9 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4955,7 +4975,7 @@ enum LifeChangeDirection {
 /// historical representation, byte-identical card data), while the
 /// all-players spelling composes the general per-candidate attribute
 /// predicate `PlayerFilter::PlayerAttribute` with
-/// `QuantityRef::LifeLost` / `LifeGainedThisTurn` compared `GE 1`
+/// `QuantityRef::LifeLost` / `LifeGained` compared `GE 1`
 /// ("lost/gained life this turn" is `> 0`). That is the same
 /// `PlayerRelation::All` census `parse_for_each_graveyard_size_clause` uses,
 /// and it correctly includes the ability's controller — "each player" is not
@@ -4993,8 +5013,8 @@ fn parse_for_each_life_change_players(input: &str) -> OracleResult<'_, QuantityR
                     player: PlayerScope::ScopedPlayer,
                     window: TurnWindow::ThisTurn,
                 },
-                LifeChangeDirection::Gained => QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::ScopedPlayer,
+                LifeChangeDirection::Gained => QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::ScopedPlayer),
                 },
             }),
             comparator: Comparator::GE,
@@ -5038,7 +5058,9 @@ fn parse_for_each_one_life_changed_this_turn(input: &str) -> OracleResult<'_, Qu
             tag("lost this turn"),
         ),
         value(
-            QuantityRef::LifeGainedThisTurn { player },
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            },
             tag("gained this turn"),
         ),
     ))
@@ -5051,7 +5073,7 @@ fn parse_for_each_one_life_changed_this_turn(input: &str) -> OracleResult<'_, Qu
 /// carries the gained/lost magnitude, which `EventContextAmount` resolves via
 /// `extract_amount_from_event` (`game/targeting.rs`: `LifeChanged` => `amount.abs()`).
 /// The leading "1 "/"one " disambiguates from the duration class "life you
-/// gained/lost this turn" (`LifeGainedThisTurn`/`LifeLost`), whose
+/// gained/lost this turn" (`LifeGained`/`LifeLost`), whose
 /// "for each 1 life ... this turn" form `parse_for_each_one_life_changed_this_turn`
 /// claims first, and from Blood Tyrant's "1 life lost or gained this way" (no
 /// "you"; handled by the `TrackedSetSize` "this way" block). The subject is
@@ -5423,6 +5445,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("total amount of noncombat damage dealt to your opponents this turn"),
         ),
@@ -5442,6 +5465,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("damage dealt to target opponent this turn"),
         ),
@@ -5613,7 +5637,7 @@ fn parse_life_lost_ref(input: &str) -> OracleResult<'_, QuantityRef> {
         // half their life" (Betor / Blood Tribute) `LifeTotal` rewrite. Emitting
         // `Target` here (not `Controller`) is what lets both the targeted and the
         // iterated context resolve to each affected player's OWN life lost this
-        // turn. (`LifeGainedThisTurn` has no third-person printing today; this is
+        // turn. (`LifeGained` has no third-person printing today; this is
         // its symmetric extension point should one appear.)
         value(
             QuantityRef::LifeLost {
@@ -5654,83 +5678,67 @@ fn parse_life_lost_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     .parse(input)
 }
 
-/// Parse life-gained references: "the life you've gained this turn", "life you've gained", etc.
-/// Includes duration-stripped forms (without "this turn") for post-duration-stripping contexts.
-/// Accepts an optional "(the) amount of " prefix so phrases like
-/// "the amount of life you gained this turn" (Hope Estheim class) parse uniformly.
-fn parse_life_gained_ref(input: &str) -> OracleResult<'_, QuantityRef> {
-    // CR 119.3: Optional "the amount of " / "amount of " prefix; see parse_life_lost_ref.
-    let (input, _) =
-        nom::combinator::opt(alt((tag("the amount of "), tag("amount of ")))).parse(input)?;
-    if let Ok((rest, ())) = parse_third_person_life_change(input, "gained") {
-        return Ok((
-            rest,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Target,
-            },
-        ));
+fn life_amount_prefix(input: &str) -> OracleResult<'_, ()> {
+    value((), opt((opt(tag("the ")), tag("amount of ")))).parse(input)
+}
+
+fn controller_life_gain(input: &str) -> OracleResult<'_, Option<TurnWindow>> {
+    let (input, total) = opt(tag("total ")).parse(input)?;
+    let input = if total.is_some() {
+        input
+    } else {
+        opt(tag("the ")).parse(input)?.0
+    };
+    let (input, _) = (tag("life you"), opt(tag("'ve")), tag(" gained")).parse(input)?;
+    let window = value(TurnWindow::ThisTurn, tag(" this turn"));
+    if total.is_some() {
+        map(window, Some).parse(input)
+    } else {
+        opt(window).parse(input)
     }
+}
+
+/// CR 119.9 + CR 608.2c: an intact where-X clause distinguishes a turn
+/// total from a single gain. Commit a missing antecedent before either
+/// the count slot or the general interpreter can retry the legacy grammar.
+pub(crate) fn bind_where_x_player_quantity(
+    input: &str,
+    antecedents: &PlayerAntecedents,
+) -> Option<BoundPopulation<QuantityRef>> {
+    let input = input.trim().trim_end_matches('.');
+    if let Ok((_, window)) =
+        all_consuming(preceded(life_amount_prefix, controller_life_gain)).parse(input)
+    {
+        return Some(match window {
+            Some(_) => Ok(QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
+            }),
+            None if antecedents.life_gain_player == Some(PlayerScope::Controller) => {
+                Ok(QuantityRef::LifeGained {
+                    basis: LifeGainBasis::TriggeringEvent,
+                })
+            }
+            None => Err(InvalidWhereXPlayerPopulation),
+        });
+    }
+    bind_where_x_player_population(input, antecedents)
+}
+
+/// Legacy quantity callers also accept forms with the duration already stripped.
+fn parse_life_gained_ref(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (input, ()) = life_amount_prefix(input)?;
     alt((
         value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Target),
             },
-            tag("total life you gained this turn"),
+            |i| parse_third_person_life_change(i, "gained"),
         ),
         value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
             },
-            tag("total life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you've gained this turn"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you gained this turn"),
-        ),
-        // Duration-stripped forms
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you've gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("the life you gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you've gained"),
-        ),
-        value(
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            tag("life you gained"),
+            controller_life_gain,
         ),
     ))
     .parse(input)
@@ -6809,6 +6817,30 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
     Ok((rest, QuantityRef::EventContextAmount))
 }
 
+/// CR 706.4: "for each even result" / "for each odd result" — the instruction
+/// that rolled the dice says how to use their results (Luck Bobblehead, Clown
+/// Car, Attempted Murder). Counts the individual results of the most recent
+/// completed roll in this resolution with that parity. The word-boundary guard
+/// rejects "results" and other longer words.
+fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
+    map(
+        terminated(
+            alt((
+                value(Parity::Even, tag("even")),
+                value(Parity::Odd, tag("odd")),
+            )),
+            terminated(
+                tag(" result"),
+                peek(alt((eof, tag(" "), tag(","), tag(".")))),
+            ),
+        ),
+        |parity| QuantityRef::DieResultCount {
+            filter: DieResultFilter::Parity(parity),
+        },
+    )
+    .parse(input)
+}
+
 /// CR 508.1a + CR 613.4c: "for each time it/they have attacked this turn"
 /// counts the recipient creature's own attack declarations. `Not(Another)` is
 /// the existing recipient-relative identity primitive: with the affected
@@ -7201,7 +7233,11 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         // language is disjoint from every other arm's.
         parse_name_sticker_letter_count,
         parse_event_context_opponent_dealt_damage,
-        parse_for_each_card_drawn_this_way,
+        // Nested to keep the outer `alt` within nom's tuple arity.
+        alt((
+            parse_for_each_card_drawn_this_way,
+            parse_for_each_die_result,
+        )),
         parse_for_each_recipient_attack_count,
         // Nested to keep the outer `alt` within nom's tuple arity.
         alt((
@@ -8525,6 +8561,64 @@ fn parse_number_of_objects_exiled_under_controller_this_turn(
     ))
 }
 
+/// CR 700.4 + CR 400.7 + CR 608.2h: objects put into a graveyard from the
+/// battlefield, matched on last-known information; CR 111.7 + CR 704.5d: a
+/// token reaches the graveyard before it ceases to exist, so tokens count.
+///
+/// Shared typed tail for "<type phrase> {was|were|that was|that were} put into
+/// {a graveyard|graveyards} from the battlefield" (Anzrag's Rampage and
+/// Structural Assault's quantity, Ichor Shade's condition). Returns the
+/// departing object's filter; callers own the "this turn" suffix. The verb
+/// cluster is found by the shared word-boundary scanner, and each verb tag
+/// carries its trailing space, so a type word that begins with "were"/"was"
+/// (Werewolf, Wasp) is never read as the verb. The owner-scoped "your
+/// graveyard" / "an opponent's graveyard" forms are deliberately unmatched:
+/// they live in the creature-specific tails.
+pub(super) fn parse_put_into_graveyard_from_battlefield_population(
+    input: &str,
+) -> OracleResult<'_, TargetFilter> {
+    let (type_text, _, rest) = scan_preceded(input, |i| {
+        (
+            opt(tag("that ")),
+            alt((tag("were "), tag("was "))),
+            tag("put into "),
+        )
+            .parse(i)
+    })
+    .ok_or_else(|| oracle_err(input))?;
+    let (filter, leftover) = parse_type_phrase_folding(type_text.trim());
+    if !leftover.trim().is_empty() || filter == TargetFilter::Any {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = (
+        alt((tag("graveyards"), tag("a graveyard"))),
+        tag(" from the battlefield"),
+    )
+        .parse(rest)?;
+    Ok((rest, filter))
+}
+
+/// CR 700.4 + CR 400.7 + CR 608.2h: "<type phrase> that were put into
+/// graveyards from the battlefield this turn" (Anzrag's Rampage, Structural
+/// Assault) counts every battlefield→graveyard move this turn of an object that
+/// matched the type phrase as it last existed, whatever the cause and whoever
+/// controlled or owned it. The "this turn" window is the card's own clause, so
+/// it is required: a phrase without it is not a this-turn count.
+fn parse_number_of_objects_put_into_graveyards_from_battlefield(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, filter) = parse_put_into_graveyard_from_battlefield_population(input)?;
+    let (rest, _) = tag(" this turn").parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::ZoneChangeCountThisTurn {
+            from: Some(Zone::Battlefield),
+            to: Some(Zone::Graveyard),
+            filter,
+        },
+    ))
+}
+
 /// CR 701.21a: Parse "[type] you['ve] sacrificed this turn" -> `TargetFilter`.
 /// Shared inner combinator for both `parse_number_of_sacrificed_this_turn` and
 /// `parse_for_each_sacrificed_this_turn`.
@@ -9645,6 +9739,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selection_floor_quantifier_reads_each_floor() {
+        assert_eq!(
+            parse_selection_floor_quantifier("one or more land cards").unwrap(),
+            ("land cards", 1)
+        );
+        assert_eq!(
+            parse_selection_floor_quantifier("any number of cards").unwrap(),
+            ("cards", 0)
+        );
+        // "up to N" carries its own cap and is not a floor quantifier.
+        assert!(parse_selection_floor_quantifier("up to two cards").is_err());
+        // The trailing space is part of the quantifier.
+        assert!(parse_selection_floor_quantifier("one or more").is_err());
+        assert!(parse_selection_floor_quantifier("any number of").is_err());
+    }
+
     fn fixed_legs(values: &[i32]) -> Vec<QuantityExpr> {
         values
             .iter()
@@ -10686,8 +10797,8 @@ mod tests {
     }
 
     fn life_gained_this_turn_attr() -> QuantityRef {
-        QuantityRef::LifeGainedThisTurn {
-            player: PlayerScope::ScopedPlayer,
+        QuantityRef::LifeGained {
+            basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::ScopedPlayer),
         }
     }
 
@@ -11047,7 +11158,7 @@ mod tests {
                 } => {
                     assert_eq!(tf.controller, None, "{text:?}: counts every controller");
                     assert!(
-                        tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                        tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                         "{text:?}: must gate on the source's chosen creature type"
                     );
                 }
@@ -12062,8 +12173,8 @@ mod tests {
         let (rest, q) = parse_quantity_ref("life you gained this turn").unwrap();
         assert_eq!(
             q,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller,
+            QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         );
         assert_eq!(rest, "");
@@ -12096,8 +12207,8 @@ mod tests {
                 ),
                 (
                     "life your opponents have gained this turn",
-                    QuantityRef::LifeGainedThisTurn {
-                        player: opponents.clone(),
+                    QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(opponents.clone()),
                     },
                 ),
                 (
@@ -12109,8 +12220,10 @@ mod tests {
                 ),
                 (
                     "life you gained this turn",
-                    QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 ),
             ] {
@@ -12672,7 +12785,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of that type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12681,7 +12794,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of the chosen type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12690,7 +12803,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "other creature you control of that type",
             TypeFilter::Creature,
-            vec![FilterProp::Another, FilterProp::IsChosenCreatureType],
+            vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -14415,8 +14528,8 @@ mod tests {
         let (rest, q) = parse_quantity_ref("the amount of life you gained this turn").unwrap();
         assert_eq!(
             q,
-            QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         );
         assert_eq!(rest, "");
@@ -14525,26 +14638,26 @@ mod tests {
             ),
             (
                 "the amount of life they gained this turn",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life that player gained this turn",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life they gained",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
                 "the amount of life that player gained",
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Target,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Target),
                 },
             ),
             (
@@ -14564,6 +14677,31 @@ mod tests {
     #[test]
     fn test_parse_quantity_failure() {
         assert!(parse_quantity("xyz").is_err());
+    }
+
+    #[test]
+    fn test_parse_for_each_die_result_parity() {
+        // CR 706.4: "for each even/odd result" counts matching die results.
+        let (rest, q) = parse_for_each_clause_ref("even result").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Even)
+            }
+        );
+        assert_eq!(rest, "");
+        let (rest, q) = parse_for_each_clause_ref("odd result, create a token").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::DieResultCount {
+                filter: DieResultFilter::Parity(Parity::Odd)
+            }
+        );
+        assert_eq!(rest, ", create a token");
+        // Negatives: no parity, plural, and a longer word never bind.
+        assert!(parse_for_each_die_result("result").is_err());
+        assert!(parse_for_each_die_result("even results").is_err());
+        assert!(parse_for_each_die_result("even resultx").is_err());
     }
 
     #[test]
@@ -15569,6 +15707,89 @@ mod tests {
                 assert_eq!(tf.controller, None, "{phrase:?} must not scope controller");
             }
         }
+    }
+
+    /// CR 700.4 + CR 400.7 + CR 608.2h: "the number of <type> that were put
+    /// into graveyards from the battlefield this turn" counts every
+    /// battlefield→graveyard move of a matching object, unscoped by controller
+    /// (Anzrag's Rampage, Structural Assault).
+    #[test]
+    fn parse_number_of_typed_objects_put_into_graveyards_from_battlefield() {
+        let artifact = TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact));
+        let cases = [
+            // Anzrag's Rampage where-X and Structural Assault's "equal to the
+            // number of …" fragment.
+            "the number of artifacts that were put into graveyards from the battlefield this turn",
+            // The "was … a graveyard" form of the shared tail.
+            "the number of artifacts that was put into a graveyard from the battlefield this turn",
+            "the number of artifacts were put into graveyards from the battlefield this turn",
+        ];
+        for phrase in cases {
+            let (rest, q) =
+                parse_quantity_ref(phrase).unwrap_or_else(|_| panic!("{phrase:?} should parse"));
+            assert_eq!(rest, "", "{phrase:?} must be fully consumed");
+            assert_eq!(
+                q,
+                QuantityRef::ZoneChangeCountThisTurn {
+                    from: Some(Zone::Battlefield),
+                    to: Some(Zone::Graveyard),
+                    filter: artifact.clone(),
+                },
+                "{phrase:?}"
+            );
+        }
+
+        // Grammar-boundary case (no printed card): a type word beginning with
+        // "were" is never read as the verb.
+        let (rest, q) = parse_quantity_ref(
+            "the number of artifacts or werewolves that were put into graveyards from the battlefield this turn",
+        )
+        .expect("compound type phrase should parse");
+        assert_eq!(rest, "");
+        let QuantityRef::ZoneChangeCountThisTurn {
+            from: Some(Zone::Battlefield),
+            to: Some(Zone::Graveyard),
+            filter: TargetFilter::Or { filters },
+        } = q
+        else {
+            panic!("expected Or filter battlefield→graveyard count, got {q:?}");
+        };
+        assert_eq!(filters.len(), 2, "{filters:?}");
+
+        // Grammar-boundary negatives (no printed card): the owner-scoped
+        // graveyard and a from-anywhere phrasing are not this arm's to claim,
+        // and without "this turn" the phrase is not a this-turn count.
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into graveyards from the battlefield"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into your graveyard from the battlefield this turn"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_number_of_objects_put_into_graveyards_from_battlefield(
+                "artifacts that were put into graveyards from anywhere this turn"
+            )
+            .is_err()
+        );
+
+        // Nearest printed card, Fresh Meat: "…for each creature put into your
+        // graveyard from the battlefield this turn." keeps its creature-arm
+        // lowering, scoped to "your" graveyard.
+        assert_eq!(
+            parse_for_each_clause(
+                "creature put into your graveyard from the battlefield this turn"
+            ),
+            Some(creatures_died_this_turn_ref(
+                Some(ControllerRef::You),
+                false
+            )),
+        );
     }
 
     #[test]
@@ -17388,6 +17609,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
 
@@ -17425,6 +17647,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
     }

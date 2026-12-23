@@ -1,8 +1,9 @@
 import type { Easing } from "framer-motion";
 
 import type { ObjectId } from "../adapter/types.ts";
+import type { AttackLungeBand } from "./attackLunge.ts";
 
-/** One card's lunge, frozen when it starts: later changes cannot reshape it. */
+/** One shape of a card's lunge. Its timing is set when the attack starts; its sizes follow the room there is while it runs. */
 export interface CardLunge {
   yKeyframes: number[];
   scaleKeyframes: number[];
@@ -11,6 +12,16 @@ export interface CardLunge {
   durationMs: number;
   /** Already played when a redrawn card picks the lunge up. */
   elapsedMs: number;
+}
+
+/** What an attack means to do, whatever room and size the card has while it runs. */
+export interface LungeIntent {
+  band: AttackLungeBand;
+  /** Toward the line: up (-1) or down (1). */
+  direction: 1 | -1;
+  /** Where the card stood when it was picked. */
+  from: number;
+  durationMs: number;
 }
 
 /**
@@ -23,6 +34,8 @@ export interface LungeRecord {
   startedAt: number;
   /** `null` when the attack is spent without motion of its own. */
   lunge: CardLunge | null;
+  /** What `lunge` was shaped from: each later shape is made from this, never from an earlier one. */
+  intent?: LungeIntent;
 }
 
 const records = new Map<ObjectId, LungeRecord>();

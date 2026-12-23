@@ -80,7 +80,7 @@ fn parse_chosen_qualifier_subject_recognizes_that_color_anaphor() {
             assert!(
                 tf.properties
                     .iter()
-                    .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                    .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
                 "expected IsChosenColor in properties, got {:?}",
                 tf.properties
             );
@@ -101,7 +101,7 @@ fn parse_chosen_qualifier_subject_recognizes_chosen_color_explicit() {
             assert!(
                 tf.properties
                     .iter()
-                    .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                    .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
                 "expected IsChosenColor in properties, got {:?}",
                 tf.properties
             );

@@ -112,13 +112,13 @@ pub fn resolve(
 
     // Digital-only Alchemy spellbook choice: pause for the controller to choose
     // one card from the offer.
-    state.waiting_for = WaitingFor::SpellbookDraft {
+    state.set_waiting_for(WaitingFor::SpellbookDraft {
         player: ability.controller,
         source_id: ability.source_id,
         options,
         destination: *destination,
         tapped: *tapped,
-    };
+    });
     Ok(())
 }
 
@@ -159,7 +159,7 @@ pub fn complete_draft(
     }
 
     if matches!(state.waiting_for, WaitingFor::SpellbookDraft { .. }) {
-        state.waiting_for = WaitingFor::Priority { player: controller };
+        state.set_waiting_for(WaitingFor::Priority { player: controller });
     }
     if destination == Zone::Battlefield {
         let entrant = super::conjure::named_battlefield_entrant(state, controller, card);

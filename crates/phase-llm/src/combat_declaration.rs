@@ -643,7 +643,9 @@ mod tests {
     /// Apply `action` as the contract's actor, through the AI proposal boundary.
     fn apply(runner: &mut GameRunner, contract: &AiDecisionContract, action: GameAction) {
         let actor = contract.authorized_actor;
-        match apply_ai_action_proposal(runner.state_mut(), contract, actor, action) {
+        // A combat declaration names no spoken cost, so the host ingress stamp
+        // is never consulted; 0 is the conventional value for direct tests.
+        match apply_ai_action_proposal(runner.state_mut(), contract, actor, action, 0) {
             AiProposalApplication::AppliedAction { .. } => {}
             other => panic!("the engine did not apply the declaration: {other:?}"),
         }

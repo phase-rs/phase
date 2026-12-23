@@ -17,12 +17,15 @@
 //! negative fails (Laughter fires for its own ongoing self). Drop the
 //! watching branch from `match_set_in_motion` — the turn-2 positive fails
 //! (five tokens, not ten). Break `set_in_motion_again` — same five-token
-//! failure with Laughter still abandoned.
+//! failure with Laughter still abandoned. Drop either `record_set_in_motion`
+//! call — the recorded scheme history misses an entry.
 
 use engine::database::synthesis::synthesize_archenemy;
 use engine::game::deck_loading::create_scheme_deck_card;
+use engine::game::derived_views::derive_filtered_views;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::parser::parse_oracle_text;
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -123,6 +126,7 @@ fn laughter_echoes_ignores_ongoing_and_refires_nonongoing() {
     // combat with no prompt and an empty stack.
     runner.advance_to_phase(Phase::PreCombatMain);
     let laughter = scheme_object_id(&runner, "My Laughter Echoes");
+    let laughter_turn = runner.state().turn_number;
     runner.advance_to_combat();
     assert_eq!(
         runner.state().phase,
@@ -169,6 +173,7 @@ fn laughter_echoes_ignores_ongoing_and_refires_nonongoing() {
         }
     }
     let roots = scheme_object_id(&runner, "Roots of All Evil");
+    let roots_turn = runner.state().turn_number;
 
     // POSITIVE: Roots' own trigger plus Laughter's watching trigger resolve;
     // accepting the "you may" abandons Laughter and re-fires Roots.
@@ -223,5 +228,26 @@ fn laughter_echoes_ignores_ongoing_and_refires_nonongoing() {
     assert!(
         runner.state().scheme_deck.contains(&laughter),
         "abandoned Laughter must be on the bottom of the scheme deck"
+    );
+
+    // CR 701.32b: the re-fire is a set-in-motion of its own, so the recorded
+    // history (most recent first, as a hero sees it once both schemes are
+    // face down again) lists Roots twice on its turn, then Laughter.
+    let filtered = filter_state_for_viewer(runner.state(), P1);
+    let history: Vec<(String, u32)> = derive_filtered_views(runner.state(), &filtered, Some(P1))
+        .archenemy
+        .expect("archenemy view in an Archenemy game")
+        .scheme_history
+        .into_iter()
+        .map(|entry| (entry.name, entry.turn_number))
+        .collect();
+    assert_eq!(
+        history,
+        vec![
+            ("Roots of All Evil".to_string(), roots_turn),
+            ("Roots of All Evil".to_string(), roots_turn),
+            ("My Laughter Echoes".to_string(), laughter_turn),
+        ],
+        "every set-in-motion through play is recorded, the re-fire included"
     );
 }

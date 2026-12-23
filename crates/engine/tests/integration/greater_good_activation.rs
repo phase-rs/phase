@@ -23,6 +23,7 @@
 //! resolve at ability resolution.
 //! CR 701.21: Sacrifice keyword action.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, Effect, ObjectScope, QuantityExpr, QuantityRef,
@@ -699,7 +700,7 @@ fn sacrifice_cost_selects_target_before_cost_paid_object_exists() {
     );
     assert_eq!(
         runner.state().objects[&target_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

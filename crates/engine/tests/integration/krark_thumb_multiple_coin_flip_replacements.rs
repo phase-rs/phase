@@ -27,6 +27,7 @@
 //! is deliberately NOT used here: the scenario driver auto-answers
 //! `CoinFlipKeepChoice`, which is exactly the prompt under test.
 
+use engine::game::object_reads::Reader;
 use engine::game::replacement::{replace_event, ReplacementResult};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -330,7 +331,12 @@ fn plus_one_counters(runner: &GameRunner, object: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

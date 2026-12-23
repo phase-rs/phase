@@ -21,6 +21,7 @@
 //!     Zombie creature token. / Whenever you discard a land card, add {B}{B}.
 //!     / Whenever you discard a noncreature, nonland card, draw a card."
 
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -124,7 +125,7 @@ fn soul_warden_destroyed_before_the_horror_enters_does_not_see_it() {
     let horrors = tokens_named(&runner, P0, "Phyrexian Horror");
     assert_eq!(horrors.len(), 1, "reach: the Horror entered after the wipe");
     assert_eq!(
-        runner.state().objects[&horrors[0]].power,
+        runner.state().objects[&horrors[0]].power(Reader::Outside),
         Some(2),
         "reach: two creatures were destroyed this way"
     );
@@ -579,7 +580,7 @@ fn left_battlefield_to_exile(events: &[GameEvent], id: ObjectId) -> bool {
 
 fn counters_on(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -670,7 +671,7 @@ fn a_planeswalker_token_without_the_trigger_does_not_fire() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, loyalty);
     }
 
@@ -709,7 +710,7 @@ fn a_plainly_exiled_chandra_token_does_not_trigger() {
         .objects
         .get_mut(&chandra)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Loyalty, 4);
 
     let token = fracture(&mut runner, identity, chandra, &[], None);
@@ -791,7 +792,7 @@ fn departure_window_work_is_zero_for_simultaneous_or_triggerless_wipes() {
         .objects
         .get_mut(&chandra)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Loyalty, 4);
     let token = fracture(&mut runner, identity, chandra, &[], None);
     perf_counters::reset();
@@ -1658,7 +1659,7 @@ fn decimate_soulherder_case(paused: bool) {
     drive(&mut runner, &mut events, P1, |r| r.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&soulherder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)

@@ -267,6 +267,42 @@ describe("getKeywordDetail", () => {
     ).toBe("");
   });
 
+  it.each([
+    ["Angelic Curator", "artifacts"],
+    ["Banescale Serpent", "instants"],
+    ["Baneslayer Angel", "demons"],
+    ["Sword of Wealth and Power", "sorceries"],
+    ["Nath's Buffoon", "elves"],
+    ["Taught by Bruce Tarl", "oxen"],
+    ["Azorius First-Wing", "enchantments"],
+    ["Horizon Drake", "lands"],
+    ["Greensleeves, Maro-Sorcerer", "planeswalkers"],
+    ["The Multifaceted Phyrexian", "elk"],
+    ["Shoreline Raider", "kavu"],
+    ["Kitsune Riftwalker", "arcane"],
+    ["Collectigull", "common"],
+    ["Tsabo Tavoc", "legendary creatures"],
+    ["Notorious Sliver War", "creatures with two or more creature types"],
+    ["Crypsis", "creatures your opponents control"],
+    ["Earnest Fellowship", "each of its colors"],
+  ] as const)("prints %s's Protection from %s as the engine provides it", (_cardName, value) => {
+    expect(getKeywordDetail({ Protection: { CardType: value } })).toBe(`from ${value}`);
+    expect(getKeywordDisplayText({ Protection: { CardType: value } })).toBe(`Protection from ${value}`);
+  });
+
+  it.each([
+    ["artifact", "artifacts"],
+    ["creature", "creatures"],
+    ["enchantment", "enchantments"],
+    ["instant", "instants"],
+    ["sorcery", "sorceries"],
+    ["planeswalker", "planeswalkers"],
+    ["land", "lands"],
+  ] as const)("pluralizes the chosen card type %s to %s", (singular, plural) => {
+    expect(getKeywordDetail({ Protection: { CardType: singular } })).toBe(`from ${plural}`);
+    expect(getKeywordDisplayText({ Protection: { CardType: singular } })).toBe(`Protection from ${plural}`);
+  });
+
   it.each(SUPPORTED_LNGS)("localizes typed protection grammar with the real %s catalog", (language) => {
     // Ronom Hulk: "Protection from snow".
     // No printed fixture uses these AnyOf/controller payloads: they exercise

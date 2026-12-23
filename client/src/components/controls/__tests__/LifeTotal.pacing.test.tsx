@@ -126,7 +126,7 @@ function playCombatBatch(
   events: GameEvent[],
   newLife: number,
   source: "rendered" | "missing" = "rendered",
-  { frameMs = 1, spectator = false } = {},
+  { frameMs = 1, spectator = false, clipped = false } = {},
 ) {
   // Keep the DOM slam's frame clock separate from the step timeout clock.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now());
@@ -145,9 +145,19 @@ function playCombatBatch(
     pacingMultipliers: usePreferencesStore.getState().pacingMultipliers,
   });
   render(<>
-    {source === "rendered" && objects.map((object) =>
-      <div key={object.id} data-object-id={object.id} data-testid={`strike-${object.id}`} />,
-    )}
+    {source === "rendered" && <div data-battlefield-clip={clipped ? "" : undefined}>{objects.map((object) =>
+      <div
+        key={object.id}
+        data-object-id={object.id}
+        data-permanent-card={object.id}
+        data-testid={`strike-${object.id}`}
+        ref={(card) => {
+          if (!card) return;
+          Object.defineProperty(card, "offsetWidth", { configurable: true, value: 63 });
+          card.getBoundingClientRect = () => new DOMRect(40, 100, 63, 88);
+        }}
+      />,
+    )}</div>}
     <AnimationOverlay containerRef={{ current: null }} />
     <LifeTotal playerId={0} />
     {spectator && <LifeTotal playerId={2} />}
@@ -381,6 +391,57 @@ describe("LifeTotal effects pacing", () => {
       } finally {
         row.appendChild(strike); // React unmounts the node it rendered, even after a failure.
       }
+    });
+  });
+
+  // The live board clips its cards, so there a swing moves a lifted copy.
+  describe.each([true, false])("a buffed creature's swing at the fastest combat pacing (lifted: %s)", (clipped) => {
+    const { flightMs, returnMs } = COMBAT_STRIKE_BANDS.colossal;
+
+    /** A base 3/3 attacking at power 9, run until its only step has ended. */
+    async function playToDrain() {
+      usePreferencesStore.setState({
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 0 },
+      });
+      const attacker = gameObjectFactory.withId(11).creature(3, 3).ownedBy(1).params({ power: 9 }).build();
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -9, new_total: { total: 11 }, damage_source: 11 } },
+        { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 9, is_combat: true } },
+      ];
+      const { steps, playback } = playCombatBatch([attacker], events, 11, "rendered", { frameMs: 16, clipped });
+      const step = steps[0].duration;
+      expect(step).toBeLessThan(flightMs + returnMs);
+      await act(async () => { await vi.advanceTimersByTimeAsync(step + 1); });
+      await playback;
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      const card = document.querySelector<HTMLElement>('[data-permanent-card="11"]')!;
+      const copy = document.querySelector<HTMLElement>("[data-card-swing-surface]");
+      expect(copy !== null).toBe(clipped);
+      expect(card.hasAttribute("data-swing-original")).toBe(clipped);
+      const sprite = copy ?? card;
+      expect(sprite.style.translate).not.toBe("");
+      return { card, sprite, step };
+    }
+
+    function expectAtRest(card: HTMLElement) {
+      expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+      expect(card.hasAttribute("data-swing-original")).toBe(false);
+      expect(card.style.translate).toBe("");
+    }
+
+    it("finishes its return after the step has ended", async () => {
+      const { card, sprite, step } = await playToDrain();
+      await act(async () => { await vi.advanceTimersByTimeAsync(flightMs + returnMs - step - 48); });
+      expect(sprite.isConnected).toBe(true);
+      expect(sprite.style.translate).not.toBe("");
+      await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+      expectAtRest(card);
+    });
+
+    it("ends at once when the presentation is cleared", async () => {
+      const { card } = await playToDrain();
+      act(() => useAnimationStore.getState().clearQueue());
+      expectAtRest(card);
     });
   });
 

@@ -12,7 +12,7 @@ use nom::Parser;
 
 use super::error::{OracleError, OracleResult};
 use crate::parser::oracle_ir::ast::AnaphorNumber;
-use crate::types::ability::{AggregateFunction, ObjectProperty, PtValue};
+use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
 use crate::types::keywords::KeywordKind;
@@ -807,6 +807,17 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
     )))
 }
 
+/// CR 702.43a: keyword names whose keyword defines a triggered ability that
+/// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
+/// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
+/// names in that grammar are listed (one today: Modular). The caller
+/// supplies the trailing word boundary (" triggered ability …"), as
+/// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
+/// sibling) does.
+pub(crate) fn parse_triggered_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
+    value(AbilityTag::Modular, tag("modular")).parse(input)
+}
+
 /// Parse an alt-cost keyword name (lowercase Oracle text) into its `KeywordKind`
 /// discriminant. Used by rider parsers that refer to a named alt-cost keyword
 /// (e.g., "using its blitz ability", "using their sneak abilities"). Extend the
@@ -998,9 +1009,10 @@ pub fn peek_clause_terminator(input: &str) -> OracleResult<'_, ()> {
 /// first successful match.  This is the generic primitive behind all
 /// `scan_for_*` helpers.
 ///
-/// The combinator is tried at the start of `text`, then at each position
-/// after a space.  Returns `Some(value)` on the first match, `None` if
-/// no word boundary produces a match.
+/// The combinator is tried at the start of `text`, then after each word break
+/// (whitespace or punctuation, but not a hyphen or apostrophe, so a hyphenated
+/// or possessive word stays whole). Returns `Some(value)` on the first match,
+/// `None` if no word boundary produces a match.
 ///
 /// # Example
 /// ```ignore
@@ -1011,27 +1023,39 @@ pub fn peek_clause_terminator(input: &str) -> OracleResult<'_, ()> {
 /// });
 /// assert_eq!(found, Some("dies"));
 /// ```
+/// Whether `c` separates words for a word-boundary scan. A space, a line
+/// break, or punctuation does; a hyphen or apostrophe stays inside its word,
+/// so "non-combat" and "you're" are never split into scan candidates. A tab
+/// is not a boundary: the scanner's positions are the spaces and line breaks
+/// of Oracle text, so an indented fragment never reads as a new word start.
+fn is_word_break(c: char) -> bool {
+    if c.is_whitespace() {
+        return matches!(c, ' ' | '\n' | '\r');
+    }
+    !c.is_alphanumeric() && c != '-' && c != '\'' && c != '\u{2019}'
+}
+
+fn word_boundary_candidates(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.char_indices()
+        .filter(move |&(i, _)| i == 0 || text[..i].chars().next_back().is_some_and(is_word_break))
+        .map(move |(i, _)| (i, &text[i..]))
+}
+
 pub fn scan_at_word_boundaries<'a, O, F>(text: &'a str, mut combinator: F) -> Option<O>
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        if let Ok((_, val)) = combinator(remaining) {
+    for (_, candidate) in word_boundary_candidates(text) {
+        if let Ok((_, val)) = combinator(candidate) {
             return Some(val);
         }
-        remaining = remaining
-            .find(' ')
-            .map_or("", |i| remaining[i + 1..].trim_start());
     }
     None
 }
 
-/// Like [`scan_at_word_boundaries`] but returns the first successful match's
-/// byte offset and remaining input. The offset indexes `text`, so
-/// `&text[..offset]` is the text before the match. Callers that need to split
-/// the original text around the match should use this instead of duplicating
-/// the cursor traversal locally.
+/// Like [`scan_at_word_boundaries`] but returns the **first** successful match,
+/// together with the byte offset where that match began. The offset indexes
+/// `text`, so `&text[..offset]` is the text before the match.
 pub fn scan_at_word_boundaries_with_offset<'a, O, F>(
     text: &'a str,
     mut combinator: F,
@@ -1039,22 +1063,9 @@ pub fn scan_at_word_boundaries_with_offset<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    let mut offset = 0;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             return Some((offset, val, rest));
-        }
-        if let Some(rel) = remaining.find(' ') {
-            // Advance past the space AND the whitespace run `trim_start` folds
-            // away, so `offset` stays a byte index into `text` even when the
-            // gap between two words is wider than one space.
-            let after_space = &remaining[rel + 1..];
-            let candidate = after_space.trim_start();
-            offset += remaining.len() - candidate.len();
-            remaining = candidate;
-        } else {
-            break;
         }
     }
     None
@@ -1070,23 +1081,10 @@ pub fn scan_last_at_word_boundaries_with_offset<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
-    let mut offset = 0;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             last = Some((offset, val, rest));
-        }
-        if let Some(rel) = remaining.find(' ') {
-            // Advance past the space AND the whitespace run `trim_start` folds
-            // away, so `offset` stays a byte index into `text` even when the
-            // gap between two words is wider than one space.
-            let after_space = &remaining[rel + 1..];
-            let candidate = after_space.trim_start();
-            offset += remaining.len() - candidate.len();
-            remaining = candidate;
-        } else {
-            break;
         }
     }
     last
@@ -1104,25 +1102,12 @@ where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
     P: FnMut(usize) -> bool,
 {
-    let mut remaining = text;
-    let mut offset = 0;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (offset, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             if accept_offset(offset) {
                 last = Some((offset, val, rest));
             }
-        }
-        if let Some(rel) = remaining.find(' ') {
-            // Advance past the space AND the whitespace run `trim_start` folds
-            // away, so `offset` stays a byte index into `text` even when the
-            // gap between two words is wider than one space.
-            let after_space = &remaining[rel + 1..];
-            let candidate = after_space.trim_start();
-            offset += remaining.len() - candidate.len();
-            remaining = candidate;
-        } else {
-            break;
         }
     }
     last
@@ -1139,15 +1124,11 @@ pub fn scan_last_at_word_boundaries<'a, O, F>(
 where
     F: FnMut(&'a str) -> nom::IResult<&'a str, O, OracleError<'a>>,
 {
-    let mut remaining = text;
     let mut last = None;
-    while !remaining.is_empty() {
-        if let Ok((rest, val)) = combinator(remaining) {
+    for (_, candidate) in word_boundary_candidates(text) {
+        if let Ok((rest, val)) = combinator(candidate) {
             last = Some((val, rest));
         }
-        remaining = remaining
-            .find(' ')
-            .map_or("", |i| remaining[i + 1..].trim_start());
     }
     last
 }
@@ -1552,6 +1533,25 @@ mod tests {
     use super::*;
     use crate::types::mana::ManaColor;
     use nom::bytes::complete::tag;
+
+    /// CR 702.43a: the triggered-keyword tag combinator recognises exactly the
+    /// keywords a printed card names in "a <keyword> triggered ability would …"
+    /// (Modular, Zabaz, the Glimmerwasp) and leaves the trailing word boundary
+    /// to the caller. Activated-keyword tags (Boast) and triggered keywords no
+    /// printed card names in that grammar (Backup, Evolve) are rejected.
+    #[test]
+    fn parse_triggered_ability_tag_accepts_only_printed_triggered_keywords() {
+        assert_eq!(
+            parse_triggered_ability_tag("modular triggered"),
+            Ok((" triggered", AbilityTag::Modular))
+        );
+        for rejected in ["boast", "backup", "evolve"] {
+            assert!(
+                parse_triggered_ability_tag(rejected).is_err(),
+                "{rejected} must not parse as a triggered-keyword tag"
+            );
+        }
+    }
 
     /// The total wrapper keeps `parse_period_sentence`'s contract (terminal '.'
     /// kept, leading whitespace excluded) and adds exactly one thing: the

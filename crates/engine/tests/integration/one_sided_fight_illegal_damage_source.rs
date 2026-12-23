@@ -21,6 +21,7 @@
 //! trailing clause of its own.
 
 use engine::game::game_object::PhaseOutCause;
+use engine::game::object_reads::Reader;
 use engine::game::phasing::phase_out_object;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -141,7 +142,7 @@ fn souls_fire_deals_no_damage_when_its_subject_dies_in_response() {
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "recipient must take no damage once the subject is an illegal target"
     );
@@ -215,12 +216,12 @@ fn souls_fire_deals_its_subjects_power_when_everything_stays_legal() {
         .resolve();
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         4,
         "recipient takes damage equal to the SUBJECT's power, not its own"
     );
     assert_eq!(
-        runner.state().objects[&subject].damage_marked,
+        runner.state().objects[&subject].damage_marked(Reader::Outside),
         0,
         "the subject deals damage, it does not receive it"
     );
@@ -253,7 +254,7 @@ fn souls_fire_deals_no_damage_when_its_recipient_dies_in_response() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&subject].damage_marked,
+        runner.state().objects[&subject].damage_marked(Reader::Outside),
         0,
         "subject must not be promoted into its own recipient slot"
     );
@@ -296,7 +297,7 @@ fn souls_fire_deals_no_damage_when_its_subject_phases_out_in_response() {
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "a phased-out subject deals no damage (CR 702.26b)"
     );
@@ -338,7 +339,7 @@ fn pump_subject_chain_deals_no_damage_when_its_subject_dies_in_response() {
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "a boosted subject that died deals no damage"
     );
@@ -384,7 +385,7 @@ fn damage_all_chain_wipes_nothing_when_its_subject_dies_in_response() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "no board wipe once the subject is an illegal target"
     );
@@ -429,7 +430,7 @@ fn trailing_clause_still_resolves_when_the_damage_subject_dies() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "the damage clause is the only part silenced"
     );
@@ -493,7 +494,7 @@ fn condition_instead_tail_deals_no_damage_when_its_subject_dies_in_response() {
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "the instead-tail damage clause must not turn its recipient into its own source"
     );
@@ -540,7 +541,7 @@ fn condition_instead_mount_subject_deals_no_damage_when_its_subject_dies_in_resp
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "the Mount-subject instead-tail must not turn its recipient into its own source"
     );
@@ -588,7 +589,7 @@ fn condition_instead_tail_deals_no_damage_when_its_subject_phases_out_in_respons
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "a phased-out subject deals no damage through the instead-tail route either"
     );
@@ -629,12 +630,12 @@ fn condition_instead_tail_still_deals_damage_when_everything_stays_legal() {
             .resolve();
 
         assert_eq!(
-            outcome.state().objects[&recipient].damage_marked,
+            outcome.state().objects[&recipient].damage_marked(Reader::Outside),
             expected,
             "legal subject (subtypes {subtypes:?}) must still deal its live power through the tail"
         );
         assert_eq!(
-            outcome.state().objects[&subject].damage_marked,
+            outcome.state().objects[&subject].damage_marked(Reader::Outside),
             0,
             "the subject is the source, not a recipient"
         );
@@ -696,7 +697,7 @@ fn condition_instead_batch_tail_deals_no_damage_when_its_subject_dies_in_respons
     let events = drain_collecting_events(&mut runner);
 
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "a targetless batch tail must not fall back to the spell as its source \
          once the declared subject is an illegal target; 3 here means the \
@@ -736,12 +737,12 @@ fn condition_instead_batch_tail_still_fires_when_everything_stays_legal() {
         .resolve();
 
     assert_eq!(
-        outcome.state().objects[&bystander].damage_marked,
+        outcome.state().objects[&bystander].damage_marked(Reader::Outside),
         3,
         "legal subject must still fire the batch"
     );
     assert_eq!(
-        outcome.state().objects[&subject].damage_marked,
+        outcome.state().objects[&subject].damage_marked(Reader::Outside),
         0,
         "the subject is the source; it is not in \"creatures you don't control\""
     );

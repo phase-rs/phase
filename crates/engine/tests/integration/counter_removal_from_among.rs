@@ -2,6 +2,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::game::AnswerOptionality;
@@ -48,7 +49,7 @@ fn remove(rows: Vec<CounterCostChoice>) -> GameAction {
 
 fn counters(runner: &GameRunner, object: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -134,7 +135,9 @@ fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
         let object = runner.state_mut().objects.get_mut(&id).unwrap();
         assert_eq!((object.controller, object.zone), (P1, Zone::Battlefield));
         assert!(object.face_down && object.back_face.is_some());
-        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
     }
     runner.advance_to_phase(Phase::End);
     runner.advance_to_phase(Phase::PreCombatMain);

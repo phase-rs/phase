@@ -5,6 +5,7 @@
 //! their Oracle text so the permission comes from the parser at test time.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AdditionalCost, QuantityExpr, TargetRef};
@@ -898,7 +899,13 @@ fn assert_priority(runner: &GameRunner) {
 fn assert_prototyped_through_prayers(runner: &GameRunner, fleshgorger: ObjectId) {
     assert!(on_stack(runner, fleshgorger));
     let object = &runner.state().objects[&fleshgorger];
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert_eq!(
         object.mana_cost,
         ManaCost::Cost {
@@ -1468,7 +1475,7 @@ fn kick_and_resolve(runner: &mut GameRunner, gnarlid: ObjectId) {
     assert_eq!(gnarlid.zone, Zone::Battlefield);
     assert_eq!(
         gnarlid
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&2)
     );

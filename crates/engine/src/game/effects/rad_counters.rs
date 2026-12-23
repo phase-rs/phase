@@ -90,8 +90,9 @@ pub fn resolve(
             return Ok(());
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
     };
@@ -137,8 +138,9 @@ pub fn resolve(
                 }
                 ReplacementResult::Prevented => {}
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     // Counter removal still happens below — life loss is
                     // independent from counter removal per CR 728.1.
                 }

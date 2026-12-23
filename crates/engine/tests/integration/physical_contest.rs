@@ -14,6 +14,7 @@ use engine::game::contest::{
     advance_contest, cancel_contest, contest_click, set_contest_connection, start_contest,
     ContestStep,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::contest::{
@@ -164,7 +165,10 @@ fn terminal_contest_publishes_only_the_survivors_settled_change() {
             .id();
         let mut runner = s.build();
         runner.cast(spell).target_object(victim).resolve();
-        assert_eq!(runner.state().objects[&survivor].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&survivor].power(Reader::Outside),
+            Some(2)
+        );
         let mut table = Table {
             runner,
             victim,
@@ -204,7 +208,10 @@ fn terminal_contest_publishes_only_the_survivors_settled_change() {
             assert_eq!(table.state().objects[&victim].zone, Zone::Graveyard);
         } else {
             assert!(glows(&table.events).is_empty());
-            assert_eq!(table.state().objects[&survivor].power, Some(2));
+            assert_eq!(
+                table.state().objects[&survivor].power(Reader::Outside),
+                Some(2)
+            );
         }
         let count = table.events.len();
         table.tick(20_000);

@@ -394,7 +394,7 @@ export function OpponentHud({
               ) : null}
               {opponentSpeed > 0 ? <CounterBadge kind="speed" value={opponentSpeed} touch={badgeTouch} /> : null}
               {opponentDesignations.unboundedFamilies.map((u) => (
-                <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+                <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
               ))}
               {opponentCompanion ? <StatusBadge label={t("badges.companion")} /> : null}
               {isOnline ? <ConnectionDotInline disconnected={isDisconnected} /> : null}
@@ -426,7 +426,8 @@ export function OpponentHud({
     // overlay portaled to document.body: this rail can sit inside a Flex Layout
     // DraggableWidget whose transform would otherwise become the containing
     // block for the dialog's `fixed` positioning and clip it to the rail box.
-    <div ref={reserveTabHeight} className={`game-scaled-chrome flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
+    // `data-opponent-strip`: the page reads the strip's minimum width from it (`useStripRoom`).
+    <div ref={reserveTabHeight} data-opponent-strip="" className={`game-scaled-chrome flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
       {allOpponents.map((opId) => (
         <OpponentTab
           key={opId}
@@ -501,7 +502,7 @@ function FollowActiveToggle({
       aria-describedby={tooltipId}
       aria-pressed={enabled}
       onClick={onToggle}
-      className={`group relative flex shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${compact ? "h-7 w-7" : "h-9 w-9"} ${
+      className={`phone-hit group relative flex shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${compact ? "h-7 w-7" : "h-9 w-9"} ${
         enabled
           ? "border-amber-300/45 bg-amber-950/72 text-amber-100"
           : "border-white/10 bg-slate-950/82 text-slate-300 hover:border-white/20 hover:bg-slate-900 hover:text-white"
@@ -554,7 +555,7 @@ function DensityToggle({
       aria-describedby={tooltipId}
       aria-pressed={compact}
       onClick={onToggle}
-      className={`group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${
+      className={`phone-hit group relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border transition-colors duration-150 ${
         compact
           ? "border-cyan-300/45 bg-cyan-950/72 text-cyan-100"
           : "border-white/10 bg-slate-950/82 text-slate-300 hover:border-white/20 hover:bg-slate-900 hover:text-white"
@@ -884,7 +885,7 @@ function OpponentTab({
         // (labeled deck count) instead.
         <HordeClockReadout playerId={playerId} size="sm" />
       ) : (
-        <span className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${tabNumberClass}`}>
+        <span data-life-total={playerId} className={`flex items-center gap-0.5 text-xs font-semibold tabular-nums @min-[10rem]:text-sm ${tabNumberClass}`}>
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className="h-2.5 w-2.5 text-rose-400/90">
             <path d="M11.645 20.91l-.007-.003-.022-.012a15.247 15.247 0 01-.383-.218 25.18 25.18 0 01-4.244-3.17C4.688 15.36 2.25 12.174 2.25 8.25 2.25 5.322 4.714 3 7.688 3A5.5 5.5 0 0112 5.052 5.5 5.5 0 0116.313 3c2.973 0 5.437 2.322 5.437 5.25 0 3.925-2.438 7.111-4.739 9.256a25.175 25.175 0 01-4.244 3.17 15.247 15.247 0 01-.383.219l-.022.012-.007.004-.003.001a.752.752 0 01-.704 0l-.003-.001z" />
           </svg>
@@ -927,7 +928,7 @@ function OpponentTab({
       ) : null}
       {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
       {designations.unboundedFamilies.map((u) => (
-        <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+        <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
       ))}
       {isOnline && <ConnectionDotInline disconnected={isDisconnected} />}
       <PlayerLatency playerId={playerId} />
@@ -987,7 +988,7 @@ function OpponentTab({
       // ~14rem (~227px at the default 16px root, verified in-browser). Cap at
       // 16rem gives headroom; the reveal is gated at 15rem so a tab too narrow
       // to fit the breakdown collapses to the HAND-only tier (tap to focus).
-      className={`@container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
     >
       {isUnderAttack && (
         <>

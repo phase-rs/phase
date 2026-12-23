@@ -32,6 +32,7 @@ vi.mock("../../adapter/replay-adapter", () => ({
 
 import { useReplayStore } from "../replayStore";
 import { useGameStore } from "../gameStore";
+import { useUiStore } from "../uiStore";
 
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -80,5 +81,17 @@ describe("replayStore.loadReplay currency", () => {
     expect(useReplayStore.getState().adapter).toBe(current);
     expect(useGameStore.getState().adapter).toBe(current);
     expect(useGameStore.getState().gameId).toBe("replay");
+  });
+});
+
+describe("replayStore.unload viewer state", () => {
+  it("closes an open scheme viewer when playback is left", async () => {
+    await useReplayStore.getState().loadReplay("{}");
+    useUiStore.getState().setSchemesDialogOpen(true);
+
+    useReplayStore.getState().unload();
+
+    expect(useUiStore.getState().schemesDialogOpen).toBe(false);
+    h.built.length = 0;
   });
 });

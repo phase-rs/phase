@@ -2,6 +2,7 @@ use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::targeting::{TriggeringActivation, TriggeringObservedAbility, TriggeringSpell};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, CopyRetargetPermission,
@@ -417,7 +418,7 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 /// `StackPushed`.
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
-        state.objects.insert(copy.entry.id, *object);
+        crate::game::zones::resolve_and_apply_copy_creation(state, *object);
     }
     if let Some(batch) = copy.trigger_event_batch {
         state
@@ -537,7 +538,7 @@ fn apply_spell_copy_modifications(
     if starting_loyalty_from_casualty_sacrifice {
         if let Some(power) = source_ability
             .and_then(|a| a.cost_paid_object.as_ref())
-            .and_then(|snap| snap.lki.power)
+            .and_then(|snap| snap.lki.power.read(Reader::Ability))
         {
             let loyalty = power.max(0) as u32;
             // CR 306.5b: seed the entering face's printed loyalty, not live
@@ -553,7 +554,7 @@ fn apply_spell_copy_modifications(
             // card can emit both. Running last is nonetheless the correct
             // precedence: the casualty value is the card's own rider.
             copy_obj.base_loyalty = Some(loyalty);
-            copy_obj.loyalty = Some(loyalty);
+            copy_obj.set_loyalty(Some(loyalty));
         }
     }
 }
@@ -574,7 +575,7 @@ fn drain_spell_copied_observer_triggers(
             events,
             crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
         ) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 }
@@ -2011,7 +2012,7 @@ mod tests {
             );
             obj.card_types.core_types = vec![CoreType::Planeswalker];
             obj.base_card_types = obj.card_types.clone();
-            obj.loyalty = Some(5);
+            obj.set_loyalty(Some(5));
             obj.base_loyalty = Some(5);
             obj.keywords.push(Keyword::Compleated);
             obj.base_keywords.push(Keyword::Compleated);
@@ -2079,7 +2080,7 @@ mod tests {
             "copy must resolve as a permanent"
         );
         assert_eq!(
-            copy.counters.get(&CounterType::Loyalty),
+            copy.counters(Reader::Outside).get(&CounterType::Loyalty),
             Some(&5),
             "CR 702.150a: a spell copy has no source Phyrexian life payment to reduce loyalty"
         );
@@ -3130,6 +3131,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(10),
@@ -4762,10 +4764,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Sacrifice".to_string(),
                 token_image_ref: None,
-                power: Some(4),
-                toughness: Some(4),
-                base_power: Some(4),
-                base_toughness: Some(4),
+                power: (Some(4)).into(),
+                toughness: (Some(4)).into(),
+                base_power: (Some(4)).into(),
+                base_toughness: (Some(4)).into(),
                 mana_value: 4,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -4800,7 +4802,7 @@ mod tests {
             subtypes: vec!["Nixilis".to_string()],
         };
         obj.base_loyalty = Some(3);
-        obj.loyalty = Some(3);
+        obj.set_loyalty(Some(3));
         state.objects.insert(ObjectId(10), obj);
         state.stack.push_back(StackEntry {
             id: ObjectId(10),
@@ -4840,9 +4842,11 @@ mod tests {
             !copy.card_types.supertypes.contains(&Supertype::Legendary),
             "Casualty copy must not be legendary"
         );
-        assert_eq!(copy.loyalty, Some(4));
+        assert_eq!(copy.loyalty(Reader::Outside), Some(4));
         assert_eq!(
-            copy.counters.get(&CounterType::Loyalty).copied(),
+            copy.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(4),
             "ETB must seed loyalty counters from the stamped entering face"
         );

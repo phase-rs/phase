@@ -21,6 +21,7 @@
 //!     must be the printed one.
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{AbilityCost, AbilityDefinition, Effect};
 use engine::types::actions::GameAction;
@@ -221,8 +222,11 @@ fn tamiyo_minus_seven_creates_a_working_tamiyos_notebook() {
             "got {:?}",
             object.keywords
         );
-        assert_eq!(object.loyalty, Some(7));
-        assert_eq!(object.counters.get(&CounterType::Loyalty), Some(&7));
+        assert_eq!(object.loyalty(Reader::Outside), Some(7));
+        assert_eq!(
+            object.counters(Reader::Outside).get(&CounterType::Loyalty),
+            Some(&7)
+        );
         let minus_seven = &object.abilities[2];
         assert_eq!(minus_seven.cost, Some(AbilityCost::Loyalty { amount: -7 }));
         assert_eq!(

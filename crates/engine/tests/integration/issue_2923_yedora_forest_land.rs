@@ -14,6 +14,7 @@
 //! https://github.com/phase-rs/phase/issues/2923
 
 use engine::game::mana_sources::activatable_land_mana_options;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::card_type::CoreType;
@@ -87,10 +88,10 @@ fn yedora_returns_dying_creature_as_face_down_forest_land() {
     // CR 708.2a: "It has no other types or abilities." — no power/toughness and
     // no creature card abilities ride the face-down land.
     assert!(
-        obj.power.is_none() && obj.toughness.is_none(),
+        obj.power(Reader::Outside).is_none() && obj.toughness(Reader::Outside).is_none(),
         "a Forest land has no power/toughness, got {:?}/{:?}",
-        obj.power,
-        obj.toughness
+        obj.power(Reader::Outside),
+        obj.toughness(Reader::Outside)
     );
     // CR 305.6: a Forest land's ONLY ability is the intrinsic "{T}: Add {G}"
     // mana ability synthesized from the basic land type. No other (creature)

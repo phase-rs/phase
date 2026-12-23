@@ -41,11 +41,11 @@ pub fn resolve(
             subject: None,
         });
     } else {
-        state.waiting_for = WaitingFor::PairChoice {
+        state.set_waiting_for(WaitingFor::PairChoice {
             player: ability.controller,
             source_id: ability.source_id,
             choices,
-        };
+        });
     };
 
     Ok(())

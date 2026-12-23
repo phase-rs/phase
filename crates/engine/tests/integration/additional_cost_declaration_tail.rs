@@ -13,6 +13,7 @@
 //!
 //! Oracle text below is from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1163,8 +1164,14 @@ fn escaped_divided_spell_keeps_its_division() {
     assert_eq!(pool(&runner), 0, "X=3 plus {{R}}{{R}}");
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(runner.state().objects[&ogre].damage_marked, 2);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3683,7 +3690,7 @@ fn chalices_then_zahid(kicks: [u32; 2]) -> (GameRunner, ObjectId, Vec<ObjectId>)
         runner.pass_both_players();
         assert_eq!(
             runner.state().objects[&chalice]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Generic(
                     "charge".into()
                 ))

@@ -839,11 +839,11 @@ pub(crate) fn parse_chosen_qualifier_subject(tp: &TextPair<'_>) -> Option<Target
         .or_else(|_| nom_primitives::split_once_on(rest, "of that type"));
 
     if let Ok((_, (before, after))) = color_split {
-        chosen_prop = FilterProp::IsChosenColor;
+        chosen_prop = FilterProp::CHOSEN_COLOR;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else if let Ok((_, (before, after))) = type_split {
-        chosen_prop = FilterProp::IsChosenCreatureType;
+        chosen_prop = FilterProp::CHOSEN_CREATURE_TYPE;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else {
@@ -1522,10 +1522,29 @@ pub(super) fn parse_continuous_modifications_for(
     } else if let Some(rest_tp) =
         nom_tag_tp(&unquoted_tp, "gets ").or_else(|| nom_tag_tp(&unquoted_tp, "get "))
     {
-        let after = rest_tp.original.trim();
-        if let Some((p, t)) = parse_pt_mod(after) {
+        let (pt, colors) =
+            if let Ok((suffix, pt)) = nom_primitives::parse_pt_modifier(rest_tp.lower.trim()) {
+                // Leave longer predicates such as "is a black Zombie in addition to ..."
+                // to the additive type and color parser below.
+                let colors = all_consuming(preceded(
+                    (tag(" and "), alt((tag("is "), tag("are ")))),
+                    parse_clause_before_optional_period,
+                ))
+                .parse(suffix)
+                .ok()
+                .and_then(|(_, predicate)| parse_color_predicate(predicate));
+                (Some(pt), colors)
+            } else {
+                (parse_pt_mod(rest_tp.original.trim()), None)
+            };
+        if let Some((p, t)) = pt {
+            // CR 208.1 + CR 613.4c: signed adjustments modify power and toughness in layer 7c.
             modifications.push(ContinuousModification::AddPower { value: p });
             modifications.push(ContinuousModification::AddToughness { value: t });
+            // CR 105.3 + CR 613.1e: a bare color predicate replaces all previous colors in layer 5.
+            if let Some(colors) = colors {
+                modifications.push(ContinuousModification::SetColor { colors });
+            }
         }
     } else if let Some((p, t)) = parse_fixed_pt_in_text(unquoted_tp.lower) {
         modifications.push(ContinuousModification::AddPower { value: p });
@@ -1549,7 +1568,7 @@ pub(super) fn parse_continuous_modifications_for(
         modifications.push(ContinuousModification::RemoveType { core_type });
     }
 
-    // CR 510.1c: Aura/Equipment-style compound statics can attach the
+    // CR 510.1a + CR 101.1: Aura/Equipment-style compound statics can attach the
     // toughness-combat-damage rule to the same affected object as a P/T
     // modification ("Enchanted creature gets +0/+2 and assigns…"). The same
     // predicate also rides one-shot duration-bound continuous effects whose
@@ -1563,7 +1582,9 @@ pub(super) fn parse_continuous_modifications_for(
     )
     .is_some()
     {
-        modifications.push(ContinuousModification::AssignDamageFromToughness);
+        modifications.push(ContinuousModification::AssignDamageFrom {
+            basis: DamageAssignmentBasis::Toughness,
+        });
     }
 
     // CR 701.15b: Positive goaded designation on token anaphors and compound
@@ -1764,12 +1785,32 @@ pub(super) fn parse_continuous_modifications_for(
             }
         }
     } else if let Some(keyword_text) = extract_keyword_clause(&unquoted_text) {
-        for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
+        // CR 113.10 + CR 105.3: a bare color change alongside a grant replaces
+        // prior colors. Parse the whole predicate before splitting the keyword list.
+        let (keywords, colors) = nom_primitives::scan_preceded(keyword_text, |input| {
+            all_consuming(preceded(
+                (
+                    tag_no_case("and "),
+                    alt((tag_no_case("becomes "), tag_no_case("become "))),
+                ),
+                parse_clause_before_optional_period,
+            ))
+            .parse(input)
+        })
+        .and_then(|(prefix, predicate, _)| {
+            parse_color_predicate(&predicate.to_lowercase()).map(|colors| (prefix, Some(colors)))
+        })
+        .unwrap_or((keyword_text, None));
+        for part in split_keyword_list(keywords) {
             push_grant_clause_modifications(
                 &mut modifications,
                 part.as_ref(),
                 where_x_expression.as_deref(),
             );
+        }
+        // CR 105.2c: colorless replaces the old colors with the empty set.
+        if let Some(colors) = colors {
+            modifications.push(ContinuousModification::SetColor { colors });
         }
     }
 

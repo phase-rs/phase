@@ -208,7 +208,13 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) -> CastUndoRecordCounters {
             .into_iter()
             .find(|selection| selection.source.object_id == land)
             .expect("the land offers its mana");
-    act_counted(runner, GameAction::TapLandForMana { selection })
+    act_counted(
+        runner,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
 }
 
 struct TriumphBoard {
@@ -745,13 +751,13 @@ fn tap_offered(
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.output == ManaSourceOutput::Concrete(mana)
             )
         })
         .cloned()
         .unwrap_or_else(|| panic!("{source:?} is offered as a {mana:?} source"));
-    let GameAction::TapLandForMana { selection } = &action else {
+    let GameAction::TapLandForMana { selection, .. } = &action else {
         unreachable!("the offered action is a land tap");
     };
     let penalty = selection.penalty;

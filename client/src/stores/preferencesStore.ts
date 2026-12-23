@@ -362,6 +362,7 @@ function buildDefaultPreferences(): PreferencesState {
     tapRotation: "mtga",
     spellPaymentMode: "auto",
     handSort: "none",
+    graveyardSort: "none",
     showKeywordStrip: true,
     battlefieldPeekOnHover: true,
     cardPreviewMode: "follow",
@@ -482,6 +483,11 @@ interface PreferencesState {
    *  "none" (insertion order, the prior behavior). The hide-filter is kept
    *  ephemeral per-game in `uiStore.handFilter`. */
   handSort: SortKey;
+  /** Persisted sort order for the graveyard viewer (display-only — never
+   *  reorders `player.graveyard`). Defaults to "none" (graveyard order). Its
+   *  hide-filter is local to the open viewer, so a leftover filter cannot hide
+   *  a choice when the viewer opens for one. */
+  graveyardSort: SortKey;
   showKeywordStrip: boolean;
   /** When true, hovering an unfocused opponent's tab opens a small popover
    *  previewing that opponent's nonland permanents. Disable for a quieter
@@ -611,6 +617,7 @@ interface PreferencesActions {
   setTapRotation: (rotation: TapRotation) => void;
   setSpellPaymentMode: (mode: SpellPaymentMode) => void;
   setHandSort: (sort: SortKey) => void;
+  setGraveyardSort: (sort: SortKey) => void;
   setShowKeywordStrip: (show: boolean) => void;
   setBattlefieldPeekOnHover: (enabled: boolean) => void;
   setCardPreviewMode: (mode: CardPreviewMode) => void;
@@ -811,6 +818,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setTapRotation: (rotation) => set({ tapRotation: rotation }),
       setSpellPaymentMode: (mode) => set({ spellPaymentMode: mode }),
       setHandSort: (sort) => set({ handSort: sort }),
+      setGraveyardSort: (sort) => set({ graveyardSort: sort }),
       setShowKeywordStrip: (show) => set({ showKeywordStrip: show }),
       setBattlefieldPeekOnHover: (enabled) => set({ battlefieldPeekOnHover: enabled }),
       setCardPreviewMode: (mode) => set({ cardPreviewMode: mode }),
@@ -983,7 +991,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     }),
     {
       name: "phase-preferences",
-      version: 42,
+      version: 43,
       partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
@@ -1087,6 +1095,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       // v40 → v41: Add showOwnerPrintings; absent fields default to true via
       //          the shallow merge, while a saved false remains authoritative.
       // v41 → v42: Convert gallery IDs and local images to public patterns with optional overlays.
+      // v42 → v43: Add graveyardSort; legacy stores default to "none" (graveyard
+      //          order — the prior viewer behavior) via the shallow merge.
       migrate: (persisted: unknown, version: number) => {
         if (!persisted || typeof persisted !== "object") return persisted;
         let migrated = persisted as Record<string, unknown>;

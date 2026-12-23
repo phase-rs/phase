@@ -166,6 +166,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   return (
     <div
       className={`relative flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}
+      data-life-total={playerId}
       data-life-pop-host={popsAmount && !reducedMotion ? playerId : undefined}
     >
       {!hideLabel && <span className="text-xs text-slate-400">{t("lifeTotal.playerLabel", { seat: playerId + 1 })}</span>}

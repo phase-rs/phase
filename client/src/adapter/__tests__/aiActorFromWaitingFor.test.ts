@@ -5,6 +5,7 @@ import {
   buildAssistPaymentWaitingFor,
   buildLoopShortcutWaitingFor,
   buildPriorityWaitingFor,
+  declareAttackersWaitingForFactory,
 } from "../../test/factories/gameStateFactory";
 import { aiActorFromWaitingFor } from "../p2p-adapter";
 
@@ -90,6 +91,37 @@ describe("aiActorFromWaitingFor — shared-team priority (CR 805.5a + CR 723.5)"
         binding(0, 2),
         binding(1, 2),
       ]),
+    ).toBeNull();
+  });
+});
+
+describe("aiActorFromWaitingFor — shared-team attack declaration (CR 805.10b)", () => {
+  const parkedOnHuman = declareAttackersWaitingForFactory
+    .withData({ player: 0 })
+    .build();
+  const binding = (semantic_owner: number, authorized_actor: number) => ({
+    semantic_owner,
+    authorized_actor,
+  });
+
+  it("routes a parked attack window to the AI teammate", () => {
+    // Revert-probe target: delete the DeclareAttackers/attackBindings branch and
+    // this returns the authorized submitter (0) instead of 1 → fails.
+    expect(
+      aiActorFromWaitingFor(parkedOnHuman, seats, 0, undefined, [
+        binding(0, 0),
+        binding(1, 1),
+      ]),
+    ).toBe(1);
+  });
+
+  it("falls back to the authorized submitter without attack bindings", () => {
+    expect(aiActorFromWaitingFor(parkedOnHuman, seats, 0)).toBe(0);
+  });
+
+  it("returns null when no actor is an AI seat (control)", () => {
+    expect(
+      aiActorFromWaitingFor(parkedOnHuman, seats, 0, undefined, [binding(0, 0)]),
     ).toBeNull();
   });
 });

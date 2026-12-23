@@ -154,7 +154,7 @@ fn add_player_counter_core(
         }
         replacement::ReplacementResult::Prevented => Ok(PlayerCounterAdditionOutcome::Prevented),
         replacement::ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             Ok(PlayerCounterAdditionOutcome::NeedsChoice)
         }
     }
@@ -690,6 +690,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -918,6 +919,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,

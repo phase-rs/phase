@@ -68,8 +68,9 @@ pub fn resolve(
             events,
         );
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
 
@@ -95,7 +96,7 @@ pub fn resolve(
             // CR 701.57a: the discovering player chooses to cast without paying
             // or put the hit card into their hand. The Discover completion event
             // waits for the bottom-placement batch after that decision.
-            state.waiting_for = WaitingFor::CastOffer {
+            state.set_waiting_for(WaitingFor::CastOffer {
                 player: discovering_player,
                 kind: CastOfferKind::Discover {
                     hit_card: hit,
@@ -103,7 +104,7 @@ pub fn resolve(
                     source_id: ability.source_id,
                     discover_value: limit,
                 },
-            };
+            });
         }
         None => {
             // CR 701.57a + CR 616.1: No hit — the completion rides the randomized

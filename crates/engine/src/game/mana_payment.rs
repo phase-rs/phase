@@ -100,8 +100,15 @@ fn static_source_reads_unspent_mana(state: &GameState) -> bool {
     found
 }
 
-/// Debug/loop-detector: top every player whose `GameState::unbounded_resources`
-/// entry contains at least one `ResourceAxis::Mana(_)` axis back up to
+/// Whether `player`'s mana pool is exempt from the CR 500.5 / CR 106.4 step-end empty: the
+/// debug infinite-mana toggle or the Horde's "infinite mana" rule, never a loop's mark.
+pub(crate) fn keeps_infinite_mana(state: &GameState, player: PlayerId) -> bool {
+    state.debug_infinite_mana.contains(&player)
+        || super::horde::has_horde_infinite_mana(state, player)
+}
+
+/// Debug/Horde: top every player for whom [`keeps_infinite_mana`] holds and whose
+/// `GameState::unbounded_resources` entry contains at least one `ResourceAxis::Mana(_)` axis back up to
 /// `INFINITE_MANA_PER_TYPE` unrestricted, non-expiring units of each mana type
 /// that entry records — and ONLY those types (CR 106.1b + CR 106.4).
 ///
@@ -121,19 +128,15 @@ fn static_source_reads_unspent_mana(state: &GameState) -> bool {
 /// "the Horde has infinite mana"). It is not a rules-legal effect a normal player
 /// can invoke; it is driven either by that debug action or by the Horde ruleset.
 pub fn refill_infinite_mana(state: &mut GameState) {
-    // Flagged = players whose unbounded-resource set names at least one Mana axis,
+    // Flagged = exempt players whose unbounded-resource set names at least one Mana axis,
     // paired with the exact mana type(s) that set records.
     //
-    // CR 106.1b + CR 106.4: refill only the mana type(s) the loop's abilities
-    // actually produce — colorless ≠ colored, colors are not interchangeable.
-    // The debug toggle records all six `INFINITE_MANA_AXES`, so its color list is
-    // all six and its top-up stays byte-identical to the prior behavior. A combo
-    // loop detector that records a SUBSET (e.g. `[Mana(Colorless)]`) refills only
-    // that subset — colored mana no ability in the loop produced is never
-    // fabricated, and cannot be illegally spent on colored pips.
+    // CR 106.1b + CR 106.4: refill only the recorded mana type(s) — colorless ≠ colored,
+    // colors are not interchangeable.
     let flagged: Vec<(PlayerId, Vec<ManaType>)> = state
         .unbounded_resources
         .iter()
+        .filter(|(pid, _)| keeps_infinite_mana(state, **pid))
         .filter_map(|(pid, axes)| {
             let colors: Vec<ManaType> = axes
                 .iter()
@@ -520,8 +523,8 @@ pub(crate) enum ConvokeTapOrder {
     /// opt into an order explicitly rather than silently inherit the detection preference.
     #[cfg_attr(not(test), allow(dead_code))]
     Canonical,
-    /// Reproduced fodder (token) creatures first, then lowest ObjectId within each class.
-    /// Used only by the CR 732.2a object-growth loop-detection replay so it taps the
+    /// Reproduced fodder (token) creatures first, newest token first; lowest ObjectId among
+    /// nontokens. Used only by the CR 732.2a object-growth loop-detection replay so it taps the
     /// disposable fodder it reproduces rather than a stable-partition engine permanent.
     DetectionFodderFirst,
 }
@@ -599,10 +602,11 @@ pub(crate) fn select_convoke_taps(
         // fail-CLOSED — the sort merely reorders preference; `pick`'s `.find()` below still
         // taps the engine when fodder can't cover a colored pip (no payability regression, the
         // cover check just fails conservatively). Unknown/missing objects sort as nontoken
-        // (stable), the fail-closed direction.
+        // (stable), the fail-closed direction. Newest token first: a repetition taps the token
+        // its predecessor minted, which the identity advance carries.
         ConvokeTapOrder::DetectionFodderFirst => candidates.sort_by_cached_key(|id| {
             let is_fodder = state.objects.get(id).is_some_and(|o| o.is_token);
-            (!is_fodder, id.0)
+            (!is_fodder, if is_fodder { u64::MAX - id.0 } else { id.0 })
         }),
     }
 
@@ -1365,6 +1369,11 @@ impl From<&ManaShape> for PaymentClass {
             restrictions: restrictions.clone(),
         }
     }
+}
+
+/// Whether the pool payment searches cannot tell units of these shapes apart.
+pub(crate) fn interchangeable(a: &ManaShape, b: &ManaShape) -> bool {
+    PaymentClass::from(a) == PaymentClass::from(b)
 }
 
 #[derive(Default)]
@@ -5393,6 +5402,7 @@ fn spend_two_or_more_color_source_eligible(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -5404,7 +5414,7 @@ mod tests {
     use crate::types::game_state::LayersDirty;
     use crate::types::identifiers::CardId;
     use crate::types::identifiers::ObjectId;
-    use crate::types::mana::{ManaColor, ManaRestriction, SpellMeta};
+    use crate::types::mana::{KickerStatus, ManaColor, ManaRestriction, SpellMeta};
     use crate::types::zones::Zone;
 
     /// The building-block predicate must classify each shape the parser can produce.
@@ -5875,7 +5885,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == source && selection.mana_type == color)
                 })
                 .expect("the particular printed land offers its own mana action")
@@ -6129,8 +6139,14 @@ mod tests {
             runner.state().objects[&fixture.djinn].zone,
             Zone::Battlefield
         );
-        assert_eq!(runner.state().objects[&fixture.djinn].power, Some(3));
-        assert_eq!(runner.state().objects[&fixture.djinn].toughness, Some(5));
+        assert_eq!(
+            runner.state().objects[&fixture.djinn].power(Reader::Outside),
+            Some(3)
+        );
+        assert_eq!(
+            runner.state().objects[&fixture.djinn].toughness(Reader::Outside),
+            Some(5)
+        );
         let meta =
             crate::game::casting::build_spell_meta(runner.state(), P0, fixture.spell).unwrap();
         let context = PaymentContext::Spell(&meta);
@@ -10021,6 +10037,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let elf_ctx = PaymentContext::Spell(&elf);
         assert!(can_pay_for_spell(
@@ -10050,6 +10067,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_ctx = PaymentContext::Spell(&goblin);
         assert!(!can_pay_for_spell(
@@ -10105,6 +10123,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let thought_knot_ctx = PaymentContext::Spell(&thought_knot);
         assert!(can_pay_for_spell(
@@ -10133,6 +10152,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_eldrazi_ctx = PaymentContext::Spell(&colored_eldrazi);
         assert!(!can_pay_for_spell(
@@ -10199,6 +10219,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_spell_ctx = PaymentContext::Spell(&colored_spell);
         assert!(!can_pay_for_spell(
@@ -10283,6 +10304,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact = SpellMeta {
             types: vec!["Artifact".to_string()],
@@ -10299,6 +10321,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_types = ["Creature".to_string()];
         let activation = PaymentContext::Activation {
@@ -10429,6 +10452,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let flashback_ctx = PaymentContext::Spell(&flashback_spell);
         assert!(can_pay_for_spell(
@@ -10459,6 +10483,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let normal_ctx = PaymentContext::Spell(&normal_spell);
         assert!(!can_pay_for_spell(
@@ -10512,6 +10537,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let gy_ctx = PaymentContext::Spell(&graveyard_flashback_spell);
         assert!(can_pay_for_spell(
@@ -10542,6 +10568,7 @@ mod tests {
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let hand_ctx = PaymentContext::Spell(&hand_flashback_spell);
         assert!(!can_pay_for_spell(
@@ -10996,12 +11023,17 @@ mod tests {
         refill_infinite_mana(&mut state);
         assert!(state.players[0].mana_pool.is_empty());
 
-        // Flag P0 → seeded to the cap for each of the six types; P1 untouched.
+        // A loop's Mana marks alone refill nothing: the pool holds what the repetitions added.
         state.mark_unbounded_loop(
             state.players[0].id,
             &INFINITE_MANA_AXES,
             &INFINITE_MANA_AXES,
         );
+        refill_infinite_mana(&mut state);
+        assert!(state.players[0].mana_pool.is_empty());
+
+        // Flag P0 → seeded to the cap for each of the six types; P1 untouched.
+        state.debug_infinite_mana.insert(state.players[0].id);
         refill_infinite_mana(&mut state);
         for color in INFINITE_MANA_TYPES {
             let n = state.players[0]
@@ -11117,6 +11149,7 @@ mod tests {
             &[ResourceAxis::TokensCreated],
             &[ResourceAxis::TokensCreated],
         );
+        state.debug_infinite_mana.extend([p0, p1]);
 
         refill_infinite_mana(&mut state);
 
@@ -11135,10 +11168,8 @@ mod tests {
         );
     }
 
-    /// PLAN test 2 — subset-axis refill. A player whose only recorded mana axis is
-    /// `Mana(Colorless)` (the Basalt Monolith + Power Artifact infinite-COLORLESS
-    /// loop's stored certificate) must be topped up with COLORLESS ONLY — never the
-    /// five colors no ability in that loop produces (CR 106.1b + CR 106.4).
+    /// PLAN test 2 — subset-axis refill. An exempt player whose only recorded mana axis is
+    /// `Mana(Colorless)` must be topped up with COLORLESS ONLY (CR 106.1b + CR 106.4).
     ///
     /// REVERT-PROBE: restoring the pre-fix body (iterate `INFINITE_MANA_TYPES`
     /// instead of the recorded `colors`) seeds all six colors → the
@@ -11148,12 +11179,12 @@ mod tests {
         let mut state = GameState::new_two_player(0);
         let p0 = state.players[0].id;
 
-        // Record ONLY the colorless mana axis (the combo detector's real certificate).
         state.mark_unbounded_loop(
             p0,
             &[ResourceAxis::Mana(ManaType::Colorless)],
             &[ResourceAxis::Mana(ManaType::Colorless)],
         );
+        state.debug_infinite_mana.insert(p0);
         refill_infinite_mana(&mut state);
 
         let count_of = |color: ManaType| {
@@ -11196,6 +11227,7 @@ mod tests {
         let p0 = state.players[0].id;
 
         state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.debug_infinite_mana.insert(p0);
         refill_infinite_mana(&mut state);
 
         for color in INFINITE_MANA_TYPES {
@@ -11385,13 +11417,13 @@ mod convoke_selection_tests {
             "Canonical taps the lowest-id creature (the nontoken engine)"
         );
 
-        // DetectionFodderFirst: fodder tokens preferred ⇒ taps the lowest-id TOKEN, never the
-        // lower-id nontoken engine.
+        // DetectionFodderFirst: newest token first, nontokens by ascending id ⇒ taps the
+        // highest-id TOKEN, never the lower-id nontoken engine.
         let fodder = select_convoke_taps(&state, P0, &cost, ConvokeTapOrder::DetectionFodderFirst)
             .expect("payable via convoke");
         assert_eq!(
             fodder,
-            vec![(tokens[0], ManaType::Green)],
+            vec![(*tokens.last().expect("fixture has tokens"), ManaType::Green)],
             "DetectionFodderFirst prefers a fodder token over the lower-id nontoken engine"
         );
         assert_ne!(

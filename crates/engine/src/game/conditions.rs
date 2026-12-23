@@ -6,6 +6,7 @@
 
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::GameObject;
+use crate::game::object_reads::Reader;
 use crate::game::targeting::source_attachment_host;
 use crate::types::ability::{DamageKindFilter, ResolvedAbility};
 use crate::types::card_type::CoreType;
@@ -27,7 +28,11 @@ pub(crate) fn counter_condition_matches(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&obj.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(obj.counters(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 500.8 + CR 506.1 + CR 506.2: True while the turn's FIRST combat phase is
@@ -54,7 +59,11 @@ pub(crate) fn counter_condition_matches_lki(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&lki.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(lki.counters.read(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 122.1: Compare an exact counter total against a threshold band. The
@@ -272,7 +281,7 @@ pub(crate) fn eval_shares_color_with_most_common_color(
             }
         }
     }
-    let Some(&max) = counts.values().max() else {
+    let Some(&max) = crate::game::extremum::greatest(counts.values()) else {
         return false; // no colored permanent — there is no "most common color"
     };
     // A source color is most-common (or tied) iff its board-wide count equals the
@@ -450,14 +459,15 @@ mod tests {
         let charge = CounterType::Generic("charge".to_string());
         let oil = CounterType::Generic("oil".to_string());
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(charge.clone(), u32::MAX);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge.clone(), u32::MAX);
         assert!(counter_condition_matches(
             obj,
             &CounterMatch::Any,
             0,
             Some(u32::MAX)
         ));
-        obj.counters.insert(oil, 1);
+        obj.counters_mut(Reader::Outside).insert(oil, 1);
         assert!(!counter_condition_matches(
             obj,
             &CounterMatch::Any,

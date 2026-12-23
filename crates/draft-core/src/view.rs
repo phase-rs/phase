@@ -10,6 +10,14 @@ use crate::types::*;
 use engine::game::deck_validation::GrantableCommanderFiller;
 use engine::types::match_config::MatchConfig;
 
+/// CR 903.13e: the most commander fillers a view's
+/// `grantable_commander_fillers` holds. The grants come from the engine's
+/// concession table, deduplicated by card name -- two cards today (The
+/// Prismatic Piper, Faceless One) -- and a P2P guest refuses a view that lists
+/// more (`draftProtocol.ts`), so a peer cannot hand the deck workspace an
+/// unbounded list. The headroom is for a future CR-named set.
+pub const MAX_VIEW_GRANTABLE_COMMANDER_FILLERS: usize = 16;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FifoProgressView {
     pub completed_steps: u64,
@@ -436,17 +444,17 @@ impl DraftPoolGroups {
     /// Builds the engine-owned ordering, grouping, and duplicate counts for a
     /// limited pool display.
     pub fn from_pool(pool: &[DraftCardInstance], source: &DraftSource) -> Self {
-        Self::from_pool_with_type_grouping(pool, source, same_card_name)
+        Self::from_pool_with_distribution(pool, source, None)
     }
 
-    fn from_pool_with_type_grouping(
+    fn from_pool_with_distribution(
         pool: &[DraftCardInstance],
         source: &DraftSource,
-        same_type_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool,
+        distribution: Option<PackDistribution>,
     ) -> Self {
         let (rarity_groups, rarity_group_order) = match source {
             DraftSource::Set { .. } => (
-                source_order_groups_for(pool, &RARITY_GROUP_ORDER, rarity_group),
+                PoolGroupingKey::Rarity.groups(pool, distribution),
                 Some(RARITY_CAPABILITY_ORDER.to_vec()),
             ),
             DraftSource::Cube { .. } => (Vec::new(), None),
@@ -462,15 +470,9 @@ impl DraftPoolGroups {
         }
 
         Self {
-            color_groups: groups_for(pool, &COLOR_GROUP_ORDER, color_group, true, same_card_name),
-            type_groups: groups_for(pool, &TYPE_GROUP_ORDER, type_group, true, same_type_entry),
-            cmc_groups: groups_for(
-                pool,
-                &CMC_GROUP_ORDER,
-                mana_value_group,
-                false,
-                same_card_name,
-            ),
+            color_groups: PoolGroupingKey::Color.groups(pool, distribution),
+            type_groups: PoolGroupingKey::Type.groups(pool, distribution),
+            cmc_groups: PoolGroupingKey::ManaValue.groups(pool, distribution),
             rarity_groups,
             type_filter_options: type_filter_options(pool),
             color_filter_options: color_filter_options(pool),
@@ -498,6 +500,15 @@ pub struct PoolFilter {
     pub colors: Vec<DraftPoolGroupKind>,
     #[serde(default)]
     pub rarities: Vec<DraftPoolGroupKind>,
+    #[serde(default)]
+    pub mana_value: Option<ManaValueRange>,
+}
+
+/// Inclusive mana-value bounds, with no upper bound when `max` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManaValueRange {
+    pub min: u8,
+    pub max: Option<u8>,
 }
 
 impl PoolFilter {
@@ -506,6 +517,7 @@ impl PoolFilter {
             || !self.types.is_empty()
             || !self.colors.is_empty()
             || !self.rarities.is_empty()
+            || self.mana_value.is_some()
     }
 }
 
@@ -527,30 +539,221 @@ fn axis_matches(selected: &[DraftPoolGroupKind], kind: DraftPoolGroupKind) -> bo
 /// (review round 3). Classification is total (every axis has a residual
 /// bucket), so an unclassifiable listing entry cannot exist.
 pub fn filter_pool_listing(listing: &[DraftCardInstance], filter: &PoolFilter) -> Vec<String> {
-    if !filter.is_active() {
-        return listing
-            .iter()
-            .map(|card| card.instance_id.clone())
-            .collect();
-    }
-    let query = filter.query.trim().to_lowercase();
-
+    let matcher = PoolFilterMatcher::new(filter);
     listing
         .iter()
-        .filter(|card| {
-            (query.is_empty() || card.name.to_lowercase().contains(&query))
-                && (filter.types.is_empty()
-                    || type_memberships(card)
-                        .iter()
-                        .any(|kind| filter.types.contains(kind)))
-                && (filter.colors.is_empty()
-                    || color_memberships(card)
-                        .iter()
-                        .any(|kind| filter.colors.contains(kind)))
-                && axis_matches(&filter.rarities, rarity_group(card))
-        })
+        .filter(|card| matcher.matches(card))
         .map(|card| card.instance_id.clone())
         .collect()
+}
+
+/// `filter` prepared once for a listing: the per-card test every filtering
+/// path shares.
+struct PoolFilterMatcher<'a> {
+    filter: &'a PoolFilter,
+    query: String,
+}
+
+impl<'a> PoolFilterMatcher<'a> {
+    fn new(filter: &'a PoolFilter) -> Self {
+        Self {
+            filter,
+            query: filter.query.trim().to_lowercase(),
+        }
+    }
+
+    /// CR 205.2b + CR 105.2: a card matches a type or color selection through
+    /// any of its memberships, not only its exclusive presentation bucket.
+    fn matches(&self, card: &DraftCardInstance) -> bool {
+        let filter = self.filter;
+        (self.query.is_empty() || card.name.to_lowercase().contains(&self.query))
+            && (filter.types.is_empty()
+                || type_memberships(card)
+                    .iter()
+                    .any(|kind| filter.types.contains(kind)))
+            && (filter.colors.is_empty()
+                || color_memberships(card)
+                    .iter()
+                    .any(|kind| filter.colors.contains(kind)))
+            && axis_matches(&filter.rarities, rarity_group(card))
+            && filter.mana_value.as_ref().is_none_or(|range| {
+                card.cmc >= range.min && range.max.is_none_or(|max| card.cmc <= max)
+            })
+    }
+}
+
+/// Order requested by a limited-pool display within each primary group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolOrderKey {
+    ManaValue,
+    Color,
+    Type,
+    Rarity,
+    Name,
+}
+
+/// The primary grouping a limited-pool display requests: one of the four
+/// engine pool axes, each card in exactly one of its groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolGroupingKey {
+    ManaValue,
+    Color,
+    Type,
+    Rarity,
+}
+
+impl PoolGroupingKey {
+    fn groups(
+        self,
+        pool: &[DraftCardInstance],
+        distribution: Option<PackDistribution>,
+    ) -> Vec<DraftPoolGroup> {
+        let (order, classify) = self.axis();
+        match self {
+            Self::Type => {
+                let same_entry: fn(&DraftCardInstance, &DraftCardInstance) -> bool =
+                    match distribution {
+                        Some(PackDistribution::AllAtOnce) => same_card_printing,
+                        Some(
+                            PackDistribution::PickAndPass
+                            | PackDistribution::SharedStackPiles { .. },
+                        )
+                        | None => same_card_name,
+                    };
+                groups_for(pool, order, classify, true, same_entry)
+            }
+            Self::Color => groups_for(pool, order, classify, true, same_card_name),
+            Self::ManaValue => groups_for(pool, order, classify, false, same_card_name),
+            Self::Rarity => source_order_groups_for(pool, order, classify),
+        }
+    }
+
+    fn axis(
+        self,
+    ) -> (
+        &'static [DraftPoolGroupKind],
+        fn(&DraftCardInstance) -> DraftPoolGroupKind,
+    ) {
+        match self {
+            Self::ManaValue => (&CMC_GROUP_ORDER, mana_value_group),
+            Self::Color => (&COLOR_GROUP_ORDER, color_group),
+            Self::Type => (&TYPE_GROUP_ORDER, type_group),
+            Self::Rarity => (&RARITY_GROUP_ORDER, rarity_group),
+        }
+    }
+}
+
+/// What a limited-pool display asks of a listing of physical copies: its
+/// primary grouping, an optional secondary order within each group, and a
+/// filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolListingRequest {
+    /// Use the player view's distribution. Standalone pools group by name.
+    #[serde(default)]
+    pub distribution: Option<PackDistribution>,
+    pub grouping: PoolGroupingKey,
+    #[serde(default)]
+    pub order: Option<PoolOrderKey>,
+    #[serde(default)]
+    pub filter: PoolFilter,
+}
+
+/// One primary group of a projected listing, its copies in final order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolListingGroup {
+    pub kind: DraftPoolGroupKind,
+    pub instance_ids: Vec<String>,
+}
+
+/// The engine's final projection of a listing for one display request: the
+/// copies the filter keeps, by primary group in engine group order, each group
+/// in its final order; and the matching and total counts of the listing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolListingProjection {
+    /// Non-empty groups only.
+    pub groups: Vec<PoolListingGroup>,
+    /// Copies of the listing the filter keeps.
+    pub matching: usize,
+    /// Copies in the listing.
+    pub total: usize,
+}
+
+/// The single ordering and filtering authority for a limited-pool display:
+/// every listing copy the filter keeps, grouped by the requested axis (the
+/// exclusive presentation groups, in engine group order), and ordered within
+/// its group by the secondary key — or, without one, in the group's own
+/// engine order (mana value then name under color and type, name under mana
+/// value, listing order under rarity, as [`DraftPoolGroups`] orders them).
+/// Name and instance id break ties under a secondary key. The display renders
+/// exactly this order and these counts; virtual additions are not physical
+/// copies and stay outside it.
+pub fn project_pool_listing(
+    listing: &[DraftCardInstance],
+    request: &PoolListingRequest,
+) -> PoolListingProjection {
+    let (group_order, classify) = request.grouping.axis();
+    let matcher = PoolFilterMatcher::new(&request.filter);
+    let group_rank = |order: &[DraftPoolGroupKind], group| {
+        order
+            .iter()
+            .position(|&kind| kind == group)
+            .expect("the group order includes every classifier result")
+    };
+    let matching = listing.iter().filter(|card| matcher.matches(card));
+    let Some(key) = request.order else {
+        // Reuse the published order, including Sealed's first-seen printing
+        // order within each name under Type.
+        let kept: Vec<_> = matching.cloned().collect();
+        let groups = request
+            .grouping
+            .groups(&kept, request.distribution)
+            .into_iter()
+            .map(|group| PoolListingGroup {
+                kind: group.kind,
+                instance_ids: group
+                    .cards
+                    .into_iter()
+                    .flat_map(|entry| entry.instance_ids)
+                    .collect(),
+            })
+            .collect();
+        return PoolListingProjection {
+            groups,
+            matching: kept.len(),
+            total: listing.len(),
+        };
+    };
+    let mut kept: Vec<_> = matching.collect();
+    kept.sort_by_cached_key(|&card| {
+        let group = group_rank(group_order, classify(card));
+        let rank = match key {
+            PoolOrderKey::ManaValue => usize::from(card.cmc),
+            PoolOrderKey::Color => group_rank(&COLOR_GROUP_ORDER, color_group(card)),
+            PoolOrderKey::Type => group_rank(&TYPE_GROUP_ORDER, type_group(card)),
+            PoolOrderKey::Rarity => group_rank(&RARITY_GROUP_ORDER, rarity_group(card)),
+            PoolOrderKey::Name => 0,
+        };
+        (group, rank, card.name.as_str(), card.instance_id.as_str())
+    });
+
+    let mut groups: Vec<PoolListingGroup> = Vec::new();
+    for card in &kept {
+        let kind = classify(card);
+        match groups.last_mut() {
+            Some(group) if group.kind == kind => group.instance_ids.push(card.instance_id.clone()),
+            _ => groups.push(PoolListingGroup {
+                kind,
+                instance_ids: vec![card.instance_id.clone()],
+            }),
+        }
+    }
+    PoolListingProjection {
+        groups,
+        matching: kept.len(),
+        total: listing.len(),
+    }
 }
 
 /// The live state of a [`PackDistribution::SharedStackPiles`] turn, projected
@@ -837,7 +1040,8 @@ pub struct DraftPlayerView {
     /// derived: the client must never re-derive it from the set codes.
     /// Rendered by `PoolPanel` (the grant lines) and by `LimitedDeckBuilder`
     /// (the addable list); the caps and the CR 903.13e commander-condition stay
-    /// engine-enforced in `validate_limited_deck`.
+    /// engine-enforced in `validate_limited_deck`. At most
+    /// [`MAX_VIEW_GRANTABLE_COMMANDER_FILLERS`] entries.
     pub grantable_commander_fillers: Vec<GrantableCommanderFiller>,
     /// CR 903.13f(3): every set this draft was latched to, as OPAQUE courier
     /// tokens for the engine functions that map contained sets to a
@@ -1516,20 +1720,15 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
     // pick-and-pass kind's pool is not chunked into packs. The split follows the
     // per-pack sizes the session recorded rather than a single uniform chunk
     // width, because a multi-set event's boosters differ in size.
-    let (sealed_packs, pool_groups) = match distribution {
-        PackDistribution::AllAtOnce => (
-            Some(split_by_pack_size(&pool, session)),
-            DraftPoolGroups::from_pool_with_type_grouping(
-                &pool,
-                &session.config.source,
-                same_card_printing,
-            ),
-        ),
-        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => (
-            None,
-            DraftPoolGroups::from_pool(&pool, &session.config.source),
-        ),
+    let sealed_packs = match distribution {
+        PackDistribution::AllAtOnce => Some(split_by_pack_size(&pool, session)),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => None,
     };
+    let pool_groups = DraftPoolGroups::from_pool_with_distribution(
+        &pool,
+        &session.config.source,
+        Some(distribution),
+    );
 
     let is_drafting = session.status == DraftStatus::Drafting;
 
@@ -2162,6 +2361,17 @@ mod tests {
 
     use engine::types::player::PlayerId;
 
+    // CR 903.13e: every set the rule names, contained in one draft, concedes
+    // its fillers; the view's cap holds them all, so no guest refuses a view a
+    // host can build.
+    #[test]
+    fn every_conceded_filler_fits_the_view_cap() {
+        let conceded =
+            engine::game::deck_validation::draft_set_concessions_for(["CMR", "CMM", "CLB"]);
+        assert!(!conceded.fillers.is_empty());
+        assert!(conceded.fillers.len() <= MAX_VIEW_GRANTABLE_COMMANDER_FILLERS);
+    }
+
     fn test_session(pod_size: u8) -> (DraftSession, FixturePackSource) {
         let config = DraftConfig {
             flow: crate::types::DraftFlow::LegacyBarrier,
@@ -2620,6 +2830,349 @@ mod tests {
             cube_view.pool_groups.workspace_row_classification,
             set_view.pool_groups.workspace_row_classification
         );
+    }
+
+    /// Every copy of a listing ordered by each secondary key, inside one
+    /// primary group (all the copies share a rarity, so grouping by rarity
+    /// leaves a single group); name and instance id break ties.
+    #[test]
+    fn project_pool_listing_orders_a_group_by_each_secondary_key() {
+        let mut adept = draft_card("Adept", &["W"], 7, "Artifact Creature — Wizard");
+        adept.instance_id = "adept-2".to_string();
+        let mut copy = adept.clone();
+        copy.instance_id = "adept-1".to_string();
+        let mut rare = adept.clone();
+        rare.instance_id = "adept-rare".to_string();
+        rare.rarity = "rare".to_string();
+        let mut relic = draft_card("Relic", &[], 8, "Artifact");
+        relic.rarity.clear();
+        let mut alpha = draft_card("Alpha", &["W", "U"], 8, "Sorcery");
+        alpha.rarity = "mythic".to_string();
+        let mut pool = vec![
+            adept,
+            relic,
+            alpha,
+            rare,
+            draft_card("Zenith", &["W"], 6, "Creature"),
+            draft_card("Basin", &[], 0, "Land"),
+            copy,
+        ];
+        // Same color, different rarities. Name and id alone put the rare
+        // copy after both common copies.
+        let by_rarity = project_pool_listing(
+            &pool,
+            &PoolListingRequest {
+                distribution: None,
+                grouping: PoolGroupingKey::Color,
+                order: Some(PoolOrderKey::Rarity),
+                filter: PoolFilter::default(),
+            },
+        );
+        let white = by_rarity
+            .groups
+            .iter()
+            .find(|group| group.kind == DraftPoolGroupKind::White)
+            .unwrap();
+        assert_eq!(
+            white.instance_ids,
+            ["adept-rare", "adept-1", "adept-2", "Zenith"]
+        );
+
+        for card in &mut pool {
+            card.rarity = "cube".to_string();
+        }
+        let ordered = |order: PoolOrderKey| -> Vec<String> {
+            let projection = project_pool_listing(
+                &pool,
+                &PoolListingRequest {
+                    distribution: None,
+                    grouping: PoolGroupingKey::Rarity,
+                    order: Some(order),
+                    filter: PoolFilter::default(),
+                },
+            );
+            assert_eq!(projection.groups.len(), 1, "{order:?}");
+            assert_eq!((projection.matching, projection.total), (7, 7));
+            projection
+                .groups
+                .into_iter()
+                .flat_map(|group| group.instance_ids)
+                .collect()
+        };
+
+        for (key, expected) in [
+            (
+                PoolOrderKey::ManaValue,
+                [
+                    "Basin",
+                    "Zenith",
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Alpha",
+                    "Relic",
+                ],
+            ),
+            (
+                PoolOrderKey::Color,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Zenith",
+                    "Alpha",
+                    "Basin",
+                    "Relic",
+                ],
+            ),
+            (
+                PoolOrderKey::Type,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Zenith",
+                    "Alpha",
+                    "Relic",
+                    "Basin",
+                ],
+            ),
+            (
+                PoolOrderKey::Name,
+                [
+                    "adept-1",
+                    "adept-2",
+                    "adept-rare",
+                    "Alpha",
+                    "Basin",
+                    "Relic",
+                    "Zenith",
+                ],
+            ),
+        ] {
+            assert_eq!(ordered(key), expected, "{key:?}");
+        }
+    }
+
+    /// The final order is the primary group first (engine group order), then
+    /// the secondary key within each group: a combined order no display has
+    /// to assemble.
+    #[test]
+    fn project_pool_listing_groups_first_then_orders_within_each_group() {
+        let pool = [
+            draft_card("Wall", &["W"], 4, "Creature"),
+            draft_card("Bolt", &["R"], 1, "Instant"),
+            draft_card("Angel", &["W"], 5, "Creature"),
+            draft_card("Ponder", &["U"], 1, "Sorcery"),
+            draft_card("Ogre", &["R"], 3, "Creature"),
+            draft_card("Island", &[], 0, "Basic Land — Island"),
+            draft_card("Seat of the Synod", &[], 0, "Artifact Land"),
+        ];
+        let projection = project_pool_listing(
+            &pool,
+            &PoolListingRequest {
+                distribution: None,
+                grouping: PoolGroupingKey::Type,
+                order: Some(PoolOrderKey::Name),
+                filter: PoolFilter::default(),
+            },
+        );
+        let groups: Vec<(DraftPoolGroupKind, Vec<&str>)> = projection
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.kind,
+                    group.instance_ids.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (DraftPoolGroupKind::Creature, vec!["Angel", "Ogre", "Wall"]),
+                (DraftPoolGroupKind::Instant, vec!["Bolt"]),
+                (DraftPoolGroupKind::Sorcery, vec!["Ponder"]),
+                // The exclusive presentation bucket of an artifact land is Artifact.
+                (DraftPoolGroupKind::Artifact, vec!["Seat of the Synod"]),
+                (DraftPoolGroupKind::Land, vec!["Island"]),
+            ]
+        );
+    }
+
+    /// Without a secondary key each group keeps the order the pool groups
+    /// publish, on every axis, so the boards and the lists agree.
+    #[test]
+    fn project_pool_listing_without_an_order_matches_the_published_group_order() {
+        let mut pool = vec![
+            draft_card("Wall", &["W"], 4, "Creature"),
+            draft_card("Bolt", &["R"], 1, "Instant"),
+            draft_card("Angel", &["W"], 5, "Creature"),
+            draft_card("Ponder", &["U"], 1, "Sorcery"),
+            draft_card("Ogre", &["R"], 3, "Creature"),
+            draft_card("Bear", &["G"], 2, "Creature"),
+            draft_card("Bear", &["G"], 2, "Creature"),
+        ];
+        pool[6].instance_id = "Bear-2".to_string();
+        pool[1].rarity = "rare".to_string();
+        pool[4].rarity = "mythic".to_string();
+        let groups = DraftPoolGroups::from_pool(&pool, &DraftSource::single_set("TST"));
+        assert_default_listing_order(&pool, &groups, None);
+    }
+
+    fn interleaved_printings_view(kind: DraftKind) -> DraftPlayerView {
+        use engine::types::card_printing::CardPrinting;
+
+        let (mut session, _) = test_session(2);
+        session.kind = kind;
+        session.config.kind = session.kind;
+        session.status = DraftStatus::Deckbuilding;
+        session.pools[0] = [("ELD", "59"), ("DOM", "60"), ("ELD", "59")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (set, number))| {
+                let mut card = draft_card("Opt", &["U"], 1, "Instant");
+                card.instance_id = format!("{set}-{index}");
+                card.set_code = set.into();
+                card.collector_number = number.into();
+                card.printing = Some(CardPrinting::owner(set, number));
+                card
+            })
+            .collect();
+        filter_for_player(&session, 0)
+    }
+
+    #[test]
+    fn pick_and_pass_listing_matches_published_groups_for_interleaved_printings() {
+        let view = interleaved_printings_view(DraftKind::Premier);
+        assert_eq!(
+            view.pool_groups.type_groups[0].cards[0].instance_ids,
+            ["ELD-0", "DOM-1", "ELD-2"]
+        );
+        assert_default_listing_order(&view.pool, &view.pool_groups, Some(view.distribution));
+    }
+
+    #[test]
+    fn sealed_listing_matches_published_groups_for_interleaved_printings() {
+        let view = interleaved_printings_view(DraftKind::Sealed);
+        assert_eq!(
+            view.pool_groups.type_groups[0].cards[0].instance_ids,
+            ["ELD-0", "ELD-2"]
+        );
+        assert_default_listing_order(&view.pool, &view.pool_groups, Some(view.distribution));
+    }
+
+    fn assert_default_listing_order(
+        pool: &[DraftCardInstance],
+        groups: &DraftPoolGroups,
+        distribution: Option<PackDistribution>,
+    ) {
+        for (grouping, published) in [
+            (PoolGroupingKey::Color, &groups.color_groups),
+            (PoolGroupingKey::Type, &groups.type_groups),
+            (PoolGroupingKey::ManaValue, &groups.cmc_groups),
+            (PoolGroupingKey::Rarity, &groups.rarity_groups),
+        ] {
+            let projection = project_pool_listing(
+                pool,
+                &PoolListingRequest {
+                    distribution,
+                    grouping,
+                    order: None,
+                    filter: PoolFilter::default(),
+                },
+            );
+            let expected: Vec<PoolListingGroup> = published
+                .iter()
+                .map(|group| PoolListingGroup {
+                    kind: group.kind,
+                    instance_ids: group
+                        .cards
+                        .iter()
+                        .flat_map(|entry| entry.instance_ids.clone())
+                        .collect(),
+                })
+                .collect();
+            assert_eq!(projection.groups, expected, "{grouping:?}");
+        }
+    }
+
+    /// The filter narrows the projection, which reports how many copies of
+    /// the listing match and how many it holds.
+    #[test]
+    fn project_pool_listing_filters_and_counts_the_listing() {
+        let pool = [
+            draft_card("Oak Six", &["G"], 6, "Creature"),
+            draft_card("Oak Seven", &["G"], 7, "Creature"),
+            draft_card("Ash Eight", &["G", "W"], 8, "Artifact Creature"),
+            draft_card("Oak Black", &["B"], 8, "Creature"),
+        ];
+        let projection = project_pool_listing(
+            &pool,
+            &serde_json::from_str(
+                r#"{"grouping":"color","order":"name","filter":{"colors":["green"],"mana_value":{"min":7,"max":null}}}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            projection,
+            PoolListingProjection {
+                groups: vec![
+                    PoolListingGroup {
+                        kind: DraftPoolGroupKind::Green,
+                        instance_ids: vec!["Oak Seven".to_string()],
+                    },
+                    PoolListingGroup {
+                        kind: DraftPoolGroupKind::Multicolor,
+                        instance_ids: vec!["Ash Eight".to_string()],
+                    },
+                ],
+                matching: 2,
+                total: 4,
+            }
+        );
+        // An unfiltered request on an empty listing is empty.
+        let empty = project_pool_listing(
+            &[],
+            &serde_json::from_str(r#"{"grouping":"mana_value"}"#).unwrap(),
+        );
+        assert_eq!(empty, PoolListingProjection::default());
+    }
+
+    #[test]
+    fn filter_pool_listing_combines_mana_value_bounds_with_other_axes() {
+        let pool = [
+            draft_card("Oak Six", &["G"], 6, "Creature"),
+            draft_card("Oak Seven", &["G"], 7, "Creature"),
+            draft_card("Oak Eight", &["G", "W"], 8, "Artifact Creature"),
+            draft_card("Oak Black", &["B"], 8, "Creature"),
+            draft_card("Oak Relic", &["G"], 8, "Artifact"),
+            draft_card("Ash Eight", &["G"], 8, "Creature"),
+            DraftCardInstance {
+                rarity: "rare".to_string(),
+                ..draft_card("Oak Rare", &["G"], 8, "Creature")
+            },
+        ];
+        let mut filter: PoolFilter =
+            serde_json::from_str(r#"{"mana_value":{"min":6,"max":7}}"#).unwrap();
+        assert!(filter.is_active());
+        assert_eq!(
+            filter_pool_listing(&pool, &filter),
+            ["Oak Six", "Oak Seven"]
+        );
+
+        filter.mana_value = Some(ManaValueRange { min: 7, max: None });
+        filter.query = "OAK".to_string();
+        filter.types = vec![DraftPoolGroupKind::Creature];
+        filter.colors = vec![DraftPoolGroupKind::Green];
+        filter.rarities = vec![DraftPoolGroupKind::Common];
+        assert_eq!(
+            filter_pool_listing(&pool, &filter),
+            ["Oak Seven", "Oak Eight"]
+        );
+
+        let legacy_filter: PoolFilter = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_filter.is_active());
     }
 
     #[test]

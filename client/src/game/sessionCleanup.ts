@@ -42,8 +42,13 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   });
   useUiStore.getState().setPendingAbilityChoice(null);
   useUiStore.getState().setEnchantmentsDialogPlayer(null);
+  useUiStore.getState().setSchemesDialogOpen(false);
   useUiStore.getState().setAttachmentFanHost(null);
-  useUiStore.getState().setMobileHandGesture(null);
+  useUiStore.setState({
+    mobileHandGesture: null,
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
+  });
   useUiStore.getState().resetTurnBanner();
   useUiStore.getState().resetDiceRoll();
   useUiStore.getState().resetScryOutcome();

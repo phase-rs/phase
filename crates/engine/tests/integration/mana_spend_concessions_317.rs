@@ -3,6 +3,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::mana_sources::{
     activatable_land_mana_options, activatable_mana_source_selections,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -414,7 +415,10 @@ fn contamination_prevents_shimmering_grotto_from_paying_z() {
                 })
                 .expect("Grotto's free tap ability is offered");
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                })
                 .unwrap();
         }
         let mana_type = if contaminated {
@@ -501,6 +505,7 @@ fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() 
     runner
         .act(GameAction::TapLandForMana {
             selection: tap.semantic_selection(runner.state()).unwrap(),
+            payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
     assert!(runner.state().objects[&marvin].tapped);
@@ -1085,6 +1090,9 @@ fn chosen_player_mana_resumes_the_activation_payment_it_interrupted() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    assert_eq!(runner.state().objects[&shrieker].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&shrieker].power(Reader::Outside),
+        Some(4)
+    );
     assert!(runner.state().players[0].mana_pool.is_empty());
 }

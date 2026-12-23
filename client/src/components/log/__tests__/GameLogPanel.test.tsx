@@ -1,17 +1,31 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineSnapshot, GameLogEntry } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameLogPanel } from "../GameLogPanel.tsx";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+  useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
 
 function entry(
   seq: number,
@@ -90,7 +104,8 @@ describe("GameLogPanel", () => {
 
     const drawer = screen.getByRole("heading", { name: "Game Log" }).closest("aside");
     expect(drawer).not.toBeNull();
-    expect(drawer).toHaveClass("relative", "z-40");
+    expect(drawer).toHaveClass("relative");
+    expect(drawer!.style.zIndex).toBe(String(GAME_Z.gameLog));
   });
 
   it("follows appended entries only when the reader is at the bottom", () => {
@@ -116,8 +131,32 @@ describe("GameLogPanel", () => {
     act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(2, "Unread event")] }));
 
     expect(log.scrollTop).toBe(24);
-    expect(screen.getByRole("button", { name: "Jump to latest (1)" })).toBeInTheDocument();
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    // The shortcut must stay reachable without scrolling past unread entries.
+    expect(screen.getByRole("group", { name: "Log view" })).toContainElement(jump);
+    fireEvent.click(jump);
+    expect(log.scrollTop).toBe(280);
+    expect(jump).not.toBeInTheDocument();
     expect(requestFrame).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the unread shortcut until both scrollports reveal the latest event", () => {
+    render(<GameLogPanel />);
+    const log = entriesRegion();
+    const body = log.parentElement!;
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 100 });
+    setScrollMetrics(body, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(1, "Unread event")] }));
+    fireEvent.scroll(log);
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    fireEvent.scroll(log);
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    expect(jump).toBeInTheDocument();
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    expect(jump).not.toBeInTheDocument();
   });
 
   it("tracks unread entries after the capped history rolls and clears them for a reset history", () => {
@@ -452,6 +491,39 @@ describe("GameLogPanel", () => {
     expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
+  it("keeps a log opened on a narrow screen while the game was still loading", () => {
+    setViewportWidth(900);
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ logPanelOpen: false });
+    render(<GameLogPanel />);
+
+    act(() => useUiStore.getState().setLogPanelOpenByUser(true));
+    // The loaded game installs its state and its session together.
+    act(() => {
+      useGameStore.setState({
+        gameState: buildGameState({ waiting_for: buildPriorityWaitingFor() }),
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+      });
+    });
+
+    expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
+  });
+
+  it("re-applies the remembered choice when a finished game is cleared for the next one", () => {
+    setViewportWidth(900);
+    render(<GameLogPanel />);
+    act(() => useUiStore.getState().setLogPanelOpen(true));
+
+    act(() => {
+      useGameStore.setState({
+        gameState: null,
+        gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+      });
+    });
+
+    expect(useUiStore.getState().logPanelOpen).toBe(false);
+  });
+
   it("does not remember the game-over reveal as a user choice", () => {
     usePreferencesStore.setState({ logPanelLastChoice: "closed" });
     useUiStore.setState({ logPanelOpen: false });
@@ -521,6 +593,94 @@ describe("GameLogPanel", () => {
       inspectedCardName: "Pithing Needle",
       previewSticky: true,
     });
+  });
+
+  function renderDoubleFacedLogCard() {
+    setViewportWidth(1440);
+    usePreferencesStore.setState({ cardPreviewMode: "follow", showCardPreviewFooter: true });
+    const land = buildGameObject({
+      id: 42,
+      name: "Bala Ged Sanctuary",
+      zone: "Battlefield",
+      tapped: true,
+      transformed: true,
+      card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
+      printed_ref: { oracle_id: "bala-ged", face_name: "Bala Ged Sanctuary" },
+      back_face: {
+        name: "Bala Ged Recovery",
+        power: null,
+        toughness: null,
+        card_types: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: ["Green"], generic: 2 },
+        keywords: [],
+        abilities: [],
+        color: ["Green"],
+        printed_ref: { oracle_id: "bala-ged", face_name: "Bala Ged Recovery" },
+      },
+    });
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(land), battlefield: [land.id] }),
+      logHistory: [entry(0, "", {
+        category: "Zone",
+        segments: [
+          { type: "PlayerName", value: { player_id: 0, name: "Player 1" } },
+          { type: "Text", value: " plays " },
+          { type: "CardName", value: { object_id: land.id, name: land.name } },
+        ],
+      })],
+    });
+    render(<><GameLogPanel /><GameCardPreview /></>);
+
+    return { land, link: screen.getByRole("button", { name: land.name }) };
+  }
+
+  it("reveals Flip for a touch on a log card during a refusal", () => {
+    const { link } = renderDoubleFacedLogCard();
+    const touch = { pointerId: 1, pointerType: "touch" };
+    act(() => useUiStore.getState().suppressCardReturnPreview("return"));
+    try {
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
+      fireEvent(link, new PointerEvent("click", { bubbles: true, detail: 1, pointerType: "mouse" }));
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().releaseCardReturnPreview("return"));
+    }
+    expect(screen.getByRole("button", { name: /Flip/ })).toBeInTheDocument();
+  });
+
+  it.each(["mouse", "keyboard"])("keeps a desktop log preview non-blocking after %s activation", async (input) => {
+    const user = userEvent.setup();
+    const { land, link } = renderDoubleFacedLogCard();
+    if (input === "keyboard") {
+      // An unconsumed finger lift must not supply the native button's Enter click.
+      const touch = { pointerId: 1, pointerType: "touch" };
+      fireEvent.pointerDown(link, touch);
+      fireEvent.pointerUp(link, touch);
+      act(() => link.focus());
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(link);
+    }
+
+    const preview = (await screen.findByRole("img", { name: land.name })).closest<HTMLElement>("[data-card-preview]")!;
+    expect(useUiStore.getState().previewInput).toBe("other");
+    // jsdom doesn't hit-test the viewport. Check the surface's pointer-event
+    // contract, then exercise the permitted click through the dismiss listener.
+    expect(preview).toHaveClass("pointer-events-none");
+    expect(within(preview).getByText("Land")).toBeInTheDocument();
+    await user.keyboard("{Control>}");
+    expect(within(preview).getByRole("img", { name: "Bala Ged Recovery" })).toBeInTheDocument();
+    await user.keyboard("{/Control}");
+    expect(within(preview).getByRole("img", { name: land.name })).toBeInTheDocument();
+
+    const closeLog = screen.getByRole("button", { name: "Close game log" });
+    vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 300, 420));
+    const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(closeLog);
+    await user.pointer({ keys: "[MouseLeft]", target: closeLog, coords: { clientX: 1300, clientY: 30 } });
+    await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBeNull());
+    expect(hitTest).toHaveBeenCalledWith(1300, 30);
+    expect(useUiStore.getState().logPanelOpen).toBe(false);
   });
 
   it("copies filtered entries with their translated context and announces success", async () => {

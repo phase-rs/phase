@@ -29,6 +29,9 @@
       "type": "progressAvailable"
     },
     "canSubmit": true,
+    "interactionIds": [
+      "pass-turn-envelopes.0.1"
+    ],
     "opportunities": [
       {
         "interactionId": "pass-turn-envelopes.0.1",

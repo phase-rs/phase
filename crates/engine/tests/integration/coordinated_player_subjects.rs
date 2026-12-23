@@ -8,6 +8,7 @@
 //! Runtime rows drive the real cast / combat pipeline with verbatim Oracle text.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -158,7 +159,13 @@ fn tokens(
         .filter(|object| {
             object.controller == player && object.zone == Zone::Battlefield && object.name == name
         })
-        .map(|object| (object.power, object.toughness, object.tapped))
+        .map(|object| {
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside),
+                object.tapped,
+            )
+        })
         .collect()
 }
 

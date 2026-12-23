@@ -124,7 +124,7 @@ pub fn resolve(
     let finalize = ResolvedAbility::new(Effect::HeistExile, vec![], source_id, controller);
     state.park_ability_continuation(PendingContinuation::new(Box::new(finalize), state));
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         prior_choices: Default::default(),
         player: controller,
         cards: candidates,
@@ -133,7 +133,7 @@ pub fn resolve(
         constraint: None,
         source_id,
         reciprocal_role: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Heist,
@@ -189,8 +189,9 @@ pub fn resolve_exile(
             events,
         );
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
 

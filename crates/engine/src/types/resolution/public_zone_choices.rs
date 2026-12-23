@@ -27,6 +27,10 @@ impl PublicZoneChoices {
     pub(crate) fn push(&mut self, answer: PublicZoneChoice) {
         self.0.push(answer);
     }
+
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

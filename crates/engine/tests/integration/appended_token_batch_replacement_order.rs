@@ -24,6 +24,7 @@
 
 use engine::game::combat::creature_must_attack;
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, EffectKind};
@@ -228,7 +229,7 @@ fn the_token(runner: &GameRunner, subtype: &str) -> ObjectId {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -875,7 +876,7 @@ fn flip_printlifter(runner: &mut GameRunner, printlifter: ObjectId) -> Vec<GameE
     let mut events = runner
         .act(GameAction::TurnFaceUp {
             object_id: printlifter,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up")
         .events;
@@ -1206,7 +1207,7 @@ fn copy_counter_pause(first: &'static str, arrowheads: u32) {
     let arrows_copy = tokens_named(&runner, "Serrated Arrows")[0].id;
     assert_eq!(
         runner.state().objects[&arrows_copy]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("arrowhead".to_string()))
             .copied(),
         Some(arrowheads)

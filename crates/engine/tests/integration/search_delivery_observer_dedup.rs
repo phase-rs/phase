@@ -30,6 +30,7 @@
 //! corresponding no-trigger cases.
 
 use engine::ai_support::validated_candidate_actions_for_semantic_owner;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -49,7 +50,10 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
         .objects
         .get(&id)
         .expect("object must still be present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn add_mana(runner: &mut GameRunner, green: usize, black: usize, colorless: usize) {

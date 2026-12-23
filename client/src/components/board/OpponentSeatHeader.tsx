@@ -288,7 +288,7 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
               />
             ))}
             {designations.unboundedFamilies.map(
-              (u) => <UnboundedBadge key={u.family} family={u.family} state={u.state} touch="toggle" />,
+              (u) => <UnboundedBadge key={u.family} family={u.family} published touch="toggle" />,
             )}
             {isPhasedOut ? <StatusBadge label={t("player.phasedOut")} tone="neutral" /> : null}
             {player.companion ? <StatusBadge label={t("badges.companion")} /> : null}

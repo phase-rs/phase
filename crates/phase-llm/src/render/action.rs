@@ -32,7 +32,7 @@
 //! A few fields are the engine's bookkeeping and say nothing a reader can use;
 //! the walk leaves them out ([`INTERNAL_FIELDS`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine::analysis::decision_template::AnnouncementSubject;
 use engine::game::combat::{AttackTarget, BlockRequirement, CombatRequirement};
@@ -41,7 +41,8 @@ use engine::game::mana_sources::produced_mana_for_action;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::game_state::{
-    CopyTargetSlot, GameState, OutsideGameChoiceSource, PileSide, WaitingFor,
+    CopyTargetSlot, DamageRow, DistributionScope, GameState, OutsideGameChoiceSource, PileSide,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
@@ -559,6 +560,8 @@ enum FieldIds {
     /// CR 616.1: an index into the pending choice's replacement effects, named
     /// by the effect's source and text.
     Replacement,
+    /// CR 614.9: ordered shares of damage, including repeated recipients.
+    DamageDistribution,
     /// CR 119.7 + CR 119.8: an index into the pending redistributions, named
     /// by the life total each one gives each player.
     LifeRedistribution,
@@ -613,6 +616,17 @@ impl ActionIds<'_> {
             (GameAction::ChooseBranch { .. }, "index") => Some(FieldIds::Branch),
             (GameAction::OrderTriggers { .. }, "order") => Some(FieldIds::TriggerOrder),
             (GameAction::ChooseReplacement { .. }, "index") => Some(FieldIds::Replacement),
+            (GameAction::DistributeAmong { .. }, "distribution")
+                if matches!(
+                    self.state.waiting_for,
+                    WaitingFor::DistributeAmong {
+                        scope: DistributionScope::DamageReplacement { .. },
+                        ..
+                    }
+                ) =>
+            {
+                Some(FieldIds::DamageDistribution)
+            }
             (GameAction::SubmitLifeRedistribution { .. }, "option_index") => {
                 Some(FieldIds::LifeRedistribution)
             }
@@ -631,6 +645,106 @@ impl ActionIds<'_> {
     /// A player or object as the board names it ([`reference_label`]).
     fn named(&self, reference: TargetRef) -> String {
         reference_label(self.state, self.viewer, reference)
+    }
+
+    /// CR 109.5 + CR 616.1: the controller of a static ability's host can
+    /// decide whether to prevent damage. Virtual and redacted sources have
+    /// no visible host to name.
+    fn damage_host(&self, id: ObjectId) -> Option<ObjectId> {
+        let object = self.state.objects.get(&id)?;
+        (id != ObjectId(0) && object.display_visible_to_viewer).then_some(id)
+    }
+
+    /// Number otherwise identical objects once across the whole prompt,
+    /// so a host, origin, recipient or destination keeps its name in every option.
+    fn damage_names(&self) -> DeclarationNames<'_> {
+        let mut objects = BTreeSet::new();
+        let mut include =
+            |host: Option<ObjectId>, rows: &[DamageRow], destination: Option<&TargetRef>| {
+                objects.extend(host);
+                if let Some(TargetRef::Object(id)) = destination {
+                    objects.insert(*id);
+                }
+                for row in rows {
+                    objects.extend(row.source);
+                    objects.extend(row.via.iter().copied());
+                    for target in [&row.origin, &row.recipient]
+                        .into_iter()
+                        .chain(&row.additional_origins)
+                    {
+                        if let TargetRef::Object(id) = target {
+                            objects.insert(*id);
+                        }
+                    }
+                }
+            };
+        match &self.state.waiting_for {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                for candidate in candidates {
+                    if let Some(option) = &candidate.damage {
+                        include(
+                            self.damage_host(candidate.source_id),
+                            &option.rows,
+                            option.destination.as_ref(),
+                        );
+                    }
+                }
+            }
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, destination },
+                ..
+            } => include(None, rows, Some(destination)),
+            _ => {}
+        }
+        DeclarationNames::new(
+            self.state,
+            self.viewer,
+            &objects.into_iter().collect::<Vec<_>>(),
+        )
+    }
+
+    /// CR 615.7 + CR 616.1: one shield can offer several operations.
+    /// Keep the incoming sources and routes attached to the issued index.
+    fn damage_option(
+        names: &DeclarationNames<'_>,
+        rows: &[DamageRow],
+        destination: Option<&TargetRef>,
+        shares: Option<&[(TargetRef, u32)]>,
+    ) -> String {
+        let object = |id| names.name(TargetRef::Object(id));
+        let mut parts = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let source = row
+                .source
+                .map(object)
+                .unwrap_or_else(|| "unknown source".to_owned());
+            let mut hit = format!(
+                "hit #{} from {source} to {}, {} incoming, max {}",
+                row.occurrence,
+                names.name(row.recipient.clone()),
+                row.incoming,
+                row.max,
+            );
+            if row.origin != row.recipient || !row.additional_origins.is_empty() {
+                let origins = std::iter::once(&row.origin)
+                    .chain(&row.additional_origins)
+                    .map(|target| names.name(target.clone()))
+                    .collect::<Vec<_>>();
+                hit.push_str(&format!(", originally to {}", origins.join(" and ")));
+            }
+            if !row.via.is_empty() {
+                let path = row.via.iter().copied().map(object).collect::<Vec<_>>();
+                hit.push_str(&format!(", via {}", path.join(" then ")));
+            }
+            parts.push(match shares {
+                Some(distribution) => format!("{} from {hit}", distribution[index].1),
+                None => hit,
+            });
+        }
+        if let Some(target) = destination {
+            parts.push(format!("redirect to {}", names.name(target.clone())));
+        }
+        parts.join(", ")
     }
 
     /// `object, amount` for each pair, with the object named.
@@ -938,7 +1052,51 @@ impl IdNames for ActionIds<'_> {
                     return None;
                 };
                 let candidate = candidates.get(index()?)?;
-                sourced_text(&candidate.source_name, &candidate.description)
+                let Some(damage) = &candidate.damage else {
+                    return sourced_text(&candidate.source_name, &candidate.description);
+                };
+                let names = self.damage_names();
+                let host = self
+                    .damage_host(candidate.source_id)
+                    .map(|id| names.name(TargetRef::Object(id)));
+                let effect = sourced_text(
+                    host.as_deref().unwrap_or(&candidate.source_name),
+                    &candidate.description,
+                );
+                let detail =
+                    Self::damage_option(&names, &damage.rows, damage.destination.as_ref(), None);
+                Some(match effect {
+                    Some(effect) => format!("{effect}, {detail}"),
+                    None => detail,
+                })
+            }
+            FieldIds::DamageDistribution => {
+                let (
+                    GameAction::DistributeAmong { distribution },
+                    WaitingFor::DistributeAmong {
+                        scope: DistributionScope::DamageReplacement { rows, destination },
+                        ..
+                    },
+                ) = (self.action, &self.state.waiting_for)
+                else {
+                    return None;
+                };
+                // CR 614.9: bind by occurrence order, never by recipient alone.
+                if !distribution
+                    .iter()
+                    .map(|(target, _)| target)
+                    .eq(rows.iter().map(|row| &row.recipient))
+                {
+                    // Never fall back to walking the unfiltered action's
+                    // recipients when the projection withheld the rows.
+                    return Some("allocation unavailable".to_string());
+                }
+                Some(Self::damage_option(
+                    &self.damage_names(),
+                    rows,
+                    Some(destination),
+                    Some(distribution),
+                ))
             }
             FieldIds::LifeRedistribution => {
                 let WaitingFor::RedistributeLifeTotals { options, .. } = &self.state.waiting_for
@@ -1973,7 +2131,7 @@ mod tests {
         let labels: Vec<(ManaType, String)> = activatable_mana_actions_for_player(state, VIEWER)
             .iter()
             .filter_map(|action| match action {
-                GameAction::TapLandForMana { selection } => {
+                GameAction::TapLandForMana { selection, .. } => {
                     let ManaSourceOutput::Concrete(color) = selection.output else {
                         return None;
                     };
@@ -2214,7 +2372,13 @@ mod tests {
             ..selection(depths, ManaSourceQuantity::Fixed(1))
         };
         assert_eq!(
-            described(&board, GameAction::TapLandForMana { selection: stale }),
+            described(
+                &board,
+                GameAction::TapLandForMana {
+                    selection: stale,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto
+                }
+            ),
             "Tap Land For Mana (Selection: Ability Index 1, \
              Source Dark Depths (controlled by You))"
         );
@@ -2509,6 +2673,7 @@ mod tests {
                 source_id,
                 source_name: name.to_string(),
                 description: description.to_string(),
+                damage: None,
             }
         };
         let candidates = vec![
@@ -2541,6 +2706,7 @@ mod tests {
             source_id: ObjectId(0),
             source_name: String::new(),
             description: "Use the original found-card destination".to_string(),
+            damage: None,
         };
         assert_eq!(
             described(&board, GameAction::ChooseReplacement { index: 1 }),

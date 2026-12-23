@@ -148,7 +148,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, actor: PlayerId, seat: PlayerId) {
     apply(
         runner.state_mut(),
         actor,
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .expect("the land is tapped for mana");
 }

@@ -22,7 +22,7 @@ use super::card_type::CoreType;
 use super::counter::{parse_counter_type, CounterType};
 use super::mana::{ManaColor, ManaCost};
 use super::player::PlayerId;
-use super::text_grammar::{parse_number, OracleError};
+use super::text_grammar::{parse_companion_creature_restriction, parse_number, OracleError};
 
 pub use super::text_grammar::craft_materials_default;
 
@@ -78,7 +78,8 @@ mod replicate_tap_one {
     enum DisplayPayload<'a> {
         TapOne {
             filter: &'a TargetFilter,
-            tap_display: TapOneDisplay<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tap_display: Option<TapOneDisplay<'a>>,
         },
     }
 
@@ -94,6 +95,7 @@ mod replicate_tap_one {
     ) -> Result<S::Ok, S::Error> {
         DisplayPayload::TapOne {
             filter,
+            // CR 701.26a: Replicate's TapOne cost is tap-direction only.
             tap_display: TapOneDisplay::from_filter(filter),
         }
         .serialize(serializer)
@@ -225,6 +227,20 @@ mod replicate_codec_tests {
     }
 
     #[test]
+    fn replicate_tap_one_non_creature_filter_omits_tap_display() {
+        let artifact_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).controller(ControllerRef::You),
+        );
+        let keyword = Keyword::Replicate(ReplicateCost::TapOne(Box::new(artifact_filter.clone())));
+        let wire = serde_json::to_value(&keyword).unwrap();
+        assert_eq!(
+            wire,
+            json!({"Replicate": {"type": "TapOne", "filter": artifact_filter}})
+        );
+        assert_eq!(serde_json::from_value::<Keyword>(wire).unwrap(), keyword);
+    }
+
+    #[test]
     fn generic_tap_payment_gains_a_display_descriptor_on_round_trip() {
         let legacy = json!({
             "type": "TapCreatures",
@@ -241,10 +257,9 @@ mod replicate_codec_tests {
     }
 
     #[test]
-    fn replicate_payload_leaves_legacy_tap_x_owner_scoped_and_numeric_blight_decodable() {
+    fn legacy_tap_x_sentinel_is_refused_and_numeric_blight_decodes() {
         // CR 107.3a + CR 107.3f: a bare legacy tap-X sentinel can't say whether
-        // X was announced or chosen at resolution, so a standalone cost refuses
-        // it. Its owning ability decodes it (see LEGACY_TAP_COUNT_X_2026Q4).
+        // X was announced or chosen at resolution, so the cost refuses it.
         let tap = serde_json::from_value::<AbilityCost>(json!({
             "type": "TapCreatures",
             "count": u32::MAX,
@@ -2918,42 +2933,45 @@ fn capitalize_first(s: &str) -> String {
 }
 
 /// CR 702.139: Parse a companion condition string from Oracle text into a typed enum.
-/// Handles the 10 known companion cards by matching on distinctive phrases.
-fn parse_companion_condition(text: &str) -> CompanionCondition {
+fn parse_companion_condition(text: &str) -> Option<CompanionCondition> {
     let lower = text.to_lowercase();
+    let (condition, ()) = companion_condition_lead(&lower).ok()?;
+    match parse_companion_creature_restriction(condition) {
+        Ok((_, subtypes)) => return Some(CompanionCondition::CreatureTypeRestriction(subtypes)),
+        Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+        Err(nom::Err::Error(_)) => {}
+    }
 
     if let Ok((_, over)) = parse_companion_deck_size_over(&lower) {
-        return CompanionCondition::MinDeckSizeOver(over);
+        return Some(CompanionCondition::MinDeckSizeOver(over));
     }
 
     if parse_companion_singleton(&lower).is_ok() {
-        return CompanionCondition::Singleton;
+        return Some(CompanionCondition::Singleton);
     }
 
-    if lower.contains("even mana value") || lower.contains("even converted mana cost") {
-        CompanionCondition::EvenManaValues
-    } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
-        CompanionCondition::OddManaValues
-    } else if lower.contains("no two nonland") || lower.contains("singleton") {
-        CompanionCondition::Singleton
-    } else if lower.contains("share a card type") {
-        CompanionCondition::SharedCardType
-    } else if lower.contains("has an activated ability") {
-        CompanionCondition::PermanentsHaveActivatedAbilities
-    } else if lower.contains("more than one of the same mana symbol") {
-        CompanionCondition::NoRepeatedManaSymbols
-    } else if lower.contains("mana value 3 or greater") {
-        CompanionCondition::MinManaValue(3)
-    } else if lower.contains("mana value 2 or less") {
-        CompanionCondition::MaxPermanentManaValue(2)
-    } else if lower.contains("cat") && lower.contains("elemental") {
-        // Kaheera: extract subtypes from the condition text
-        let subtypes = extract_companion_subtypes(&lower);
-        CompanionCondition::CreatureTypeRestriction(subtypes)
-    } else {
-        // Fallback: attempt to identify by partial matching
-        CompanionCondition::SharedCardType
-    }
+    Some(
+        if lower.contains("even mana value") || lower.contains("even converted mana cost") {
+            CompanionCondition::EvenManaValues
+        } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
+            CompanionCondition::OddManaValues
+        } else if lower.contains("no two nonland") || lower.contains("singleton") {
+            CompanionCondition::Singleton
+        } else if lower.contains("share a card type") {
+            CompanionCondition::SharedCardType
+        } else if lower.contains("has an activated ability") {
+            CompanionCondition::PermanentsHaveActivatedAbilities
+        } else if lower.contains("more than one of the same mana symbol") {
+            CompanionCondition::NoRepeatedManaSymbols
+        } else if lower.contains("mana value 3 or greater") {
+            CompanionCondition::MinManaValue(3)
+        } else if lower.contains("mana value 2 or less") {
+            CompanionCondition::MaxPermanentManaValue(2)
+        } else {
+            // Fallback: attempt to identify by partial matching
+            CompanionCondition::SharedCardType
+        },
+    )
 }
 
 /// CR 702.139a + CR 702.139b: the deck-size companion condition, written
@@ -3015,21 +3033,6 @@ fn parse_companion_singleton(input: &str) -> super::text_grammar::OracleResult<'
         ),
     ))
     .parse(rest)
-}
-
-/// Extract creature subtypes from Kaheera-style companion condition text.
-fn extract_companion_subtypes(text: &str) -> Vec<String> {
-    let known_types = ["cat", "elemental", "nightmare", "dinosaur", "beast"];
-    known_types
-        .iter()
-        .filter(|t| text.contains(**t))
-        .map(|t| {
-            let mut c = t.chars();
-            c.next()
-                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                .unwrap_or_default()
-        })
-        .collect()
 }
 
 /// Parse a mana cost string into ManaCost. Supports both MTGJSON format ({1}{W})
@@ -3425,7 +3428,11 @@ impl FromStr for Keyword {
                     });
                 }
                 "partner" => return Ok(Keyword::Partner(PartnerType::With(p.clone()))),
-                "companion" => return Ok(Keyword::Companion(parse_companion_condition(p))),
+                "companion" => {
+                    return Ok(parse_companion_condition(p)
+                        .map(Keyword::Companion)
+                        .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
+                }
                 "commanderninjutsu" | "commander ninjutsu" => {
                     return Ok(Keyword::CommanderNinjutsu(parse_keyword_mana_cost(p)))
                 }
@@ -5057,6 +5064,37 @@ pub mod test_helpers {
 mod tests {
     use super::test_helpers::{pay_life_cost, payload_bearing_samples};
     use super::*;
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_colon_form_accepts_an() {
+        let keyword = "Companion:Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            Keyword::from_str(keyword).unwrap(),
+            Keyword::Companion(CompanionCondition::CreatureTypeRestriction(vec![
+                "Elf".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_colon_form_rejects_malformed_conditions() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let keyword = format!("Companion:Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                keyword.parse::<Keyword>().unwrap(),
+                Keyword::Unknown(keyword)
+            );
+        }
+    }
 
     /// CR 702.16k + CR 608.2c: "protection from that player" names the player
     /// targeted by the enclosing ability, not a card type. The atomic-quality

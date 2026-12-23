@@ -200,7 +200,6 @@ impl Gamble {
         };
         let state = self.runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         self.act(GameAction::ChooseOption {
             choice: opponent.0.to_string(),

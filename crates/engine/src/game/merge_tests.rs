@@ -10,6 +10,7 @@
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::merge::*;
+use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameScenario, P0};
 use crate::types::ability::{ForwardedResultContext, TargetFilter};
 use crate::types::events::GameEvent;
@@ -108,8 +109,8 @@ fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
     );
     // CR 730.2a: topmost (rider) characteristics copied onto the survivor.
     assert_eq!(survivor.name, "Rider");
-    assert_eq!(survivor.power, Some(4));
-    assert_eq!(survivor.toughness, Some(4));
+    assert_eq!(survivor.power(Reader::Outside), Some(4));
+    assert_eq!(survivor.toughness(Reader::Outside), Some(4));
     // The surviving object id is still the host's id (continuity).
     assert!(state.objects.contains_key(&host));
 }
@@ -128,8 +129,8 @@ fn merge_bottom_keeps_targets_own_characteristics() {
         "topmost-first order: host on top, rider underneath"
     );
     assert_eq!(survivor.name, "Host");
-    assert_eq!(survivor.power, Some(2));
-    assert_eq!(survivor.toughness, Some(2));
+    assert_eq!(survivor.power(Reader::Outside), Some(2));
+    assert_eq!(survivor.toughness(Reader::Outside), Some(2));
 }
 
 #[test]
@@ -921,8 +922,12 @@ fn merge_survivor_reverts_to_its_own_card_on_leave() {
     let survivor = state.objects.get(&host).unwrap();
     // CR 730.3 + CR 400.7: reverted to its OWN card.
     assert_eq!(survivor.name, "Host", "survivor reverts to its own name");
-    assert_eq!(survivor.power, Some(2), "survivor reverts to its own power");
-    assert_eq!(survivor.toughness, Some(2));
+    assert_eq!(
+        survivor.power(Reader::Outside),
+        Some(2),
+        "survivor reverts to its own power"
+    );
+    assert_eq!(survivor.toughness(Reader::Outside), Some(2));
     assert!(
         survivor.base_keywords.contains(&Keyword::Flying),
         "keeps its own Flying"
@@ -980,7 +985,7 @@ fn merge_stacking_extends_stack_and_unions_all_abilities() {
     );
     // CR 730.2a: copiable characteristics come from the new topmost (rider2).
     assert_eq!(survivor.name, "Rider2");
-    assert_eq!(survivor.power, Some(6));
+    assert_eq!(survivor.power(Reader::Outside), Some(6));
     // CR 702.140e: union of ALL three components' abilities.
     assert!(survivor.keywords.contains(&Keyword::Flying), "host's");
     assert!(survivor.keywords.contains(&Keyword::Trample), "rider1's");
@@ -1024,7 +1029,7 @@ fn merge_stacking_bottom_rebuilds_layer_effect_without_rewriting_base() {
         "bottom re-merge keeps the original target topmost"
     );
     assert_eq!(survivor.name, "Host");
-    assert_eq!(survivor.power, Some(2));
+    assert_eq!(survivor.power(Reader::Outside), Some(2));
     assert!(survivor.keywords.contains(&Keyword::Flying), "host's");
     assert!(survivor.keywords.contains(&Keyword::Trample), "rider1's");
     assert!(survivor.keywords.contains(&Keyword::Lifelink), "rider2's");
@@ -1502,10 +1507,10 @@ mod cast_pipeline {
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.mana_cost = green_cost(1);
         obj.base_mana_cost = green_cost(1);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
-        obj.base_power = Some(4);
-        obj.base_toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
         obj.keywords.push(Keyword::Trample);
         obj.base_keywords.push(Keyword::Trample);
         obj.keywords.push(Keyword::Mutate(green_cost(2)));
@@ -1532,10 +1537,10 @@ mod cast_pipeline {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.keywords.push(Keyword::Flying);
         obj.base_keywords.push(Keyword::Flying);
         // Entered a prior turn: not summoning-sick. The merge must NOT reset this.
@@ -1872,10 +1877,10 @@ mod cast_pipeline {
             obj.base_card_types.core_types.push(CoreType::Creature);
             obj.mana_cost = green_cost(1);
             obj.base_mana_cost = green_cost(1);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
             obj.keywords.push(Keyword::Mutate(green_cost(2)));
             obj.base_keywords.push(Keyword::Mutate(green_cost(2)));
             obj.is_commander = true;

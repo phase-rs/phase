@@ -2,6 +2,7 @@
 //! (CR 608.2c + CR 115.1a), never the caster, never a second slot; "you control" still names the
 //! caster. Three seats: caster P0, declared player P1, bystander P2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_has_hexproof;
 use engine::parser::oracle::parse_oracle_text;
@@ -254,7 +255,7 @@ fn lives(r: &GameRunner) -> Vec<i32> {
 }
 
 fn damage(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id].damage_marked
+    r.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Slot `slot` offered something, and nothing controlled by `seat`.
@@ -414,7 +415,11 @@ fn yosei_taps_the_declared_players_permanents() {
         .add_creature_from_oracle(P0, "Yosei, the Morning Star", 5, 5, YOSEI)
         .id();
     let mut r = sc.build();
-    r.state_mut().objects.get_mut(&yosei).unwrap().damage_marked = 5;
+    r.state_mut()
+        .objects
+        .get_mut(&yosei)
+        .unwrap()
+        .set_damage_marked(5);
     r.act(GameAction::PassPriority).expect("pass");
     drive(&mut r, P1, &[]);
     assert_eq!(
@@ -448,7 +453,7 @@ fn aggressive_negotiations_counter_goes_on_the_casters_creature() {
     offered_only_to(&r, &offers, 1, P0);
     let counters = |id: ObjectId| {
         r.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -599,7 +604,11 @@ fn yosei_row(invalidate: &[Invalidate]) -> (GameRunner, Board) {
         .add_creature_from_oracle(P0, "Yosei, the Morning Star", 5, 5, YOSEI)
         .id();
     let mut r = sc.build();
-    r.state_mut().objects.get_mut(&yosei).unwrap().damage_marked = 5;
+    r.state_mut()
+        .objects
+        .get_mut(&yosei)
+        .unwrap()
+        .set_damage_marked(5);
     r.act(GameAction::PassPriority).expect("pass");
     drive(&mut r, P1, invalidate);
     assert_eq!(

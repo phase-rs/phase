@@ -4,6 +4,7 @@
 
 use engine::game::derived_views::derive_views;
 use engine::game::engine::{apply, start_game_with_starting_player};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -254,7 +255,7 @@ fn a_parked_resolution_frame_with_a_bare_total_restores() {
         .act(GameAction::DecideOptionalEffect { accept: true })
         .unwrap();
     for (creature, expected) in [(paragon, 3), (ally, 3), (opponent, 0)] {
-        let counters = &runner.state().objects[&creature].counters;
+        let counters = runner.state().objects[&creature].counters(Reader::Outside);
         assert_eq!(
             counters.get(&CounterType::Plus1Plus1).copied().unwrap_or(0),
             expected,

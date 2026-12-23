@@ -14,8 +14,9 @@ import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { GamePage } from "../GamePage.tsx";
 
-const { dispatchMock, dealAnimations } = vi.hoisted(() => ({
+const { dispatchMock, dealAnimations, reorderGroup } = vi.hoisted(() => ({
   dispatchMock: vi.fn(),
+  reorderGroup: { onReorder: undefined as ((order: number[]) => void) | undefined },
   dealAnimations: new Set<() => void>(),
 }));
 
@@ -54,6 +55,16 @@ vi.mock("framer-motion", async (importOriginal) => {
   });
   return {
     ...actual,
+    Reorder: {
+      ...actual.Reorder,
+      Group: (props: Omit<ReactModule.ComponentProps<typeof actual.Reorder.Group>, "values" | "onReorder"> & {
+        values: number[];
+        onReorder: (order: number[]) => void;
+      }) => {
+        reorderGroup.onReorder = props.onReorder;
+        return <actual.Reorder.Group {...props} />;
+      },
+    },
     motion: new Proxy(actual.motion, {
       get(target, key, receiver) {
         if (key === "div") return Div;
@@ -227,11 +238,7 @@ function openingCards() {
   expect(dialog).not.toBeNull();
   const images = within(dialog!).queryAllByAltText("Forest");
   expect(images.length).toBeGreaterThan(0);
-  return images.map((image) => {
-    const card = image.closest<HTMLElement>(".flex-shrink-0");
-    expect(card).not.toBeNull();
-    return card!;
-  });
+  return images.flatMap((image) => image.closest<HTMLElement>(".flex-shrink-0") ?? []);
 }
 
 function renderGamePage() {
@@ -393,6 +400,75 @@ describe("GamePage opening turn position", () => {
       expect(confirm!.disabled).toBe(false);
       fireEvent.click(confirm!);
       expect(dispatchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { label: "London mulligan", waitingFor: BOTTOM_TWO },
+      {
+        label: "forced opening-hand bottom",
+        waitingFor: {
+          type: "OpeningHandBottomCards",
+          data: { pending: [{ player: 0, count: 2 }], reason: { type: "TinyLeadersMultiCommander" } },
+        } satisfies WaitingFor,
+      },
+    ])("submits the dragged $label order without changing capped selection age", ({ waitingFor }) => {
+      dealOpeningHand(waitingFor, 100, 3);
+      renderGamePage();
+      finishDeal();
+      const [first, second, third] = openingCards();
+      fireEvent.click(first);
+      fireEvent.click(second);
+      const staleDrag = reorderGroup.onReorder;
+      expect(staleDrag).toBeTypeOf("function");
+      act(() => staleDrag!([101, 100]));
+      expect(first).toHaveTextContent("2");
+      expect(second).toHaveTextContent("1");
+      expect(useUiStore.getState().selectedCardIds).toEqual([100, 101]);
+
+      const confirm = screen.getByRole("button", { name: "Confirm Selection" });
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 100] } });
+
+      fireEvent.click(third);
+      expect(useUiStore.getState().selectedCardIds).toEqual([101, 102]);
+      act(() => staleDrag!([101, 100]));
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 102] } });
+
+      const moveEarlier = screen.getByRole("button", { name: "Move Forest at position 2 earlier" });
+      moveEarlier.focus();
+      fireEvent.keyDown(moveEarlier, { key: "ArrowLeft" });
+      expect(moveEarlier).toBeDisabled();
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [102, 101] } });
+
+      fireEvent.click(screen.getByRole("button", { name: "Move Forest at position 1 later" }));
+      fireEvent.click(confirm);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [101, 102] } });
+    });
+
+    it("excludes the card committed to Serum Powder from the placement order", () => {
+      dealOpeningHand({
+        type: "MulliganDecision",
+        data: {
+          free_first_mulligan: false,
+          pending: [{
+            player: 0, mulligan_count: 2,
+            phase: { type: "BottomCards", count: 2, then: { type: "UseSerumPowder", object_id: 101 } },
+          }],
+        },
+      }, 100, 3);
+      renderGamePage();
+      finishDeal();
+      const hand = openingCards();
+      expect(hand).toHaveLength(2);
+      hand.forEach((card) => fireEvent.click(card));
+      expect(useUiStore.getState().selectedCardIds).toEqual([100, 102]);
+      const drag = reorderGroup.onReorder;
+      expect(drag).toBeTypeOf("function");
+      act(() => drag!([102, 100]));
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [102, 100] } });
     });
 
     it("keeps bottom-card choices unlocked after the dealt hand is reordered", () => {
@@ -596,6 +672,8 @@ describe("GamePage opening turn position", () => {
       fireEvent.click(openingCards()[6]);
       expect(screen.queryByText("Selected 2 of 2")).not.toBeNull();
 
+      const staleDrag = reorderGroup.onReorder;
+      expect(staleDrag).toBeTypeOf("function");
       const state = useGameStore.getState().gameState!;
       act(() => useGameStore.setState({ gameState: {
         ...state,
@@ -605,6 +683,15 @@ describe("GamePage opening turn position", () => {
       expect(screen.queryByText("Selected 1 of 2")).not.toBeNull();
       expect(useUiStore.getState().selectedCardIds).toEqual([105]);
 
+      fireEvent.click(openingCards()[6]);
+      expect(useUiStore.getState().selectedCardIds).toEqual([105, 106]);
+      // The same id is now selected again, but the old drag was for a different occurrence.
+      act(() => staleDrag!([106, 105]));
+      const callsBeforeConfirm = dispatchMock.mock.calls.length;
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenCalledTimes(callsBeforeConfirm + 1);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [105, 106] } });
+      fireEvent.click(openingCards()[6]);
       fireEvent.click(openingCards()[0]);
       fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
       expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [105, 100] } });

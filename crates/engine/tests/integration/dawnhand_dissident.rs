@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::{path::Path, sync::OnceLock};
 
 use crate::support::shared_card_db;
@@ -198,8 +199,12 @@ fn pay_counters(runner: &mut GameRunner, blight_bearer: ObjectId, shield_bearer:
             ],
         })
         .expect("remove three mixed counters from two creatures");
-    assert!(runner.state().objects[&blight_bearer].counters.is_empty());
-    assert!(runner.state().objects[&shield_bearer].counters.is_empty());
+    assert!(runner.state().objects[&blight_bearer]
+        .counters(Reader::Outside)
+        .is_empty());
+    assert!(runner.state().objects[&shield_bearer]
+        .counters(Reader::Outside)
+        .is_empty());
 }
 
 #[test]
@@ -284,8 +289,12 @@ fn assert_scourge_cast_for_three_mana(runner: &mut GameRunner, scourge: ObjectId
 #[test]
 fn scourge_can_cast_itself_when_dawnhands_cost_is_unpayable() {
     let (mut runner, _, scourge, blight_bearer, shield_bearer) = scourge_exiled_by_dawnhand(0);
-    assert!(runner.state().objects[&shield_bearer].counters.is_empty());
-    let blight_counters = runner.state().objects[&blight_bearer].counters.clone();
+    assert!(runner.state().objects[&shield_bearer]
+        .counters(Reader::Outside)
+        .is_empty());
+    let blight_counters = runner.state().objects[&blight_bearer]
+        .counters(Reader::Outside)
+        .clone();
     assert_eq!(blight_counters.get(&CounterType::Minus1Minus1), Some(&2));
 
     assert!(offered(&runner, scourge));
@@ -294,7 +303,9 @@ fn scourge_can_cast_itself_when_dawnhands_cost_is_unpayable() {
         .expect("cast Eternal Scourge with its own permission");
     assert_scourge_cast_for_three_mana(&mut runner, scourge);
     assert_eq!(
-        runner.state().objects[&blight_bearer].counters,
+        runner.state().objects[&blight_bearer]
+            .counters(Reader::Outside)
+            .clone(),
         blight_counters
     );
 }
@@ -304,8 +315,12 @@ fn scourge_can_choose_which_payable_exile_permission_to_use() {
     for use_dawnhand in [false, true] {
         let (mut runner, dawnhand, scourge, blight_bearer, shield_bearer) =
             scourge_exiled_by_dawnhand(1);
-        let blight_counters = runner.state().objects[&blight_bearer].counters.clone();
-        let shield_counters = runner.state().objects[&shield_bearer].counters.clone();
+        let blight_counters = runner.state().objects[&blight_bearer]
+            .counters(Reader::Outside)
+            .clone();
+        let shield_counters = runner.state().objects[&shield_bearer]
+            .counters(Reader::Outside)
+            .clone();
         assert_eq!(blight_counters.get(&CounterType::Minus1Minus1), Some(&2));
         assert_eq!(shield_counters.get(&CounterType::Shield), Some(&1));
 
@@ -348,11 +363,15 @@ fn scourge_can_choose_which_payable_exile_permission_to_use() {
         assert_scourge_cast_for_three_mana(&mut runner, scourge);
         if !use_dawnhand {
             assert_eq!(
-                runner.state().objects[&blight_bearer].counters,
+                runner.state().objects[&blight_bearer]
+                    .counters(Reader::Outside)
+                    .clone(),
                 blight_counters
             );
             assert_eq!(
-                runner.state().objects[&shield_bearer].counters,
+                runner.state().objects[&shield_bearer]
+                    .counters(Reader::Outside)
+                    .clone(),
                 shield_counters
             );
         }
@@ -660,7 +679,7 @@ fn dawnhand_casts_for_the_second_seat_on_its_shared_team_turn() {
     for walker in [bearer, second_bearer] {
         assert_eq!(
             runner.state().objects[&walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1),
             Some(&2)
         );
@@ -721,7 +740,7 @@ fn counters_on_noncreatures_and_opposing_creatures_cannot_fund_the_cast() {
         .objects
         .get_mut(&shield_bearer)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .clear();
     assert!(!offered(&runner, card), "only two eligible counters remain");
 }
@@ -1013,12 +1032,12 @@ fn cost_projection_excludes_stun_protected_by_fear_of_sleep_paralysis() {
     let mut runner = scenario.build();
     runner.cast(serpent).x(5).resolve();
     assert_eq!(
-        runner.state().objects[&serpent].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&serpent].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         5
     );
     exile(&mut runner, dawnhand, retriever, serpent);
     assert_eq!(
-        runner.state().objects[&serpent].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&serpent].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         3
     );
 
@@ -1040,7 +1059,7 @@ fn cost_projection_excludes_stun_protected_by_fear_of_sleep_paralysis() {
         .expect("target Stonecoil with Fear's eerie trigger");
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&serpent].counters[&CounterType::Stun],
+        runner.state().objects[&serpent].counters(Reader::Outside)[&CounterType::Stun],
         1
     );
 
@@ -1057,7 +1076,10 @@ fn cost_projection_excludes_stun_protected_by_fear_of_sleep_paralysis() {
         }
     ));
     let state = runner.state();
-    assert_eq!(state.objects[&serpent].counters[&CounterType::Stun], 1);
+    assert_eq!(
+        state.objects[&serpent].counters(Reader::Outside)[&CounterType::Stun],
+        1
+    );
     let filtered = filter_state_for_viewer(state, P0);
     let views = derive_filtered_views(state, &filtered, Some(P0));
     assert_eq!(

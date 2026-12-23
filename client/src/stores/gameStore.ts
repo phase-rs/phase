@@ -32,14 +32,16 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
+import { announcedSince, arrivedNow } from "../animation/announcedEvents";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
+import { audioManager } from "../audio/AudioManager";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
-import { loadCheckpoints, loadGame, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
+import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
@@ -276,6 +278,10 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** The events that may be announced as news with the last accepted board,
+   *  unanimated catch-up included. A stale reply's events, and those a lost
+   *  connection or an undo overtook, reach only the history. */
+  announcedEvents: readonly GameEvent[] | null;
   /** Presentation eligibility of `events`; history remains available when false. */
   eventsPresented: boolean;
   eventHistory: GameEvent[];
@@ -349,6 +355,12 @@ interface GameStoreState {
    * takeback), so a presentation still waiting on an earlier play can drop it.
    * Transient. */
   rewindCount: number;
+  /** Counts the moments a refused interaction preview may be asked again: a takeback vote that
+   * ended (approved, declined, cancelled or withdrawn) and a paused game that resumed. The
+   * transport refuses a preview while a vote is open or while the host holds the game paused for
+   * an absent seat, and publishes no board when either ends without one, so this is the signal
+   * that the same selection can be asked again. Transient. */
+  previewRetryCount: number;
   /** The one-shot priority-mode pick the preference sync still has to send, or
    * has in flight (see `effectivePriorityPassingMode.ts`). Transient: `reset`
    * clears it. */
@@ -403,6 +415,8 @@ interface GameStoreState {
    * previews can prove they still describe the current engine snapshot.
    */
   engineCommitEpoch: number;
+  /** Presentation events explicitly paired with the last accepted snapshot, not its history. */
+  presentedEvents: ReadonlySet<GameEvent> | null;
   /**
    * Engine-returned mana sources for the spell currently being dragged. This
    * display state is cleared with every accepted engine snapshot.
@@ -419,6 +433,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "announcedEvents"
   | "eventsPresented"
   | "localPosition"
   | "waitingFor"
@@ -432,6 +447,7 @@ type CommitExtraState = Partial<Omit<GameStoreState,
   | "stuckDiagnostic"
   | "lastCommittedSeq"
   | "engineCommitEpoch"
+  | "presentedEvents"
   | "manaPaymentPreviewSourceIds">>;
 
 interface GameStoreActions {
@@ -506,6 +522,10 @@ interface GameStoreActions {
       events?: GameEvent[];
       /** False for catch-up batches retained as history without presentation. */
       presentEvents?: boolean;
+      /** Events queued for presentation of this exact pair; omitted on bare or superseded commits. */
+      presentedEvents?: readonly GameEvent[];
+      /** The part of `events` that may be announced as news; all of it when omitted. */
+      announcedEvents?: readonly GameEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -630,6 +650,7 @@ type LocalDelivery = {
 };
 
 export interface LocalGameBinding {
+  readonly retirement: AbortController;
   claim: LocalInstallAttempt;
   adapter: EngineAdapter;
   gameId: string | null;
@@ -708,6 +729,21 @@ export function bindLocalGame(
   return localBinding;
 }
 
+/** The events whose sound an answer keeps: what it cast, made or played. */
+const ANSWER_CUES: ReadonlySet<GameEvent["type"]> = new Set(["SpellCast", "TokenCreated", "LandPlayed"]);
+
+/**
+ * The sounds of an answer given through `dispatch`, which runs no animation: one
+ * of each kind. A caller checks that no other presenter on this seat gets the
+ * same events.
+ */
+function playAnsweredCues(events: GameEvent[]): void {
+  if (typeof document !== "undefined" && document.hidden) return;
+  for (const type of new Set(events.map((event) => event.type))) {
+    if (ANSWER_CUES.has(type)) audioManager.playSfx(type);
+  }
+}
+
 function createLocalGameBinding(
   claim: LocalInstallAttempt,
   position: LocalGamePosition,
@@ -715,6 +751,7 @@ function createLocalGameBinding(
   trusted?: TrustedLocalCapture,
 ): LocalGameBinding {
   return {
+    retirement: new AbortController(),
     claim, adapter: claim.adapter, gameId: target.gameId, generation: target.gameSessionGeneration,
     rewindCount: target.rewindCount, installation: position.installation, position,
     lastVerifiedGameNumber: position.gameNumber, delivery: [], delivered: new WeakMap(),
@@ -794,6 +831,7 @@ export function localReplacementSaveDelivery(intent: LocalReplacementSave): "cur
 
 export function retireLocalGameBinding(binding = localBinding): void {
   if (!binding || localBinding !== binding) return;
+  binding.retirement.abort();
   binding.deferredCapture = undefined;
   binding.forward = undefined;
   binding.writing = undefined;
@@ -1163,7 +1201,7 @@ function wakeLocalReplacementSave(binding: LocalGameBinding): void {
 export async function captureOwnedLocalPosition(
   binding: LocalGameBinding,
   position: LocalGamePosition,
-  save: boolean,
+  save: boolean | "ordinary",
   pruned?: PersistedGameState[] | ((capture: TrustedLocalCapture) => PersistedGameState[]),
   existing?: TrustedLocalCapture,
   awaitWrite = false,
@@ -1196,7 +1234,7 @@ export async function captureOwnedLocalPosition(
     binding.trusted = captured;
     if (save && binding.gameId) {
       const gameId = binding.gameId;
-      const state = captured.state;
+      const state = save === "ordinary" && !replacement ? captured.json ?? captured.state : captured.state;
       const prunedCheckpoints = typeof pruned === "function" ? pruned(captured) : pruned;
       const writer = { position: position.position, waiting: false, resume };
       const canWrite = () => ownsPosition() && binding.writing === writer
@@ -1219,7 +1257,7 @@ export async function captureOwnedLocalPosition(
           if (!ownsWrite()) return;
           // Publication can advance the replacement's checkpoint ring while this writer is parked.
           const checkpoints = prunedCheckpoints ?? replacement?.checkpoints;
-          const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints);
+          const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints, binding.retirement.signal);
           if (binding.writing === writer && !writer.waiting) {
             recordReplacement(saved
               ? { position: position.position, kind: "applied" }
@@ -1319,7 +1357,8 @@ function captureLocalDelivery(
   // The original decision already covers this batch's ring intent. Any
   // additional posted slots must also prove a tail at this exact position.
   const canPersist = () => !!provenLocalDelivery(binding, useGameStore.getState().localPosition, after);
-  const promise = captureOwnedLocalPosition(binding, after, save, checkpoints, undefined, false, canPersist);
+  const intent = save && !turn && !batch.crossedBoundary ? "ordinary" : save;
+  const promise = captureOwnedLocalPosition(binding, after, intent, checkpoints, undefined, false, canPersist);
   binding.capture = { position: after.position, promise };
   if (turn) return promise;
 }
@@ -1344,10 +1383,14 @@ function commitLocalDelivery(
   binding: LocalGameBinding, snapshot: EngineSnapshot, batch: LocalDeliveryBatch,
   turnCheckpoint?: TrustedLocalCapture,
   localRecovery?: LocalInstallAttempt,
+  presentationReceipt?: OwnedLocalReceipt,
 ): boolean {
   if (snapshot.seq < useGameStore.getState().lastCommittedSeq || !retainsLocalGameBinding(binding)) return false;
   return useGameStore.getState().commitEngineSnapshot(snapshot, {
     localDelivery: { binding, batch },
+    presentedEvents: presentationReceipt && batch.receipts.includes(presentationReceipt)
+      && presentationReceipt.after?.position === snapshot.localPosition?.position
+      ? localMutationSidecars(presentationReceipt)?.events : undefined,
     turnCheckpoint, localRecovery,
     extraState: { restoredStackAutomation: null },
   });
@@ -1358,6 +1401,7 @@ export function publishLocalMutation(
   receipt: OwnedLocalReceipt,
   snapshot: EngineSnapshot,
   turnCheckpoint?: TrustedLocalCapture,
+  present = false,
 ): boolean {
   if (binding.delivered.has(receipt)) {
     requestLocalMutationPublication(binding, receipt);
@@ -1367,7 +1411,7 @@ export function publishLocalMutation(
   if (localPublicationAllowed(binding) && position?.installation === binding.installation
     && binding.delivery.some(({ outcome }) => outcome === receipt)) {
     const batch = provenLocalDelivery(binding, useGameStore.getState().localPosition, position);
-    if (batch && commitLocalDelivery(binding, snapshot, batch, turnCheckpoint)) return true;
+    if (batch && commitLocalDelivery(binding, snapshot, batch, turnCheckpoint, undefined, present ? receipt : undefined)) return true;
   }
   requestLocalMutationPublication(binding, receipt);
   return false;
@@ -1462,9 +1506,9 @@ export async function recoverLocalGame(
       const gameId = binding.gameId;
       const compatible = (saved: PersistedGameState | null | undefined): saved is PersistedGameState =>
         !!saved && (persistedGameStateView(saved).game_number ?? 1) === flight.gameNumber;
-      const saved = await loadGame(gameId);
+      const saved = await loadGameForRecovery(gameId);
       if (!admit()) return { kind: "superseded" };
-      ring = await loadCheckpoints(gameId).catch(() => []);
+      ring = await loadCheckpoints(gameId);
       if (!admit()) return { kind: "superseded" };
       const seed = compatible(saved) ? saved : [...ring].reverse().find(compatible);
       if (!seed) return { kind: "failed" };
@@ -1778,12 +1822,6 @@ export async function resumeWithGameplayPreferences(
   if (!adapter.resumeRestoredGameState) return null;
   const restored = await adapter.getSnapshot();
   if (!stillOwnsEngine()) return null;
-  if (restored.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) {
-    // A live choice owns this prompt, so a preference action would be refused.
-    // The normal preference sync follows it. The saved game's own automation
-    // still resumes, exactly as it did before preferences were installed here.
-    return adapter.resumeRestoredGameState();
-  }
   // Local game loading can precede publication of the new mode/seat.
   const actor = PLAYER_ID;
   let installedMode = restored.state.priority_passing_modes?.[actor] ?? "Standard";
@@ -1865,6 +1903,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  announcedEvents: null,
   eventsPresented: false,
   eventHistory: [],
   logHistory: [],
@@ -1886,6 +1925,7 @@ const initialState: GameStoreState = {
   engineRecoverySession: null,
   engineRecoveryClaim: null,
   rewindCount: 0,
+  previewRetryCount: 0,
   priorityModeRequest: null,
   priorityPick: null,
   turnCheckpoints: [],
@@ -1897,6 +1937,7 @@ const initialState: GameStoreState = {
   aiSeatIds: [],
   lastCommittedSeq: 0,
   engineCommitEpoch: 0,
+  presentedEvents: null,
   manaPaymentPreviewSourceIds: [],
 };
 
@@ -2022,6 +2063,9 @@ export const useGameStore = create<GameStore>()(
                 ...legalResultState(snapshot.legalResult),
                 lastCommittedSeq: snapshot.seq,
                 engineCommitEpoch: prev.engineCommitEpoch + 1,
+                // An init/resume/restore reset wins here just as it does for history.
+                announcedEvents: opts?.extraState?.events === undefined ? opts?.announcedEvents ?? opts?.events ?? null : null,
+                presentedEvents: opts?.presentedEvents?.length ? new Set(opts.presentedEvents) : null,
                 manaPaymentPreviewSourceIds: [],
               }
             : {}),
@@ -2335,11 +2379,17 @@ export const useGameStore = create<GameStore>()(
           throw rejection;
         }
         if (receipt.kind !== "completed" || receipt.outcome.status !== "applied") return [];
+        // The sound follows the answer's own board, published by this read or a
+        // retry. A refused board, or a later one that covers it, makes none.
+        const { events } = receipt.outcome.result;
+        watchLocalMutationPublication(binding, receipt, () => isLocalGameBindingCurrent(binding), (exact) => {
+          if (exact) playAnsweredCues(events);
+        });
         if (receipt.pair?.kind === "read") {
           const turn = await captureLocalMutation(binding, receipt);
           if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
         } else retryLocalMutationRead(binding, receipt);
-        return receipt.outcome.result.events;
+        return events;
       }
 
       // Save current state for undo. Three conditions must hold:
@@ -2402,6 +2452,7 @@ export const useGameStore = create<GameStore>()(
         if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
+      const arrival = arrivedNow(result.events, result.stale);
       // ONE atomic pair â€” a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
       let snapshot: EngineSnapshot;
@@ -2425,6 +2476,7 @@ export const useGameStore = create<GameStore>()(
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
       const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
+        announcedEvents: announcedSince(arrival),
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
@@ -2434,7 +2486,10 @@ export const useGameStore = create<GameStore>()(
       // modal answers through here without `runAction`. Show the batch's rolls
       // and scry once its board is committed; `result.events` is also what
       // `runAction` presents, so the board's own dispatch still shows it once.
-      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
+      if (accepted && !result.stale) {
+        presentBatchOnce(result.events, result.events);
+        if (!adapter.presentsOwnReplies) playAnsweredCues(result.events);
+      }
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

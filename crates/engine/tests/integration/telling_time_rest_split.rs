@@ -1004,6 +1004,7 @@ fn a_library_bound_remainder_with_no_split_routes_uniformly() {
     // The alternative branch's resolved shape: keep 2, remainder uniformly to
     // the library bottom, `rest_split_top_count: None`.
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P0,
         library_owner: P0,
         cards: vec![a, b, c],
@@ -1023,6 +1024,7 @@ fn a_library_bound_remainder_with_no_split_routes_uniformly() {
         second_keep: None,
         prior_kept: vec![],
         constraint: None,
+        explore_completion: None,
     };
 
     runner
@@ -1061,6 +1063,7 @@ fn non_splitting_dig_still_auto_routes_its_whole_remainder() {
     let b = add_library_card(&mut runner, "Dug B");
     let c = add_library_card(&mut runner, "Dug C");
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P0,
         library_owner: P0,
         cards: vec![a, b, c],
@@ -1080,6 +1083,7 @@ fn non_splitting_dig_still_auto_routes_its_whole_remainder() {
         second_keep: None,
         prior_kept: vec![],
         constraint: None,
+        explore_completion: None,
     };
 
     runner

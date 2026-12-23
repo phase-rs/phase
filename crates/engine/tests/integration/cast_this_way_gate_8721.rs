@@ -32,6 +32,7 @@
 //! pre-existing and untouched here. Pinned by
 //! `oracle_effect::tests::a_targetless_cast_permission_keeps_its_consequent_unwrapped`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::counter::CounterType;
@@ -168,7 +169,7 @@ pub(crate) fn decline_offer(runner: &mut GameRunner) {
 
 pub(crate) fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -562,7 +563,7 @@ fn ogre_battlecaster_lowers_its_gate_to_a_delayed_trigger() {
 
     engine::game::layers::evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&ogre].power,
+        runner.state().objects[&ogre].power(Reader::Outside),
         Some(3),
         "and the offer is unanswered, so nothing is cast and nothing pumped — the companion \
          check. The runtime half (X = the cast spell's mana value, in combat) is measured in \

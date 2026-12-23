@@ -1,5 +1,6 @@
 use engine::ai_support::{AiDecisionContext, CandidateAction};
 use engine::game::ability_utils::modal_spell_mode_ability_refs;
+use engine::game::effects::deal_damage::DivisionDamage;
 use engine::game::game_object::GameObject;
 use engine::game::players::is_opponent;
 use engine::game::targeting::find_legal_targets;
@@ -33,6 +34,32 @@ use engine::types::game_state::CastPaymentMode;
 pub enum SearchDepth {
     Root,
     Lookahead,
+}
+
+/// Scratch space for one candidate sweep on an immutable board. Each dealer
+/// shares a single bounded forecast memo and prepared replacement index.
+pub struct PolicySweep<'a> {
+    pub(crate) state: &'a GameState,
+    pub(crate) decision: &'a AiDecisionContext,
+    pub(crate) stack: super::stack_awareness::StackForecast<'a>,
+    dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
+}
+
+impl<'a> PolicySweep<'a> {
+    pub(crate) fn new(state: &'a GameState, decision: &'a AiDecisionContext) -> Self {
+        Self {
+            state,
+            decision,
+            stack: super::stack_awareness::StackForecast::new(state),
+            dealers: Default::default(),
+        }
+    }
+
+    pub(super) fn damage(&mut self, dealer: ObjectId) -> &mut DivisionDamage<'a> {
+        self.dealers
+            .entry(dealer)
+            .or_insert_with(|| DivisionDamage::from_source(self.state, dealer))
+    }
 }
 
 pub struct PolicyContext<'a> {

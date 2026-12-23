@@ -31,6 +31,20 @@
 //!   Reanimate: "Put target creature card from a graveyard onto the battlefield
 //!    under your control. You lose life equal to that card's mana value."
 //!   Unsummon: "Return target creature to its owner's hand."
+//!   Animate Dead: "Enchant creature card in a graveyard / When this Aura
+//!    enters, if it's on the battlefield, it loses "enchant creature card in a
+//!    graveyard" and gains "enchant creature put onto the battlefield with this
+//!    Aura." Return enchanted creature card to the battlefield under your
+//!    control and attach this Aura to it. When this Aura leaves the
+//!    battlefield, that creature's controller sacrifices it. / Enchanted
+//!    creature gets -1/-0."
+//!   Collected Conjuring: "Exile the top six cards of your library. You may
+//!    cast up to two sorcery spells with mana value 3 or less from among them
+//!    without paying their mana costs. Put the exiled cards not cast this way on
+//!    the bottom of your library in a random order."
+//!   Living Death: "Each player exiles all creature cards from their graveyard,
+//!    then sacrifices all creatures they control, then puts all cards they
+//!    exiled this way onto the battlefield."
 //! Ruling (Fiend Hunter, 2018-12-07): if Fiend Hunter leaves the battlefield
 //! before its first ability resolves, its second ability "will trigger and do
 //! nothing. Then its first ability will resolve and exile the target creature
@@ -47,6 +61,7 @@ use engine::types::game_state::{GameState, LoopDetectionMode, StackEntryKind, Wa
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -625,5 +640,272 @@ fn linked_return_leaves_component_of_a_survivor_that_changed_zones_again() {
         state.objects[&rider].zone,
         Zone::Exile,
         "the rider split from an earlier incarnation of the survivor (CR 400.7)"
+    );
+}
+
+const BOJUKA_BOG_ORACLE: &str =
+    "This land enters tapped.\nWhen this land enters, exile target player's graveyard.\n{T}: Add {B}.";
+
+/// The ids of the zone-change records moving `from` → `to`, in record order, `except` excluded.
+fn moved_ids(state: &GameState, from: Zone, to: Zone, except: ObjectId) -> Vec<ObjectId> {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|record| {
+            record.from_zone == Some(from) && record.to_zone == to && record.object_id != except
+        })
+        .map(|record| record.object_id)
+        .collect()
+}
+
+fn sorted(ids: &[ObjectId]) -> Vec<ObjectId> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids
+}
+
+/// CR 608.2f: Worldgorger Dragon's exile and its return each move their members in id order.
+#[test]
+fn worldgorger_mass_moves_process_members_in_id_order() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut members: Vec<ObjectId> = [
+        "Mountain",
+        "Swamp",
+        "Island",
+        "Forest",
+        "Plains",
+        "Grizzly Bears",
+        "Swamp",
+        "Mountain",
+    ]
+    .iter()
+    .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+    .collect();
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(P0, pool(2, ManaType::Black));
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    members.push(animate);
+
+    drop(runner.cast(animate).target_object(dragon).commit());
+    let mut dragon_moves = 0;
+    for _ in 0..60 {
+        let events = answer(&mut runner, true, Some(dragon));
+        dragon_moves += events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    GameEvent::EffectResolved { kind: EffectKind::ChangeZoneAll, source_id, .. }
+                        if *source_id == dragon
+                )
+            })
+            .count();
+        if dragon_moves == 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        dragon_moves, 2,
+        "reach: the Dragon's exile and return both resolved"
+    );
+
+    let state = runner.state();
+    let exiled = moved_ids(state, Zone::Battlefield, Zone::Exile, dragon);
+    let returned = moved_ids(state, Zone::Exile, Zone::Battlefield, dragon);
+    assert_eq!(
+        sorted(&exiled),
+        sorted(&members),
+        "reach: the exile moved all nine"
+    );
+    assert_eq!(
+        sorted(&returned),
+        sorted(&members),
+        "reach: the return moved all nine"
+    );
+    assert_eq!(
+        exiled,
+        sorted(&exiled),
+        "the exile's records are in id order"
+    );
+    assert_eq!(
+        returned,
+        sorted(&returned),
+        "the return's records are in id order"
+    );
+}
+
+/// CR 608.2f: Bojuka Bog's player-scoped exile moves the graveyard's cards in id order.
+#[test]
+fn bojuka_bog_exiles_the_graveyard_in_id_order() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_graveyard(P0, &["P0 Card"]);
+    scenario.with_graveyard(
+        P1,
+        &[
+            "Card A", "Card B", "Card C", "Card D", "Card E", "Card F", "Card G", "Card H",
+        ],
+    );
+    let bog = scenario
+        .add_land_to_hand(P0, "Bojuka Bog")
+        .from_oracle_text(BOJUKA_BOG_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    let theirs: Vec<ObjectId> = runner.state().players[1]
+        .graveyard
+        .iter()
+        .copied()
+        .collect();
+    let mine: Vec<ObjectId> = runner.state().players[0]
+        .graveyard
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!((theirs.len(), mine.len()), (8, 1));
+
+    let card_id = runner.state().objects[&bog].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: bog,
+            card_id,
+        })
+        .expect("land play accepted");
+    for _ in 0..20 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            _ => break,
+        };
+        runner.act(action).expect("action accepted");
+    }
+
+    let state = runner.state();
+    assert!(state.stack.is_empty() && at_priority(state));
+    let exiled = moved_ids(state, Zone::Graveyard, Zone::Exile, bog);
+    assert_eq!(
+        sorted(&exiled),
+        sorted(&theirs),
+        "reach: all eight were exiled"
+    );
+    assert!(theirs
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Exile));
+    assert_eq!(
+        state.objects[&mine[0]].zone,
+        Zone::Graveyard,
+        "P0's card stays"
+    );
+    assert_eq!(
+        exiled,
+        sorted(&exiled),
+        "the exile's records are in id order"
+    );
+}
+
+/// CR 401.4: Collected Conjuring's random bottom placement shuffles the exiled cards from
+/// id order, with one placement draw.
+#[test]
+fn collected_conjuring_random_bottom_shuffles_from_id_order() {
+    use rand::seq::SliceRandom;
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let conjuring = scenario.add_real_card(P0, "Collected Conjuring", Zone::Hand, db);
+    scenario.with_library_top(
+        P0,
+        &[
+            "Card A", "Card B", "Card C", "Card D", "Card E", "Card F", "Card G", "Card H",
+        ],
+    );
+    scenario.with_mana_pool(
+        P0,
+        [pool(2, ManaType::Blue), pool(2, ManaType::Red)].concat(),
+    );
+    let mut runner = scenario.build();
+    let library: Vec<ObjectId> = runner.state().players[0].library.iter().copied().collect();
+    let (exiled, kept) = library.split_at(6);
+    let mut expected_rng = runner.state().rng.clone();
+    let mut expected = sorted(exiled);
+    expected.shuffle(expected_rng.draw(engine::types::game_state::RandomDraw::Placement));
+
+    let outcome = runner.cast(conjuring).resolve();
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&conjuring].zone, Zone::Graveyard);
+    let after: Vec<ObjectId> = state.players[0].library.iter().copied().collect();
+    assert_eq!(
+        &after[..2],
+        kept,
+        "reach: the two unexiled cards stay on top"
+    );
+    assert_eq!(
+        sorted(&after[2..]),
+        sorted(exiled),
+        "reach: all six went to the bottom"
+    );
+    assert_eq!(
+        &after[2..],
+        expected.as_slice(),
+        "the shuffle's input is id order"
+    );
+    assert_eq!(state.rng.get_word_pos(), expected_rng.get_word_pos());
+}
+
+const LIVING_DEATH_ORACLE: &str = "Each player exiles all creature cards from their graveyard, then sacrifices all creatures they control, then puts all cards they exiled this way onto the battlefield.";
+
+/// CR 608.2f: Living Death's return processes the exiled cards in APNAP order of their owners,
+/// and in id order within each owner's cards.
+#[test]
+fn living_death_returns_in_apnap_order_then_id_order() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let cards: Vec<(PlayerId, ObjectId)> = [P0, P1, p2, P0, P1, p2]
+        .into_iter()
+        .map(|owner| {
+            let id = scenario.add_creature_to_graveyard(owner, "Bear", 2, 2).id();
+            (owner, id)
+        })
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Living Death", false, LIVING_DEATH_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    let outcome = runner.cast(spell).resolve();
+    let state = outcome.state();
+    assert!(state.stack.is_empty() && at_priority(state));
+    let returned = moved_ids(state, Zone::Exile, Zone::Battlefield, spell);
+    let all: Vec<ObjectId> = cards.iter().map(|(_, id)| *id).collect();
+    assert_eq!(sorted(&returned), all, "reach: all six returned");
+    let by_seat: Vec<ObjectId> = [P1, p2, P0]
+        .into_iter()
+        .flat_map(|seat| {
+            cards
+                .iter()
+                .filter(move |(owner, _)| *owner == seat)
+                .map(|(_, id)| *id)
+        })
+        .collect();
+    assert_ne!(by_seat, all, "the active player is not the lowest-id owner");
+    assert_eq!(
+        returned, by_seat,
+        "the return's records group by APNAP seat, ids ascending within each"
     );
 }

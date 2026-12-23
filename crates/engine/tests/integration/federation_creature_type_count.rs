@@ -28,6 +28,7 @@
 //!  * Dropping the Case 1 multiplicity carry in `fold_cast_copy_of_card_defs`
 //!    makes Infinite Diversity / Mnemonic Deluge offer a single copy.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
@@ -146,7 +147,7 @@ fn run_sarek(creatures: &[&[&str]]) -> SarekRun {
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)

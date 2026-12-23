@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModalChoice, WaitingFor } from "../../../adapter/types.ts";
@@ -7,6 +7,11 @@ import { buildGameState, buildPendingCast } from "../../../test/factories/gameSt
 import { ModeChoiceModal } from "../ModeChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
+const cancelDispatchMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatchMock,
+}));
 
 function singleChoiceModal(): ModalChoice {
   return {
@@ -36,6 +41,8 @@ describe("ModeChoiceModal", () => {
   beforeEach(() => {
     dispatchMock.mockReset();
     dispatchMock.mockResolvedValue(undefined);
+    cancelDispatchMock.mockReset();
+    cancelDispatchMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -60,7 +67,8 @@ describe("ModeChoiceModal", () => {
     expect(screen.getByText("You gain 2 life.")).toBeInTheDocument();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("hides the Cancel affordance for a triggered modal ability (CR 603.3c)", () => {
@@ -95,7 +103,65 @@ describe("ModeChoiceModal", () => {
 
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
+  it("keeps the dialog mounted through its exit animation when the prompt closes", async () => {
+    setWaitingFor({
+      type: "ModeChoice",
+      data: {
+        player: 0,
+        modal: singleChoiceModal(),
+        pending_cast: buildPendingCast({ object_id: 50 }),
+      },
+    });
+
+    render(<ModeChoiceModal />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    act(() => {
+      useGameStore.setState({
+        waitingFor: null,
+        gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: undefined }),
+      });
+    });
+
+    // Still in the DOM while it fades (role query would miss it: aria-hidden
+    // retires it from the accessibility tree the instant the exit starts).
+    expect(dialog).toBeInTheDocument();
+    await waitForElementToBeRemoved(dialog);
+  });
+
+  it("retires the departing dialog's buttons the instant its exit starts", async () => {
+    setWaitingFor({
+      type: "ModeChoice",
+      data: {
+        player: 0,
+        modal: singleChoiceModal(),
+        pending_cast: buildPendingCast({ object_id: 50 }),
+      },
+    });
+
+    render(<ModeChoiceModal />);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    dispatchMock.mockClear();
+
+    act(() => {
+      useGameStore.setState({
+        waitingFor: null,
+        gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: undefined }),
+      });
+    });
+
+    const overlay = cancel.closest('[aria-hidden="true"]');
+    expect(overlay).toHaveAttribute("inert");
+    expect(overlay).toHaveClass("pointer-events-none");
+
+    await waitForElementToBeRemoved(cancel);
+    // A stale click, had it reached the handler, would dispatch against
+    // whatever prompt replaces this one; confirm nothing was dispatched.
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
 });

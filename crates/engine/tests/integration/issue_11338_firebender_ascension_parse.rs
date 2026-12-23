@@ -9,6 +9,7 @@
 //! `TriggerMode::AbilityTriggered` (phase 2, this PR).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -29,7 +30,7 @@ const IROH: &str = "Haste\nMentor (Whenever this creature attacks, put a +1/+1 c
 
 fn quest_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("quest".to_string()))
         .copied()
         .unwrap_or(0)
@@ -194,7 +195,7 @@ fn firebender_decline_copy_at_four_counters_keeps_quest_counters() {
         .objects
         .get_mut(&ascension)
         .expect("ascension exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".to_string()), 3);
 
     attack(&mut runner, &[zuko]);
@@ -268,7 +269,7 @@ fn firebender_accepted_copy_puts_observed_trigger_on_stack_again() {
         .objects
         .get_mut(&ascension)
         .expect("ascension exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".to_string()), 3);
 
     attack(&mut runner, &[zuko]);
@@ -358,7 +359,7 @@ fn firebender_two_attackers_each_copy_duplicates_its_own_trigger() {
         .objects
         .get_mut(&ascension)
         .expect("ascension exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".to_string()), 3);
 
     attack(&mut runner, &[zuko_a, zuko_b]);
@@ -500,7 +501,7 @@ fn firebender_accept_with_removed_observed_trigger_is_clean_noop() {
         .objects
         .get_mut(&ascension)
         .expect("ascension exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".to_string()), 3);
 
     attack(&mut runner, &[iroh]);

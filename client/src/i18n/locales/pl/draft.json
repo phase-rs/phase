@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Czas na wybór",
+    "review": "Czas na przegląd",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "Resetuj rozmiar boostera",
     "scaleIncrease": "Zwiększ rozmiar boostera",
     "pickToDeck": "Wybierz {{card}} do talii",
-    "pickToSideboard": "Wybierz {{card}} do sideboardu"
+    "pickToSideboard": "Wybierz {{card}} do puli"
   },
   "sealedOpening": {
     "title": "Otwórz swoją pulę Sealed",
@@ -250,6 +251,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Talia {{count}}",
     "locked": "Wybór w toku.",
     "shell": { "label": "Obszar budowy talii", "show": "Pokaż obszar budowy talii", "hide": "Ukryj obszar budowy talii", "title": "Zbuduj talię" },
     "view": { "label": "Widok obszaru", "board": "Plansza", "compact": "Kompaktowy" },
@@ -259,18 +261,18 @@
       "deck_few": "Talia ({{count}} karty)",
       "deck_many": "Talia ({{count}} kart)",
       "deck_other": "Talia ({{count}} karty)",
-      "sideboard_one": "Sideboard ({{count}} karta)",
-      "sideboard_few": "Sideboard ({{count}} karty)",
-      "sideboard_many": "Sideboard ({{count}} kart)",
-      "sideboard_other": "Sideboard ({{count}} karty)"
+      "sideboard_one": "Pula ({{count}} karta)",
+      "sideboard_few": "Pula ({{count}} karty)",
+      "sideboard_many": "Pula ({{count}} kart)",
+      "sideboard_other": "Pula ({{count}} karty)"
     },
-    "empty": { "sideboard": "Brak kart w sideboardzie" },
+    "empty": { "sideboard": "Brak kart w puli" },
     "sideboard": {
-      "expand_one": "Pokaż sideboard ({{count}} karta)",
-      "expand_few": "Pokaż sideboard ({{count}} karty)",
-      "expand_many": "Pokaż sideboard ({{count}} kart)",
-      "expand_other": "Pokaż sideboard ({{count}} karty)",
-      "collapse": "Ukryj sideboard"
+      "expand_one": "Pokaż pulę ({{count}} karta)",
+      "expand_few": "Pokaż pulę ({{count}} karty)",
+      "expand_many": "Pokaż pulę ({{count}} kart)",
+      "expand_other": "Pokaż pulę ({{count}} karty)",
+      "collapse": "Ukryj pulę"
     },
     "pool": {
       "label": "Pula kart",
@@ -286,16 +288,39 @@
         "deck_few": "Talia ({{count}})",
         "deck_many": "Talia ({{count}})",
         "deck_other": "Talia ({{count}})",
-        "sideboard_one": "Sideboard ({{count}})",
-        "sideboard_few": "Sideboard ({{count}})",
-        "sideboard_many": "Sideboard ({{count}})",
-        "sideboard_other": "Sideboard ({{count}})"
+        "sideboard_one": "Pula ({{count}})",
+        "sideboard_few": "Pula ({{count}})",
+        "sideboard_many": "Pula ({{count}})",
+        "sideboard_other": "Pula ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Kompaktowy sideboard" },
+    "compact": { "sideboardRegion": "Kompaktowa pula" },
     "toolbar": { "label": "Układ planszy" },
-    "layout": { "label": "Układ", "columns": "Kolumny", "maxPerRow": "Maksymalna liczba kolumn w wierszu", "decreaseMaxPerRow": "Zmniejsz maksymalną liczbę kolumn w wierszu", "increaseMaxPerRow": "Zwiększ maksymalną liczbę kolumn w wierszu" },
-    "sort": { "label": "Grupuj według", "group": "Grupuj", "cmc": "Wartość many", "color": "Kolor", "rarity": "Rzadkość", "type": "Typ" },
+    "layout": { "label": "Układ", "columns": "Kolumny", "maxPerRow": "Maksymalna liczba kolumn w wierszu", "decreaseMaxPerRow": "Zmniejsz maksymalną liczbę kolumn w wierszu", "increaseMaxPerRow": "Zwiększ maksymalną liczbę kolumn w wierszu", "sort": "Sortuj" },
+    "builderLayout": { "label": "Układ", "rail": "Talia z boku", "boards": "Plansze", "columns": "Kolumny", "stacks": "Stosy", "list": "Lista", "inspector": "Inspektor", "settings": "Ustawienia układu" },
+    "inspector": { "rail": "Karta i talia", "stats": "Statystyki", "empty": "Najedź na kartę lub ją zaznacz, aby ją obejrzeć." },
+    "phoneLayout": { "tabs": "Karty", "drawer": "Szuflada" },
+    "drawer": { "label": "Talia", "view": "Pokaż talię", "done": "Gotowe" },
+    "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
+    "filters": {
+      "label": "Filtry",
+      "search": "Szukaj nazw kart",
+      "colors": "Kolory",
+      "types": "Typy",
+      "rarities": "Rzadkości",
+      "min": "Minimalna wartość many",
+      "max": "Maksymalna wartość many",
+      "showing": "Wyświetlono {{shown}} z {{total}}",
+      "reset": "Resetuj",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Następnie sortuj według",
+      "swap": "Zamień grupowanie i sortowanie",
+      "name": "Nazwa",
+      "none": "Brak",
+      "label": "Grupuj według", "group": "Grupuj", "cmc": "Wartość many", "color": "Kolor", "rarity": "Rzadkość", "type": "Typ"
+    },
     "rows": { "label": "Rzędy planszy", "one": "Jeden rząd", "two": "Dwa rzędy" },
     "rowHeaders": { "creatures": "Stwory", "nonCreatures": "Nie-stwory" },
     "columns": { "label": "Kolumny planszy", "add": "Dodaj kolumnę", "removeFinal": "Usuń ostatnią kolumnę", "removeHeader": "Usuń kolumnę {{column}}" },
@@ -314,11 +339,12 @@
       "inspect": "Obejrzyj {{card}}",
       "moveToZone": "Przenieś {{card}} do {{zone}}"
     },
-    "zone": { "deck": "Talia", "sideboard": "Sideboard" },
+    "zone": { "deck": "Talia", "sideboard": "Pula" },
     "drop": { "zone": "Upuść w tej strefie", "column": "Upuść w tej kolumnie", "row": "Upuść w tym rzędzie" },
     "drag": { "started": "Przeciąganie {{card}}.", "target": "Upuść w {{zone}}, kolumna {{column}}.", "success": "Wybrano {{card}}.", "moved": "Przeniesiono {{card}}.", "cancelled": "Anulowano wybór.", "rejected": "Nie udało się wybrać {{card}}. Karta została przywrócona.", "dispatchError": "Nie udało się wysłać {{card}}. Spróbuj ponownie." },
     "announcement": {
       "moved": "Przeniesiono {{card}} do {{zone}}, kolumna {{column}}, pozycja {{position}}.",
+      "movedToSurface": "Przeniesiono {{card}} do {{zone}} ({{surface}}).",
       "columnRemoved": "Usunięto kolumnę {{column}} i przebudowano planszę."
     }
   },
@@ -332,6 +358,25 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Stwory",
+      "spells": "Czary niebędące stworami",
+      "lands": "Krainy"
+    },
+    "clearDeck": "Wyczyść talię",
+    "undoClear": "Cofnij",
+    "basicLandsCount_one": "Lądy podstawowe ({{count}})",
+    "returnedToPool_one": "{{count}} karta wróciła do puli",
+    "removedAdditions_one": "Usunięto {{count}} dodaną kartę",
+    "basicLandsCount_few": "Lądy podstawowe ({{count}})",
+    "returnedToPool_few": "{{count}} karty wróciły do puli",
+    "removedAdditions_few": "Usunięto {{count}} dodane karty",
+    "basicLandsCount_many": "Lądy podstawowe ({{count}})",
+    "returnedToPool_many": "{{count}} kart wróciło do puli",
+    "removedAdditions_many": "Usunięto {{count}} dodanych kart",
+    "basicLandsCount_other": "Lądy podstawowe ({{count}})",
+    "returnedToPool_other": "{{count}} karty wróciło do puli",
+    "removedAdditions_other": "Usunięto {{count}} dodanej karty",
     "poolHeading": "Pula ({{count}})",
     "searchPool": "Szukaj w puli...",
     "allAdded": "Wszystkie karty dodane do talii.",
@@ -381,6 +426,15 @@
     "setCompanion": "Ustaw jako towarzysza",
     "compatibilityPending": "Sprawdzanie zgodności talii...",
     "compatibilityUnavailable": "Sprawdzanie zgodności talii jest teraz niedostępne — spróbuj ponownie przed zatwierdzeniem.",
+    "statisticsPending": "Odczytywanie statystyk talii...",
+    "statisticsUnavailable": "Statystyki talii są teraz niedostępne — nie udało się rozpoznać niektórych kart.",
+    "addCards": "Dodaj karty",
+    "cards": "Karty",
+    "queueReduced": "Można teraz dodać mniej kopii, więc wybór został zmniejszony. Sprawdź go i dodaj ponownie.",
+    "queueRefused": "Nie udało się dodać niektórych kopii. Pozostałe są nadal wybrane.",
+    "cardDetailsPending": "Wczytywanie szczegółów kart — śnieżne lądy podstawowe są na razie na liście razem z innymi.",
+    "cardDataUnavailable": "Nie udało się wczytać szczegółów kart, więc statystyki talii i Wyczyść są niedostępne.",
+    "retryCardData": "Spróbuj ponownie",
     "grantedFiller": "Twoja pula zawiera także do {{maximum}} × {{name}}, do użycia wyłącznie jako dowódca."
   },
   "landing": {
@@ -416,6 +470,8 @@
     "guestPodInProgress": "Dołączony pod gotowy do ponownego połączenia",
     "podLabel": "Grupa {{kind}}",
     "guestPodLabel": "Pod draftowy",
+    "serverPodInProgress": "Trwa draft na serwerze",
+    "serverPodLabel": "Pod na serwerze",
     "seatCount_one": "{{count}} miejsce",
     "seatCount_few": "{{count}} miejsca",
     "seatCount_many": "{{count}} miejsc",
@@ -676,6 +732,9 @@
     "incompatible": "Ten draft nie jest zgodny z twoją wersją protokołu.",
     "unreadable": "Nie można odczytać tego zapisanego draftu, więc nie można go wznowić.",
     "recoverySave": "Nie udało się zapisać danych przywracania draftu",
+    "selectSetFirst": "Najpierw wybierz dodatek.",
+    "displayNameRequired": "Wpisz wyświetlaną nazwę.",
+    "roomCodeRequired": "Wpisz kod pokoju.",
     "retry": "Spróbuj połączyć ponownie"
   },
   "winston": {

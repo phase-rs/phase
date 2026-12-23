@@ -4,6 +4,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/1120
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -25,7 +26,7 @@ fn plus_one_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) 
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|obj| obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0)
 }
@@ -55,7 +56,7 @@ fn warden_endure_counter_branch_puts_warden_counters_on_entering_creature() {
         .objects
         .get_mut(&warden)
         .expect("warden on battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
 
     let card_id = runner.state().objects[&bear].card_id;

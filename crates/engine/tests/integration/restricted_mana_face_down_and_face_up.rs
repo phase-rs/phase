@@ -432,7 +432,7 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
             let mana_action = grouped[&source]
                 .iter()
                 .find(|action| match action {
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection } => {
                         selection.source.object_id == source
                     }
@@ -474,11 +474,11 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
         ));
 
         let offered = legal_actions(runner.state()).iter().any(|action| {
-            matches!(action, GameAction::TurnFaceUp { object_id, x: 0 } if *object_id == willbender)
+            matches!(action, GameAction::TurnFaceUp { object_id, x: Some(0) } if *object_id == willbender)
         });
         let result = runner.act(GameAction::TurnFaceUp {
             object_id: willbender,
-            x: 0,
+            x: Some(0),
         });
         assert_eq!(
             (offered, result.is_ok()),

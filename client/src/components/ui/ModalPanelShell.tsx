@@ -19,6 +19,8 @@ interface ModalPanelShellProps {
   overlayClassName?: string;
   /** Stable destination for focus after the panel closes. */
   returnFocusRef?: RefObject<HTMLElement | SVGElement | null>;
+  /** Controls shown in the header, before the close button. */
+  headerActions?: React.ReactNode;
 }
 
 export function ModalPanelShell({
@@ -32,6 +34,7 @@ export function ModalPanelShell({
   bodyClassName = "",
   overlayClassName = "z-50",
   returnFocusRef,
+  headerActions,
 }: ModalPanelShellProps) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -53,6 +56,8 @@ export function ModalPanelShell({
               <motion.div
                 ref={overlayRef}
                 key="modal-panel-shell"
+                // A moved-aside dialog's restore tab yields while a panel is open over the board.
+                data-peek-yields=""
                 className={`fixed inset-0 flex items-stretch px-0 py-0 lg:items-center lg:justify-center lg:px-4 lg:py-6 ${overlayClassName}`}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -97,20 +102,23 @@ export function ModalPanelShell({
                         <p className="mt-1 text-sm text-slate-400">{subtitle}</p>
                       )}
                     </div>
-                    <button
-                      onClick={onClose}
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] border border-white/10 bg-slate-950/80 text-slate-400 transition hover:bg-slate-900 hover:text-white lg:h-11 lg:w-11"
-                      aria-label={t("actions.closeNamed", { name: title })}
-                    >
-                      <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 20 20"
-                        fill="currentColor"
-                        className="h-4 w-4 lg:h-5 lg:w-5"
+                    <div className="flex shrink-0 items-center gap-2">
+                      {headerActions}
+                      <button
+                        onClick={onClose}
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] border border-white/10 bg-slate-950/80 text-slate-400 transition hover:bg-slate-900 hover:text-white lg:h-11 lg:w-11"
+                        aria-label={t("actions.closeNamed", { name: title })}
                       >
-                        <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-                      </svg>
-                    </button>
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          viewBox="0 0 20 20"
+                          fill="currentColor"
+                          className="h-4 w-4 lg:h-5 lg:w-5"
+                        >
+                          <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+                        </svg>
+                      </button>
+                    </div>
                   </div>
 
                   <div

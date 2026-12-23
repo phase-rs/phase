@@ -23,7 +23,9 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-use super::discard::{discard_count, player_hand_discard_pool, PlayerHandDiscardPool};
+use super::discard::{
+    discard_count, discard_floor, player_hand_discard_pool, PlayerHandDiscardPool,
+};
 
 /// CR 101.4: whether this player fan-out is a bare, chosen hand discard
 /// whose per-player choices must all be made before any card is discarded.
@@ -69,6 +71,8 @@ enum ScopedDiscardStep {
         player: PlayerId,
         count: usize,
         up_to: bool,
+        /// The fewest cards the seat must choose when `up_to`: 0 for "any number" (CR 107.1c), 1 for "one or more" (card text).
+        min_count: usize,
         cards: Vec<ObjectId>,
     },
 }
@@ -113,6 +117,7 @@ fn scoped_discard_step(
     };
     // CR 701.9b + CR 608.2d: `UpTo` is the may-pick-fewer flag, not a count.
     let up_to = template.optional || count.peel_up_to().1;
+    let floor = discard_floor(&scoped.effect);
     let (player, pool) = match player_hand_discard_pool(state, &scoped, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => (player, cards),
         // CR 608.2b + CR 701.9a + CR 609.3: no player, or a player no spell or
@@ -129,6 +134,8 @@ fn scoped_discard_step(
     } else {
         wanted.min(pool.len())
     };
+    // The floor is 0 or 1 (the parser's only floors are "any number" and "one
+    // or more"), so the empty-pool check covers a pool short of the floor.
     if pool.is_empty() || (count == 0 && !up_to) {
         ScopedDiscardStep::Noop
     } else if !up_to && pool.len() <= count {
@@ -138,6 +145,7 @@ fn scoped_discard_step(
             player,
             count,
             up_to,
+            min_count: floor,
             cards: pool,
         }
     }
@@ -149,21 +157,25 @@ fn set_scoped_discard_waiting_for(
     player: PlayerId,
     count: usize,
     up_to: bool,
+    min_count: usize,
     cards: Vec<ObjectId>,
 ) {
-    state.waiting_for = WaitingFor::DiscardChoice {
+    state.set_waiting_for(WaitingFor::DiscardChoice {
         player,
         count,
         cards,
         source_id: template.source_id,
         effect_kind: EffectKind::from(&template.effect),
         up_to,
+        min_count,
         unless_filter: None,
         discard_frame: None,
         // CR 101.4: a seat's pick belongs to the scoped clause, whose carrier
         // delivers every seat's discards together.
         occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
-    };
+        // The carrier delivers and counts every seat's pick itself.
+        noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+    });
 }
 
 /// CR 400.7: pin a chosen card to the object it is now, with its chooser.
@@ -277,6 +289,7 @@ fn collect_scoped_discard_choices(
                 player,
                 count,
                 up_to,
+                min_count,
                 cards,
             } => {
                 let order = if crate::game::topology::side_takes_shared_turn(state, seat) {
@@ -295,10 +308,12 @@ fn collect_scoped_discard_choices(
                     None
                 };
                 if let Some(prompt) = order {
-                    state.waiting_for = prompt;
+                    state.set_waiting_for(prompt);
                 } else {
                     remaining.remove(0);
-                    set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
+                    set_scoped_discard_waiting_for(
+                        state, template, player, count, up_to, min_count, cards,
+                    );
                 }
                 state.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
                     ability: Box::new(template.clone()),
@@ -331,6 +346,7 @@ pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result
         player,
         count,
         up_to,
+        min_count,
         cards,
     } = scoped_discard_step(state, template, template.controller, seat)
     else {
@@ -350,7 +366,7 @@ pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result
         .expect("carrier stays installed")
         .remaining_players
         .retain(|&player| player != seat);
-    set_scoped_discard_waiting_for(state, &template, player, count, up_to, cards);
+    set_scoped_discard_waiting_for(state, &template, player, count, up_to, min_count, cards);
     Ok(())
 }
 
@@ -420,7 +436,7 @@ pub(crate) fn advance_pending_player_scope_discard_choice(
     let events_before = events.len();
     // Delivery reads `waiting_for` to tell a replacement pause from completion:
     // the answered prompt is gone, so priority is what stands until one parks.
-    state.waiting_for = WaitingFor::Priority { player: chooser };
+    state.set_waiting_for(WaitingFor::Priority { player: chooser });
     let progress = collect_scoped_discard_choices(
         state,
         &pending.ability,
@@ -499,7 +515,7 @@ pub(crate) fn reconcile_player_scope_discard(
     // CR 800.4a + CR 805.6: replay a team order after pruning the roster.
     // An empty internal answer records no discard and reuses the same drain.
     if let Some(chooser) = order_chooser {
-        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, Vec::new());
+        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, 0, Vec::new());
         state.pending_player_scope_choice = Some(pending);
         return PlayerScopeDiscardReconciliation::Settle;
     }
@@ -520,6 +536,149 @@ pub(crate) fn reconcile_player_scope_discard(
         return PlayerScopeDiscardReconciliation::Unchanged;
     }
     // CR 800.4a: a player who has left the game makes no choice.
-    set_scoped_discard_waiting_for(state, &template, chooser, 0, false, Vec::new());
+    set_scoped_discard_waiting_for(state, &template, chooser, 0, false, 0, Vec::new());
     PlayerScopeDiscardReconciliation::Settle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::engine::apply_as_current;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{CardSelectionMode, QuantityExpr, TypedFilter};
+    use crate::types::actions::GameAction;
+    use crate::types::card_type::CoreType;
+    use crate::types::identifiers::CardId;
+
+    /// SYNTHETIC: no printed card says "each player [may] discard one or more
+    /// land cards"; the nearest printed card is Flux ("Each player discards any
+    /// number of cards, then draws that many cards.", floor 0, not optional).
+    /// The parser emits `min_count` from the shared quantifier arm under any
+    /// player scope, so this per-seat path honors it (`discard_floor`); the
+    /// optional variant exists only as the collector's negative reach guard.
+    fn scoped_land_discard(optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::Discard {
+                // A fixed ceiling keeps the seat's prompt independent of the
+                // controller's (empty) hand.
+                count: QuantityExpr::up_to(QuantityExpr::Fixed { value: 2 }),
+                target: TargetFilter::Controller,
+                selection: CardSelectionMode::Chosen,
+                unless_filter: None,
+                filter: Some(TargetFilter::Typed(TypedFilter::land())),
+                min_count: 1,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability
+    }
+
+    fn land_in_hand(state: &mut GameState, id: u64, owner: PlayerId) -> ObjectId {
+        let card = create_object(state, CardId(id), owner, "Forest".into(), Zone::Hand);
+        state
+            .objects
+            .get_mut(&card)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        card
+    }
+
+    /// SYNTHETIC: no printed card says "each player discards one or more land
+    /// cards"; the parser can emit this shape under a player scope (shared
+    /// quantifier arm). A non-optional "one or more" discard (floor from the
+    /// card text) prompts the seat with floor 1, so zero cards is rejected and
+    /// one land is accepted.
+    #[test]
+    fn scoped_floored_discard_prompts_with_the_floor() {
+        // Reach guards: the non-optional floored template is collected on this
+        // path; an optional "up to" template is not (an optional discard is
+        // collected only with a fixed count of one, which has no floor).
+        assert!(should_collect_player_scope_choices(&scoped_land_discard(
+            false
+        )));
+        assert!(!should_collect_player_scope_choices(&scoped_land_discard(
+            true
+        )));
+
+        let mut state = GameState::new_two_player(42);
+        let land = land_in_hand(&mut state, 1, PlayerId(1));
+        let other_land = land_in_hand(&mut state, 2, PlayerId(1));
+        let template = scoped_land_discard(false);
+
+        // Production entry: the player-scope fan-out hands the scoped clause to the collector,
+        // which publishes the seat's prompt and parks the `PendingPlayerScopeChoice` carrier.
+        let mut events = Vec::new();
+        let progress = start_player_scope_choices(
+            &mut state,
+            &template,
+            PlayerId(0),
+            &[PlayerId(1)],
+            &mut events,
+            0,
+        )
+        .expect("the collector parks on the seat's choice");
+        assert!(matches!(
+            progress,
+            crate::game::effects::ResolutionProgress::Waiting
+        ));
+        let WaitingFor::DiscardChoice {
+            player,
+            cards,
+            up_to,
+            min_count,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "a seat holding two lands must be prompted, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, PlayerId(1));
+        assert!(*up_to);
+        assert_eq!(*min_count, 1, "the collector must publish the card's floor");
+        assert!(cards.contains(&land) && cards.contains(&other_land));
+        assert!(
+            state.pending_player_scope_choice.is_some(),
+            "the scoped carrier holds the clause while the seat chooses"
+        );
+
+        assert!(
+            apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).is_err(),
+            "zero cards is below the floor of one"
+        );
+        assert!(
+            state.pending_player_scope_choice.is_some(),
+            "a refused answer leaves the carrier parked"
+        );
+        apply_as_current(&mut state, GameAction::SelectCards { cards: vec![land] })
+            .expect("one land meets the floor");
+        assert!(
+            state.pending_player_scope_choice.is_none(),
+            "the accepted answer settles through the carrier"
+        );
+        assert_eq!(state.objects[&land].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&other_land].zone, Zone::Hand);
+
+        // Control for the pre-existing `pool.is_empty()` guard (fails if that
+        // guard is removed; makes no floor claim): a seat holding no land
+        // discards nothing.
+        let mut no_land = GameState::new_two_player(42);
+        create_object(
+            &mut no_land,
+            CardId(1),
+            PlayerId(1),
+            "Bear".into(),
+            Zone::Hand,
+        );
+        assert!(matches!(
+            scoped_discard_step(&no_land, &template, PlayerId(0), PlayerId(1)),
+            ScopedDiscardStep::Noop
+        ));
+    }
 }
