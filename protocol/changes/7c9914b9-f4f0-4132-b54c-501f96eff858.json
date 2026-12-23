@@ -1,7 +1,0 @@
-{
-  "surfaces": [
-    "full",
-    "wire"
-  ],
-  "reason": "DerivedViews.game_record publishes who left the game, when, why and with whom, and the final places of each finished game of the match; DerivedViews.shown_result says which of those results belongs to the game on the board. Both fields are optional on the wire, so this is a capability bump rather than a parse bump: the end-of-game screen reads places and loss reasons from them, and an older host would leave them out silently."
-}
