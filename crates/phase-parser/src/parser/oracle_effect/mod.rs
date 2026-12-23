@@ -55078,6 +55078,63 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
         && !is_ownership_candidate(GuardReading::State, body)
 }
 
+enum LeadingRevealGuard {
+    Absent,
+    Bound {
+        gate: AbilityCondition,
+        body: String,
+        named_hand: bool,
+    },
+    /// A recognized outcome check whose producer is not proven.
+    Unbound,
+}
+
+/// CR 608.2c + CR 701.20a: bind a leading "if … is revealed this way" to the
+/// reveal that produced it.
+// Out of line to keep these values off the recursive parser's stack frame.
+#[inline(never)]
+fn leading_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    hand_or_search: bool,
+) -> LeadingRevealGuard {
+    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let guard = conditions::single_reveal_guard(text, |description| {
+        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+            Some(gate)
+        } else if hand_or_search {
+            None
+        } else if adjacent {
+            conditions::adjacent_reveal_condition(description)
+        } else {
+            // A look followed by "reveal that card" reads the ledger.
+            // Recognize object-only guards here solely to refuse them below.
+            conditions::revealed_card_type_condition(description)
+                .or_else(|| conditions::single_reveal_object_condition(description))
+        }
+    });
+    let Some((gate, body)) = guard else {
+        return LeadingRevealGuard::Absent;
+    };
+    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
+    let bound = if named_hand {
+        named_hand_reveal(clauses)
+    } else if hand_or_search {
+        return LeadingRevealGuard::Absent;
+    } else {
+        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    };
+    if bound {
+        LeadingRevealGuard::Bound {
+            gate,
+            body,
+            named_hand,
+        }
+    } else {
+        LeadingRevealGuard::Unbound
+    }
+}
+
 /// CR 608.2c + CR 608.2d + CR 117.2e: the name and disclosure must be
 /// consecutive mandatory instructions in this resolution. A possessive
 /// subject declares the spell without replacing it with a revealed card.
@@ -57845,42 +57902,19 @@ fn parse_effect_chain_ir_body(
             builder.clauses().last().map(|c| &c.parsed.effect),
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
-        let (condition, text, named_hand_guard) = if condition.is_none() {
-            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
-            let guard = conditions::single_reveal_guard(&text, |description| {
-                if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
-                    Some(gate)
-                } else if hand_or_search {
-                    None
-                } else if adjacent {
-                    conditions::adjacent_reveal_condition(description)
-                } else {
-                    // A look followed by "reveal that card" reads the ledger.
-                    // Recognize object-only guards here solely to refuse them below.
-                    conditions::revealed_card_type_condition(description)
-                        .or_else(|| conditions::single_reveal_object_condition(description))
+        let mut named_hand_guard = false;
+        let (condition, text) = if condition.is_none() {
+            match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
+                LeadingRevealGuard::Absent => (None, text),
+                LeadingRevealGuard::Bound {
+                    gate,
+                    body,
+                    named_hand,
+                } => {
+                    named_hand_guard = named_hand;
+                    (Some(gate), body)
                 }
-            });
-            match guard {
-                Some((gate @ AbilityCondition::QuantityCheck { .. }, body)) => {
-                    if !named_hand_reveal(builder.clauses()) {
-                        unimplemented_clause(
-                            &mut builder,
-                            "reveal_outcome_unbound",
-                            normalized_text,
-                            chunk.boundary_after,
-                        );
-                        continue;
-                    }
-                    (Some(gate), body, true)
-                }
-                _ if hand_or_search => (None, text, false),
-                Some((gate, body))
-                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
-                {
-                    (Some(gate), body, false)
-                }
-                Some(_) => {
+                LeadingRevealGuard::Unbound => {
                     unimplemented_clause(
                         &mut builder,
                         "reveal_outcome_unbound",
@@ -57889,10 +57923,9 @@ fn parse_effect_chain_ir_body(
                     );
                     continue;
                 }
-                None => (None, text, false),
             }
         } else {
-            (condition, text, false)
+            (condition, text)
         };
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
