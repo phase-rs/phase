@@ -1752,8 +1752,8 @@ fn quest_for_the_holy_relic_fetches_and_attaches_an_equipment() {
     assert!(attached < shuffled, "{events:?}");
     assert_quiet(&r);
 
-    // With no creature the Equipment still arrives, and failing to find still
-    // shuffles (CR 701.23b).
+    // With no creature the Equipment still arrives. CR 701.23b permits finding
+    // nothing, and "then shuffle" still applies under CR 608.2c.
     for find in [true, false] {
         let (mut r, source, _, equipment, _) = stage(5, false);
         let mut events = act(&mut r, activate_action(source, index));

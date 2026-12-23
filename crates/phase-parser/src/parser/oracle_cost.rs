@@ -4894,6 +4894,9 @@ mod tests {
             );
         }
 
+        // Grammar control: no printed sacrifice cost uses this omitted-verb "and it" form.
+        // Ior Ruin Expedition prints "and sacrifice it" in a cost; Gorbag of Minas Morgul
+        // prints "you may sacrifice it" during resolution (CR 113.7 + CR 608.2c).
         let on_source = composite_legs(parse_oracle_cost("Sacrifice a creature and it"));
         assert_eq!(on_source[1], sacrifice_source());
 
