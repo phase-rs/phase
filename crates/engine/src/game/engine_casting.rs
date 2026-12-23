@@ -1913,10 +1913,10 @@ pub(super) fn cancel_pending_cast(
     // note covers only that incomplete-casting rollback fact.
     //
     // Capture and consume the exact resolution-owned grant before generic
-    // rollback removes the placeholder stack entry.  A madness or miracle cast
-    // has no such cleanup and returns to its offer; any other cast returns to
-    // Priority; a resolution cast must instead dispose of its offered
-    // card/misses and resume the parked parent exactly once.
+    // rollback removes the placeholder stack entry.  A resolution cast must
+    // dispose of its offered card/misses and resume the parked parent exactly
+    // once.  No other cast has such a cleanup: a madness or miracle cast
+    // returns to its offer, and the rest return to Priority.
     // CR 733.1: return the announcement carrier from action-local custody
     // before replaying its inverse. No events of the undone input are staged.
     super::announcement_triggers::end_action(state, &[]);
@@ -1933,7 +1933,7 @@ pub(super) fn cancel_pending_cast(
     let parent = resolution_cleanup
         .as_ref()
         .and_then(|_| state.resolving_stack_entry.as_ref().map(|entry| entry.id));
-    // The restore can rewind the journal past the offer, so the offer is read first.
+    // Read before the restore, which can rewind the journal.
     let offer = originating_cast_offer(state, pending_cast);
     restore_spell_cast_before_cancel(state, player, pending_cast, parent)?;
     // CR 733.1: retain the pending owner's shape until inverse edits have
