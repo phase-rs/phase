@@ -5,6 +5,16 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 
+/// CR 109.5: The bare player subject of a mana static. "You " is the source's
+/// controller; "players " is every player.
+pub(super) fn parse_mana_static_subject(input: &str) -> OracleResult<'_, TargetFilter> {
+    alt((
+        value(TargetFilter::Controller, tag("you ")),
+        value(TargetFilter::Player, tag("players ")),
+    ))
+    .parse(input)
+}
+
 /// CR 106.4 + CR 119.3: Parse the Yurlok-class rule modification that turns
 /// mana lost at a step or phase boundary into an equal life loss.
 fn parse_unspent_mana_loss_causes_life_loss(input: &str) -> OracleResult<'_, TargetFilter> {
@@ -85,14 +95,7 @@ pub(crate) fn try_parse_retain_unspent_mana_static(
     nom_on_lower(text, lower, |input| {
         // CR 703.4q: Subject parameterizes the affected scope.
         // "You" → controller (Electro); "Players" → every player (Upwelling).
-        let (input, affected) = alt((
-            value(
-                TargetFilter::Controller,
-                tag::<_, _, OracleError<'_>>("you "),
-            ),
-            value(TargetFilter::Player, tag("players ")),
-        ))
-        .parse(input)?;
+        let (input, affected) = parse_mana_static_subject(input)?;
         let (input, _) = alt((tag("don't lose "), tag("don\u{2019}t lose "))).parse(input)?;
         let (input, color) = alt((
             value(None, tag("unspent mana")),
