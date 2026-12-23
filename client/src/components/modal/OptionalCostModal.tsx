@@ -71,9 +71,8 @@ function keywordOptions(
 ) {
   const { question, source, outcomes, interaction_id: id } = view;
   if (question?.type !== "PayKeywordCost" || cost.type !== "Optional"
-    || cost.data?.cost?.type !== "Mana" || !matchesCost(question.cost, cost.data.cost.cost)
-    || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
-    || cost.data.printed_additional_cost_ordinal != null || times_kicked !== 0
+    || !cost.data?.cost || "cost" in question
+    || cost.data.printed_additional_cost_ordinal != null
     || gift_kind != null
     || (opportunity !== undefined && opportunity !== id)
     || (source != null && (typeof source.name !== "string" || !source.name.trim()))
@@ -85,24 +84,56 @@ function keywordOptions(
       && (row.answer?.type === "Accept" || row.answer?.type === "Decline")
       && row.label?.type === row.answer.type)) return;
 
-  let key: "buyback" | "offspring";
-  switch (question.keyword) {
-    case "Buyback":
-      if (origin != null && origin !== "Other") return;
-      key = "buyback";
-      break;
-    case "Offspring":
-      if (origin !== "Offspring") return;
-      key = "offspring";
-      break;
-    default:
-      return;
+  const { family } = question;
+  function prompt(title: string, labels: Record<AutoMayChoice["type"], string>, description?: string) {
+    return {
+      title,
+      options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone,
+        description: answer.type === "Accept" ? description : undefined,
+        separateDescription: answer.type === "Accept" && description !== undefined,
+      })),
+    };
   }
-  const labels = { Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`) };
-  return {
-    title: t(`optionalCost.${key}.question`, { cost: symbols(question.cost) }),
-    options: outcomes.map(({ answer, tone }) => ({ id: answer.type, label: labels[answer.type], tone })),
-  };
+  switch (family?.type) {
+    case "Once": {
+      if (times_kicked !== 0 || (cost.data.repeatable !== undefined && cost.data.repeatable !== false)
+        || "declared" in family || "next_total" in family || "keyword" in family) return;
+      const operand = family.cost;
+      if (operand?.type === "Bargain") {
+        if (origin !== "Bargain" || Object.keys(operand).length !== 1
+          || Object.keys(question).length !== 2 || Object.keys(family).length !== 2) return;
+        return prompt(t("optionalCost.bargain.question"), {
+          Accept: t("optionalCost.bargain.pay"), Decline: t("optionalCost.bargain.without"),
+        }, t("optionalCost.bargain.description"));
+      }
+      if (cost.data.cost.type !== "Mana" || !matchesCost(operand?.cost, cost.data.cost.cost)) return;
+      const current = { cost: symbols(operand.cost) };
+      const key = operand.type === "Buyback" && (origin == null || origin === "Other") ? "buyback"
+        : operand.type === "Offspring" && origin === "Offspring" ? "offspring" : undefined;
+      if (!key) return;
+      return prompt(t(`optionalCost.${key}.question`, current), {
+        Accept: t(`optionalCost.${key}.pay`), Decline: t(`optionalCost.${key}.without`),
+      });
+    }
+    case "Repeatable": {
+      const { keyword, declared, next_total } = family;
+      if (cost.data.cost.type !== "Mana" || !matchesCost(family.cost, cost.data.cost.cost)
+        || cost.data.repeatable !== true || (keyword !== "Squad" && keyword !== "Replicate")
+        || origin !== keyword || declared !== times_kicked
+        || !Number.isInteger(declared) || declared < 0 || declared > 0xffffffff
+        || !Number.isInteger(next_total) || next_total <= 0 || next_total > 0xffffffff) return;
+      const current = { cost: symbols(family.cost) };
+      const key = keyword === "Squad" ? "squad" : "replicate";
+      return declared === 0
+        ? prompt(t(`optionalCost.repeat.${key}.question`, current), {
+            Accept: t(`optionalCost.repeat.${key}.once`), Decline: t(`optionalCost.repeat.${key}.without`),
+          })
+        : prompt(t(`optionalCost.repeat.${key}.again`, current), {
+            Accept: t("optionalCost.repeat.more", { total: next_total }),
+            Decline: t("optionalCost.repeat.stop", { declared }),
+          });
+    }
+  }
 }
 
 function kickerOptions(

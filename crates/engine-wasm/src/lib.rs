@@ -72,6 +72,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
 };
+use engine::types::js_safe_json;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::{
@@ -4456,6 +4457,60 @@ mod codec_bridge_tests {
         clear_game_state();
     }
 
+    mod transport {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../engine/tests/integration/choice_presentation/repeatable/transport.rs"
+        ));
+    }
+    #[test]
+    fn repeatable_transport() {
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::GameState;
+        use engine::types::interaction::InteractionSubmission;
+        use engine::types::player::PlayerId;
+        struct Hosted;
+        impl transport::Transport for Hosted {
+            fn install(&mut self, state: GameState) {
+                clear_game_state();
+                install_game_state(Some(state));
+            }
+            fn state(&self) -> GameState {
+                with_installed_state(GameState::clone).unwrap()
+            }
+            fn act(&mut self, actor: PlayerId, action: GameAction) -> bool {
+                matches!(
+                    submit_action_inner(actor, action).unwrap(),
+                    SubmittedAction::Applied { .. }
+                )
+            }
+            fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool {
+                submit_interaction_inner(actor, input, Some(1))
+                    .unwrap()
+                    .is_ok()
+            }
+            fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
+                let filtered = filter_state_for_viewer(state, seat);
+                let envelope =
+                    serde_json::to_value(viewer_snapshot(state, &filtered, seat)).unwrap();
+                let prompt = &envelope["state"]["derived"]["choice_presentation"];
+                if seat == PlayerId(0) {
+                    assert_eq!(
+                        serde_json::to_value(local_seat_client_state(state)).unwrap()["derived"]
+                            ["choice_presentation"],
+                        *prompt
+                    );
+                }
+                prompt.clone()
+            }
+        }
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        let mut host = Hosted;
+        transport::run(&mut host, &db);
+        clear_game_state();
+    }
     #[test]
     fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
@@ -4634,7 +4689,7 @@ mod codec_bridge_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","cost":{"type":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)}}})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
@@ -5355,6 +5410,40 @@ mod viewer_priority_tests {
         assert!(transition.get("state").is_some());
     }
 
+    mod counter_recipient_board {
+        include!("../../engine/tests/fixtures/counter_recipient_board.rs");
+    }
+
+    /// CR 400.7 + CR 708.5: the snapshot each viewer is sent, as it is serialized.
+    #[test]
+    fn viewer_transition_carries_counter_recipient_incarnation_without_hidden_names() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let board = counter_recipient_board::board(&db);
+        let turn_controller = PlayerId(2);
+        for (state, controller) in [
+            (board.state.clone(), None),
+            (board.controlled_by(turn_controller), Some(turn_controller)),
+        ] {
+            for viewer in [0, 1, 2, 3, 255] {
+                let viewer = viewer_player_id(viewer).unwrap();
+                let filtered = filter_state_for_viewer(&state, viewer);
+                let sent = serde_json::to_value(viewer_transition_snapshot(
+                    &state,
+                    &filtered,
+                    viewer,
+                    &board.events,
+                ))
+                .unwrap();
+                board.assert_view(
+                    viewer,
+                    viewer == PlayerId(0) || Some(viewer) == controller,
+                    &sent["events"],
+                    &sent["state"]["state"],
+                );
+            }
+        }
+    }
+
     #[test]
     fn viewer_transition_rejects_unrepresentable_viewer_ids() {
         assert_eq!(viewer_player_id(255), Ok(PlayerId(255)));
@@ -5497,7 +5586,8 @@ pub fn list_token_presets_js() -> JsValue {
 }
 
 /// Export the current game state as a JSON string.
-/// Used by the engine worker to transfer state to AI workers for root parallelism.
+/// Used for saves and to transfer state to AI workers for root parallelism.
+/// The text stays exact through `JSON.parse` and `JSON.stringify`.
 #[wasm_bindgen]
 pub fn export_game_state_json() -> Result<String, JsValue> {
     with_state_mut(serialize_trusted_game_state)?.map_err(|error| JsValue::from_str(&error))
@@ -5505,7 +5595,7 @@ pub fn export_game_state_json() -> Result<String, JsValue> {
 
 fn serialize_trusted_game_state(state: &mut GameState) -> Result<String, String> {
     state.capture_rng_word_pos();
-    serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
+    js_safe_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
         .map_err(|error| format!("Failed to serialize GameState: {error}"))
 }
 
@@ -8038,7 +8128,10 @@ mod restored_card_db_requirements_tests {
             game_one.iter().all(|entry| entry.turn == 0),
             "game 1 ended before its first turn: {game_one:?}"
         );
-        assert!(logs_text(&game_one, "is eliminated"), "{game_one:?}");
+        assert!(
+            logs_text(&game_one, "loses the game: concession"),
+            "{game_one:?}"
+        );
         assert!(logs_text(&game_one, "Game over"), "{game_one:?}");
 
         // The loser's play/draw choice is made on game 1's position, so it
@@ -8065,7 +8158,10 @@ mod restored_card_db_requirements_tests {
         let prompt = user_prompt_of(&next_game);
         assert_eq!(prompt.matches("Game started").count(), 1, "{prompt}");
         assert!(!prompt.contains("Game over"), "game 1 leaked: {prompt}");
-        assert!(!prompt.contains("is eliminated"), "game 1 leaked: {prompt}");
+        assert!(
+            !prompt.contains("loses the game"),
+            "game 1 leaked: {prompt}"
+        );
 
         clear_game_state();
     }
@@ -15270,6 +15366,415 @@ mod rng_restore_bridge_tests {
             "restored stream must resume where export left off, not rewind to origin"
         );
 
+        clear_game_state();
+    }
+}
+
+/// Restores of text that JavaScript has parsed and printed again, which rounds
+/// a bare integer above 2^53 - 1. `javascript_round_trip` stands in for it.
+#[cfg(test)]
+mod javascript_round_trip_restore_tests {
+    use super::*;
+    use engine::database::integration_fixture;
+    use engine::game::object_reads::Reader;
+    use engine::types::ability::TargetRef;
+    use engine::types::actions::MulliganChoice;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{CastPaymentMode, RandomDraw};
+    use engine::types::identifiers::TRIGGERING_SPELL_PLACEHOLDER;
+    use engine::types::js_safe_json::javascript_round_trip;
+    use engine::types::mana::ManaType;
+    use engine::types::phase::Phase;
+    use engine::types::proposed_event::ReplacementId;
+    use engine::types::zones::Zone;
+    use rand::RngCore;
+    use serde_json::{Map, Value};
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+    const RUNADI: &str = "Runadi, Behemoth Caller";
+    const CRAW_WURM: &str = "Craw Wurm";
+    const ISAMARU: &str = "Isamaru, Hound of Konda";
+    const UNSUMMON: &str = "Unsummon";
+    const REFUSAL: &str = "Failed to deserialize GameState: This saved game contains a number \
+                           that was damaged when it was saved or copied.";
+
+    /// Installs a card database holding only `names`, from the committed fixture.
+    fn install_cards(names: &[&str]) {
+        let shards = integration_fixture::read_shards(&integration_fixture::path())
+            .expect("the committed card fixture reads");
+        let mut cards = Map::new();
+        for name in names {
+            let key = name.to_lowercase();
+            let prefix = format!("{{\"key\":{},", Value::from(key.as_str()));
+            let line = shards
+                .iter()
+                .flat_map(|shard| shard.text.lines())
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+            let mut record: Value = serde_json::from_str(line).expect("a card record is JSON");
+            cards.insert(key, record["card"].take());
+        }
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string())
+            .expect("the printed faces load");
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+    }
+
+    fn installed() -> GameState {
+        with_installed_state(GameState::clone).expect("a game is installed")
+    }
+
+    fn act(actor: PlayerId, action: GameAction) {
+        let shown = format!("{action:?}");
+        match submit_action_inner(actor, action).expect("a game is installed") {
+            SubmittedAction::Applied { .. } => {}
+            SubmittedAction::Rejected { rejection } => {
+                panic!("{actor:?} {shown} was rejected: {rejection:?}")
+            }
+        }
+    }
+
+    fn debug(action: DebugAction) {
+        act(P0, GameAction::Debug(action));
+    }
+
+    /// Starts a local two-player game with `deck` on both seats, at P0's first
+    /// main phase with an empty stack.
+    fn start(deck: PlayerDeckList, format: FormatConfig) {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        initialize_game_inner(
+            Some(Ok(DeckList {
+                player: deck.clone(),
+                opponent: deck,
+                ..Default::default()
+            })),
+            42,
+            Some(Ok(
+                serde_json::to_value(format).expect("a format serializes")
+            )),
+            MatchConfig::default(),
+            2,
+            Some(0),
+            None,
+            None,
+            InitSessionKind::Local,
+        )
+        .expect("the game starts");
+        for seat in [P0, P1] {
+            act(
+                seat,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            );
+        }
+        debug(DebugAction::SetPhase {
+            phase: Phase::PreCombatMain,
+            active_player: P0,
+        });
+    }
+
+    fn start_with_forests() {
+        start(
+            PlayerDeckList {
+                main_deck: vec!["Forest".to_string(); 60],
+                ..Default::default()
+            },
+            FormatConfig::standard(),
+        );
+    }
+
+    fn create_in_hand(name: &str) -> ObjectId {
+        debug(DebugAction::CreateCard {
+            card_name: name.to_string(),
+            owner: P0,
+            zone: Zone::Hand,
+            count: 1,
+            attach_to: None,
+            run_etb: false,
+            nonlegendary: false,
+            creation_kind: DebugCardCreationKind::Card,
+        });
+        let state = installed();
+        let id = state.players[0]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == name);
+        id.unwrap_or_else(|| panic!("{name} is in hand"))
+    }
+
+    fn move_to_battlefield(object_id: ObjectId) {
+        debug(DebugAction::MoveToZone {
+            object_id,
+            to_zone: Zone::Battlefield,
+            library_position: None,
+            simulate: false,
+        });
+    }
+
+    fn cast(spell: ObjectId) {
+        let card_id = installed().objects[&spell].card_id;
+        act(
+            P0,
+            GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+    }
+
+    /// The JavaScript-facing export of the installed game.
+    fn export() -> String {
+        with_installed_state_mut(serialize_trusted_game_state)
+            .expect("a game is installed")
+            .expect("the game exports")
+    }
+
+    /// The export as it was before large integers were tagged.
+    fn untagged_export() -> String {
+        serde_json::to_string(&TrustedGameStateEnvelope::capture(installed()))
+            .expect("the game serializes")
+    }
+
+    fn has_unsafe_integer(value: &Value) -> bool {
+        match value {
+            Value::Number(number) => number
+                .as_f64()
+                .is_some_and(|number| number > 9_007_199_254_740_991.0),
+            Value::Array(items) => items.iter().any(has_unsafe_integer),
+            Value::Object(object) => object.values().any(has_unsafe_integer),
+            Value::Null | Value::Bool(_) | Value::String(_) => false,
+        }
+    }
+
+    fn collect_specific_object_ids(value: &Value, ids: &mut Vec<Value>) {
+        match value {
+            Value::Object(object) => {
+                if object.get("type").and_then(Value::as_str) == Some("SpecificObject") {
+                    ids.push(object["id"].clone());
+                }
+                for child in object.values() {
+                    collect_specific_object_ids(child, ids);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    collect_specific_object_ids(child, ids);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+
+    fn assert_holds_placeholder(object_id: ObjectId) {
+        let object = serde_json::to_value(&installed().objects[&object_id])
+            .expect("a game object serializes");
+        let mut ids = Vec::new();
+        collect_specific_object_ids(&object, &mut ids);
+        assert!(!ids.is_empty(), "the card names the triggering spell");
+        assert!(
+            ids.iter().all(|id| *id == TRIGGERING_SPELL_PLACEHOLDER.0),
+            "{ids:?}"
+        );
+    }
+
+    /// CR 903.9b: stops a Commander game at P0's choice of zone for Isamaru,
+    /// which Unsummon is returning to hand. Returns Isamaru.
+    fn pause_at_commander_choice() -> ObjectId {
+        install_cards(&["Plains", ISAMARU, UNSUMMON]);
+        start(
+            PlayerDeckList {
+                main_deck: vec!["Plains".to_string(); 99],
+                commander: vec![ISAMARU.to_string()],
+                ..Default::default()
+            },
+            FormatConfig::commander(),
+        );
+        let commander = installed()
+            .objects
+            .values()
+            .find(|object| object.name == ISAMARU && object.owner == P0)
+            .expect("P0's commander is in the game")
+            .id;
+        move_to_battlefield(commander);
+        let unsummon = create_in_hand(UNSUMMON);
+        debug(DebugAction::AddMana {
+            player_id: P0,
+            mana: vec![ManaType::Blue],
+        });
+        cast(unsummon);
+        for _ in 0..8 {
+            match installed().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => act(
+                    P0,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(commander)),
+                    },
+                ),
+                WaitingFor::Priority { player } => act(player, GameAction::PassPriority),
+                WaitingFor::ReplacementChoice { .. } => return commander,
+                other => panic!("unexpected prompt before the zone choice: {other:?}"),
+            }
+        }
+        panic!("Unsummon never offered the zone choice");
+    }
+
+    fn pending_candidates() -> Vec<ReplacementId> {
+        let state = installed();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        state
+            .pending_replacement
+            .expect("a replacement is pending")
+            .candidates
+    }
+
+    #[test]
+    fn undo_survives_javascript_with_a_triggering_spell_placeholder_in_hand() {
+        install_cards(&["Forest", RUNADI]);
+        start_with_forests();
+        let runadi = create_in_hand(RUNADI);
+        let before = installed();
+        assert_eq!(before.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(before.stack.is_empty());
+        assert!(before.pending_replacement.is_none());
+
+        let LocalCheckpointCapture::Captured { context, json } =
+            capture_local_checkpoint_inner(None).expect("the checkpoint is captured")
+        else {
+            panic!("the checkpoint is current");
+        };
+        let scope = context.scope.expect("the game is playable");
+        assert!(json.contains(r#"{"$u64":"18446744073709551615"}"#));
+        let exported: Value = serde_json::from_str(&json).expect("the checkpoint is JSON");
+        assert!(!has_unsafe_integer(&exported));
+
+        act(P0, GameAction::PassPriority);
+        assert_ne!(installed().waiting_for, before.waiting_for);
+        assert_eq!(
+            undo_to_checkpoint_inner(&javascript_round_trip(&json), &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        let restored = installed();
+        assert_eq!(restored.waiting_for, before.waiting_for);
+        assert_eq!(restored.phase, before.phase);
+        assert_eq!(restored.turn_number, before.turn_number);
+        assert_eq!(restored.players[0].hand, before.players[0].hand);
+        assert_holds_placeholder(runadi);
+        clear_game_state();
+    }
+
+    #[test]
+    fn a_save_paused_at_a_commander_choice_survives_javascript() {
+        let commander = pause_at_commander_choice();
+        let candidates = pending_candidates();
+        let json = javascript_round_trip(&export());
+        assert!(json.contains("$u64"));
+
+        // CR 903.9b: the owner may put it into the command zone instead.
+        for (index, zone) in [(0, Zone::Command), (1, Zone::Hand)] {
+            restore_game_state_inner(&json).expect("the save restores");
+            assert_eq!(pending_candidates(), candidates);
+            act(P0, GameAction::ChooseReplacement { index });
+            assert_eq!(installed().objects[&commander].zone, zone);
+        }
+
+        clear_game_state();
+        resume_multiplayer_host_state_inner(&json).expect("the host save resumes");
+        assert_eq!(pending_candidates(), candidates);
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
+
+    #[test]
+    fn a_large_rng_seed_survives_javascript() {
+        const SEED: u64 = 0xDEAD_BEEF_CAFE_F00D;
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut state = GameState::new_two_player(SEED);
+        state.rng.draw(RandomDraw::Outcome).next_u64();
+        let json = serialize_trusted_game_state(&mut state).expect("the game exports");
+
+        restore_game_state_inner(&javascript_round_trip(&json)).expect("the save restores");
+        let mut restored = installed();
+        assert_eq!(restored.rng_seed, SEED);
+        assert_eq!(
+            restored.rng.draw(RandomDraw::Outcome).next_u64(),
+            state.rng.draw(RandomDraw::Outcome).next_u64()
+        );
+        clear_game_state();
+    }
+
+    #[test]
+    fn an_already_rounded_placeholder_save_restores_and_plays() {
+        install_cards(&["Forest", RUNADI, CRAW_WURM]);
+        start_with_forests();
+        let runadi = create_in_hand(RUNADI);
+        move_to_battlefield(runadi);
+        let wurm = create_in_hand(CRAW_WURM);
+        let rounded = javascript_round_trip(&untagged_export());
+        assert!(rounded.contains("18446744073709552000"));
+
+        clear_game_state();
+        // Restore refreshes printed definitions from the database, so without a
+        // Runadi face the saved definition is the one that plays.
+        install_cards(&["Forest", CRAW_WURM]);
+        restore_game_state_inner(&rounded).expect("the rounded save restores");
+        assert_holds_placeholder(runadi);
+
+        debug(DebugAction::AddMana {
+            player_id: P0,
+            mana: vec![ManaType::Green; 6],
+        });
+        cast(wurm);
+        for _ in 0..8 {
+            let state = installed();
+            if state.stack.is_empty() {
+                break;
+            }
+            let WaitingFor::Priority { player } = state.waiting_for else {
+                panic!("unexpected prompt: {:?}", state.waiting_for);
+            };
+            act(player, GameAction::PassPriority);
+        }
+        // Runadi: mana value 6 minus 4 is two +1/+1 counters on a 6/4.
+        let state = installed();
+        let wurm = &state.objects[&wurm];
+        assert_eq!(wurm.zone, Zone::Battlefield);
+        assert_eq!(
+            wurm.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+            Some(&2)
+        );
+        assert_eq!(wurm.power(Reader::Outside), Some(8));
+        assert_eq!(wurm.toughness(Reader::Outside), Some(6));
+        clear_game_state();
+    }
+
+    #[test]
+    fn a_rounded_replacement_choice_is_refused_without_touching_the_game() {
+        pause_at_commander_choice();
+        let good = javascript_round_trip(&export());
+        let rounded = javascript_round_trip(&untagged_export());
+        assert!(rounded.contains("18446744073709552000"));
+
+        let before = export();
+        assert_eq!(
+            prepare_restored_game_state(&rounded).map(|_| ()),
+            Err(REFUSAL.to_string())
+        );
+        assert_eq!(restore_game_state_inner(&rounded), Err(REFUSAL.to_string()));
+        assert_eq!(export(), before);
+        assert_eq!(
+            eligible_local_checkpoints_inner(&[rounded, good]),
+            Ok(vec![1])
+        );
         clear_game_state();
     }
 }

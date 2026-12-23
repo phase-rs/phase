@@ -209,6 +209,7 @@ impl Gamble {
                 player,
                 results,
                 keep_count,
+                ..
             } = &self.runner.state().waiting_for
             else {
                 panic!(
@@ -249,7 +250,7 @@ impl Gamble {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()

@@ -74,11 +74,14 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "doran, the siege tower",
     "flourishing grapple",
     "kaheera, the orphanguard",
+    "lake silencio",
     "lion umbra",
     "loot, the anomaly",
     "momentary blink",
     "orcish captain",
+    "pillar of flame",
     "prowl, stoic strategist",
+    "red sun's zenith",
     "rona, disciple of gix",
     "runescale stormbrood",
     "sakashima of a thousand faces",
@@ -87,6 +90,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "spoils of the vault",
     "voltaic visionary",
     "witherbloom apprentice",
+    "yamabushi's flame",
     "zimone the calculating",
 }
 

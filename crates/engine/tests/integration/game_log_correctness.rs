@@ -2,7 +2,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
-use engine::game::engine::apply_with_rejection;
+use engine::game::engine::{apply_with_rejection, select_priority_passing_mode};
 use engine::game::game_object::{AttachTarget, BackFaceData};
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
@@ -16,11 +16,12 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, FaceState,
     GameState, LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
-    StackEntryKind, TurnBoundary, WaitingFor,
+    PriorityPassingMode, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::{Keyword, WardCost};
@@ -66,12 +67,12 @@ fn is_move_line(
     )
 }
 
-fn has_elimination_line(entries: &[GameLogEntry], player: PlayerId) -> bool {
+fn has_loss_line(entries: &[GameLogEntry], player: PlayerId, expected: &str) -> bool {
     entries.iter().any(|entry| {
         matches!(
             entry.segments.as_slice(),
             [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
-                if *player_id == player && text == " is eliminated"
+                if *player_id == player && text == expected
         )
     })
 }
@@ -419,7 +420,7 @@ fn eliminated_players_hidden_cards_stay_unnamed() {
             .collect();
         !(zones.len() == 2 && zones[0] == zones[1])
     }));
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(entries, P2, " loses the game: concession"));
 }
 
 /// CR 800.4a: only the sweep's moves are hidden; the leaver's own face-up exile earlier in the
@@ -457,7 +458,11 @@ fn leavers_same_batch_face_up_exile_is_logged() {
     ));
     assert!(entries_naming(entries, drawn).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, deep).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P2));
+    assert!(has_loss_line(
+        entries,
+        P2,
+        " loses the game: life total at 0 or less"
+    ));
 }
 
 /// CR 800.4a + CR 800.4j: the sweep stays hidden when the same action carries play into the
@@ -481,7 +486,7 @@ fn turn_crossing_elimination_keeps_hidden_cards_unnamed() {
     let entries = &result.log_entries;
     assert!(entries_naming(entries, hand).is_empty(), "{entries:?}");
     assert!(entries_naming(entries, library).is_empty(), "{entries:?}");
-    assert!(has_elimination_line(entries, P0));
+    assert!(has_loss_line(entries, P0, " loses the game: concession"));
 }
 
 /// Pins a known limit: in a turn segment the batch leaves through a turn start, the leaver's own
@@ -518,7 +523,11 @@ fn turn_crossing_elimination_hides_leavers_face_up_exile() {
     assert!(kept_move < eliminated && eliminated < turn_start);
 
     assert!(
-        has_elimination_line(&result.log_entries, P2),
+        has_loss_line(
+            &result.log_entries,
+            P2,
+            " loses the game: life total at 0 or less"
+        ),
         "{:?}",
         result.log_entries
     );
@@ -3603,4 +3612,354 @@ fn face_down_search_exiles_come_only_from_the_library() {
         }
     }
     assert!(face_down_exiles > 0);
+}
+
+/// CR 810.8a: P0 is the player whose draw fails (CR 704.5b), but the team loses
+/// as one. Its teammate still has cards, so a row must not say that P1 tried to
+/// draw from an empty library.
+#[test]
+fn a_shared_life_loss_is_reported_for_the_team() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P1, P2, PlayerId(3)] {
+        scenario.with_library_top(player, &["Card 1", "Card 2", "Card 3"]);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Sign in Blood",
+            false,
+            "Target player draws two cards and loses 2 life.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut state = scenario.build().state().clone();
+    state.active_player = P2;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+    let mut runner = GameRunner::from_state(state);
+
+    assert!(!runner.state().players[1].library.is_empty());
+    runner.cast(spell).target_player(P0).commit();
+    let mut losses = Vec::new();
+    for _ in 0..4 {
+        if runner.state().players[1].is_eliminated {
+            break;
+        }
+        let result = runner.act(GameAction::PassPriority).expect("pass priority");
+        losses.extend(
+            result
+                .log_entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.segments.iter().any(|segment| {
+                        matches!(segment, LogSegment::Text(text) if text.contains("loses the game") || text.contains("is eliminated"))
+                    })
+                })
+                .map(|entry| entry.segments),
+        );
+    }
+
+    // One loss, one row: not one per teammate.
+    assert_eq!(
+        losses,
+        [vec![
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(
+                "'s team loses the game: attempted to draw from an empty library".into(),
+            ),
+        ]]
+    );
+}
+
+/// Passes once under a standing Auto-pass for both seats, so that one action settles the stack.
+fn settle_in_one_action(runner: &mut GameRunner) -> ActionResult {
+    for player in [P0, P1] {
+        select_priority_passing_mode(runner.state_mut(), player, PriorityPassingMode::AutoPass)
+            .expect("Auto-pass");
+    }
+    runner.act(GameAction::PassPriority).expect("pass priority")
+}
+
+fn failure_rows(result: &ActionResult) -> Vec<Vec<LogSegment>> {
+    result
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            entry.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains("doesn't resolve"))
+            })
+        })
+        .map(|entry| entry.segments.clone())
+        .collect()
+}
+
+/// CR 608.2b + CR 715.3b: Stomp is the spell that doesn't resolve, even if the card has become
+/// Bonecrusher Giant in the graveyard and Planar Void exiles it within the same action.
+#[test]
+fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Planar Void", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let calm = scenario.add_real_card(P1, "Blossoming Calm", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::White)]);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&giant].card_id;
+    let mut result = runner
+        .act(GameAction::CastSpell {
+            object_id: giant,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the card");
+    if matches!(result.waiting_for, WaitingFor::CastOffer { .. }) {
+        result = runner
+            .act(GameAction::ChooseAdventureFace { creature: false })
+            .expect("choose Stomp");
+    }
+    assert!(
+        matches!(result.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        result.waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target P1");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(calm).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+
+    // The one pass also takes the windows over Planar Void's trigger.
+    let last = settle_in_one_action(&mut runner);
+    let position = |wanted: &dyn Fn(&GameEvent) -> bool| last.events.iter().position(wanted);
+    let failed = position(&|event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == giant && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let exiled = position(&|event| {
+        matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. }
+            if *object_id == giant)
+    });
+    assert!(
+        failed.is_some() && failed < exiled,
+        "one action holds the failed spell, then the exile: {failed:?} {exiled:?}"
+    );
+    assert_eq!(runner.state().objects[&giant].name, "Bonecrusher Giant");
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// CR 608.2b + CR 616.1: Stomp's move to the graveyard waits for P0 to order Rest in Peace and
+/// Dauthi Voidwalker. The card is Bonecrusher Giant again by then, but the spell that didn't
+/// resolve is Stomp, and it is reported once, after the answer.
+#[test]
+fn a_failed_adventure_paused_by_competing_replacements_is_named_once_after_the_answer() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Dauthi Voidwalker", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red); 2]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_object(bears)
+        .commit();
+    assert_eq!(runner.state().objects[&giant].name, "Stomp");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    // Two passes resolve Unsummon, and two more take Stomp off the stack.
+    for _ in 0..4 {
+        let passed = runner.act(GameAction::PassPriority).expect("pass priority");
+        assert_eq!(failure_rows(&passed), Vec::<Vec<LogSegment>>::new());
+    }
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Hand);
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "{:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&giant].zone, Zone::Stack);
+    assert_eq!(state.objects[&giant].name, "Bonecrusher Giant");
+
+    let answered = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("choose a replacement");
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(
+        failure_rows(&answered),
+        [vec![
+            LogSegment::CardName {
+                name: "Stomp".into(),
+                object_id: giant,
+            },
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// Activates P0's first ability of `source` at `target` and leaves it on the stack.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: ObjectId) -> ObjectId {
+    let depth = runner.state().stack.len();
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the ability");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "{:?}",
+        announced.waiting_for
+    );
+    let activated = runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("choose the target");
+    assert_eq!(activated.waiting_for, WaitingFor::Priority { player: P0 });
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), depth + 1);
+    stack.back().expect("the ability is on the stack").id
+}
+
+/// Responds with P1's Unsummon on `bears`, then settles the stack in one action. In that action
+/// the ability `failed` loses its only target, and `source` dies later, named `name_at_death`.
+fn unsummon_then_settle(
+    runner: &mut GameRunner,
+    unsummon: ObjectId,
+    bears: ObjectId,
+    failed: ObjectId,
+    source: ObjectId,
+    name_at_death: &str,
+) -> ActionResult {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+    let last = settle_in_one_action(runner);
+    let failure = event_position(&last, |event| {
+        matches!(event, GameEvent::StackResolved { object_id, outcome }
+            if *object_id == failed && *outcome == StackResolutionOutcome::AllTargetsIllegal)
+    });
+    let death = move_position(&last, source, Zone::Battlefield, Zone::Graveyard);
+    assert!(
+        failure.is_some() && failure < death,
+        "one action holds the failed ability, then the death: {failure:?} {death:?}"
+    );
+    assert_eq!(
+        named_moves(&last.events, source, name_at_death),
+        [(Zone::Battlefield, Zone::Graveyard)]
+    );
+    // CR 400.7: the card in the graveyard has its printed name again.
+    assert_eq!(runner.state().objects[&source].name, "Mirage Mirror");
+    last
+}
+
+/// CR 608.2b: Mirage Mirror's upper activation fails, the lower one makes it a Forest, and
+/// Generous Gift destroys it, all in one action. The row must not say that a Forest's ability
+/// failed, and nothing at the ends of the action shows which name the Mirror had in between.
+#[test]
+fn a_failed_ability_is_unnamed_when_its_source_changes_its_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let gift = scenario.add_real_card(P0, "Generous Gift", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::White); 7]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner.cast(gift).target_object(mirror).commit();
+    activate_onto_stack(&mut runner, mirror, forest);
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(&mut runner, unsummon, bears, failed, mirror, "Forest");
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::Text("A spell or ability".into()),
+            LogSegment::Text(" doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
+/// CR 608.2b: Mirage Mirror is a Prodigal Sorcerer before the action, when its ability fails and
+/// when Murder destroys it, so the row names it, although the card is a Mirage Mirror again in
+/// the graveyard.
+#[test]
+fn a_failed_ability_names_a_source_that_dies_under_the_same_name_in_the_same_action() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, db);
+    let sorcerer = scenario.add_real_card(P0, "Prodigal Sorcerer", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Black); 5]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+    runner.activate(mirror, 0).target_object(sorcerer).resolve();
+    assert_eq!(runner.state().objects[&mirror].name, "Prodigal Sorcerer");
+
+    runner.cast(murder).target_object(mirror).commit();
+    let failed = activate_onto_stack(&mut runner, mirror, bears);
+    let last = unsummon_then_settle(
+        &mut runner,
+        unsummon,
+        bears,
+        failed,
+        mirror,
+        "Prodigal Sorcerer",
+    );
+
+    assert_eq!(
+        failure_rows(&last),
+        [vec![
+            LogSegment::CardName {
+                name: "Prodigal Sorcerer".into(),
+                object_id: mirror,
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
 }

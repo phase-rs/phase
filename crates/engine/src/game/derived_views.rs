@@ -835,11 +835,40 @@ pub enum KickerFamily {
     },
 }
 
-/// CR 601.2b: fixed one-shot additions announced during casting.
+/// CR 601.2b: one-shot additions announced during casting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum OnceKeywordCost {
+    Buyback {
+        cost: ManaCost,
+    },
+    Offspring {
+        cost: ManaCost,
+    },
+    /// CR 702.166a: the canonical sacrifice has no variable operand.
+    Bargain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum KeywordCostFamily {
+    Once {
+        cost: OnceKeywordCost,
+    },
+    Repeatable {
+        keyword: RepeatableCostKeyword,
+        cost: ManaCost,
+        declared: u32,
+        next_total: u32,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FixedCostKeyword {
-    Buyback,
-    Offspring,
+pub enum RepeatableCostKeyword {
+    /// CR 702.157a: one more squad declaration.
+    Squad,
+    /// CR 702.56a: one more replicate declaration.
+    Replicate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -847,8 +876,7 @@ pub enum FixedCostKeyword {
 pub enum ChoiceQuestion {
     /// CR 601.2b: announce this addition before payment.
     PayKeywordCost {
-        keyword: FixedCostKeyword,
-        cost: ManaCost,
+        family: KeywordCostFamily,
     },
     /// CR 702.33a: the offered addition, before determining the total cost.
     PayKicker {
@@ -1279,11 +1307,13 @@ fn optional_cost_presentation(
         {
             return None;
         }
-        let (keyword, cost) = match origin {
+        let family = match origin {
             AdditionalCostOrigin::Other => {
                 let price = casting_costs::buyback_declaration(state)?;
                 casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
-                (FixedCostKeyword::Buyback, price)
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Buyback { cost: price },
+                }
             }
             AdditionalCostOrigin::Offspring => {
                 let price = casting_costs::offspring_declaration(state)?;
@@ -1294,20 +1324,46 @@ fn optional_cost_presentation(
                 {
                     return None;
                 }
-                (FixedCostKeyword::Offspring, price)
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Offspring { cost: price },
+                }
+            }
+            AdditionalCostOrigin::Squad | AdditionalCostOrigin::Replicate => {
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                {
+                    return None;
+                }
+                let (keyword, price, declared) =
+                    casting_costs::repeatable_declaration(state, *origin, &seen.keywords)?;
+                KeywordCostFamily::Repeatable {
+                    keyword,
+                    cost: price,
+                    declared,
+                    next_total: declared.checked_add(1)?,
+                }
+            }
+            AdditionalCostOrigin::Bargain => {
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue != pending_cast.additional_cost_queue
+                {
+                    return None;
+                }
+                casting_costs::bargain_declaration(state, &seen.keywords)?;
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Bargain,
+                }
             }
             AdditionalCostOrigin::Kicker
             | AdditionalCostOrigin::Casualty
-            | AdditionalCostOrigin::Squad
-            | AdditionalCostOrigin::Replicate
             | AdditionalCostOrigin::Conspire
-            | AdditionalCostOrigin::Bargain
             | AdditionalCostOrigin::Teamwork
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };
         (
-            ChoiceQuestion::PayKeywordCost { keyword, cost },
+            ChoiceQuestion::PayKeywordCost { family },
             [
                 outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
                 outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
@@ -2577,6 +2633,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing_classification",
                 "damage_delivery_owner",
                 "revealed_cards_by_player",
+                "copied_face",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",

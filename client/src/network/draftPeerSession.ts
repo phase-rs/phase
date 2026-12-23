@@ -7,6 +7,7 @@
 
 import type { DraftP2PMessage } from "./draftProtocol";
 import { decodeDraftWireMessage, encodeDraftWireMessage } from "./draftProtocol";
+import type { BufferedGuestFrame } from "./connection";
 import type { TransportConnection } from "./transport";
 
 export interface DraftPeerSession {
@@ -21,9 +22,15 @@ export interface DraftPeerSessionOptions {
   onSessionEnd?: () => void;
 }
 
+/**
+ * `firstFrame` is a frame the connection received before this session existed.
+ * It is decoded and dispatched first, ahead of anything the connection
+ * delivers afterwards.
+ */
 export function createDraftPeerSession(
   conn: TransportConnection,
   options: DraftPeerSessionOptions = {},
+  firstFrame?: BufferedGuestFrame,
 ): DraftPeerSession {
   const { onSessionEnd } = options;
   const messageHandlers = new Set<(msg: DraftP2PMessage) => void | Promise<void>>();
@@ -87,6 +94,7 @@ export function createDraftPeerSession(
   };
 
   conn.on("data", onData);
+  if (firstFrame) void onData(firstFrame.data);
 
   conn.on("close", () => {
     if (lifecycle !== "open") return;

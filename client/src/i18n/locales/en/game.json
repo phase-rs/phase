@@ -260,6 +260,7 @@
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "endTurn": "End turn",
+    "passAll": "Pass All",
     "stopPassing": "Stop passing",
     "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
     "passing": "Passing…",
@@ -1334,6 +1335,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",
@@ -2309,6 +2312,28 @@
       "question": "Pay offspring {{cost}}?",
       "pay": "Pay offspring",
       "without": "Continue without offspring"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
+    },
+    "bargain": {
+      "question": "Bargain this spell?",
+      "pay": "Bargain this spell",
+      "description": "Sacrifice an artifact, enchantment, or token",
+      "without": "Continue without bargaining"
     },
     "buyback": {
       "question": "Pay buyback {{cost}}?",

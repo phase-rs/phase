@@ -26,17 +26,18 @@ use super::ability::{
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
     AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
     CastingPermission, CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint,
-    ChosenAttribute, CoinFlipResult, CommittedDamageRecipient, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DamageInstructionResult,
-    DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
-    Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
-    KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
-    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
-    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    ChosenAttribute, CoinFlipCall, CoinFlipResult, CommittedDamageRecipient,
+    ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope, CopyScale,
+    CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot,
+    DamageInstructionResult, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
+    TargetRef, ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -63,6 +64,7 @@ use super::identifiers::{
     TriggerFiring,
 };
 use super::interaction::{ActiveInteractionSlot, InteractionSessionId};
+use super::js_safe_json;
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
     ColoredManaCount, ManaColor, ManaCost, ManaPipId, ManaType, ManaUnit, StepEndManaAction,
@@ -2198,11 +2200,12 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn case_state(self) -> Option<CaseState> {
+    pub(crate) fn case_is_solved(self) -> bool {
         match self {
-            Self::ExactLive(object) => object.case_state.clone(),
-            Self::Latched(context) => context.case_state.clone(),
+            Self::ExactLive(object) => object.case_state.as_ref(),
+            Self::Latched(context) => context.case_state.as_ref(),
         }
+        .is_some_and(|case| case.is_solved)
     }
 
     pub fn entered_battlefield_turn(self) -> Option<u32> {
@@ -6512,6 +6515,12 @@ impl LogicalZoneChangeGroup {
                 .iter_mut()
                 .find(|pre_latch| pre_latch.definition_ref == post_latch.definition_ref)
             {
+                // An older save latched the definition without the spellbook list that the
+                // load gave back to the permanent.
+                crate::game::effects::spellbook::take_definition_lists(
+                    &mut existing.definition,
+                    &post_latch.definition,
+                );
                 assert_eq!(
                     existing.definition, post_latch.definition,
                     "a continuing TriggerDefinitionRef must retain its payload"
@@ -10708,8 +10717,34 @@ impl PendingBatchDeliveries {
         let Some(staged) = &self.staged else {
             return Ok(());
         };
-        if staged.population_devour_snapshot.is_some() && !self.is_change_zone_population() {
-            return Err("only a ChangeZone population owns a Devour snapshot".to_string());
+        if staged.population_devour_snapshot.is_some()
+            && !self.is_change_zone_population()
+            && !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+        {
+            return Err(
+                "only a battlefield-entering staged batch owns a pre-entry snapshot".to_string(),
+            );
+        }
+        if !staged.pre_choice_player_life.is_empty() {
+            if !staged
+                .members
+                .iter()
+                .any(|member| member.request.destination == Zone::Battlefield)
+            {
+                return Err(
+                    "only a battlefield-entering staged batch owns a pre-choice life snapshot"
+                        .to_string(),
+                );
+            }
+            let mut seen_players = HashSet::new();
+            for entry in &staged.pre_choice_player_life {
+                if !seen_players.insert(entry.player) {
+                    return Err("staged batch pre-choice life lists a player twice".to_string());
+                }
+            }
         }
         let members = &staged.members;
         if members.is_empty() {
@@ -11860,6 +11895,14 @@ pub struct StagedBatchDelivery {
     /// after every approved sibling has delivered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_library_shuffles: Vec<StagedLibraryShuffle>,
+    /// CR 614.12 + CR 616.1: each player's life state captured before the
+    /// batch's first replacement choice for multi-member battlefield entries,
+    /// so a life payment on one co-entrant (e.g. a shock land) does not alter
+    /// entry replacement conditions on another co-entrant (e.g. Lakeside Shack).
+    /// Payment affordability (`can_pay_life_cost`, `as_enters_pay_terms`) still
+    /// reads live life (CR 118.3 + CR 119.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pre_choice_player_life: Vec<PreChoicePlayerLife>,
     /// Derived lookup only. Cache warmth is neither persisted nor game state.
     #[serde(skip)]
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
@@ -11891,6 +11934,7 @@ impl PartialEq for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         *stage == other.stage
@@ -11902,6 +11946,7 @@ impl PartialEq for StagedBatchDelivery {
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
             && *deferred_library_shuffles == other.deferred_library_shuffles
+            && *pre_choice_player_life == other.pre_choice_player_life
     }
 }
 
@@ -11922,6 +11967,28 @@ pub struct StagedLibraryShuffle {
     pub count: std::num::NonZeroUsize,
 }
 
+/// CR 614.12 + CR 616.1: one player's life total captured before the first
+/// replacement choice of a multi-member simultaneous battlefield entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreChoicePlayerLife {
+    pub player: PlayerId,
+    pub life: i32,
+}
+
+/// CR 614.12: the pre-entry facts of a staged multi-member battlefield entry,
+/// published while its owner is off `resolution_stack`
+/// (`zone_pipeline::with_detached_staged_entry`). Every member's entry is
+/// decided against them, at approval and at delivery alike.
+#[derive(Debug, Clone)]
+pub(crate) struct DetachedStagedEntry {
+    /// The batch's members. An unrelated nested entry is not among them.
+    pub(crate) members: Vec<ObjectId>,
+    /// [`StagedBatchDelivery::pre_choice_player_life`].
+    pub(crate) pre_choice_player_life: Vec<PreChoicePlayerLife>,
+    /// [`StagedBatchDelivery::population_devour_snapshot`].
+    pub(crate) pre_entry_battlefield: Option<HashSet<ObjectId>>,
+}
+
 /// Renders what `PartialEq` compares; the lookup cache is neither.
 impl std::fmt::Debug for StagedBatchDelivery {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -11935,6 +12002,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             population_devour_snapshot,
             replacement_destructions,
             deferred_library_shuffles,
+            pre_choice_player_life,
             destruction_member_index: _,
         } = self;
         formatter
@@ -11948,6 +12016,7 @@ impl std::fmt::Debug for StagedBatchDelivery {
             .field("population_devour_snapshot", population_devour_snapshot)
             .field("replacement_destructions", replacement_destructions)
             .field("deferred_library_shuffles", deferred_library_shuffles)
+            .field("pre_choice_player_life", pre_choice_player_life)
             .finish()
     }
 }
@@ -22987,7 +23056,7 @@ pub(crate) fn normalize_damage_delivery_owners(state: &mut GameState) -> Result<
         fn parked_chain(&mut self, node: &ResolvedAbility, mirrored: bool) -> Result<(), String> {
             if let Some(owner) = node.context.damage_delivery_owner {
                 self.reserve(owner)?;
-                match (&node.effect, node.context.direct_damage_result) {
+                match (&node.effect, node.context.direct_damage_result.as_ref()) {
                     (Effect::ResumeDamageBatch { .. }, _) => {
                         if !self.batches.insert(owner) {
                             return Err("unrelated parked damage batches share an owner".into());
@@ -26330,6 +26399,7 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
         D: serde::Deserializer<'de>,
     {
         let mut value = serde_json::Value::deserialize(deserializer)?;
+        js_safe_json::decode_integers(&mut value).map_err(serde::de::Error::custom)?;
         let object = value
             .as_object_mut()
             .ok_or_else(|| serde::de::Error::custom("trusted state must be a JSON object"))?;
@@ -29002,6 +29072,18 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // Card-database restore owners install this handle in the callback.
+        if state.card_db.is_some() {
+            use crate::game::effects::spellbook::refuse_unproven_copy_triggers;
+            refuse_unproven_copy_triggers(&state)?;
+            if let Some(checkpoint) = state
+                .payment_transaction
+                .as_deref()
+                .and_then(|transaction| transaction.recovered.as_deref())
+            {
+                refuse_unproven_copy_triggers(&checkpoint.state)?;
+            }
+        }
         // CR 601.2b + CR 107.3a: the rehydrated faces carry the printed X floor,
         // so a parked X announcement is re-read against it on both boards. No
         // released writer parks a recovery checkpoint at a pending X
@@ -29220,13 +29302,14 @@ impl<'de> Deserialize<'de> for PersistedGameState {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
         reject_legacy_raw_prompt_authority(&value).map_err(serde::de::Error::custom)?;
         if value.get("state").is_some() {
             serde_json::from_value(value)
                 .map(|envelope| Self::Trusted(Box::new(envelope)))
                 .map_err(serde::de::Error::custom)
         } else {
+            js_safe_json::decode_integers(&mut value).map_err(serde::de::Error::custom)?;
             decode_persisted_resolution_state(value)
                 .map(|state| Self::Raw(Box::new(state)))
                 .map_err(serde::de::Error::custom)
@@ -30507,6 +30590,9 @@ pub enum WaitingFor {
         player: PlayerId,
         results: Vec<bool>,
         keep_count: usize,
+        /// Absent on a legacy paused run; preserve its original interpretation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<CoinFlipCall>,
     },
     /// CR 706.6 + CR 614.1a: A die-roll replacement ("instead roll that many dice
     /// plus one and ignore the lowest roll" — Barbarian Class, Pixie Guide,
@@ -37767,6 +37853,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
+    ($view:ident, $live:ident, detached_staged_entry) => {};
     ($view:ident, $live:ident, $field:ident) => {
         $view.$field.clone_from(&$live.$field);
     };
@@ -37856,6 +37943,18 @@ macro_rules! declare_game_state {
             }
         }
     };
+}
+
+/// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
+/// the ability holds neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CopiedCardData {
+    /// CR 707.2a: those of the card the ability comes from.
+    #[default]
+    BroughtByAbility,
+    /// Those of the permanent that has the ability, as games were played before replay format
+    /// version 14.
+    HeldByPermanent,
 }
 
 /// Also marks unseated projections, whose viewer_projection is None.
@@ -38244,6 +38343,12 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
+    /// CR 614.12: what the entry readers need from a staged battlefield batch
+    /// whose owner is off `resolution_stack` while the scheduler consults or
+    /// delivers its members. Restored within one call; never serialized (a
+    /// paused owner is back on the stack and is read there).
+    #[serde(skip)]
+    pub(crate) detached_staged_entry: Option<Box<DetachedStagedEntry>>,
     /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
     /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
@@ -40224,6 +40329,11 @@ declare_game_state! {
     #[serde(skip)]
     pub card_db: Option<CardDbHandle>,
 
+    /// Whose spellbook and "To solve" condition a copied or granted ability uses. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub copied_card_data: CopiedCardData,
+
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
     /// `Effect::OpenBoosterPack` (see `rehydrate_card_db_metadata`); empty
@@ -40304,6 +40414,16 @@ declare_game_state! {
     /// `last_reveal_choice_found_nothing` — per the PR #5834/#5836 review.)
     #[serde(skip)]
     pub last_parent_target_missing_reason: Option<crate::types::ability::ParentTargetMissingReason>,
+
+    /// CR 701.23a + CR 608.2c: The player whose zones the search instruction
+    /// just resolved examined, from `search_library::prepare_effective_search`.
+    /// Written by `search_library::resolve`, taken by `effects::resolve_chain_body`
+    /// right after that dispatch to bind a synchronously completed search's
+    /// "that player" readers (a paused search binds from
+    /// `active_search_decision_controls` at its handoff).
+    /// Transient resolution bookkeeping — not serialized.
+    #[serde(skip)]
+    pub(crate) last_searched_zone_owner: Option<PlayerId>,
 
     /// CR 701.20e: Cards the controller is privately "looking at" during the
     /// current resolution — the looker-scoped peek window of a bare
@@ -44249,6 +44369,7 @@ impl GameStateDecode {
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
         migrate_legacy_mana_spend_restriction_properties(value);
+        migrate_legacy_copy_printed_base(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
@@ -44290,6 +44411,67 @@ impl GameStateDecode {
             state.ring_tempt_count = completed_counts;
         }
         Ok(state)
+    }
+}
+
+fn migrate_legacy_copy_printed_base(value: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    let mut recipients = HashMap::new();
+    for effect in value["transient_continuous_effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let affected = &effect["affected"];
+        let recipient = match affected["type"].as_str() {
+            Some("SpecificObject") => affected["id"].as_u64(),
+            Some("SelfRef") => effect["source_id"].as_u64(),
+            _ => None,
+        };
+        let Some(recipient) = recipient else { continue };
+        for modification in effect["modifications"].as_array().into_iter().flatten() {
+            if modification["type"] == "CopyValues" {
+                // v0.1.35 left the recipient's reference untouched. Later writers
+                // always emit the copy's key, even when null; do not elide it.
+                let legacy = modification.get("printed_ref").is_none();
+                recipients
+                    .entry(recipient)
+                    .and_modify(|all| *all &= legacy)
+                    .or_insert(legacy);
+            }
+        }
+    }
+
+    let Some(objects) = value.get_mut("objects").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (id, legacy) in recipients {
+        if !legacy {
+            continue;
+        }
+        let Some(object) = objects
+            .get_mut(&id.to_string())
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        if object.get("zone").and_then(Value::as_str) != Some("Battlefield")
+            || object.get("is_token").and_then(Value::as_bool) == Some(true)
+            || object.get("face_down").and_then(Value::as_bool) == Some(true)
+            || object
+                .get("base_printed_ref")
+                .is_some_and(|reference| !reference.is_null())
+        {
+            continue;
+        }
+        if let Some(reference) = object
+            .get("printed_ref")
+            .filter(|reference| reference.is_object())
+            .cloned()
+        {
+            object.insert("base_printed_ref".to_owned(), reference);
+        }
     }
 }
 
@@ -46013,6 +46195,24 @@ impl PendingReplacement {
         }
     }
 
+    /// CR 708.5: the source of a parked token event may be face down by now, so the choosing
+    /// player's view must not name the card it copied.
+    pub(crate) fn redact_copied_faces(&mut self) {
+        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
+            let (ReplacementBoundary::Event(event)
+            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
+            event
+        });
+        for event in std::iter::once(&mut self.proposed).chain(boundary) {
+            if let ProposedEvent::CreateToken { spec, appended, .. } = event {
+                spec.copied_face = None;
+                for batch in appended {
+                    batch.spec.copied_face = None;
+                }
+            }
+        }
+    }
+
     /// CR 730.3c: the mutable proposal or its pinned boundary can name a
     /// physical departure; admission must check both.
     pub(crate) fn carries_merge_departure(&self) -> bool {
@@ -47065,7 +47265,14 @@ impl GameState {
     /// CR 614.12 + CR 614.1c: the battlefield as it stood before the active
     /// simultaneous entry began, when the entry captured one (a co-entering
     /// Devour sacrifice pool or population-counting as-enters replacement).
-    /// The same frame-owned snapshot as [`Self::active_devour_eligible_snapshot`].
+    /// The same snapshot as [`Self::active_devour_eligible_snapshot`].
+    ///
+    /// A paused entry's owner is read from `resolution_stack`. A staged batch
+    /// delivers with its owner off the stack, so its members (a Clone reading
+    /// the entry replacements it copied) read [`Self::detached_staged_entry`].
+    /// The stack is read first: a snapshot frame there was raised by the
+    /// detached batch's own delivery, or by an enclosing entry whose snapshot
+    /// kept the batch from capturing one.
     pub fn active_pre_entry_battlefield_snapshot(&self) -> Option<&HashSet<ObjectId>> {
         self.resolution_stack
             .active_change_zone_or_post_replacement_child()
@@ -47073,8 +47280,54 @@ impl GameState {
             .or_else(|| {
                 self.resolution_stack
                     .active_batch_delivery_or_post_replacement_child()
-                    .and_then(|batch| batch.pre_entry_battlefield.as_ref())
+                    .and_then(|batch| {
+                        batch.pre_entry_battlefield.as_ref().or_else(|| {
+                            batch
+                                .staged
+                                .as_ref()
+                                .and_then(|staged| staged.population_devour_snapshot.as_ref())
+                        })
+                    })
             })
+            .or_else(|| {
+                self.detached_staged_entry
+                    .as_deref()
+                    .and_then(|entry| entry.pre_entry_battlefield.as_ref())
+            })
+    }
+
+    /// CR 614.12 + CR 616.1: the pre-choice player life snapshot for a staged
+    /// multi-member battlefield entry that owns `entering_object`.
+    ///
+    /// Checking membership against `entering_object` ensures an unrelated nested
+    /// entry never inherits an outer batch's life totals, while any member of
+    /// this batch reads the batch's pre-choice life totals whether the owner is
+    /// detached (consultation, recheck, delivery) or parked on
+    /// `resolution_stack` (answer resume). Delivery reads them too: a permanent
+    /// entering as a copy (CR 707.5) checks its copied entry conditions then,
+    /// after a co-entrant's life payment.
+    pub(crate) fn pre_choice_player_life_for_entry(
+        &self,
+        entering_object: ObjectId,
+    ) -> Option<&[PreChoicePlayerLife]> {
+        if let Some(entry) = self.detached_staged_entry.as_deref() {
+            if !entry.pre_choice_player_life.is_empty() && entry.members.contains(&entering_object)
+            {
+                return Some(entry.pre_choice_player_life.as_slice());
+            }
+        }
+        self.resolution_stack
+            .staged_batch_owners()
+            .filter_map(|batch| {
+                let staged = batch.staged.as_ref()?;
+                (!staged.pre_choice_player_life.is_empty()
+                    && staged
+                        .members
+                        .iter()
+                        .any(|member| member.identity.object_id == entering_object))
+                .then_some(staged.pre_choice_player_life.as_slice())
+            })
+            .last()
     }
 
     /// Begins a Devour co-entry in a frame that remains authoritative even
@@ -47199,6 +47452,18 @@ impl GameState {
         self.resolution_stack
             .park_batch_owner_below_children(owner, boundary)
             .expect("staged batch re-parks its exact owner below its delivery children");
+    }
+
+    pub(crate) fn park_staged_batch_owner_below_children(
+        &mut self,
+        owner: PendingBatchDeliveries,
+        boundary: ChildStackDepth,
+    ) -> ParkedBatchOwner {
+        ParkedBatchOwner(
+            self.resolution_stack
+                .park_batch_owner_below_children(owner, boundary)
+                .expect("staged batch parks its exact owner below its delivery children"),
+        )
     }
 
     /// CR 608.2c: retire the ChangeZone marker frame that awaits
@@ -51604,6 +51869,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
+            detached_staged_entry: None,
             staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
@@ -51844,6 +52110,7 @@ impl GameState {
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
             card_db: None,
+            copied_card_data: CopiedCardData::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -51853,6 +52120,7 @@ impl GameState {
             scoped_reveal_sets: HashMap::new(),
             tracked_set_publication_generation: 0,
             last_parent_target_missing_reason: None,
+            last_searched_zone_owner: None,
             private_look_ids: Vec::new(),
             private_look_player: None,
             private_library_piles: None,
@@ -56392,6 +56660,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
+            detached_staged_entry: _,
             staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
@@ -56593,6 +56862,7 @@ impl GameState {
             card_face_registry: _,
             meld_pair_registry: _,
             card_db: _,
+            copied_card_data: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -56600,6 +56870,7 @@ impl GameState {
             last_revealed_ids: _,
             revealed_publications: _,
             last_parent_target_missing_reason: _,
+            last_searched_zone_owner: _,
             private_look_ids: _,
             private_look_player: _,
             last_zone_changed_ids: _,
@@ -56900,6 +57171,19 @@ impl GameState {
                 f(source_id, ability);
             }
         }
+        self.for_each_pending_trigger_mut(&mut |pending| {
+            f(pending.source_id, &mut pending.ability);
+        });
+        for trigger in self.delayed_triggers.iter_mut() {
+            f(trigger.source_id, &mut trigger.ability);
+        }
+    }
+
+    /// The pending, deferred and ordering triggers, and a paused triggered mana ability's.
+    pub(crate) fn for_each_pending_trigger_mut(
+        &mut self,
+        f: &mut impl FnMut(&mut crate::game::triggers::PendingTrigger),
+    ) {
         let ordering = self
             .pending_trigger_order
             .iter_mut()
@@ -56934,10 +57218,7 @@ impl GameState {
             .chain(ordering)
             .chain(mana_resume)
         {
-            f(pending.source_id, &mut pending.ability);
-        }
-        for trigger in self.delayed_triggers.iter_mut() {
-            f(trigger.source_id, &mut trigger.ability);
+            f(pending);
         }
     }
 
@@ -57808,6 +58089,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
+        detached_staged_entry: _,
         staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
@@ -58046,6 +58328,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_face_registry: _,
         meld_pair_registry: _,
         card_db: _,
+        copied_card_data: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -58053,6 +58336,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_revealed_ids: _,
         revealed_publications: _,
         last_parent_target_missing_reason: _,
+        last_searched_zone_owner: _,
         private_look_ids: _,
         private_look_player: _,
         private_library_piles: _,
@@ -60729,11 +61013,8 @@ mod tests {
         );
     }
 
-    /// SHAPE (serialized resume state): the compound token-event cursor rides a
-    /// counter-additions completion across a pause, so it must round-trip.
-    #[test]
-    fn continue_token_event_delivery_serde_roundtrip() {
-        let spec = TokenSpec {
+    fn squirrel_spec() -> TokenSpec {
+        TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -60758,7 +61039,15 @@ mod tests {
             source_id: ObjectId(3),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
-        };
+            copied_face: None,
+        }
+    }
+
+    /// SHAPE (serialized resume state): the compound token-event cursor rides a
+    /// counter-additions completion across a pause, so it must round-trip.
+    #[test]
+    fn continue_token_event_delivery_serde_roundtrip() {
+        let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
                 remaining: vec![PositionedTokenBatch {
@@ -80734,6 +81023,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -86933,6 +87223,46 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             legacy.unrepresentable_life_change,
             UnrepresentablePolicy::IgnoreImpossible
         );
+    }
+
+    /// CR 708.5: a second order prompt can keep the earlier event too.
+    #[test]
+    fn redacting_copied_faces_covers_every_token_event_of_a_parked_record() {
+        let mut spec = squirrel_spec();
+        spec.copied_face = Some(PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Ginger, Queen of Sweets".to_string(),
+        });
+        let batch = TokenBatch {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec.clone()),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            applied: HashSet::new(),
+        };
+        let event = ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: vec![batch],
+            applied: HashSet::new(),
+        };
+        let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
+        parked.proposed = event;
+        parked.pin_delivery_boundary();
+        let faces = |parked: &PendingReplacement| {
+            let json = serde_json::to_string(parked).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&parked), 4);
+        parked.redact_copied_faces();
+        assert!(parked.delivery_boundary.is_some());
+        assert_eq!(faces(&parked), 0);
     }
 
     /// Wire shape of the parked token-substitute record: it round-trips, is
