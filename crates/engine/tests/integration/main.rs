@@ -130,6 +130,7 @@ mod etali_primal_sickness_poison;
 mod etrata_cloak_enters_under_cloaker_5944;
 mod exile_attribution_10414;
 mod exiled_card_power_linked_pile;
+mod extra_turn_skip_opponent_scope;
 mod exuberant_wolfbear_base_pt_target;
 mod fantastic_four_bounded_loop;
 mod fin_sidequest_turn_history_conditions;

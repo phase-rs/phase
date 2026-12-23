@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, TargetRef};
+use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
-use crate::types::events::{GameEvent, PlayerActionKind};
-use crate::types::game_state::{GameState, StackObjectClass, ZoneChangeRecord};
+use crate::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
+use crate::types::game_state::{
+    GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
@@ -14,7 +16,7 @@ use crate::types::log::{
 };
 use crate::types::mana::{ManaColor, ManaType};
 use crate::types::phase::Phase;
-use crate::types::player::PlayerId;
+use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::resolved_commands::{PlayerLeaveMove, ResolvedRulesJournal};
 use crate::types::stickers::StickerKind;
 use crate::types::triggers::ExploredCard;
@@ -62,6 +64,7 @@ pub fn resolve_log_entries(
             cursor.apply(event);
             (!should_exclude_event(event)
                 && !is_redundant_log_event(events, index)
+                && batch.redundant_losses.binary_search(&index).is_err()
                 && !is_player_leave_move(events, index, &batch)
                 && !is_concealed_move(events, index, &batch, after))
             .then(|| {
@@ -75,14 +78,20 @@ pub fn resolve_log_entries(
                     } if departed_face_up(*from, record)
                         && arrived_face_down(&batch, *object_id, index, after)
                 );
-                let mut segments =
-                    format_segments_inner(event, after, preserve_public_departure_name);
+                let mut segments = format_segments_inner(
+                    event,
+                    before,
+                    after,
+                    &batch,
+                    index,
+                    preserve_public_departure_name,
+                );
                 name_ability_entries_by_source(&mut segments, before, after);
                 // CR 406.3 + CR 701.24a: a later face-down departure of the same
                 // object in this batch (a shuffled face-down pile manifested or
                 // cloaked) clears the name, so the public row cannot tie the card
                 // to the face-down permanent it became.
-                name_at_event_time(&mut segments, &batch, index + 1);
+                name_at_event_time(&mut segments, event, &batch, index + 1);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -208,6 +217,7 @@ struct BatchIndex<'a> {
     moves: HashMap<ObjectId, Vec<BatchMove<'a>>>,
     turn_starts: Vec<usize>,
     eliminations: Vec<(usize, PlayerId)>,
+    redundant_losses: Vec<usize>,
     journal: &'a ResolvedRulesJournal,
 }
 
@@ -217,8 +227,11 @@ impl<'a> BatchIndex<'a> {
             moves: HashMap::new(),
             turn_starts: Vec::new(),
             eliminations: Vec::new(),
+            redundant_losses: Vec::new(),
             journal: &state.resolved_rules_journal,
         };
+        let mut losses = HashSet::new();
+        let mut lost_sides = BTreeSet::new();
         for (position, event) in events.iter().enumerate() {
             match event {
                 GameEvent::ZoneChanged {
@@ -232,8 +245,19 @@ impl<'a> BatchIndex<'a> {
                     record.as_ref(),
                 )),
                 GameEvent::TurnStarted { .. } => batch.turn_starts.push(position),
+                GameEvent::PlayerLost { player_id, .. } => {
+                    losses.insert(*player_id);
+                    // CR 810.8a: players who share a life total lose as one side.
+                    let side = super::topology::shared_life_dedup_key(state, *player_id);
+                    if !lost_sides.insert(side) {
+                        batch.redundant_losses.push(position);
+                    }
+                }
                 GameEvent::PlayerEliminated { player_id } => {
-                    batch.eliminations.push((position, *player_id))
+                    batch.eliminations.push((position, *player_id));
+                    if losses.remove(player_id) {
+                        batch.redundant_losses.push(position);
+                    }
                 }
                 _ => {}
             }
@@ -338,14 +362,32 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// CR 400.7: a card's name can change as it moves, so a card cited before a later move in the
 /// batch takes that move's recorded name, if the move left a public zone face up (CR 400.2); a
 /// card that left one face down had no name (CR 406.3a).
-fn name_at_event_time(segments: &mut [LogSegment], batch: &BatchIndex, from_index: usize) {
+///
+/// CR 608.2b + CR 715.3b: a row about a spell or ability that didn't resolve already has the name
+/// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
+/// Bonecrusher Giant) must not rename it.
+///
+/// A row about a named card already has its source's name from before the action
+/// (`public_card_seg`), so a later move must not rename it either.
+fn name_at_event_time(
+    segments: &mut [LogSegment],
+    event: &GameEvent,
+    batch: &BatchIndex,
+    from_index: usize,
+) {
+    let already_named = matches!(
+        event,
+        GameEvent::StackResolved { .. } | GameEvent::CardNamed { .. }
+    );
     for segment in segments {
         let LogSegment::CardName { name, object_id } = segment else {
             continue;
         };
         if let Some(&(_, Some(from), record)) = batch.next_move(*object_id, from_index) {
             if departed_face_up(from, record) {
-                record.name.clone_into(name);
+                if !already_named {
+                    record.name.clone_into(name);
+                }
             } else if from.is_public() {
                 name.clear();
             }
@@ -435,6 +477,26 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::ChosenNumbersRevealed { .. }
         | GameEvent::BecomesTarget { .. }
         | GameEvent::ReplacementApplied { .. }
+        | GameEvent::ExtraTurnCreated { .. }
+        | GameEvent::PermanentPhasedOut { .. }
+        | GameEvent::PermanentPhasedIn { .. }
+        | GameEvent::PlayerPhasedOut { .. }
+        | GameEvent::PlayerPhasedIn { .. }
+        | GameEvent::Regenerated { .. }
+        | GameEvent::DayNightChanged { .. }
+        | GameEvent::CrimeCommitted { .. }
+        | GameEvent::CascadeMissed { .. }
+        | GameEvent::MonarchChanged { .. }
+        | GameEvent::CityBlessingGained { .. }
+        | GameEvent::DieRolled { result: Some(_), .. }
+        | GameEvent::PlanarDieRolled { .. }
+        | GameEvent::InitiativeTaken { .. }
+        | GameEvent::CardNamed { .. }
+        | GameEvent::PlayerCounterChanged {
+            counter_kind: PlayerCounterKind::Poison | PlayerCounterKind::Rad
+                | PlayerCounterKind::Experience,
+            ..
+        }
         | GameEvent::SpeedChanged { .. }
         // CR 309.4c: Entering a room fires that room's ability. Most entries are
         // automatic (single-arrow rooms, and the topmost room on entering a
@@ -449,6 +511,9 @@ fn importance(event: &GameEvent) -> LogImportance {
         GameEvent::DamagePrevented { .. } | GameEvent::SpellCountered { .. } => {
             LogImportance::Context
         }
+        GameEvent::StackResolved { outcome, .. } if narrate_stack_failure(*outcome) => {
+            LogImportance::Context
+        }
         // The remaining variants are deliberately listed rather than covered by a
         // wildcard. Adding a GameEvent must require an explicit presentation policy.
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
@@ -456,7 +521,6 @@ fn importance(event: &GameEvent) -> LogImportance {
         GameEvent::Milled { .. }
         | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
-        | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PriorityPassed { .. }
         | GameEvent::Mutated { .. }
         | GameEvent::Augmented { .. }
@@ -477,10 +541,6 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::CardsDrawn { .. }
         | GameEvent::CardDrawn { .. }
         | GameEvent::PermanentUntapped { .. }
-        | GameEvent::PermanentPhasedOut { .. }
-        | GameEvent::PermanentPhasedIn { .. }
-        | GameEvent::PlayerPhasedOut { .. }
-        | GameEvent::PlayerPhasedIn { .. }
         | GameEvent::BecomesPlotted { .. }
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
@@ -505,7 +565,6 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::VehicleCrewed { .. }
         | GameEvent::Stationed { .. }
         | GameEvent::Saddled { .. }
-        | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }
         | GameEvent::Detained { .. }
@@ -513,15 +572,10 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::BecameUnprepared { .. }
         | GameEvent::CaseSolved { .. }
         | GameEvent::ClassLevelGained { .. }
-        | GameEvent::DayNightChanged { .. }
         | GameEvent::PowerToughnessChanged { .. }
         | GameEvent::EffectResolved { .. }
-        | GameEvent::CrimeCommitted { .. }
-        | GameEvent::CascadeMissed { .. }
-        | GameEvent::MonarchChanged { .. }
-        | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
-        | GameEvent::DieRolled { .. }
+        | GameEvent::DieRolled { result: None, .. }
         | GameEvent::DieRollIgnored { .. }
         | GameEvent::StartingPlayerContest { .. }
         | GameEvent::CoinFlipped { .. }
@@ -535,10 +589,8 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DungeonCompleted { .. }
         | GameEvent::Planeswalked { .. }
         | GameEvent::ChaosEnsued { .. }
-        | GameEvent::PlanarDieRolled { .. }
         | GameEvent::SchemeSetInMotion { .. }
         | GameEvent::SchemeAbandoned { .. }
-        | GameEvent::InitiativeTaken { .. }
         | GameEvent::AttractionOpened { .. }
         | GameEvent::ContraptionAssembled { .. }
         | GameEvent::StickerPlaced { .. }
@@ -552,13 +604,12 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::CompanionRevealed { .. }
         | GameEvent::CompanionMovedToHand { .. }
         | GameEvent::EnergyChanged { .. }
-        | GameEvent::PlayerCounterChanged { .. }
+        | GameEvent::PlayerCounterChanged { counter_kind: PlayerCounterKind::Ticket, .. }
         | GameEvent::ManaExpended { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::Specialized { .. }
         | GameEvent::Clash { .. }
-        | GameEvent::CardNamed { .. }
         | GameEvent::PhysicalContestStarted { .. }
         | GameEvent::PhysicalContestResolved { .. }
         | GameEvent::VoteCast { .. }
@@ -752,6 +803,13 @@ fn visibility(event: &GameEvent) -> LogVisibility {
     }
 }
 
+fn narrate_stack_failure(outcome: StackResolutionOutcome) -> bool {
+    matches!(
+        outcome,
+        StackResolutionOutcome::AllTargetsIllegal | StackResolutionOutcome::InterveningIfFalse
+    )
+}
+
 /// Returns true for events that should be excluded from log output.
 /// Covers hidden-information leaks and low-signal stack bookkeeping.
 fn should_exclude_event(event: &GameEvent) -> bool {
@@ -787,12 +845,10 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             action: crate::types::events::PlayerActionKind::FaceDilemma,
             ..
         } => true,
-        // StackPushed/StackResolved are low-signal bookkeeping —
-        // the meaningful info is in SpellCast/AbilityActivated and EffectResolved.
-        // AbilityTriggered is the observer-matcher bookkeeping beside StackPushed.
-        GameEvent::StackPushed { .. }
-        | GameEvent::AbilityTriggered { .. }
-        | GameEvent::StackResolved { .. } => true,
+        // Only these failures explain a missing resolution. Success has its
+        // own consequences, and countering is already narrated by SpellCountered.
+        GameEvent::StackResolved { outcome, .. } => !narrate_stack_failure(*outcome),
+        GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. } => true,
         // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
         GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
@@ -802,9 +858,6 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // can observe it; the player already saw the chapter ability itself
         // resolve. Same low-signal bookkeeping class as StackResolved.
         GameEvent::SagaChapterAbilityResolved { .. } => true,
-        // CR 500.7: queue insertion is low-signal bookkeeping. The resolving
-        // instruction and eventual `TurnStarted` event carry the narrative.
-        GameEvent::ExtraTurnCreated { .. } => true,
         // `handle_empty_attackers` emits this bookkeeping event so the combat
         // pipeline can advance uniformly, but no creature attacked. It must
         // not be narrated as an attack against the default defender.
@@ -852,6 +905,167 @@ fn resolve_player_name(state: &GameState, id: PlayerId) -> String {
         .filter(|n| !n.is_empty())
         .cloned()
         .unwrap_or_else(|| format!("Player {}", id.0 + 1))
+}
+
+fn named_card(id: ObjectId, name: &str) -> Option<LogSegment> {
+    (!name.is_empty() && name != crate::game::visibility::HIDDEN_CARD_NAME).then(|| {
+        LogSegment::CardName {
+            name: name.to_owned(),
+            object_id: id,
+        }
+    })
+}
+
+/// CR 400.2 + CR 708.5: a card's name, only if the whole table could see its face
+/// both before and after the action. Otherwise the row stays generic, so it can't
+/// tie a name to a card that is, or was, hidden.
+fn public_card_seg(before: &GameState, after: &GameState, id: ObjectId) -> Option<LogSegment> {
+    let face_up =
+        |object: &super::game_object::GameObject| object.zone.is_public() && !object.face_down;
+    let object = before.objects.get(&id).filter(|object| face_up(object))?;
+    // An object that ceased to exist, such as a token, has no later face to protect.
+    if after
+        .objects
+        .get(&id)
+        .is_some_and(|object| !face_up(object))
+    {
+        return None;
+    }
+    named_card(id, &object.name)
+}
+
+/// Whether `old`, an object as it was before the action, still had that name at the event at
+/// `index`, as far as the action shows. It ends at its first move, so that move's record must
+/// have the same name. The card in its new zone doesn't count: there a copy has its printed name
+/// again. One that never moved must have the same name after the action. CR 708.2a: one that left
+/// face down had no name.
+fn kept_its_name(
+    old: &super::game_object::GameObject,
+    after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
+) -> bool {
+    let first = batch.next_move(old.id, 0);
+    let next = batch.next_move(old.id, index + 1);
+    first
+        .into_iter()
+        .chain(next)
+        .all(|&(_, _, record)| !departed_face_down(record))
+        && match first {
+            Some(&(_, _, record)) => record.name == old.name,
+            None => after
+                .objects
+                .get(&old.id)
+                .is_none_or(|new| new.name == old.name),
+        }
+}
+
+/// A row about a permanent. It is named only if it was the same permanent under the same name
+/// before the action and until it next left the battlefield or, if it stayed, after the action.
+/// CR 400.7: one that is back on the battlefield is a new object, so its row stays generic.
+fn permanent_row(
+    before: &GameState,
+    after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
+    id: ObjectId,
+    suffix: &str,
+) -> Vec<LogSegment> {
+    let now = after.objects.get(&id);
+    let subject = before
+        .objects
+        .get(&id)
+        .filter(|old| {
+            let same_permanent = match batch.next_move(id, index + 1) {
+                Some(&(_, from, record)) => {
+                    from == Some(Zone::Battlefield)
+                        && record.trigger_source_context().is_some_and(|context| {
+                            context.identity.reference.incarnation == old.incarnation
+                        })
+                        && now.is_none_or(|new| new.zone != Zone::Battlefield)
+                }
+                None => now.is_some_and(|new| {
+                    new.zone == Zone::Battlefield && new.incarnation == old.incarnation
+                }),
+            };
+            old.zone == Zone::Battlefield
+                && same_permanent
+                && kept_its_name(old, after, batch, index)
+        })
+        .and_then(|_| public_card_seg(before, after, id))
+        .unwrap_or_else(|| text("A permanent"));
+    vec![subject, text(suffix)]
+}
+
+/// The spell, or the source of the ability, that left the stack without resolving.
+/// `None` if it wasn't on the stack before the action, its face isn't public, or the
+/// ability's source may have had another name when the ability failed.
+fn stack_failure_subject(
+    before: &GameState,
+    after: &GameState,
+    batch: &BatchIndex,
+    index: usize,
+    id: ObjectId,
+) -> Option<(LogSegment, StackObjectClass)> {
+    let entry = before
+        .resolving_stack_entry
+        .iter()
+        .chain(before.stack.iter())
+        .find(|entry| entry.id == id)?;
+    let (source, incarnation) = match &entry.kind {
+        StackEntryKind::Spell {
+            casting_variant, ..
+        } => {
+            // CR 608.2h: a paused exit has already restored the front face, so
+            // the face that was cast comes from last known information.
+            if let Some(StackReportDebt::SpellDelivery { spell, .. }) =
+                &before.resolving_stack_outcome
+            {
+                if spell.object_id == id && casting_variant.restores_front_face_after_stack_exit() {
+                    public_card_seg(before, after, id)?;
+                    let cast_face = before
+                        .lki_by_incarnation
+                        .get(&id)?
+                        .get(&spell.incarnation)?;
+                    return Some((named_card(id, &cast_face.name)?, entry.kind.class()));
+                }
+            }
+            (id, None)
+        }
+        // CR 707.10b: a copied ability keeps the original's source.
+        StackEntryKind::KeywordAction { action } => {
+            let source = match action {
+                KeywordAction::Equip { equipment, .. } => equipment,
+                KeywordAction::Crew { source, .. }
+                | KeywordAction::Saddle { source, .. }
+                | KeywordAction::Station { source, .. } => source,
+            };
+            (source.object_id, Some(source.incarnation))
+        }
+        StackEntryKind::ActivatedAbility { ability, .. } => {
+            (entry.source_id, Some(ability.announced_source_incarnation?))
+        }
+        StackEntryKind::TriggeredAbility { ability, .. } => (
+            entry.source_id,
+            Some(
+                ability
+                    .trigger_source
+                    .as_ref()
+                    .map(|context| context.identity.reference.incarnation)
+                    .or(ability.source_incarnation)?,
+            ),
+        ),
+        StackEntryKind::CombatDamage { .. } => return None,
+    };
+    // CR 400.7: a source that changed zones before the action is a new object.
+    if incarnation.is_some_and(|pinned| {
+        before.objects.get(&source).is_none_or(|object| {
+            object.incarnation != pinned || !kept_its_name(object, after, batch, index)
+        })
+    }) {
+        return None;
+    }
+    Some((public_card_seg(before, after, source)?, entry.kind.class()))
 }
 
 fn card_seg(state: &GameState, id: ObjectId) -> LogSegment {
@@ -1184,12 +1398,15 @@ fn categorize(event: &GameEvent) -> LogCategory {
 /// Exhaustive segment formatting for all event variants.
 #[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
-    format_segments_inner(event, state, false)
+    format_segments_inner(event, state, state, &BatchIndex::new(&[], state), 0, false)
 }
 
 fn format_segments_inner(
     event: &GameEvent,
+    before: &GameState,
     state: &GameState,
+    batch: &BatchIndex,
+    index: usize,
     use_public_departure_name: bool,
 ) -> Vec<LogSegment> {
     match event {
@@ -1212,7 +1429,23 @@ fn format_segments_inner(
             vec![player_seg(state, disclosure.player), text(&description)]
         }
         GameEvent::HiddenSearchViewed { .. } => vec![],
-        GameEvent::ExtraTurnCreated { .. } => vec![],
+        // CR 500.7 + CR 805.8: report queue insertion, not the start of a turn.
+        GameEvent::ExtraTurnCreated { player_id, anchor } => vec![
+            player_seg(state, *player_id),
+            text(
+                if super::topology::side_takes_shared_turn(state, *player_id) {
+                    "'s team gets an extra turn after "
+                } else {
+                    " gets an extra turn after "
+                },
+            ),
+            player_seg(state, *anchor),
+            text(if super::topology::side_takes_shared_turn(state, *anchor) {
+                "'s team's turn"
+            } else {
+                "'s turn"
+            }),
+        ],
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. } => vec![],
@@ -1407,11 +1640,47 @@ fn format_segments_inner(
             vec![card_seg(state, *source_id), text("'s ability triggered")]
         }
 
-        GameEvent::StackResolved { object_id, .. } => {
-            vec![card_seg(state, *object_id), text(" resolves")]
+        GameEvent::StackResolved { object_id, outcome } => {
+            use StackResolutionOutcome as Outcome;
+            let failed = stack_failure_subject(before, state, batch, index, *object_id);
+            match outcome {
+                // CR 608.2b: every target was illegal, so it didn't resolve.
+                Outcome::AllTargetsIllegal => {
+                    let (subject, suffix) = match failed {
+                        Some((source, StackObjectClass::Ability(_))) => (
+                            source,
+                            "'s ability doesn't resolve: all its targets are illegal",
+                        ),
+                        Some((spell, StackObjectClass::Spell)) => {
+                            (spell, " doesn't resolve: all its targets are illegal")
+                        }
+                        Some((_, StackObjectClass::CombatDamage)) | None => (
+                            text("A spell or ability"),
+                            " doesn't resolve: all its targets are illegal",
+                        ),
+                    };
+                    vec![subject, text(suffix)]
+                }
+                // CR 608.2a: recheck the intervening-if on resolution.
+                Outcome::InterveningIfFalse => {
+                    let (subject, suffix) = match failed {
+                        Some((source, StackObjectClass::Ability(_))) => (
+                            source,
+                            "'s ability doesn't resolve: its trigger condition isn't true",
+                        ),
+                        Some((_, StackObjectClass::Spell | StackObjectClass::CombatDamage))
+                        | None => (
+                            text("A triggered ability"),
+                            " doesn't resolve: its trigger condition isn't true",
+                        ),
+                    };
+                    vec![subject, text(suffix)]
+                }
+                Outcome::Resolved | Outcome::NoLegalTarget | Outcome::Countered => vec![],
+            }
         }
 
-        // CR 714.2: filtered out by `is_low_signal` above — the chapter
+        // CR 714.2: filtered out by `should_exclude_event` above — the chapter
         // ability's own resolution line already told the player what happened.
         GameEvent::SagaChapterAbilityResolved { .. } => vec![],
 
@@ -1827,19 +2096,13 @@ fn format_segments_inner(
             vec![card_seg(state, *object_id), text(" untapped")]
         }
 
-        GameEvent::PermanentPhasedOut {
-            object_id,
-            indirect,
-        } => {
-            if *indirect {
-                vec![card_seg(state, *object_id), text(" phased out (indirect)")]
-            } else {
-                vec![card_seg(state, *object_id), text(" phased out")]
-            }
+        // CR 702.26d: phasing is not a move.
+        GameEvent::PermanentPhasedOut { object_id, .. } => {
+            permanent_row(before, state, batch, index, *object_id, " phased out")
         }
 
         GameEvent::PermanentPhasedIn { object_id } => {
-            vec![card_seg(state, *object_id), text(" phased in")]
+            permanent_row(before, state, batch, index, *object_id, " phased in")
         }
 
         GameEvent::PlayerPhasedOut { player_id } => {
@@ -1963,8 +2226,10 @@ fn format_segments_inner(
             vec![card_seg(state, *object_id), text(" is turned face down")]
         }
 
+        // CR 701.19a: this event marks the replacement of destruction, not
+        // creation of the regeneration shield.
         GameEvent::Regenerated { object_id } => {
-            vec![card_seg(state, *object_id), text(" regenerates")]
+            permanent_row(before, state, batch, index, *object_id, " regenerates")
         }
 
         GameEvent::CreatureSuspected { object_id } => {
@@ -1997,8 +2262,12 @@ fn format_segments_inner(
             num(*level as i32),
         ],
 
+        // CR 731.1: day and night are game designations.
         GameEvent::DayNightChanged { new_state, .. } => {
-            vec![text("Day/Night changed to "), text(new_state)]
+            vec![
+                text("It becomes "),
+                LogSegment::Text(new_state.to_ascii_lowercase()),
+            ]
         }
 
         GameEvent::TokenCreated {
@@ -2087,8 +2356,20 @@ fn format_segments_inner(
             vec![player_seg(state, *player_id), text(" commits a crime")]
         }
 
-        GameEvent::PlayerLost { player_id, .. } => {
-            vec![player_seg(state, *player_id), text(" loses the game")]
+        GameEvent::PlayerLost { player_id, reasons } => {
+            // CR 810.8a: a team that shares a life total loses as one, so a row
+            // must not blame one member for what the other did.
+            let mut message =
+                String::from(if super::topology::has_shared_life(state, *player_id) {
+                    "'s team loses the game"
+                } else {
+                    " loses the game"
+                });
+            if !reasons.is_empty() {
+                message.push_str(": ");
+                message.push_str(&super::elimination::public_loss_reasons(reasons));
+            }
+            vec![player_seg(state, *player_id), LogSegment::Text(message)]
         }
 
         GameEvent::PlayerEliminated { player_id } => {
@@ -2130,7 +2411,7 @@ fn format_segments_inner(
         ],
 
         GameEvent::MonarchChanged { player_id } => {
-            vec![player_seg(state, *player_id), text(" becomes the monarch")]
+            vec![player_seg(state, *player_id), text(" is the monarch")]
         }
 
         GameEvent::CityBlessingGained { player_id } => {
@@ -2153,13 +2434,13 @@ fn format_segments_inner(
             result,
             ..
         } => match result {
-            // CR 706: a numeric die roll renders its face value.
+            // CR 706.2: use the recorded result after any modifiers.
             Some(r) => vec![
                 player_seg(state, *player_id),
                 text(" rolls a d"),
-                num(*sides as i32),
+                num(i32::from(*sides)),
                 text(": "),
-                num(*r as i32),
+                num(i32::from(*r)),
             ],
             // CR 901.9d / CR 706.7: the symbolic planar die has no numeric face.
             None => vec![player_seg(state, *player_id), text(" rolls the planar die")],
@@ -2279,27 +2560,13 @@ fn format_segments_inner(
             text(" into their hand"),
         ],
 
-        GameEvent::EnergyChanged { player, delta } => {
-            if *delta > 0 {
-                vec![
-                    player_seg(state, *player),
-                    text(" gets "),
-                    num(*delta),
-                    text(" energy"),
-                ]
-            } else {
-                // CR 107.14: paying {E} removes energy counters, and an effect such
-                // as Final Act's "Each opponent loses all counters" removes them
-                // without a payment. `EnergyChanged` does not say which, so the
-                // removal reads as a loss, which is true of both.
-                vec![
-                    player_seg(state, *player),
-                    text(" loses "),
-                    num(-*delta),
-                    text(" energy"),
-                ]
-            }
-        }
+        // CR 107.14: paying energy removes counters; not every removal is a payment.
+        GameEvent::EnergyChanged { player, delta } => vec![
+            player_seg(state, *player),
+            text(if *delta > 0 { " gets " } else { " loses " }),
+            exact_u32_segment(delta.unsigned_abs()),
+            text(" energy"),
+        ],
 
         GameEvent::PlayerCounterChanged {
             player,
@@ -2307,27 +2574,15 @@ fn format_segments_inner(
             delta,
         } => {
             let count = delta.unsigned_abs();
-            if *delta > 0 {
-                vec![
-                    player_seg(state, *player),
-                    text(&format!(
-                        " gets {} {} counter{}",
-                        count,
-                        counter_kind,
-                        if count != 1 { "s" } else { "" }
-                    )),
-                ]
-            } else {
-                vec![
-                    player_seg(state, *player),
-                    text(&format!(
-                        " loses {} {} counter{}",
-                        count,
-                        counter_kind,
-                        if count != 1 { "s" } else { "" }
-                    )),
-                ]
-            }
+            vec![
+                player_seg(state, *player),
+                text(if *delta > 0 { " gets " } else { " loses " }),
+                exact_u32_segment(count),
+                LogSegment::Text(format!(
+                    " {counter_kind} counter{}",
+                    if count == 1 { "" } else { "s" }
+                )),
+            ]
         }
 
         GameEvent::ManaExpended {
@@ -2427,19 +2682,20 @@ fn format_segments_inner(
         GameEvent::DungeonCompleted { .. } => vec![text("Dungeon completed")],
         GameEvent::Planeswalked { .. } => vec![text("Planeswalked")],
         GameEvent::ChaosEnsued { .. } => vec![text("Chaos ensues")],
-        GameEvent::PlanarDieRolled { face, .. } => {
-            vec![
-                text("The planar die lands on "),
-                text(planar_die_face_label(*face)),
-            ]
-        }
+        GameEvent::PlanarDieRolled { player_id, face } => vec![
+            player_seg(state, *player_id),
+            text(" rolls the planar die: "),
+            text(planar_die_face_label(*face)),
+        ],
         GameEvent::SchemeSetInMotion { scheme_id, .. } => {
             vec![text("Set scheme in motion: "), card_seg(state, *scheme_id)]
         }
         GameEvent::SchemeAbandoned { scheme_id, .. } => {
             vec![text("Abandoned scheme: "), card_seg(state, *scheme_id)]
         }
-        GameEvent::InitiativeTaken { .. } => vec![text("Initiative taken")],
+        GameEvent::InitiativeTaken { player_id } => {
+            vec![player_seg(state, *player_id), text(" takes the initiative")]
+        }
         GameEvent::AttractionOpened { object_id, .. } => {
             vec![text("Opened Attraction "), card_seg(state, *object_id)]
         }
@@ -2508,11 +2764,10 @@ fn format_segments_inner(
             source_id,
             name,
         } => {
-            let mut segments = vec![player_seg(state, *player_id), text(" names ")];
-            segments.push(text(name));
-            if let Some(source_id) = source_id {
+            let mut segments = vec![player_seg(state, *player_id), text(" names "), text(name)];
+            if let Some(source) = source_id.and_then(|id| public_card_seg(before, state, id)) {
                 segments.push(text(" for "));
-                segments.push(card_seg(state, *source_id));
+                segments.push(source);
             }
             segments
         }
@@ -2579,8 +2834,12 @@ fn format_segments_inner(
         } => vec![
             player_seg(state, *controller),
             text(" cascaded but found no eligible card ("),
-            num(*exiled_count as i32),
-            text(" cards exiled)"),
+            exact_u32_segment(*exiled_count),
+            text(if *exiled_count == 1 {
+                " card exiled)"
+            } else {
+                " cards exiled)"
+            }),
         ],
 
         GameEvent::DebugActionUsed {
@@ -2665,6 +2924,55 @@ mod tests {
                 LogSegment::Text(" energy".to_string()),
             ]
         );
+        assert_eq!(
+            words(i32::MIN),
+            vec![text(" loses "), text("2147483648"), text(" energy")],
+        );
+    }
+
+    #[test]
+    fn public_fact_loss_only_replaces_a_matching_later_elimination() {
+        let state = GameState::new_two_player(42);
+        let entries = resolve_log_entries(
+            &[
+                GameEvent::PlayerEliminated {
+                    player_id: PlayerId(0),
+                },
+                GameEvent::PlayerLost {
+                    player_id: PlayerId(0),
+                    reasons: [
+                        crate::types::events::LossReason::OpponentWon,
+                        crate::types::events::LossReason::EffectStatedLoss,
+                        crate::types::events::LossReason::Conceded,
+                        crate::types::events::LossReason::CommanderDamage,
+                        crate::types::events::LossReason::Poison,
+                        crate::types::events::LossReason::DrewFromEmptyLibrary,
+                        crate::types::events::LossReason::LifeTotal,
+                    ]
+                    .into(),
+                },
+                GameEvent::PlayerEliminated {
+                    player_id: PlayerId(1),
+                },
+                GameEvent::PlayerEliminated {
+                    player_id: PlayerId(0),
+                },
+            ],
+            &state,
+            &state,
+        );
+        assert_eq!(
+            entries.into_iter().map(|entry| entry.segments).collect::<Vec<_>>(),
+            [
+                vec![player_seg(&state, PlayerId(0)), text(" is eliminated")],
+                vec![player_seg(&state, PlayerId(0)), text(concat!(
+                    " loses the game: life total at 0 or less; attempted to draw from an empty library; ",
+                    "poison limit reached; commander combat-damage limit reached; concession; ",
+                    "an effect says they lose; an opponent won by an effect"
+                ))],
+                vec![player_seg(&state, PlayerId(1)), text(" is eliminated")],
+            ]
+        );
     }
 
     /// CR 701.17a + CR 701.17c: the paired `ZoneChanged` names the milled card, so the
@@ -2693,27 +3001,41 @@ mod tests {
     }
 
     #[test]
-    fn extra_turn_creation_is_excluded_but_turn_start_is_visible() {
+    fn extra_turn_queue_row_does_not_advance_the_turn_boundary() {
         let state = GameState::new_two_player(42);
-        let creation = GameEvent::ExtraTurnCreated {
-            player_id: PlayerId(1),
-            anchor: PlayerId(0),
-        };
-        let turn_started = GameEvent::TurnStarted {
-            player_id: PlayerId(1),
-            turn_number: 2,
-        };
-
-        assert_eq!(importance(&creation), LogImportance::Detail);
-        assert_eq!(tone(&creation), LogTone::Neutral);
-        assert_eq!(categorize(&creation), LogCategory::Turn);
-        assert!(should_exclude_event(&creation));
-        assert!(format_segments(&creation, &state).is_empty());
-        assert!(resolve_log_entries(&[creation], &state, &state).is_empty());
-        assert_eq!(
-            resolve_log_entries(&[turn_started], &state, &state).len(),
-            1
+        let entries = resolve_log_entries(
+            &[
+                GameEvent::ExtraTurnCreated {
+                    player_id: PlayerId(1),
+                    anchor: PlayerId(0),
+                },
+                GameEvent::TurnStarted {
+                    player_id: PlayerId(1),
+                    turn_number: 2,
+                },
+            ],
+            &state,
+            &state,
         );
+        let [queue, start] = entries.as_slice() else {
+            panic!("expected separate queue and turn-start rows: {entries:?}");
+        };
+        assert_eq!(
+            queue.segments,
+            [
+                player_seg(&state, PlayerId(1)),
+                text(" gets an extra turn after "),
+                player_seg(&state, PlayerId(0)),
+                text("'s turn"),
+            ]
+        );
+        assert_eq!(queue.category, LogCategory::Turn);
+        assert_eq!(queue.presentation.importance, LogImportance::Context);
+        assert_eq!(queue.presentation.tone, LogTone::Neutral);
+        assert_eq!(queue.presentation.boundary, LogBoundary::None);
+        assert_eq!(queue.turn, state.turn_number);
+        assert_eq!(start.turn, 2);
+        assert_eq!(start.presentation.boundary, LogBoundary::Turn);
     }
 
     #[test]
@@ -3740,7 +4062,11 @@ mod tests {
             },
         ];
         let entries = resolve_log_entries(&events, &state, &state);
-        assert_eq!(entries.len(), events.len());
+        assert_eq!(
+            entries.len(),
+            events.len() - 1,
+            "the matched elimination repeats the loss"
+        );
         for entry in &entries {
             assert!(
                 !entry.segments.is_empty(),
@@ -4202,6 +4528,253 @@ mod tests {
     }
 
     #[test]
+    fn public_fact_paused_adventure_fizzle_uses_the_stack_face() {
+        use crate::types::game_state::{CastingVariant, StackEntry};
+        use crate::types::identifiers::ObjectIncarnationRef;
+
+        let mut before = GameState::new_two_player(42);
+        let card_id = CardId(1);
+        let id = create_object(
+            &mut before,
+            card_id,
+            PlayerId(0),
+            "Stomp".into(),
+            Zone::Stack,
+        );
+        super::super::zones::capture_exit_lki(
+            &mut before,
+            id,
+            Vec::new(),
+            super::super::zones::ExitLkiScope::Latest,
+        );
+        let object = before.objects.get_mut(&id).unwrap();
+        object.name = "Bonecrusher Giant".into();
+        before.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+            spell: ObjectIncarnationRef::of(id, object.incarnation),
+            destination: Zone::Graveyard,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        });
+        before.resolving_stack_entry = Some(StackEntry {
+            id,
+            source_id: id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                casting_variant: CastingVariant::Adventure,
+                actual_mana_spent: 0,
+            },
+        });
+        let entries = resolve_log_entries(
+            &[GameEvent::StackResolved {
+                object_id: id,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            }],
+            &before,
+            &before,
+        );
+        assert_eq!(
+            entries[0].segments,
+            [
+                named_card(id, "Stomp").unwrap(),
+                text(" doesn't resolve: all its targets are illegal"),
+            ]
+        );
+    }
+
+    #[test]
+    fn public_fact_copied_equip_failure_names_the_equipment_not_the_copy_id() {
+        use crate::types::game_state::StackEntry;
+
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let blade = create_object(
+            &mut state,
+            CardId(1),
+            player,
+            "Bonesplitter".into(),
+            Zone::Battlefield,
+        );
+        let bear = create_object(
+            &mut state,
+            CardId(2),
+            player,
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        let action = KeywordAction::equip(&state.objects[&blade], &state.objects[&bear]);
+        let copy = ObjectId(99);
+        state.stack.push_back(StackEntry {
+            id: copy,
+            source_id: copy,
+            controller: player,
+            kind: StackEntryKind::KeywordAction { action },
+        });
+        let entries = resolve_log_entries(
+            &[GameEvent::StackResolved {
+                object_id: copy,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(
+            entries[0].segments,
+            [
+                card_seg(&state, blade),
+                text("'s ability doesn't resolve: all its targets are illegal"),
+            ]
+        );
+    }
+
+    /// Dimir Doppelganger may have become a copy of Grizzly Bears before or after its ability
+    /// failed, so the row names it only if nothing in the action shows another name.
+    #[test]
+    fn public_fact_failed_ability_names_its_source_only_under_one_name() {
+        use crate::types::ability::{Effect, ResolvedAbility};
+        use crate::types::game_state::{FaceState, StackEntry};
+
+        const DOPPELGANGER: &str = "Dimir Doppelganger";
+        const BEARS: &str = "Grizzly Bears";
+        let player = PlayerId(0);
+        let mut before = GameState::new_two_player(42);
+        let source = create_object(
+            &mut before,
+            CardId(1),
+            player,
+            DOPPELGANGER.into(),
+            Zone::Battlefield,
+        );
+        let entry = ObjectId(99);
+        let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, player);
+        ability.announced_source_incarnation = Some(before.objects[&source].incarnation);
+        before.stack.push_back(StackEntry {
+            id: entry,
+            source_id: source,
+            controller: player,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ability),
+            },
+        });
+        let failed = || GameEvent::StackResolved {
+            object_id: entry,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        };
+        let died = |name: &str, face| {
+            let mut departure = zone_move(source, Zone::Battlefield, Zone::Graveyard, player, 0);
+            let GameEvent::ZoneChanged { record, .. } = &mut departure else {
+                unreachable!()
+            };
+            record.name = name.into();
+            record.departed_face_down = Some(face);
+            departure
+        };
+        let (up, down) = (FaceState::FaceUp, FaceState::FaceDown);
+        // (events, where the source is after the action, its name there, whether it is named)
+        let cases = [
+            (vec![failed()], Zone::Battlefield, DOPPELGANGER, true),
+            (vec![failed()], Zone::Battlefield, BEARS, false),
+            (
+                vec![failed(), died(DOPPELGANGER, up)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                true,
+            ),
+            (
+                vec![failed(), died(BEARS, up)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            (
+                vec![failed(), died(DOPPELGANGER, down)],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            (
+                vec![died(DOPPELGANGER, up), failed()],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                true,
+            ),
+            (
+                vec![died(BEARS, up), failed()],
+                Zone::Graveyard,
+                DOPPELGANGER,
+                false,
+            ),
+            // A copy of Dimir Doppelganger: the card in the graveyard has another name.
+            (
+                vec![died(DOPPELGANGER, up), failed()],
+                Zone::Graveyard,
+                BEARS,
+                true,
+            ),
+        ];
+        for (events, zone, name, named) in cases {
+            let mut after = before.clone();
+            after.stack.clear();
+            let object = after.objects.get_mut(&source).unwrap();
+            object.zone = zone;
+            object.name = name.into();
+            let entries = resolve_log_entries(&events, &before, &after);
+            let row = entries
+                .iter()
+                .find(|entry| entry.category == LogCategory::Stack)
+                .expect("the failure has a row");
+            let expected = if named {
+                [
+                    named_card(source, DOPPELGANGER).unwrap(),
+                    text("'s ability doesn't resolve: all its targets are illegal"),
+                ]
+            } else {
+                [
+                    text("A spell or ability"),
+                    text(" doesn't resolve: all its targets are illegal"),
+                ]
+            };
+            assert_eq!(row.segments, expected, "{events:?}");
+        }
+    }
+
+    #[test]
+    fn public_fact_phasing_cannot_borrow_a_face_revealed_on_departure() {
+        let mut before = GameState::new_two_player(42);
+        let id = create_object(
+            &mut before,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".into(),
+            Zone::Battlefield,
+        );
+        before.objects.get_mut(&id).unwrap().face_down = true;
+        let mut after = before.clone();
+        after.objects.get_mut(&id).unwrap().face_down = false;
+        after.objects.get_mut(&id).unwrap().zone = Zone::Graveyard;
+        let mut departure = zone_move(id, Zone::Battlefield, Zone::Graveyard, PlayerId(0), 0);
+        let GameEvent::ZoneChanged { record, .. } = &mut departure else {
+            unreachable!()
+        };
+        record.name = "Grizzly Bears".into();
+        record.departed_face_down = Some(crate::types::game_state::FaceState::FaceDown);
+        let entries = resolve_log_entries(
+            &[GameEvent::PermanentPhasedIn { object_id: id }, departure],
+            &before,
+            &after,
+        );
+        let [phasing, moved] = entries.as_slice() else {
+            panic!("expected phasing and departure: {entries:?}");
+        };
+        assert_eq!(phasing.segments, [text("A permanent"), text(" phased in")]);
+        assert_eq!(phasing.presentation.importance, LogImportance::Context);
+        assert!(moved.segments.iter().any(|segment| matches!(
+            segment, LogSegment::CardName { object_id, name } if *object_id == id && name == "Grizzly Bears"
+        )));
+    }
+
+    #[test]
     fn event_time_name_reads_public_origin_records_only() {
         let state = GameState::new_two_player(42);
         let card = ObjectId(7);
@@ -4223,17 +4796,42 @@ mod tests {
                 record,
             }
         };
-        let rename = |later: &[GameEvent]| {
+        let rename_for = |event: GameEvent, later: &[GameEvent]| {
             let mut segments = vec![LogSegment::CardName {
                 name: "After Name".to_string(),
                 object_id: card,
             }];
-            name_at_event_time(&mut segments, &BatchIndex::new(later, &state), 0);
+            name_at_event_time(&mut segments, &event, &BatchIndex::new(later, &state), 0);
             match &segments[0] {
                 LogSegment::CardName { name, .. } => name.clone(),
                 other => panic!("{other:?}"),
             }
         };
+
+        let tapped = || GameEvent::PermanentTapped {
+            object_id: card,
+            caused_by: None,
+            incarnation: None,
+        };
+        let rename = |later: &[GameEvent]| rename_for(tapped(), later);
+
+        // The row of a failed spell (its own id) or ability (another id) is already named.
+        let died = [named_move(Zone::Battlefield, Zone::Graveyard, "Later Name")];
+        assert_eq!(rename(&died), "Later Name");
+        for failed in [card, ObjectId(99)] {
+            let event = GameEvent::StackResolved {
+                object_id: failed,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            };
+            assert_eq!(rename_for(event, &died), "After Name");
+        }
+        // So is the row of a chosen card name.
+        let card_named = || GameEvent::CardNamed {
+            player_id: PlayerId(0),
+            source_id: Some(card),
+            name: "Shock".to_string(),
+        };
+        assert_eq!(rename_for(card_named(), &died), "After Name");
 
         assert_eq!(
             rename(&[named_move(Zone::Stack, Zone::Exile, "Stack Name")]),
@@ -4275,7 +4873,9 @@ mod tests {
                 Zone::Hand,
             )),
         };
-        assert_eq!(rename(&[face_down_departure]), "");
+        let left_face_down = [face_down_departure];
+        assert_eq!(rename(&left_face_down), "");
+        assert_eq!(rename_for(card_named(), &left_face_down), "");
     }
 
     fn snapshot_move(state: &GameState, object_id: ObjectId, from: Zone, to: Zone) -> GameEvent {

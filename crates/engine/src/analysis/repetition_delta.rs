@@ -611,6 +611,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A replacement consult's scratch, installed and restored within one call, so `None`
         // between actions.
         replacement_destructions: _,
+        // A staged batch run's scratch, installed and restored within one call, so `None`
+        // between actions.
+        detached_staged_entry: _,
         // Per-member shuffle captures are popped before returning from delivery.
         staged_library_shuffle_captures: _,
         deferred_entry_events,
@@ -883,6 +886,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation,
         last_parent_target_missing_reason,
+        last_searched_zone_owner,
         private_look_ids,
         private_look_player,
         last_zone_changed_ids,
@@ -1078,8 +1082,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
-        last_parent_target_missing_reason, private_look_ids, private_look_player,
-        last_zone_changed_ids, last_put_at_library_position_arrived,
+        last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
+        private_look_player, last_zone_changed_ids, last_put_at_library_position_arrived,
         exile_rider_countered_ids, last_vote_ballots, die_results_this_resolution,
         last_effect_amount,
         last_effect_excess_amount, die_result_this_resolution, die_result_publication,

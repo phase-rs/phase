@@ -1,10 +1,12 @@
 import { act } from "react";
+import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ManaPaymentUI, ManaSourceSelectionUI } from "../ManaPaymentUI";
 import { useGameStore } from "../../../stores/gameStore";
 import type { GameAction, GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
+import deGame from "../../../i18n/locales/de/game.json";
 import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -330,6 +332,30 @@ describe("ManaPaymentUI", () => {
     expect(
       screen.queryByText("Tap creatures or artifacts to help pay."),
     ).not.toBeInTheDocument();
+  });
+
+  it("localizes both the Phyrexian toggle and its life-cost total in ManaPayment", async () => {
+    const oldLanguage = i18n.language;
+    i18n.addResourceBundle("de", "game", deGame, true, true);
+    await i18n.changeLanguage("de");
+    try {
+      const spell = stackSpellObject(100, "Gitaxian Probe", {
+        type: "Cost", shards: ["PhyrexianBlue"], generic: 0,
+      }, ["Sorcery"]);
+      setGameStoreForTest({
+        gameState: createGameState({ objects: buildObjectMap(spell), stack: [spellStackEntry(100)] }),
+      });
+
+      render(<ManaPaymentUI />);
+      const toggle = screen.getByRole("button", { name: "U/P" });
+      fireEvent.click(toggle);
+
+      expect(toggle).toHaveTextContent("2 Leben");
+      expect(screen.getByText("(2 Leben)")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(oldLanguage);
+    }
   });
 
   // CR 107.4f + CR 601.2f: When the engine reports PhyrexianPayment, clicking Pay

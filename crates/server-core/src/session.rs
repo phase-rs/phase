@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,7 +28,9 @@ use engine::types::action_rejection::ActionRejection;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::{validate_starting_life_bounds, FormatConfig, GameFormat};
-use engine::types::game_state::{GameState, LoopRecordingKey, PersistedGameState, PlayerDeckPool};
+use engine::types::game_state::{
+    GameState, LoopRecordingKey, PersistedGameState, PlayerDeckPool, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionPreview, InteractionPreviewRequest, InteractionSessionId, InteractionSubmission,
@@ -37,6 +39,7 @@ use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaCost;
 use engine::types::match_config::MatchConfig;
 use engine::types::match_config::MatchForfeitCause;
+use engine::types::match_config::MatchPhase;
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::code_in_use_message;
 use phase_ai::config::{AiConfig, AiDifficulty, Platform};
@@ -618,6 +621,10 @@ pub struct GameSession {
     /// Player tokens indexed by seat (0..player_count). Empty string = seat not yet claimed.
     pub player_tokens: Vec<String>,
     pub connected: Vec<bool>,
+    /// Absent seats a takeback put back into the game, which the table has yet
+    /// to be told it is waiting for ([`Self::take_revived_seats`]). A seat's
+    /// next connection or disconnection clears it.
+    revived_absent_seats: BTreeSet<PlayerId>,
     /// Private so every write is confined to this module. Production writes
     /// both arrays in lockstep: the initializer that creates them empty, the
     /// two per-seat writers, the seat renumbering that replaces both in one
@@ -1858,6 +1865,7 @@ impl GameSession {
         let takeback = takeback_ledger_for(HostingMode::Shared, state.game_number);
 
         Ok(GameSession {
+            revived_absent_seats: BTreeSet::new(),
             game_code: ps.game_code,
             full_runtime: None,
             state_revision: ps.state_revision,
@@ -2240,6 +2248,7 @@ impl GameSession {
         );
 
         let ai_seats = self.ai_seat_list();
+        let eliminated_before = self.state.eliminated_players.clone();
         let takeback = self.takeback.record_human_action(
             &mut self.state,
             player,
@@ -2250,6 +2259,7 @@ impl GameSession {
         );
         if takeback == Some(TakebackResolution::Approved) {
             self.after_takeback_approved();
+            self.note_revived_seats(&eliminated_before);
             // The batches describe the discarded branch, not the restored state.
             result.events.clear();
             result.log_entries.clear();
@@ -2540,6 +2550,54 @@ impl GameSession {
         )
     }
 
+    /// Whether `player` is out of a game that goes on without them: eliminated
+    /// (CR 104.5: a player who loses leaves the game) while some human seat is still
+    /// playing. Leaving such a seat's connection ends nothing, so its reconnect
+    /// grace never lapses.
+    ///
+    /// False in a two-player game, between the games of a match (whose
+    /// eliminated player still has a part in it), once the game is over, and in
+    /// a game only AI seats are still in, whose absent humans' grace is what
+    /// reclaims it.
+    pub fn is_out_of_running_game(&self, player: PlayerId) -> bool {
+        let eliminated = |seat: PlayerId| {
+            self.state
+                .players
+                .get(usize::from(seat.0))
+                .is_some_and(|p| p.is_eliminated)
+        };
+        self.game_started
+            && self.player_count > 2
+            && self.state.match_phase == MatchPhase::InGame
+            && !matches!(self.state.waiting_for, WaitingFor::GameOver { .. })
+            && eliminated(player)
+            && self.human_seats().into_iter().any(|seat| !eliminated(seat))
+    }
+
+    /// Notes every absent seat that was out before an approved takeback and is
+    /// back in after it.
+    pub(crate) fn note_revived_seats(&mut self, eliminated_before: &[PlayerId]) {
+        for &seat in eliminated_before {
+            if !self.state.eliminated_players.contains(&seat)
+                && !self.connected[usize::from(seat.0)]
+                && !self.ai_seats.contains(&seat)
+            {
+                self.revived_absent_seats.insert(seat);
+            }
+        }
+    }
+
+    /// Whether a takeback put the absent `player` back in and the table has
+    /// not been told.
+    pub fn is_revived_absent_seat(&self, player: PlayerId) -> bool {
+        self.revived_absent_seats.contains(&player)
+    }
+
+    /// Hands the caller, who tells the table, the seats a takeback revived.
+    pub fn take_revived_seats(&mut self) -> BTreeSet<PlayerId> {
+        std::mem::take(&mut self.revived_absent_seats)
+    }
+
     /// Mark a seat disconnected. The registry half — recording the grace-period
     /// entry — is `SessionManager::record_disconnect`, called by the same
     /// caller under the same held session guard.
@@ -2552,6 +2610,7 @@ impl GameSession {
         if !self.connected[player.0 as usize] {
             return;
         }
+        self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = false;
         // CR 732.2a: a departed client sends no release, so its seat's window closes here.
         self.state
@@ -2576,6 +2635,7 @@ impl GameSession {
         if self.connected[player.0 as usize] {
             return;
         }
+        self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = true;
         self.queue_contest_connection_at(
             player,
@@ -2744,6 +2804,32 @@ pub struct SessionManager {
     /// Disabled (no-op writes) unless the transport wires a real one in
     /// (`phase-server` does this once at startup, from `PHASE_LOG_DIR`).
     pub game_log: Arc<GameFileCache>,
+    /// The last game to end on a single-user instance; see [`EndedGame`].
+    ended_game: Option<EndedGame>,
+}
+
+/// A finished local game's final state, kept after its session retires so its
+/// host can still export the game they are looking at (issue #9079). A shared
+/// instance never exports authoritative state, so it keeps none.
+#[derive(Clone)]
+pub struct EndedGame {
+    /// Seat zero's token. It names one game lifetime, so a later game that
+    /// reuses the code neither serves this state nor is served by it.
+    host_token: String,
+    state: Arc<GameState>,
+}
+
+impl EndedGame {
+    /// The record `session` leaves behind, `None` on a shared instance.
+    pub fn of(session: &GameSession) -> Option<Self> {
+        match session.hosting {
+            HostingMode::Shared => None,
+            HostingMode::SingleUser => Some(Self {
+                host_token: session.player_tokens.first()?.clone(),
+                state: Arc::new(session.state.clone()),
+            }),
+        }
+    }
 }
 
 impl SessionManager {
@@ -2755,6 +2841,7 @@ impl SessionManager {
             hosting: HostingMode::Shared,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
     }
 
@@ -2768,7 +2855,21 @@ impl SessionManager {
             hosting: HostingMode::SingleUser,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
+    }
+
+    /// Keeps `ended` for export in place of any earlier ended game.
+    pub fn retain_ended_game(&mut self, ended: EndedGame) {
+        self.ended_game = Some(ended);
+    }
+
+    /// The final state of the retained ended game `player_token` hosted.
+    pub fn ended_game_state(&self, player_token: &str) -> Option<Arc<GameState>> {
+        self.ended_game
+            .as_ref()
+            .filter(|ended| !player_token.is_empty() && ended.host_token == player_token)
+            .map(|ended| Arc::clone(&ended.state))
     }
 
     /// Clone this game's lock handle out of the registry. The only way to
@@ -3006,6 +3107,7 @@ impl SessionManager {
 
         let takeback = takeback_ledger_for(self.hosting, state.game_number);
         let mut session = GameSession {
+            revived_absent_seats: BTreeSet::new(),
             game_code: game_code.clone(),
             full_runtime: None,
             state_revision: 0,
@@ -7054,6 +7156,30 @@ mod tests {
         padded_game(HostingMode::SingleUser)
     }
 
+    /// Issue #9079: only the ended game's own host token reads its state, only
+    /// the latest ended game is kept, and a shared instance leaves no record.
+    #[test]
+    fn an_ended_game_is_kept_for_its_local_host_only() {
+        let (mut mgr, code, host, guest) = single_user_game();
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let ended = EndedGame::of(&mgr.try_session(&code).unwrap()).unwrap();
+        let turn = mgr.try_session(&code).unwrap().state.turn_number;
+        mgr.retain_ended_game(ended);
+        assert!(mgr.remove_game(&code));
+        assert_eq!(mgr.ended_game_state(&host).unwrap().turn_number, turn);
+        assert!(mgr.ended_game_state(&guest).is_none());
+        assert!(mgr.ended_game_state("").is_none());
+
+        let (later, later_code, later_host, _) = single_user_game();
+        mgr.retain_ended_game(EndedGame::of(&later.try_session(&later_code).unwrap()).unwrap());
+        assert!(mgr.ended_game_state(&later_host).is_some());
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let (shared, shared_code, _, _) = padded_game(HostingMode::Shared);
+        assert!(EndedGame::of(&shared.try_session(&shared_code).unwrap()).is_none());
+    }
+
     fn priority_token(mgr: &SessionManager, code: &str, token0: &str, token1: &str) -> String {
         match &mgr.try_session(code).unwrap().state.waiting_for {
             WaitingFor::Priority { player } if *player == PlayerId(0) => token0.to_string(),
@@ -9380,6 +9506,7 @@ mod tests {
         );
 
         let mut session = GameSession {
+            revived_absent_seats: BTreeSet::new(),
             game_code: "TEST01".to_string(),
             game_log: Arc::default(),
             full_runtime: None,

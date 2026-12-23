@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, EngineSnapshot, GameAction, GameEvent, LocalMutationResult } from "../../adapter/types";
 import { nextSnapshotSeq } from "../../adapter/types";
+import { audioManager } from "../../audio/AudioManager";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
-import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildLegalActionsResult, buildPlayers } from "../../test/factories/gameStateFactory";
 import { abandonPendingDispatches, dispatchActionWithOutcome, dispatchInteraction, isDispatchIdle } from "../dispatch";
 
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
@@ -43,12 +44,11 @@ afterEach(() => {
   useGameStore.getState().reset();
 });
 
-/** An owned local game whose next mutation applies with `ROLLS` and publishes its board. */
-async function ownedGameThatRolls(gameId: string) {
+/** An owned local game whose next mutation applies with `events` and publishes the `advanced` board. */
+async function ownedGame(gameId: string, events: GameEvent[], advanced = buildGameState({ turn_number: 2 })) {
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.getState().reset();
   const initial = buildGameState({ turn_number: 1 });
-  const advanced = buildGameState({ turn_number: 2 });
   const before = mockLocalPosition(initial);
   const after = mockLocalPosition(advanced);
   const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
@@ -70,7 +70,7 @@ async function ownedGameThatRolls(gameId: string) {
   const pair = await adapter.getSnapshot();
   const receipt: LocalMutationResult = {
     kind: "completed", before, after,
-    outcome: { status: "applied", result: { events: ROLLS, log_entries: [] } },
+    outcome: { status: "applied", result: { events, log_entries: [] } },
     pair: { kind: "read", snapshot: pair },
   };
   mutateLocal.mockImplementationOnce(async (_request, admission) => {
@@ -90,7 +90,7 @@ function watchPresentation() {
 
 describe("an engine batch's rolls and scry show once, whichever route submitted it", () => {
   it("shows them once for the board's dispatch, which the store also delivers", async () => {
-    const { after, mutateLocal } = await ownedGameThatRolls("present-run-action-route");
+    const { after, mutateLocal } = await ownedGame("present-run-action-route", ROLLS);
     const { dice, scry } = watchPresentation();
 
     await expect(dispatchActionWithOutcome(ORDER, 0)).resolves.toEqual({ status: "applied" });
@@ -101,6 +101,22 @@ describe("an engine batch's rolls and scry show once, whichever route submitted 
     expect(dice).toHaveBeenCalledExactlyOnceWith(DICE);
     expect(scry).toHaveBeenCalledExactlyOnceWith(SCRY);
   });
+});
+
+it("plays one victory stinger in a local game that a teammate is named the winner of", async () => {
+  const ended = buildGameState({
+    turn_number: 2,
+    players: buildPlayers([0, 1, 2, 3]),
+    waiting_for: { type: "GameOver", data: { winner: 1 } },
+    derived: { game_winners: [0, 1] },
+  });
+  const { mutateLocal } = await ownedGame("present-team-win", [{ type: "GameOver", data: { winner: 1 } }], ended);
+  const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => undefined);
+
+  await dispatchActionWithOutcome(ORDER, 0);
+
+  expect(mutateLocal).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(stinger).toHaveBeenCalledExactlyOnceWith("victory"));
 });
 
 // A reply that settles the submitting client's own pending action (a P2P

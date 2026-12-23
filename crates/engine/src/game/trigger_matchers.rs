@@ -538,14 +538,18 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
         ),
         (
             TriggerCause::EntersBattlefield {
-                core_types: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: crate::types::statics::CausingObject::Any,
             },
             CausedAbilitySource::CausingObject,
         ),
         (
             TriggerCause::EntersBattlefield {
-                core_types: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: crate::types::statics::CausingObject::Any,
             },
             CausedAbilitySource::Any,
@@ -1880,17 +1884,31 @@ fn zone_change_clause_matches(
             *to,
         );
         // CR 603.6a + CR 603.10: an enters half reads the entrant immediately after the event.
-        // For a trigger that looks back
-        // under CR 603.10a, that record supplies the subject's pre-move appearance. An "is/has"
-        // effect applied with battlefield entry (CR 611.2e) is not part of that appearance.
-        // Syr Konrad, the Grim's "a creature card
+        // CR 603.10a: a look-back half reads the zone-change record, which supplies the
+        // subject's pre-move appearance. An "is/has" effect applied with battlefield entry
+        // (CR 611.2e) is not part of that appearance. Syr Konrad, the Grim's "a creature card
         // leaves your graveyard" sees Enduring Innocence ("It's an enchantment. (It's not a
         // creature.)") leave as the enchantment creature card it was; Oglor, Devoted Assistant's
         // granted "When this card leaves your graveyard" matches by `SelfRef` against the record's
         // own pre-move identity, which only the entrant's pre-event card carries
         // (`triggers::event_subject_observes`).
+        // CR 603.6c + CR 603.10: every other zone-change half observes immediately after the
+        // event, so its subject filter reads the moved card as it appears in its destination
+        // zone (e.g. a creature that was a land only on the battlefield is a creature card in
+        // the graveyard for a "from anywhere" clause).
+        let looks_back = zone_change_half_looks_back(
+            origin,
+            destination,
+            destination_constraint,
+            record.from_zone,
+            *to,
+        );
         let matches = if enters_observer {
             super::filter::matches_target_filter_on_entry_observation(
+                state, record, departed, filter, &ctx,
+            )
+        } else if looks_back {
+            super::filter::matches_target_filter_on_zone_change_record_licensed(
                 state, record, departed, filter, &ctx,
             )
         } else {
@@ -1899,7 +1917,7 @@ fn zone_change_clause_matches(
             // CR 712.8a + CR 715.4: library and graveyard use the same
             // front face and normal Adventure characteristics. Keep the
             // library snapshot usable even for a projected mill.
-            let subject = if *to == Zone::Graveyard
+            if *to == Zone::Graveyard
                 && *from != Some(Zone::Library)
                 && destination_constraint_names(destination, destination_constraint, *to)
                 && !zone_change_half_looks_back(
@@ -1909,18 +1927,25 @@ fn zone_change_clause_matches(
                     *from,
                     *to,
                 )
-                && super::filter::filter_requires_card(filter)
             {
-                let Some(observation) = graveyard_card_observation(state, record) else {
-                    return false;
+                let subject = if super::filter::filter_requires_card(filter) {
+                    let Some(observation) = graveyard_card_observation(state, record) else {
+                        return false;
+                    };
+                    observation
+                } else {
+                    // The departure record supplies a subject whose filter has no
+                    // card noun; only a positive card term reads the graveyard face.
+                    Cow::Borrowed(record)
                 };
-                observation
+                super::filter::matches_target_filter_on_zone_change_record_licensed(
+                    state, &subject, departed, filter, &ctx,
+                )
             } else {
-                Cow::Borrowed(record)
-            };
-            super::filter::matches_target_filter_on_zone_change_record_licensed(
-                state, &subject, departed, filter, &ctx,
-            )
+                super::filter::matches_target_filter_on_zone_change_after_event(
+                    state, record, departed, filter, &ctx,
+                )
+            }
         };
         if !matches {
             return false;
@@ -8038,14 +8063,18 @@ mod tests {
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::CausingObject,
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::Any,

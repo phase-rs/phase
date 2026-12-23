@@ -85,9 +85,14 @@ describe("CombatArrow", () => {
     expect(under).toHaveAttribute("stroke-dasharray", ARROW_BLOCKED_DASH);
   });
 
-  it("dims unattached arrows to 15%", () => {
-    const container = renderArrow({ dimmed: true });
-    expect(container.querySelector("[data-arrow-key]")).toHaveAttribute("opacity", "0.15");
+  it("steps an unattached arrow back to 30%, smoothly unless motion is off", () => {
+    const arrow = renderArrow({ dimmed: true }).querySelector("[data-arrow-key]");
+    expect(arrow).toHaveAttribute("opacity", "0.3");
+    expect(arrow).toHaveClass("combat-arrow-step-back");
+
+    const still = renderArrow({ dimmed: true, reducedMotion: true }).querySelector("[data-arrow-key]");
+    expect(still).toHaveAttribute("opacity", "0.3");
+    expect(still).not.toHaveClass("combat-arrow-step-back");
   });
 
   it("keeps the blocked assignment readable while the head sits on the growing line", () => {

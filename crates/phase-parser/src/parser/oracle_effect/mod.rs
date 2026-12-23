@@ -155,14 +155,14 @@ use crate::types::ability::{
     PlayerChoiceDistinctness, PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount,
     PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
     ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
-    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
-    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
-    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
-    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
-    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
-    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
-    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
+    ReplacementRecipient, ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope,
+    RevealUntilDisposition, RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition,
+    SkipScope, SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition,
+    StaticDefinition, StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter,
+    TargetReadOrigin, TargetSelectionMode, ThisWayCause, TokenAttackDestination,
+    TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter,
+    UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
 use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
@@ -5323,9 +5323,8 @@ pub(crate) fn delayed_sweep_is_unbound_anaphor(inner: &AbilityDefinition) -> boo
 ///
 /// CR 608.2c: the subject is the one place the rider's recipient is named, but
 /// this detector always emits `target: Any`; the clause loop's
-/// [`bind_die_exile_rider_antecedent`] rebinds it from the same subject (the
-/// anaphor "a creature/permanent dealt damage this way" after a mass-damage
-/// clause names the set that clause published, Anger of the Gods).
+/// [`bind_die_exile_rider_antecedent`] rebinds it from the same subject:
+/// "a creature/permanent dealt damage this way" names actual damage recipients.
 fn try_parse_die_exile_rider(lower: &str, kind: AbilityKind) -> Option<AbilityDefinition> {
     use crate::types::ability::ReplacementDefinition;
     use crate::types::replacements::ReplacementEvent;
@@ -5434,7 +5433,7 @@ fn try_parse_die_exile_rider(lower: &str, kind: AbilityKind) -> Option<AbilityDe
         kind,
         Effect::AddTargetReplacement {
             replacement: Box::new(repl),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         },
     ))
 }
@@ -5604,7 +5603,7 @@ pub(crate) fn try_parse_leave_battlefield_exile_replacement(lower: &str) -> Opti
         replacement: Box::new(
             leave_battlefield_exile_replacement().expiry(RestrictionExpiry::UntilHostLeavesPlay),
         ),
-        target,
+        target: target.into(),
     })
 }
 
@@ -5650,7 +5649,7 @@ fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -5721,7 +5720,7 @@ fn try_parse_cant_become_untapped_target_rider(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::Any,
+        target: TargetFilter::Any.into(),
     })
 }
 
@@ -5789,7 +5788,7 @@ fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::TriggeringPlayer,
+        target: TargetFilter::TriggeringPlayer.into(),
     })
 }
 
@@ -5919,7 +5918,7 @@ fn try_parse_global_damage_modification_replacement(text: &str) -> Option<Effect
     }
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -5966,7 +5965,7 @@ fn try_parse_global_life_floor_replacement(text: &str, lower: &str) -> Option<Ef
     }
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6096,7 +6095,7 @@ fn parse_enter_from_zone_redirect_replacement(norm_lower: &str) -> Option<Effect
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6313,7 +6312,7 @@ fn try_parse_token_controller_redirect(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6351,7 +6350,7 @@ fn try_parse_next_time_source_damage_replacement(lower: &str) -> Option<Effect> 
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::TriggeringSource,
+        target: TargetFilter::TriggeringSource.into(),
     })
 }
 
@@ -9635,13 +9634,14 @@ fn try_parse_unless_player_have_deal_damage(
     Some(clause)
 }
 
+/// CR 201.5 + CR 700.7: "has <source> deal" where <source> is the ability's own
+/// source, by name ("~", Combustion Man) or as "this creature" (Barbarian Bully).
+fn parse_unless_damage_self_source(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this creature "), tag("~ ")))).parse(input)
+}
+
 fn parse_unless_player_have_deal_damage_cost(after_unless: &str) -> Option<AbilityCost> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("this creature "),
-        tag::<_, _, OracleError<'_>>("~ "),
-    ))
-    .parse(after_unless)
-    .ok()?;
+    let (rest, _) = parse_unless_damage_self_source(after_unless).ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>("deal ").parse(rest).ok()?;
     let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
     parse_deal_damage_to_them_tail(tail)?;
@@ -21545,7 +21545,7 @@ fn try_parse_enter_tapped_set_this_turn(tp: TextPair<'_>, card_name: &str) -> Op
     def.expiry = Some(RestrictionExpiry::EndOfTurn);
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -28868,8 +28868,8 @@ fn try_parse_multi_target_damage_chain_inner(
     // Damage's pending count also carries "up to N"; the generic optional-target
     // detector deliberately excludes DealDamage.
     let primary_damage_multi_target = ctx.pending_damage_multi_target.take();
-    // CR 608.2c + CR 608.2h: only an unambiguous, mandatory object head can
-    // supply the immediate population's referent. A target-subject source is
+    // CR 608.2c + CR 608.2h: only a single mandatory target can supply
+    // the immediate population's referent. A target-subject source is
     // already an additional declaration, even before its wrapper is lowered.
     // CR 115.1a + CR 115.1c: a typed attachment-host reference is not a declared target.
     // Inspect only the consumed head, never a later continuation's target words.
@@ -28898,10 +28898,10 @@ fn try_parse_multi_target_damage_chain_inner(
     // target words in a controller phrase or after a count do not qualify.
     let recipient_starts_with_target = recipient_span
         .is_some_and(|span| tag::<_, _, OracleError<'_>>("target ").parse(span).is_ok());
-    let parent_object_target = match &primary_effect {
+    let primary_damage_target = match &primary_effect {
         Effect::DealDamage {
             amount,
-            target: target @ TargetFilter::Typed(_),
+            target,
             damage_source: None,
             excess: None,
         } if damage_context == DamageTargetContext::FreshClause
@@ -28910,14 +28910,32 @@ fn try_parse_multi_target_damage_chain_inner(
             && parent_population_amount_is_plain(amount)
             && source_has_no_target
             && recipient_starts_with_target
-            && primary_damage_multi_target.is_none()
-            && lower::target_filter_is_single_object_target(target)
-            && super::oracle_target::resolve_pronoun_target(ctx, "it")
-                == TargetFilter::ParentTarget
-            && ctx.player_antecedents().object_controller
-                == Some(ControllerRef::ParentTargetController) =>
+            && primary_damage_multi_target.is_none() =>
         {
-            Some(target)
+            match target {
+                TargetFilter::Typed(_)
+                    if lower::target_filter_is_single_object_target(target)
+                        && super::oracle_target::resolve_pronoun_target(ctx, "it")
+                            == TargetFilter::ParentTarget
+                        && ctx.player_antecedents().object_controller
+                            == Some(ControllerRef::ParentTargetController) =>
+                {
+                    Some(target)
+                }
+                // CR 115.1a + CR 601.2c: a player or a permanent occupies
+                // one slot. Only the chosen alternative supplies the controller.
+                TargetFilter::Or { filters }
+                    if effect_has_stack_target_declaration(&primary_effect)
+                        && target_filter_is_explicit_player_target(target)
+                        && filters.iter().any(|filter| {
+                            matches!(filter, TargetFilter::Typed(_))
+                                && lower::target_filter_is_single_object_target(filter)
+                        }) =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            }
         }
         _ => None,
     };
@@ -29000,16 +29018,15 @@ fn try_parse_multi_target_damage_chain_inner(
             return None;
         };
 
-        // CR 601.2c + CR 115.1: Every comma- or and-delimited damage recipient
-        // is a distinct target phrase. Do not inherit the preceding recipient's
-        // announcing-player override.
+        // CR 601.2c + CR 115.10a: a segment may declare its own target or
+        // affect an untargeted population. Neither inherits the previous chooser.
         ctx.target_chooser = None;
         // CR 601.2c: likewise clear the pending count, so a segment without an
         // "each of ⟨N⟩" head cannot inherit the previous segment's.
         ctx.pending_damage_multi_target = None;
-        let parent_object_target = parent_object_target.filter(|_| segments.is_empty());
+        let primary_damage_target = primary_damage_target.filter(|_| segments.is_empty());
         let (segment_effect, leftover) =
-            parse_bare_damage_continuation(after_separator, ctx, parent_object_target)?;
+            parse_bare_damage_continuation(after_separator, ctx, primary_damage_target)?;
         // CR 115.6: only the consumed segment is evidence — the `leftover`
         // begins at the next separator and belongs to a later segment.
         let consumed = &after_separator[..after_separator.len() - leftover.len()];
@@ -29400,17 +29417,17 @@ fn parse_bare_counter_continuation<'a>(
 
 /// Parse one bare-form damage continuation: `"N damage to T"` (no leading
 /// "deals" verb), with optional `, rounded up/down` qualifier and required
-/// `to <target>` recipient. Returns the parsed `DealDamage` effect and the
+/// `to <target>` recipient. Returns the parsed damage effect and the
 /// post-recipient remainder.
 ///
 /// Accepts the same amount shapes as [`try_parse_damage_with_remainder`]
 /// (fixed numbers, `half X`, `that much`, `twice that much`, etc.) by
-/// delegating to [`oracle_util::parse_count_expr`]. The recipient is parsed
-/// through [`parse_target_with_ctx`], same as the primary segment.
+/// delegating to [`oracle_util::parse_count_expr`]. A population may refer
+/// to the primary target while retaining its own printed damage amount.
 fn parse_bare_damage_continuation<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
-    parent_object_target: Option<&TargetFilter>,
+    primary_damage_target: Option<&TargetFilter>,
 ) -> Option<(Effect, &'a str)> {
     let lower = text.to_lowercase();
     let (amount, after_damage_offset) =
@@ -29515,9 +29532,16 @@ fn parse_bare_damage_continuation<'a>(
         // "each <object filter>" → uniform mass object damage (`DamageAll`). A
         // trailing "and each <player>" composite scope is lifted into
         // `player_filter`, mirroring the primary each-branch classification.
-        let (target, rem) =
-            parse_parent_target_controller_population(after_to, ctx, parent_object_target)
-                .unwrap_or_else(|| parse_target_with_ctx(after_to, ctx));
+        let (target, rem) = match primary_damage_target {
+            Some(TargetFilter::Typed(_)) => {
+                parse_parent_target_controller_population(after_to, ctx, primary_damage_target)
+            }
+            Some(TargetFilter::Or { .. }) => {
+                parse_target_sweep_population(after_to, ctx).map(|filter| (filter, ""))
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| parse_target_with_ctx(after_to, ctx));
         let (target, rem) = refine_damage_target_remainder(target, rem);
         let rem = trim_dangling_target_word(rem);
         let trimmed_rem = rem.trim_start_matches([',', ' ']);
@@ -29673,35 +29697,12 @@ fn try_split_copy_cast_compound(text: &str, ctx: &mut ParseContext) -> Option<Pa
     })
 }
 
-/// CR 120.1 + CR 608.2c + CR 109.4: synthesize the sweep leg of a
-/// TARGETED-primary compound damage instruction — "deals X damage to <target>
-/// and each <objs> that player or that <T>'s controller controls" (Which of
-/// You Burns Brightest?).
-///
-/// The tail is a verbless recipient phrase, not a clause: it shares the
-/// fronted verb, amount, and source with the primary, so the general splitter
-/// parses it to `Unimplemented` and this helper builds the leg from the
-/// primary's own amount/source instead of re-parsing (the X binding, whatever
-/// the may-pay context made it, is cloned, so both legs resolve identically).
-///
-/// The possessive disjunction resolves to ONE controller ref. At resolution
-/// the chained sweep inherits the primary's bound target
-/// (`should_propagate_parent_targets`), and
-/// `parent_target_controller` reads it back branch-correctly: a player target
-/// answers itself ("that player"), an object target answers its controller
-/// ("that planeswalker's controller"), with an LKI rung when the primary
-/// damage already destroyed it (CR 608.2h). No new AST variant: plain
-/// `DamageAll` over `Typed { controller: ParentTargetController }`, which
-/// `replace_target_with_parent` deliberately has no arm for, so the shared
-/// anaphor-rewrite below passes it through untouched.
-///
-/// Fail-closed: anything outside the exact `each <bare> that player or that
-/// <T>'s controller controls` grammar (nested disjunctions, non-type middles,
-/// typeless bares) returns `None` and the splitter keeps its old bail-out.
+/// CR 120.2b + CR 608.2c: a verbless "and each …" recipient shares the
+/// primary's damage source and amount, including any binding of X.
 fn try_synthesize_target_sweep_damage_leg(
     primary: &Effect,
     sub_text: &str,
-    ctx: &mut ParseContext,
+    ctx: &ParseContext,
 ) -> Option<Effect> {
     let Effect::DealDamage {
         amount,
@@ -29716,6 +29717,20 @@ fn try_synthesize_target_sweep_damage_leg(
     if !effect_has_stack_target_declaration(primary) {
         return None;
     }
+    Some(Effect::DamageAll {
+        target: parse_target_sweep_population(sub_text, ctx)?,
+        amount: amount.clone(),
+        player_filter: None,
+        damage_source: *damage_source,
+    })
+}
+
+/// CR 115.10a + CR 608.2h: the sweep inherits the announced target.
+/// At resolution the player supplies their own creatures, and a permanent
+/// supplies its current controller's creatures. No creature is targeted.
+/// The same population applies whether the sweep has its own amount or
+/// shares the primary's.
+fn parse_target_sweep_population(sub_text: &str, ctx: &ParseContext) -> Option<TargetFilter> {
     // "each <bare> that player or that <type>'s controller controls[.]". The
     // middle term is ONE type word ("planeswalker"): a nested disjunction or
     // anaphor in it leaves text before "'s controller", so the closing tag
@@ -29755,12 +29770,7 @@ fn try_synthesize_target_sweep_damage_leg(
         PossessiveRelation::Controls,
         Some(&ControllerRef::ParentTargetController),
     );
-    Some(Effect::DamageAll {
-        amount: amount.clone(),
-        target: object_filter,
-        player_filter: None,
-        damage_source: *damage_source,
-    })
+    Some(object_filter)
 }
 
 #[cfg(test)]
@@ -35769,7 +35779,7 @@ fn effect_slot_filters(effect: &Effect) -> impl Iterator<Item = &TargetFilter> {
         Effect::ChooseObjectsIntoTrackedSet { filter, .. } => Some(filter),
         // The die-exile rider ("If that creature would die this turn, exile it
         // instead") binds the creature through `ParentTargetSlot`.
-        Effect::AddTargetReplacement { target, .. } => Some(target),
+        Effect::AddTargetReplacement { target, .. } => target.filter(),
         _ => None,
     };
     effect
@@ -36308,17 +36318,17 @@ fn lift_untargeted_declared_slot_destroy(
     (lifted, None)
 }
 
-/// CR 608.2c: the effect of the nearest preceding clause that is not a
-/// continuation — the damage instruction a separate-sentence rider ("... dealt
-/// damage this way ...") attaches to. The single authority for "which clause does
-/// a rider attach to", shared by the regen rider guard and the die-exile
-/// binding ([`bind_die_exile_rider_antecedent`]).
-fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
+/// CR 608.2c: a separate-sentence damage rider attaches to the preceding
+/// instruction, not to a continuation (such as the instruction's X definition).
+fn preceding_damage_clause(clauses: &[ClauseIr]) -> Option<&ClauseIr> {
     clauses
         .iter()
         .rev()
         .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
-        .map(|clause| &clause.parsed.effect)
+}
+
+fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
+    preceding_damage_clause(clauses).map(|clause| &clause.parsed.effect)
 }
 
 /// CR 614.1a + CR 601.2c + CR 608.2c: bind a die-exile rider ("If that creature
@@ -36330,12 +36340,9 @@ fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
 /// registry ([`resolve_declared_slot_anaphor`]); the rider then targets
 /// `TargetFilter::ParentTargetSlot { index }`.
 ///
-/// CR 608.2c: the anaphor "a creature / a permanent dealt damage this way" after
-/// a mass-damage clause (`DamageAll`, which declares no slot) names the set that
-/// clause published, so the rider is bound to `TrackedSet{TrackedSetId(0)}` before
-/// the no-declared-slot early returns below would leave it on `Any` (Anger of the
-/// Gods). A single-target damage clause keeps `Any` (its declared target is the
-/// recipient).
+/// CR 608.2c + CR 614.9: "a creature / a permanent dealt damage this way"
+/// reads the actual deliveries of the preceding damage instruction. Keep the
+/// existing lowering for compound damage chains (several damage nodes).
 ///
 /// Unchanged (`Any`) when the preceding clause announces no target, its last
 /// declared slot is the antecedent, or it holds the chain's only declared slot
@@ -36352,18 +36359,50 @@ fn bind_die_exile_rider_antecedent(
     let subject = tag::<_, _, OracleError<'_>>("if ")
         .parse(rider_lower)
         .map_or(rider_lower, |(rest, _)| rest);
-    if parse_dealt_damage_this_way_subject(subject).is_ok()
-        && matches!(
-            preceding_damage_effect(clauses),
-            Some(Effect::DamageAll { .. })
-        )
-    {
-        if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
-            *target = TargetFilter::TrackedSet {
-                id: TrackedSetId(0),
-            };
+    if parse_dealt_damage_this_way_subject(subject).is_ok() {
+        if let Some(producer) = preceding_damage_clause(clauses) {
+            let exact = matches!(
+                producer.disposition,
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None
+                }
+            ) && matches!(
+                producer.parsed.effect,
+                Effect::DealDamage { .. } | Effect::DamageAll { .. }
+            ) && producer.parsed.sub_ability.is_none()
+                && producer.parsed.distribute.is_none()
+                && producer.parsed.multi_target.is_none()
+                && producer.multi_target.is_none()
+                // An "instead" branch can put the rider behind the direct child
+                // of the base damage instruction, where no receipt is allocated.
+                && !clauses.iter().any(|clause| {
+                    clause
+                        .condition
+                        .iter()
+                        .chain(&clause.parsed.condition)
+                        .any(AbilityCondition::is_instead_override)
+                        || matches!(
+                            clause.disposition,
+                            ClauseDisposition::ReplaceMeaning {
+                                kind: ReplaceMeaningKind::Instead { .. }
+                            }
+                        )
+                });
+            if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
+                if exact {
+                    *target = ReplacementRecipient::PriorDamageRecipients;
+                    return rider;
+                }
+                if matches!(producer.parsed.effect, Effect::DamageAll { .. }) {
+                    *target = TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    }
+                    .into();
+                    return rider;
+                }
+            }
         }
-        return rider;
     }
     let Some((_, earlier)) = clauses.split_last() else {
         return rider;
@@ -36384,7 +36423,7 @@ fn bind_die_exile_rider_antecedent(
         Some((slot, _)) => {
             if previous_clause_slots.last().and_then(|entry| entry.index) != Some(slot) {
                 if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
-                    *target = TargetFilter::ParentTargetSlot { index: slot };
+                    *target = TargetFilter::ParentTargetSlot { index: slot }.into();
                 }
             }
             rider
@@ -55059,6 +55098,46 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
         && !is_ownership_candidate(GuardReading::State, body)
 }
 
+/// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
+/// RevealTop. Only its immediate child receives that reveal's object.
+fn single_top_reveal(clause: &ClauseIr) -> bool {
+    let effect = &clause.parsed.effect;
+    clause.disposition.is_plain_emit()
+        && clause.parsed.sub_ability.is_none()
+        && clause.repeat_for.is_none()
+        && clause.player_scope.is_none()
+        && clause.delayed_condition.is_none()
+        && clause.prefix_delayed_condition.is_none()
+        && (matches!(
+            effect,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1
+            }
+        ) || (is_plain_reveal_top_dig(effect)
+            && matches!(effect, Effect::Dig {
+                count: QuantityExpr::Fixed { value: 1 }, source, ..
+            } if source.is_library())))
+}
+
+/// CR 701.20e + CR 608.2d: "revealed it" names the optional disclosure of
+/// the single card just seen. No intervening instruction may change the top.
+fn optional_reveal_of_peek(clauses: &[ClauseIr]) -> bool {
+    let [.., look, reveal] = clauses else {
+        return false;
+    };
+    clause_ir_is_self_library_peek(look)
+        && matches!(
+            look.parsed.effect,
+            Effect::Dig {
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        )
+        && (reveal.is_optional || reveal.parsed.optional)
+        && single_top_reveal(reveal)
+}
+
 /// CR 608.2c + CR 701.23a + CR 701.20a: "If you reveal <card description> this way,
 /// <deliver the found card>" directly after a search that reveals the card it finds.
 /// "This way" names that search's reveal, so the revealed card is the found card and
@@ -57736,6 +57815,44 @@ fn parse_effect_chain_ir_body(
         } else {
             (condition, text)
         };
+        // CR 608.2c + CR 701.20a: hand reveals and searches have their own
+        // selection and delivery rules. Never infer a library top from them.
+        let hand_or_search = matches!(
+            builder.clauses().last().map(|c| &c.parsed.effect),
+            Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
+        );
+        let (condition, text) = if condition.is_none() && !hand_or_search {
+            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
+            let guard = conditions::single_reveal_guard(&text, |description| {
+                if adjacent {
+                    conditions::adjacent_reveal_condition(description)
+                } else {
+                    // A look followed by "reveal that card" reads the ledger.
+                    // Recognize object-only guards here solely to refuse them below.
+                    conditions::revealed_card_type_condition(description)
+                        .or_else(|| conditions::single_reveal_object_condition(description))
+                }
+            });
+            match guard {
+                Some((gate, body))
+                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
+                {
+                    (Some(gate), body)
+                }
+                Some(_) => {
+                    unimplemented_clause(
+                        &mut builder,
+                        "reveal_outcome_unbound",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                    continue;
+                }
+                None => (None, text),
+            }
+        } else {
+            (condition, text)
+        };
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
         // incarnation it was activated from (Frenetic Sliver, Durkwood Tracker).
@@ -58044,7 +58161,13 @@ fn parse_effect_chain_ir_body(
             && same_quality_cond.is_none()
             && cast_from_zone.is_none()
         {
-            strip_card_type_conditional(&text)
+            // A deferred "When you do" exposes its guard only after the
+            // earlier reveal dispatch, so it still needs the full grammar.
+            if hand_or_search || deferred_when_you_do_guard.is_some() {
+                strip_card_type_conditional(&text)
+            } else {
+                conditions::strip_other_card_type_conditional(&text)
+            }
         } else {
             (None, text)
         };
@@ -58206,7 +58329,7 @@ fn parse_effect_chain_ir_body(
                     conditions::GatedInstructionPosition::AfterInstruction
                 }
             };
-            strip_routed_suffix_conditional(&text, ctx, position)
+            strip_routed_suffix_conditional(&text, ctx, position, builder.clauses())
         } else {
             (None, text)
         };
@@ -58221,6 +58344,15 @@ fn parse_effect_chain_ir_body(
             own_target_gate = Some(gate.clone());
         }
         let suffix_cond = suffix_cond.map(|(condition, _)| condition);
+        if suffix_cond.is_none() && conditions::has_reveal_performance_suffix(&text) {
+            unimplemented_clause(
+                &mut builder,
+                "reveal_outcome_unbound",
+                normalized_text,
+                chunk.boundary_after,
+            );
+            continue;
+        }
         // CR 608.2c: a target-controller condition the binder refused must
         // not vanish. The instruction would otherwise lower without it, and
         // the coverage detector can be satisfied by any other condition slot
@@ -64718,7 +64850,8 @@ fn parse_deal_damage_to_them_tail(input: &str) -> Option<()> {
 /// CR 118.12a: "unless [that object's|its] controller has [~] deal N damage to
 /// them" (Blazing Salvo, Lava Blister, Molten Influence) or "unless that player
 /// has [~] deal N damage to them" (Skullscorch) — the payer may take the
-/// damage instead of the primary effect.
+/// damage instead of the primary effect. The amount may also be the source's own
+/// characteristic: "has ~ deal damage to them equal to his power" (Combustion Man).
 fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost, TargetFilter)> {
     let (rest, payer) = alt((
         value(
@@ -64746,13 +64879,32 @@ fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost
     ))
     .parse(after_unless)
     .ok()?;
-    let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
-        .parse(rest)
-        .ok()?;
-    // `take_until` leaves the matched delimiter on the input (" deal N ...").
-    let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
-    let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
-    parse_deal_damage_to_them_tail(tail)?;
+    // CR 118.12a + CR 608.2h: the amount may be the source's own characteristic,
+    // read when the damage is dealt. Accepted only when the named damage source is
+    // the ability's source (Combustion Man).
+    let characteristic = all_consuming(terminated(
+        preceded(
+            (
+                parse_unless_damage_self_source,
+                tag("deal damage to them equal to "),
+            ),
+            nom_quantity::parse_self_characteristic_ref,
+        ),
+        opt(tag(".")),
+    ))
+    .parse(rest);
+    let amount = if let Ok((_, qty)) = characteristic {
+        QuantityExpr::Ref { qty }
+    } else {
+        let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
+            .parse(rest)
+            .ok()?;
+        // `take_until` leaves the matched delimiter on the input (" deal N ...").
+        let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
+        let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
+        parse_deal_damage_to_them_tail(tail)?;
+        amount
+    };
     Some((
         AbilityCost::EffectCost {
             effect: Box::new(Effect::DealDamage {

@@ -478,6 +478,15 @@
       "coreVisuals": "Reverso de carta y símbolos de maná",
       "nativeEngine": "Motor nativo"
     },
+    "nativeEngineFailures": {
+      "download": "La descarga no terminó. Comprueba tu conexión y vuelve a preparar.",
+      "manifest": "No se encontró un servidor para esta versión o no se pudo leer su información.",
+      "verification": "No se pudieron verificar los archivos del servidor y no se usaron.",
+      "storage": "No se pudieron guardar los archivos. Comprueba el espacio libre y los permisos.",
+      "spawn": "No se pudo iniciar el servidor local.",
+      "health": "El servidor local no respondió o todavía se está ejecutando otra versión. Reinicia la aplicación y vuelve a preparar.",
+      "other": "No se pudo preparar el motor nativo."
+    },
     "capabilityStates": {
       "ready": "Listo",
       "not-ready": "No listo",

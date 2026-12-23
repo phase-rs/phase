@@ -8052,21 +8052,77 @@ mod tests {
 
     #[test]
     fn sba_mixed_life_and_poison_loss_is_a_draw() {
-        // CR 704.3: loss conditions of DIFFERENT kinds in the same SBA check are
-        // still one simultaneous event — one player at 0 life and the other at
-        // 10 poison both lose at once → draw.
+        use crate::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+
+        // CR 704.3 + CR 104.4a: all applicable losses in this check happen
+        // simultaneously; if both remaining players lose, the game is a draw.
         let mut state = setup();
+        state.phase = crate::types::phase::Phase::PreCombatMain;
+        state.turn_number = 2;
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        // CR 704.5a + CR 704.5b + CR 704.5c: life, an empty draw, and poison
+        // are independent loss conditions; P0 meets two of them.
         state.players[0].life = 0;
+        state.players[0].drew_from_empty_library = true;
         state.players[1].poison_counters = 10;
+        let result = crate::game::engine::apply_as_current(&mut state, GameAction::PassPriority)
+            .expect("priority pass must check state-based actions");
 
-        let mut events = Vec::new();
-        check_state_based_actions(&mut state, &mut events);
+        assert_eq!(result.waiting_for, WaitingFor::GameOver { winner: None });
+        let losses = player_losses_in(&result.events);
+        assert_eq!(losses.len(), 2);
+        assert!(losses.contains(&(
+            p0,
+            BTreeSet::from([LossReason::LifeTotal, LossReason::DrewFromEmptyLibrary])
+        )));
+        assert!(losses.contains(&(p1, BTreeSet::from([LossReason::Poison]))));
+        for player in [p0, p1] {
+            assert_eq!(
+                result
+                    .events
+                    .iter()
+                    .filter(|event| matches!(event, GameEvent::PlayerEliminated { player_id } if *player_id == player))
+                    .count(),
+                1,
+                "the raw event still reaches consumers for {player:?}"
+            );
+        }
 
-        assert!(
-            matches!(state.waiting_for, WaitingFor::GameOver { winner: None }),
-            "life-loss + poison-loss in one SBA check is a simultaneous draw, got {:?}",
-            state.waiting_for
+        let outcome_rows: Vec<_> = result
+            .log_entries
+            .iter()
+            .filter(|entry| entry.category == LogCategory::Game)
+            .collect();
+        assert_eq!(
+            outcome_rows.len(),
+            3,
+            "two losses and one draw: {outcome_rows:?}"
         );
+        assert!(outcome_rows.iter().all(|row| {
+            row.presentation.importance == LogImportance::Essential
+                && row.presentation.visibility == LogVisibility::Public
+        }));
+        for (player, reason_row) in [
+            (
+                p0,
+                " loses the game: life total at 0 or less; attempted to draw from an empty library",
+            ),
+            (p1, " loses the game: poison limit reached"),
+        ] {
+            assert!(
+                outcome_rows.iter().any(|row| matches!(
+                    row.segments.as_slice(),
+                    [LogSegment::PlayerName { player_id, .. }, LogSegment::Text(text)]
+                        if *player_id == player && text == reason_row
+                )),
+                "missing {player:?}{reason_row}: {outcome_rows:?}"
+            );
+        }
+        assert!(outcome_rows.iter().any(|row| matches!(
+            row.segments.as_slice(),
+            [LogSegment::Text(text)] if text == "Game over — Draw"
+        )));
     }
 
     /// CR 104.3 + CR 704.5b + CR 611.1: Spell-applied transient continuous
