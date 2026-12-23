@@ -617,6 +617,7 @@ fn nonmatching_reflexive_coin_flip_trigger_is_discarded_not_left_pending() {
         &[GameEvent::CoinFlipped {
             player_id: PlayerId(0),
             won: false,
+            reading: None,
         }],
     );
     assert!(
@@ -639,6 +640,7 @@ fn nonmatching_reflexive_coin_flip_trigger_is_discarded_not_left_pending() {
         &[GameEvent::CoinFlipped {
             player_id: PlayerId(0),
             won: true,
+            reading: None,
         }],
     );
     assert!(

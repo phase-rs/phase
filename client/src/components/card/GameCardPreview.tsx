@@ -6,7 +6,7 @@ import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
+import { isOpenlyNamed, shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
 import { faceDownMarkerName } from "./faceDownMarker.ts";
 import { CardPreview } from "./CardPreview.tsx";
 
@@ -72,9 +72,12 @@ export function GameCardPreview() {
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
   const cardPreviewMode = usePreferencesStore((s) => s.cardPreviewMode);
-  const obj = useGameStore((s) =>
-    inspectedObjectId != null ? s.gameState?.objects[inspectedObjectId] ?? null : null,
-  );
+  // An inspection opened by a name (the game log) follows its object only while that is openly this card: the card can go into a
+  // library or come back face down while the preview is up.
+  const obj = useGameStore((s) => {
+    const object = inspectedObjectId != null ? s.gameState?.objects[inspectedObjectId] : undefined;
+    return object && (inspectedCardName == null || isOpenlyNamed(object, inspectedCardName)) ? object : null;
+  });
 
   const promptCardName = useGameStore((s) =>
     inspectedObjectId != null
@@ -139,7 +142,9 @@ export function GameCardPreview() {
   return (
     <CardPreview
       cardName={previewSuppressed ? null : arrangementName ?? resolvedCardName}
-      objectId={inspectedObj?.id ?? null}
+      // The same preview stays up when its object is no longer openly the named card; it then shows the card by its name.
+      objectId={inspectedObj?.id ?? (inspectedCardName != null ? inspectedObjectId : null)}
+      openedAs={inspectedCardName}
       objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backCatalogName={backCatalogName}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}

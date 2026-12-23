@@ -2086,23 +2086,26 @@ pub fn activate_ninjutsu(
     // CR 702.61a + CR 702.61b: while a spell with split second is on the stack, players can't
     // activate abilities that aren't mana abilities. CR 702.49a: ninjutsu (and every
     // ninjutsu-family variant routed here) is an activated ability that isn't a mana ability.
-    if stack_has_split_second(state) {
-        return Err(
-            "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
-                .to_string(),
-        );
-    }
-    // CR 702.49a + CR 602.5: Ninjutsu (and every ninjutsu-family variant) is a
-    // non-mana activated ability; honor time-scoped `CantActivateDuring` statics.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+    // CR 602.5: time-scoped `CantActivateDuring` statics prohibit it too.
+    match super::casting::non_mana_keyword_activation_block_reason(
         state,
         player,
         ninjutsu_obj_id,
+        stack_has_split_second(state),
     ) {
-        return Err(
-            "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
-                .to_string(),
-        );
+        None => {}
+        Some(super::casting::NonManaKeywordActivationBlock::SplitSecond) => {
+            return Err(
+                "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
+                    .to_string(),
+            );
+        }
+        Some(super::casting::NonManaKeywordActivationBlock::CantActivateDuring) => {
+            return Err(
+                "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                    .to_string(),
+            );
+        }
     }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
@@ -2507,22 +2510,27 @@ pub fn ninjutsu_family_activatable_sources(
 
 /// Enumerates the Priority holder's finite Ninjutsu-family primers through the
 /// existing source, timing, cost, and return-creature authorities.
+/// `split_second_active` is this window's [`stack_has_split_second`].
 pub(in crate::game) fn priority_ninjutsu_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> Vec<PriorityNinjutsuAnnouncement> {
     let player = principal.semantic_holder();
     ninjutsu_family_activatable_sources(state, player)
         .into_iter()
         .filter_map(|(ninjutsu_object_id, _, variant, cost)| {
-            // CR 702.49a + CR 602.5: Omit announcements when a `CantActivateDuring`
-            // static blocks this non-mana activation so preflight agrees with `activate_ninjutsu`.
+            // CR 702.49a + CR 602.5 + CR 702.61a: Omit announcements when split second or a
+            // `CantActivateDuring` static blocks this non-mana activation so preflight agrees
+            // with `activate_ninjutsu`.
             (ninjutsu_timing_ok(&state.phase, &variant)
-                && !crate::game::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                && crate::game::casting::non_mana_keyword_activation_block_reason(
                     state,
                     player,
                     ninjutsu_object_id,
+                    split_second_active,
                 )
+                .is_none()
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
                     state,
                     player,
@@ -3994,7 +4002,8 @@ mod tests {
             .expect("an active-team priority holder has a principal");
 
         assert_eq!(
-            priority_ninjutsu_announcements(&state, &principal).len(),
+            priority_ninjutsu_announcements(&state, &principal, stack_has_split_second(&state))
+                .len(),
             1,
             "a teammate of the active player may take ninjutsu during the team's priority"
         );

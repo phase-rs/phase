@@ -33,20 +33,9 @@ export interface LiveRect {
  */
 export type AnchorSelectors = readonly string[];
 
-/** A target found inside the element another anchor resolved this pass — for
- *  example the life total inside the same plate the arrow ends on. */
-export interface WithinAnchor {
-  /** Key of the anchor whose resolved element scopes this query. */
-  within: string;
-  selector: string;
-}
-
-export type AnchorTarget = string | Element | WithinAnchor;
+export type AnchorTarget = string | Element;
 export type AnchorTargets = readonly AnchorTarget[];
 
-function isWithinAnchor(target: AnchorTarget): target is WithinAnchor {
-  return typeof target !== "string" && "within" in target && typeof target.selector === "string";
-}
 const elementKeys = new WeakMap<Element, number>();
 let nextElementKey = 0;
 
@@ -90,7 +79,6 @@ function signatureOf(anchors: ReadonlyMap<string, AnchorTargets>): string {
   for (const [key, selectors] of anchors) {
     const targets = selectors.map(target => {
       if (typeof target === "string") return target;
-      if (isWithinAnchor(target)) return `within:${target.within}\u0004${target.selector}`;
       let id = elementKeys.get(target);
       if (id === undefined) { id = ++nextElementKey; elementKeys.set(target, id); }
       return `element:${id}`;
@@ -104,7 +92,8 @@ function liveRectOf(element: Element, measure?: (element: Element) => LiveRect):
   const raw = element.getBoundingClientRect();
   const rect: LiveRect = measure ? measure(element) : visibleRect(element);
   const box: LiveRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height, outline: rect.outline };
-  return measure || rect.top !== raw.top || rect.height !== raw.height ? box : outlined(element, box);
+  const clipped = rect.top !== raw.top || rect.height !== raw.height || rect.left !== raw.left || rect.width !== raw.width;
+  return measure || clipped ? box : outlined(element, box);
 }
 
 /** A tilted card's bounding box reaches well past the card, so an arrow ending
@@ -295,8 +284,13 @@ function anyCardAnimating(): boolean {
   });
 }
 
-/** True for a mutation that is only an arrow overlay drawing itself. */
+/** Glows and embers that move for as long as combat lasts and never move anything else. */
+const AMBIENT_SELECTOR = "[data-ambient-motion]";
+
+/** True for a mutation that moves no card or plate: an arrow overlay drawing itself, or
+ *  an endless decoration's next frame. */
 function isOverlayMutation(record: MutationRecord): boolean {
+  if (record.type === "attributes" && record.target instanceof Element && record.target.closest(AMBIENT_SELECTOR)) return true;
   if (record.target instanceof Element && record.target.closest(OVERLAY_SELECTOR)) {
     return true;
   }
@@ -313,10 +307,93 @@ function isOverlayEvent(event: Event): boolean {
   return event.target instanceof Element && event.target.closest(OVERLAY_SELECTOR) !== null;
 }
 
+/** Told when something may have moved a box on the board. */
+export interface BoardMotionListener {
+  /** The layout may have changed at once. */
+  wake: () => void;
+  /** A transition or animation started, so boxes may move for a while. */
+  wakeAnimated: () => void;
+  /** A transition or animation ended. */
+  wakeSettled: () => void;
+}
+
+/** Watch everything on the page that can move a card or a seat plate, except the
+ *  arrow overlays drawing themselves. Returns the way to stop. */
+export function watchBoardMotion({ wake, wakeAnimated, wakeSettled }: BoardMotionListener): () => void {
+  function onTransitionStart(event: Event): void {
+    if (!isOverlayEvent(event)) wakeAnimated();
+  }
+
+  function onTransitionSettled(event: Event): void {
+    if (!isOverlayEvent(event)) wakeSettled();
+  }
+
+  window.addEventListener("resize", wake);
+  window.visualViewport?.addEventListener("resize", wake);
+  window.visualViewport?.addEventListener("scroll", wake);
+  // Capture-phase `scroll` catches scrolling inside inner containers (the
+  // crowded-creature overflow grid, the stack pile) where no window resize
+  // ever fires.
+  window.addEventListener("scroll", wake, true);
+  // A hover scale, plate growth or card flight moves its box over many
+  // frames; follow those, then settle again.
+  document.addEventListener("transitionrun", onTransitionStart, true);
+  document.addEventListener("animationstart", onTransitionStart, true);
+  document.addEventListener("transitionend", onTransitionSettled, true);
+  document.addEventListener("transitioncancel", onTransitionSettled, true);
+  document.addEventListener("animationend", onTransitionSettled, true);
+  document.addEventListener("animationcancel", onTransitionSettled, true);
+  document.addEventListener("visibilitychange", wake);
+
+  // The one signal that covers "the layout changed without a resize": a card
+  // mounts or leaves, the log docks, the board switches between focused and
+  // split, or an inline style/class moves a plate.
+  const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
+    if (records.every(isOverlayMutation)) return;
+    wake();
+  });
+  mutations?.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    // `data-grouped-ids` decides which representative stands for a covered
+    // card: regrouping can retarget an arrow without moving or resizing the
+    // representative's box.
+    attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden", "data-grouped-ids"],
+  });
+
+  return () => {
+    window.removeEventListener("resize", wake);
+    window.visualViewport?.removeEventListener("resize", wake);
+    window.visualViewport?.removeEventListener("scroll", wake);
+    window.removeEventListener("scroll", wake, true);
+    document.removeEventListener("transitionrun", onTransitionStart, true);
+    document.removeEventListener("animationstart", onTransitionStart, true);
+    document.removeEventListener("transitionend", onTransitionSettled, true);
+    document.removeEventListener("transitioncancel", onTransitionSettled, true);
+    document.removeEventListener("animationend", onTransitionSettled, true);
+    document.removeEventListener("animationcancel", onTransitionSettled, true);
+    document.removeEventListener("visibilitychange", wake);
+    mutations?.disconnect();
+  };
+}
+
+/** The box of `element` that shows on screen, or null when none of it does. A
+ *  card pinned to the edge of its scrolled-away row keeps its zero-height edge. */
+export function shownRect(element: Element, measure?: (element: Element) => LiveRect): LiveRect | null {
+  const rect = liveRectOf(element, measure);
+  if (rect.width <= 0 && rect.height <= 0) return null;
+  // Board rows retain edge-pinned anchors; an unseen drawer member
+  // must yield to its counted pile or seat instead.
+  if (rect.width > 0 && rect.height === 0) {
+    return element.closest('[role="dialog"] [data-card-swing-clip]') ? null : rect;
+  }
+  return visiblePart(element, rect);
+}
+
 /**
- * Live bounding rects for a set of DOM anchors. A `WithinAnchor` target is
- * searched only inside the element another anchor resolved, so two surfaces
- * that share a selector (the seat plate and the rail tab) never mix.
+ * Live bounding rects for a set of DOM anchors.
  *
  * Measurement is event-driven, not a permanent loop: a requestAnimationFrame
  * pass runs only after something that can move a box — scroll, resize, a CSS
@@ -385,8 +462,6 @@ export function useLiveElementRects(
       const seen = new Set<Element>();
       const measured = new Map<Element, LiveRect | null>();
       const matches = new Map<string, NodeListOf<Element>>();
-      const relativeMatches = new Map<string, NodeListOf<Element>>();
-      const resolvedElements = new Map<string, Element>();
       let changed = false;
 
       // Walk every match of every selector instead of taking the first: a
@@ -394,7 +469,7 @@ export function useLiveElementRects(
       // opponent's board is parked in) measures 0x0, and one scrolled out of
       // its grid is not seen; the next match or anchor is the real one. A custom
       // `measure` may report a zero-height anchor pinned to a scrollport edge.
-      function firstVisible(key: string, selectors: AnchorTargets): LiveRect | null {
+      function firstVisible(selectors: AnchorTargets): LiveRect | null {
         for (const selector of selectors) {
           let elements: Iterable<Element>;
           if (typeof selector === "string") {
@@ -402,16 +477,6 @@ export function useLiveElementRects(
             if (!found) {
               found = document.querySelectorAll(selector);
               matches.set(selector, found);
-            }
-            elements = found;
-          } else if (isWithinAnchor(selector)) {
-            const parent = resolvedElements.get(selector.within);
-            if (!parent) continue;
-            const relativeKey = `${selector.within}\u0001${selector.selector}`;
-            let found = relativeMatches.get(relativeKey);
-            if (!found) {
-              found = parent.querySelectorAll(selector.selector);
-              relativeMatches.set(relativeKey, found);
             }
             elements = found;
           } else {
@@ -422,43 +487,22 @@ export function useLiveElementRects(
             observe(element);
             if (measured.has(element)) {
               const cached = measured.get(element);
-              if (cached) {
-                resolvedElements.set(key, element);
-                return cached;
-              }
+              if (cached) return cached;
               continue;
             }
-            const rect = liveRectOf(element, measureRef.current);
-            if (rect.width <= 0 && rect.height <= 0) {
-              measured.set(element, null);
-              continue;
-            }
-            // Board rows retain edge-pinned anchors; an unseen drawer member
-            // must yield to its counted pile or seat instead.
-            const shown = rect.width > 0 && rect.height === 0
-              ? element.closest('[role="dialog"] [data-card-swing-clip]') ? null : rect
-              : visiblePart(element, rect);
+            const shown = shownRect(element, measureRef.current);
             measured.set(element, shown);
-            if (shown) {
-              resolvedElements.set(key, element);
-              return shown;
-            }
+            if (shown) return shown;
           }
         }
         return null;
       }
 
-      // Plain anchors first so a WithinAnchor can find the element its parent
-      // key resolved this pass.
-      for (let pass = 0; pass < 2; pass++) {
-        const relative = pass === 1;
-        for (const [key, selectors] of anchorsRef.current) {
-          if (selectors.some(isWithinAnchor) !== relative) continue;
-          const measured = firstVisible(key, selectors);
-          if (!measured) continue;
-          next.set(key, measured);
-          if (rectsDiffer(previous.get(key), measured)) changed = true;
-        }
+      for (const [key, selectors] of anchorsRef.current) {
+        const measured = firstVisible(selectors);
+        if (!measured) continue;
+        next.set(key, measured);
+        if (rectsDiffer(previous.get(key), measured)) changed = true;
       }
       if (next.size !== previous.size) changed = true;
       // Replaced cards (a focus or layout switch) must not stay retained.
@@ -501,67 +545,14 @@ export function useLiveElementRects(
       schedule();
     }
 
-    function onTransitionStart(event: Event): void {
-      if (!isOverlayEvent(event)) wakeAnimated();
-    }
-
-    function onTransitionSettled(event: Event): void {
-      if (!isOverlayEvent(event)) wakeSettled();
-    }
-
-
     wake();
 
-    window.addEventListener("resize", wake);
-    window.visualViewport?.addEventListener("resize", wake);
-    window.visualViewport?.addEventListener("scroll", wake);
-    // Capture-phase `scroll` catches scrolling inside inner containers (the
-    // crowded-creature overflow grid, the stack pile) where no window resize
-    // ever fires.
-    window.addEventListener("scroll", wake, true);
-    // A hover scale, plate growth or card flight moves its box over many
-    // frames; follow those, then settle again.
-    document.addEventListener("transitionrun", onTransitionStart, true);
-    document.addEventListener("animationstart", onTransitionStart, true);
-    document.addEventListener("transitionend", onTransitionSettled, true);
-    document.addEventListener("transitioncancel", onTransitionSettled, true);
-    document.addEventListener("animationend", onTransitionSettled, true);
-    document.addEventListener("animationcancel", onTransitionSettled, true);
-    document.addEventListener("visibilitychange", wake);
-
-    // The one signal that covers "the layout changed without a resize": a card
-    // mounts or leaves, the log docks, the board switches between focused and
-    // split, or an inline style/class moves a plate.
-    const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver((records) => {
-      if (records.every(isOverlayMutation)) return;
-      wake();
-    });
-    mutations?.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      // `data-grouped-ids` decides which representative stands for a covered
-      // card: regrouping can retarget an arrow without moving or resizing the
-      // representative's box.
-      attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden", "data-grouped-ids"],
-    });
+    const stopWatching = watchBoardMotion({ wake, wakeAnimated, wakeSettled });
 
     return () => {
       disposed = true;
       if (rafId !== 0) cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", wake);
-      window.visualViewport?.removeEventListener("resize", wake);
-      window.visualViewport?.removeEventListener("scroll", wake);
-      window.removeEventListener("scroll", wake, true);
-      document.removeEventListener("transitionrun", onTransitionStart, true);
-      document.removeEventListener("animationstart", onTransitionStart, true);
-      document.removeEventListener("transitionend", onTransitionSettled, true);
-      document.removeEventListener("transitioncancel", onTransitionSettled, true);
-      document.removeEventListener("animationend", onTransitionSettled, true);
-      document.removeEventListener("animationcancel", onTransitionSettled, true);
-      document.removeEventListener("visibilitychange", wake);
-      mutations?.disconnect();
+      stopWatching();
       resizeObserver?.disconnect();
     };
   }, [signature]);
