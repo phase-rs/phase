@@ -38,7 +38,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -116,7 +119,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -195,7 +201,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -304,7 +313,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -382,7 +394,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -460,7 +475,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -495,6 +513,246 @@
         },
         "player": 0,
         "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Arco0": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Squad",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Squad",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Arco1": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Squad",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Squad",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Arco2": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 2,
+              "keyword": "Squad",
+              "next_total": 3,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 2,
+                "shards": [],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Squad",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 2
       },
       "type": "OptionalCostChoice"
     }
@@ -538,7 +796,10 @@
               ],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -768,6 +1029,82 @@
       "type": "OptionalCostChoice"
     }
   },
+  "Dalek": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Dalek"
+                  }
+                ]
+              },
+              "requirement": {
+                "count": 1,
+                "requirement": "count"
+              },
+              "tap_display": {
+                "subtype": "Dalek",
+                "type": "ControlledSubtype"
+              },
+              "type": "TapCreatures"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Energy": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "amount": {
+                "type": "Fixed",
+                "value": 3
+              },
+              "type": "PayEnergy"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "Finch": {
     "chooser": 0,
     "viewers": [
@@ -805,7 +1142,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
@@ -940,6 +1280,309 @@
         },
         "player": 0,
         "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Horror": {
+    "chooser": 0,
+    "viewers": [
+      {},
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "filter": {
+                "controller": "You",
+                "properties": [],
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Horror"
+                  }
+                ]
+              },
+              "requirement": {
+                "count": 1,
+                "requirement": "count"
+              },
+              "tap_display": {
+                "subtype": "Horror",
+                "type": "ControlledSubtype"
+              },
+              "type": "TapCreatures"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Leap0": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Blue",
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Replicate",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Leap of Flame",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Blue",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Leap1": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Blue",
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Replicate",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Leap of Flame",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Blue",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Leap2": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Blue",
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 2,
+              "keyword": "Replicate",
+              "next_total": 3,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Leap of Flame",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Blue",
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 2
       },
       "type": "OptionalCostChoice"
     }
@@ -1131,10 +1774,312 @@
       "type": "OptionalCostChoice"
     }
   },
+  "Pyro0": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Replicate",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Pyromatics",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Pyro1": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Replicate",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Pyromatics",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Pyro2": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 1,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 2,
+              "keyword": "Replicate",
+              "next_total": 3,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Pyromatics",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 1,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 2
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "Replicate": {
     "chooser": 0,
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Replicate",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Shattering Spree",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -1168,7 +2113,57 @@
   "ReplicateAgain": {
     "chooser": 0,
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Replicate",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Shattering Spree",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -1199,10 +2194,310 @@
       "type": "OptionalCostChoice"
     }
   },
+  "Spree0": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Replicate",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Shattering Spree",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 0
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Spree1": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Replicate",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Shattering Spree",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 1
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
+  "Spree2": {
+    "chooser": 0,
+    "viewers": [
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.4",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 0,
+              "shards": [
+                "Red"
+              ],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 2,
+              "keyword": "Replicate",
+              "next_total": 3,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Shattering Spree",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
+      {}
+    ],
+    "wait": {
+      "data": {
+        "cost": {
+          "data": {
+            "cost": {
+              "cost": {
+                "generic": 0,
+                "shards": [
+                  "Red"
+                ],
+                "type": "Cost"
+              },
+              "type": "Mana"
+            },
+            "repeatable": true
+          },
+          "type": "Optional"
+        },
+        "origin": "Replicate",
+        "pending_cast": {
+          "object_id": 3
+        },
+        "player": 0,
+        "times_kicked": 2
+      },
+      "type": "OptionalCostChoice"
+    }
+  },
   "Squad": {
     "chooser": 0,
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.2",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 0,
+              "keyword": "Squad",
+              "next_total": 1,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -1234,7 +2529,55 @@
   "SquadAgain": {
     "chooser": 0,
     "viewers": [
-      {},
+      {
+        "choice_presentation": {
+          "default_answer": null,
+          "done_steps": [],
+          "interaction_id": "kicker.0.3",
+          "later_steps": [],
+          "outcomes": [
+            {
+              "answer": {
+                "type": "Accept"
+              },
+              "label": {
+                "type": "Accept"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            },
+            {
+              "answer": {
+                "type": "Decline"
+              },
+              "label": {
+                "type": "Decline"
+              },
+              "remembered_label": null,
+              "tone": "neutral"
+            }
+          ],
+          "question": {
+            "cost": {
+              "generic": 2,
+              "shards": [],
+              "type": "Cost"
+            },
+            "family": {
+              "declared": 1,
+              "keyword": "Squad",
+              "next_total": 2,
+              "type": "Repeatable"
+            },
+            "type": "PayKeywordCost"
+          },
+          "source": {
+            "name": "Arco-Flagellant",
+            "object_id": 3
+          },
+          "trigger_events": []
+        }
+      },
       {}
     ],
     "wait": {
@@ -1374,7 +2717,10 @@
               "shards": [],
               "type": "Cost"
             },
-            "keyword": "Offspring",
+            "family": {
+              "keyword": "Offspring",
+              "type": "Once"
+            },
             "type": "PayKeywordCost"
           },
           "source": {
