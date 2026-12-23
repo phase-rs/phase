@@ -222,6 +222,7 @@ mod face_a_dilemma;
 mod face_down_cast_offer;
 mod face_down_cause_marker;
 mod face_down_spell_cost_filter;
+mod face_down_trigger_origins;
 mod face_up_exile_and_two_other_target_witnesses;
 mod fact_or_fiction_pile_separation;
 mod fall_from_favor_monarch_untap;
