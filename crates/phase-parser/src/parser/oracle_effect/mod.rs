@@ -55133,16 +55133,14 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
         && !is_ownership_candidate(GuardReading::State, body)
 }
 
-enum LeadingRevealGuard {
-    Absent,
-    Bound {
-        gate: AbilityCondition,
-        body: String,
-        named_hand: bool,
-    },
-    /// A recognized outcome check whose producer is not proven.
-    Unbound,
+struct LeadingRevealGuard {
+    gate: AbilityCondition,
+    body: String,
+    named_hand: bool,
 }
+
+/// A recognized outcome check whose producer is not proven.
+struct UnboundRevealGuard;
 
 /// CR 608.2c + CR 701.20a: bind a leading "if … is revealed this way" to the
 /// reveal that produced it.
@@ -55152,7 +55150,7 @@ fn leading_reveal_guard(
     text: &str,
     clauses: &[ClauseIr],
     hand_or_search: bool,
-) -> LeadingRevealGuard {
+) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
     let adjacent = clauses.last().is_some_and(single_top_reveal);
     let guard = conditions::single_reveal_guard(text, |description| {
         if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
@@ -55169,24 +55167,24 @@ fn leading_reveal_guard(
         }
     });
     let Some((gate, body)) = guard else {
-        return LeadingRevealGuard::Absent;
+        return Ok(None);
     };
     let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
     let bound = if named_hand {
         named_hand_reveal(clauses)
     } else if hand_or_search {
-        return LeadingRevealGuard::Absent;
+        return Ok(None);
     } else {
         adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
     };
     if bound {
-        LeadingRevealGuard::Bound {
+        Ok(Some(LeadingRevealGuard {
             gate,
             body,
             named_hand,
-        }
+        }))
     } else {
-        LeadingRevealGuard::Unbound
+        Err(UnboundRevealGuard)
     }
 }
 
@@ -57985,16 +57983,12 @@ fn parse_effect_chain_ir_body(
         let mut named_hand_guard = false;
         let (condition, text) = if condition.is_none() {
             match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
-                LeadingRevealGuard::Absent => (None, text),
-                LeadingRevealGuard::Bound {
-                    gate,
-                    body,
-                    named_hand,
-                } => {
-                    named_hand_guard = named_hand;
-                    (Some(gate), body)
+                Ok(None) => (None, text),
+                Ok(Some(guard)) => {
+                    named_hand_guard = guard.named_hand;
+                    (Some(guard.gate), guard.body)
                 }
-                LeadingRevealGuard::Unbound => {
+                Err(UnboundRevealGuard) => {
                     unimplemented_clause(
                         &mut builder,
                         "reveal_outcome_unbound",
