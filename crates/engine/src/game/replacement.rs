@@ -8181,7 +8181,8 @@ struct RedirectHop {
 }
 
 /// CR 614.9 + CR 616.2: account for every hop before checking prevention.
-/// Count each occurrence's largest arrival across alternative routes.
+/// Count each occurrence's largest arrival across alternative routes. Portions
+/// that two earlier redirects split off one hit are not added together.
 fn contested_redirects<'a, 'b: 'a>(
     state: &GameState,
     offers: impl Iterator<Item = &'a DamageOffer<'b>>,
@@ -8428,21 +8429,18 @@ impl DamageOffer<'_> {
         self.operation.redirect_capacity()
     }
 
-    // CR 614.5 + CR 614.9: offers group by dealer. Ignore a spent finite hop,
-    // which can't move a sibling portion either. Any other history still
+    // CR 614.5 + CR 614.9: offers group by dealer. Ignore a spent finite
+    // redirect, which can't move any portion again. Any other history still
     // matters, such as a prior double or a redirect with more to move.
     fn equivalent_hits(&self, state: &GameState) -> bool {
-        let spent_hop = |rid| {
+        let spent_redirect = |rid| {
             stored_replacement_definition(state, rid).is_some_and(|def| {
                 def.is_consumed && DamageOperation::redirect_budget(def).is_some()
             })
         };
         let history = |m: DamageMember<'_>| {
             let mut applied = m.leg.applied.clone();
-            applied.retain(|key| {
-                let rid = key.as_replacement_id();
-                !(m.occurrence.via.contains(&rid) && spent_hop(rid))
-            });
+            applied.retain(|key| !spent_redirect(key.as_replacement_id()));
             applied
         };
         let first = self.members[0];

@@ -6512,6 +6512,79 @@ fn shared_en_kor_redirect_waits_past_an_unrelated_shield() {
     }
 }
 
+/// CR 614.5 + CR 614.9: Nomads en-Kor, activated twice, sends one Bears' two points to Lancers
+/// separately. Both redirects are spent, so nothing tells the points apart.
+#[test]
+fn shared_en_kor_redirect_ignores_which_spent_redirect_moved_a_point() {
+    for guard_hit_first in [false, true] {
+        let mut s = scenario();
+        let [to_nomads, to_guard] = [(); 2].map(|()| {
+            s.add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_subtypes(vec!["Bear"])
+                .id()
+        });
+        let guard = s
+            .add_creature_from_oracle(
+                P1,
+                "Palace Guard",
+                1,
+                4,
+                "This creature can block any number of creatures.",
+            )
+            .with_subtypes(vec!["Human", "Soldier"])
+            .id();
+        let lancers = s
+            .add_creature(P1, "Lancers en-Kor", 3, 3)
+            .with_subtypes(vec!["Kor", "Soldier"])
+            .from_oracle_text_with_keywords(&["Trample"], &format!("Trample\n{EN_KOR}"))
+            .id();
+        let nomads = s
+            .add_creature_from_oracle(P1, "Nomads en-Kor", 1, 1, EN_KOR)
+            .with_subtypes(vec!["Kor", "Nomad", "Soldier"])
+            .id();
+        let hold = s
+            .add_spell_to_hand_from_oracle(
+                P1,
+                "Hold at Bay",
+                true,
+                "Prevent the next 7 damage that would be dealt to any target this turn.",
+            )
+            .id();
+        let mut runner = s.build();
+        let mut attackers = [to_nomads, to_guard];
+        if guard_hit_first {
+            attackers.reverse();
+        }
+        runner.pass_both_players();
+        runner
+            .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P1))))
+            .unwrap();
+        runner.pass_both_players();
+        runner
+            .declare_blockers(&[(nomads, to_nomads), (guard, to_guard)])
+            .unwrap();
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(hold).target_object(guard).resolve();
+        for (host, target) in [(nomads, lancers), (nomads, lancers), (lancers, guard)] {
+            runner.act(GameAction::PassPriority).unwrap();
+            runner.activate(host, 0).target_object(target).resolve();
+        }
+        assert_at_rest(&runner);
+        let mut events = runner.combat_damage().events().to_vec();
+        // CR 616.1: two redirects on one hit are ordered, as they are without a shield.
+        assert_damage_chooser(&runner, P1);
+        choose(&mut runner, &mut events, |candidate| {
+            candidate.source_id == nomads
+        });
+        assert_at_rest(&runner);
+        assert_eq!(zone(&runner, nomads), Zone::Battlefield);
+        assert_eq!(damage(&runner, nomads), 0);
+        assert_eq!(damage(&runner, lancers), 1);
+        assert_eq!(damage(&runner, guard), 0);
+        assert_eq!(guard_prevented(&events, guard), 3);
+    }
+}
+
 /// CR 510.1c + CR 614.5 + CR 614.9: both points at Shaman en-Kor come from one attacker, but the
 /// point that its second ability already moved can't come back. No prevention shield is involved.
 #[test]
