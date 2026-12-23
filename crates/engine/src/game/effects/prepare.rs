@@ -558,6 +558,8 @@ pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.layer1_name_origin = None;
     copy.copied_room_halves = None;
     copy.copied_prepare_face = None;
+    copy.copied_solve_condition = None;
+    copy.case_state = None;
     copy.double_faced_token_alternative = None;
     copy.base_name_origin = None;
 

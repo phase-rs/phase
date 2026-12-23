@@ -19921,6 +19921,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let details = |attack_request: TokenAttackRequest| {
             let mut repl = ReplacementDefinition::new(ReplacementEvent::CreateToken);
