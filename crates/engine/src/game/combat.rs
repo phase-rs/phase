@@ -11010,7 +11010,17 @@ pub fn stage_team_attack_declaration(
     let merged_covers_all = eligible.iter().all(|id| merged_ids.contains(id));
     if all_staged || merged_covers_all {
         let (merged_attacks, merged_bands) = merge_staged_attack_declarations(state);
-        if let Err(error) = validate_attack_declaration(state, &merged_attacks, &merged_bands) {
+        // Perf: reuse the constraints built above for the caps check instead of
+        // rebuilding the whole model (one defender-universe sweep) inside
+        // `validate_attack_declaration`. Same `state`, so the model is identical.
+        let required = max_no_payment(&constraints, state);
+        if let Err(error) = validate_declaration_core(
+            state,
+            &merged_attacks,
+            &merged_bands,
+            &constraints,
+            required,
+        ) {
             // The board is untouched (nothing committed); reopen the window
             // for exactly the failing submitter so they can fix and resubmit.
             state.staged_attack_declarations.remove(&submitter);

@@ -52,8 +52,13 @@ pub(super) fn stage_attack_share(
     match super::combat::stage_team_attack_declaration(state, submitter, attacks, bands)
         .map_err(EngineError::InvalidAction)?
     {
-        super::combat::StagedAttackProgress::Complete { .. } => {
-            commit_staged_attack_declaration(state, events)
+        super::combat::StagedAttackProgress::Complete { attacks, bands } => {
+            // Perf: the stage just validated this exact merged declaration on
+            // this exact `state` (reusing its one constraints build), so commit
+            // it without a third model rebuild. The validating
+            // `commit_staged_attack_declaration` stays for paths where the board
+            // may have moved since staging (auto-pass commit of older shares).
+            commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
         }
         super::combat::StagedAttackProgress::Incomplete { next } => Ok(
             super::combat::build_declare_attackers_waiting_for(state, next),
@@ -86,6 +91,20 @@ pub(super) fn commit_staged_attack_declaration(
     // this is the requirements bar plus a final legality confirmation.
     super::combat::validate_attack_declaration(state, &attacks, &bands)
         .map_err(EngineError::InvalidAction)?;
+    commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
+}
+
+/// Commit an already-validated merged declaration: skip validation and run the
+/// attack-tax prompt or the immediate commit. The caller must have validated
+/// `attacks`/`bands` against this exact `state` (the completing stage just
+/// did, reusing its constraints build). The staged data is consumed (cleared)
+/// here, mirroring the validating path.
+fn commit_validated_staged_attack_declaration(
+    state: &mut GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     state.staged_attack_declarations.clear();
 
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
@@ -1674,6 +1693,30 @@ mod tests {
         let mut events = Vec::new();
         handle_declare_attackers(state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
             .expect("declare attackers")
+    }
+
+    /// Revert-failing perf: one complete staged submission (stage + commit)
+    /// builds the attack-declaration constraints ONCE — the completion check
+    /// reuses the stage's build and the commit takes the already-validated
+    /// declaration through without rebuilding. Pre-fix the same submission
+    /// swept the defender universe 3 times, which failed the Decision-cost
+    /// perf gate (`attackable_player_sweeps` 2327 vs 1606).
+    #[test]
+    fn complete_staged_declaration_sweeps_defenders_once() {
+        let mut state = setup();
+        let attacker = create_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        handle_declare_attackers(&mut state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
+            .expect("declare attackers");
+        let snap = crate::game::perf_counters::snapshot();
+
+        assert_eq!(
+            snap.attackable_player_sweeps, 1,
+            "one defender-universe sweep per complete submission (revert-failing: pre-fix = 3)"
+        );
     }
 
     #[test]
