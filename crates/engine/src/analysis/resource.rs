@@ -30328,8 +30328,8 @@ mod tests {
         }
     }
 
-    /// CR 603.4 + CR 608.2c: a trigger's `Gate` reads only its intervening-if; `Whole` adds the
-    /// conditions its effect reads as it resolves.
+    /// CR 603.4 + CR 603.8 + CR 608.2c: a trigger's `Gate` reads its intervening-if or, for a state
+    /// trigger, its trigger condition; `Whole` adds the conditions its effect reads as it resolves.
     #[test]
     fn a_trigger_gate_reads_its_intervening_if_but_not_its_effect_conditions() {
         use crate::game::ability_scan::ComparatorRead;
