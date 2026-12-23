@@ -303,7 +303,8 @@ fn mystic_reflection_covers_every_token_of_a_run() {
 /// life gain does not name the token, so each win is followed on its own. The first Sheep
 /// enters as a Mimic and asks for its type before it enters (CR 614.12a). The run goes on
 /// only once it has entered, so both later Sheep get its counter (CR 608.2c). No printed
-/// card has this shape, so the spell is an effect literal.
+/// card has this shape (the nearest is Flock of Rabid Sheep, without the life), so the spell
+/// is an effect literal.
 #[test]
 fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch() {
     let mut sheep = AbilityDefinition::new(
@@ -892,7 +893,8 @@ fn a_keep_choice_ends_when_the_runs_controller_or_its_flipper_leaves() {
 
 /// CR 800.4a: P0's "Flip two coins. For each flip you win, each opponent discards a card."
 /// asks P1 inside the branch of the first won flip, and P0 concedes there. P1's own answer
-/// stands, but the second flip's branch belonged to P0 and never happens.
+/// stands, but the second flip's branch belonged to P0 and never happens. No printed card
+/// has this shape; the nearest is Mutalith Vortex Beast, whose lost flips reach an opponent.
 #[test]
 fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
     let mut scenario = three_players();

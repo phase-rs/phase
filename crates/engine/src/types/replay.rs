@@ -63,12 +63,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// publishes those results together, ahead of the branches; finishes the run after a
 /// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
 /// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
-/// the same time"). Formats 2–15 did all four one flip at a time. `ReplayPlayer` rejects
+/// the same time"). Earlier formats did all four one flip at a time. `ReplayPlayer` rejects
 /// such a recording at the first step with a keep choice over several flips, a paused
 /// branch above flips or rewards still owed, a run of several flips that followed a
-/// branch, a flip-until-you-lose run that created tokens or put counters for its wins, or
-/// a concession that leaves the game going while a run is parked. Every other recording
-/// replays: a single flip, several flips with no branch to follow,
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
+/// a concession that leaves the game going while a run is parked, or an action that made
+/// several flips, or finished a parked run, and also passed into a new turn. Every other
+/// recording replays: within a turn, a single flip, several flips with no branch to follow,
 /// and any other flip-until-you-lose run are unchanged.
 pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 

@@ -417,8 +417,7 @@ impl ReplayPlayer {
                 .then(|| state.waiting_for.acting_player())
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
-            let coin_run_parked_before = state.active_coin_flip_frame().is_some();
-            let journal_before = state.resolved_rules_journal.entries().len();
+            let flips_before = FlipStepContext::capture(&state);
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -486,13 +485,14 @@ impl ReplayPlayer {
             )?;
             reject_pre_simultaneous_flip_recording(
                 self.log.format_version,
+                flips_before,
                 &state,
-                journal_before,
+                &applied.events,
                 recorded.seq,
             )?;
             reject_pre_simultaneous_flip_concession(
                 self.log.format_version,
-                coin_run_parked_before,
+                flips_before.run_parked,
                 &state,
                 recorded,
             )?;
@@ -520,7 +520,7 @@ impl ReplayPlayer {
                     });
                 }
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
-                let journal_before = state.resolved_rules_journal.entries().len();
+                let flips_before = FlipStepContext::capture(&state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -539,8 +539,9 @@ impl ReplayPlayer {
                 )?;
                 reject_pre_simultaneous_flip_recording(
                     self.log.format_version,
+                    flips_before,
                     &state,
-                    journal_before,
+                    &fast_forward.events,
                     recorded.seq,
                 )?;
             }
@@ -586,6 +587,26 @@ fn reject_pre_window_combat_recording(
     Ok(())
 }
 
+/// Facts captured before a replay step, to find the coin-flip runs the step itself made.
+#[derive(Clone, Copy)]
+struct FlipStepContext {
+    /// Length of the resolved-rules journal. It holds the current turn only.
+    journal_len: usize,
+    turn_number: u32,
+    /// Whether a coin-flip run waits for an answer.
+    run_parked: bool,
+}
+
+impl FlipStepContext {
+    fn capture(state: &GameState) -> Self {
+        Self {
+            journal_len: state.resolved_rules_journal.entries().len(),
+            turn_number: state.turn_number,
+            run_parked: state.active_coin_flip_frame().is_some(),
+        }
+    }
+}
+
 /// CR 614.1a + CR 608.2c: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION`
 /// flipped the coins of one instruction one at a time. It asked for each keep choice
 /// before the next flip, ran each branch before the next flip, and dropped what the run
@@ -599,19 +620,22 @@ fn reject_pre_window_combat_recording(
 /// 3. a run of several flips that followed a branch. The flips are now published together,
 ///    ahead of the branches: a permanent a branch creates no longer sees the later flips
 ///    (a token that is a copy of Tavern Scoundrel), and the rewards are paid together. The
-///    step's own journal entries, those from `journal_before` on, hold the position such a
-///    run installs before a branch;
+///    step's own journal entries hold the position such a run installs before a branch;
 /// 4. a flip-until-you-lose run that paid a reward which is now paid once for all wins
 ///    ([`pays_wins_together`]). One replacement effect applies to all of it, not to the
-///    first win only.
+///    first win only;
+/// 5. a new turn in a step that made several flips, or that answered a parked run. One
+///    action can resolve a run and pass on into the next turn, and a turn start empties the
+///    journal that conditions 3 and 4 read, so the step's events decide.
 ///
-/// Conditions 3 and 4 also refuse games that would replay unchanged. A single flip, a run
-/// of several flips without a branch to follow, and any other flip-until-you-lose run
-/// publish and pay as before.
+/// Conditions 3 to 5 also refuse games that would replay unchanged. Within a turn, a single
+/// flip, a run of several flips without a branch to follow, and any other
+/// flip-until-you-lose run publish and pay as before.
 fn reject_pre_simultaneous_flip_recording(
     format_version: Option<u32>,
+    before: FlipStepContext,
     state: &GameState,
-    journal_before: usize,
+    events: &[GameEvent],
     index: u32,
 ) -> Result<(), ReplayError> {
     if format_version.is_none_or(|version| version >= SIMULTANEOUS_FLIP_FORMAT_VERSION) {
@@ -629,7 +653,7 @@ fn reject_pre_simultaneous_flip_recording(
     });
     let followed_together = state
         .resolved_rules_journal
-        .entries_since(journal_before)
+        .entries_since(before.journal_len)
         .iter()
         .any(|entry| match &entry.command {
             Some(ResolvedRulesCommand::FrameTransition(command)) => match &command.transition {
@@ -649,7 +673,13 @@ fn reject_pre_simultaneous_flip_recording(
             },
             _ => false,
         });
-    if several_flips_offered || run_owes_work || followed_together {
+    let flips = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::CoinFlipped { .. }))
+        .count();
+    let flipped_across_turns =
+        state.turn_number != before.turn_number && (flips > 1 || (flips == 1 && before.run_parked));
+    if several_flips_offered || run_owes_work || followed_together || flipped_across_turns {
         return Err(ReplayError::Desync {
             index,
             message: format!(
@@ -2199,8 +2229,12 @@ mod tests {
                 target: TargetFilter::Controller,
             }),
         );
-        let check = |version, state: &GameState, journal_before| {
-            reject_pre_simultaneous_flip_recording(Some(version), state, journal_before, 7)
+        let check = |version, state: &GameState, journal_len| {
+            let before = FlipStepContext {
+                journal_len,
+                ..FlipStepContext::capture(state)
+            };
+            reject_pre_simultaneous_flip_recording(Some(version), before, state, &[], 7)
         };
 
         let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
@@ -2215,6 +2249,40 @@ mod tests {
             assert!(check(REPLAY_FORMAT_VERSION, refused, 0).is_ok());
         }
         assert!(check(before, &cards, 0).is_ok());
+    }
+
+    /// CR 608.2c: a turn start empties the journal, so an older recording is refused at a step
+    /// that made several flips, or finished a parked run, and also began a turn. One flip on
+    /// its own (Mana Crypt in the next upkeep) still replays.
+    #[test]
+    fn several_flips_in_a_step_that_begins_a_turn_are_rejected_in_an_older_recording() {
+        let before_step = GameState::new_two_player(1);
+        let mut next_turn = before_step.clone();
+        next_turn.turn_number += 1;
+        let flip = GameEvent::CoinFlipped {
+            player_id: PlayerId(0),
+            won: true,
+            reading: None,
+        };
+        let check = |version, state: &GameState, flips, run_parked| {
+            let before = FlipStepContext {
+                run_parked,
+                ..FlipStepContext::capture(&before_step)
+            };
+            let events = vec![flip.clone(); flips];
+            reject_pre_simultaneous_flip_recording(Some(version), before, state, &events, 7)
+        };
+        let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+        for (flips, run_parked) in [(2, false), (1, true)] {
+            assert!(matches!(
+                check(before, &next_turn, flips, run_parked),
+                Err(ReplayError::Desync { index: 7, .. })
+            ));
+            assert!(check(before, &before_step, flips, run_parked).is_ok());
+            assert!(check(REPLAY_FORMAT_VERSION, &next_turn, flips, run_parked).is_ok());
+        }
+        assert!(check(before, &next_turn, 1, false).is_ok());
+        assert!(check(before, &next_turn, 0, true).is_ok());
     }
 
     /// CR 800.4a: an older recording in which a player concedes while a run is parked is

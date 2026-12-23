@@ -12,12 +12,14 @@ use std::sync::Arc;
 
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::replay::{ReplayError, ReplayPlayer};
-use engine::game::scenario::{GameRunner, P0};
+use engine::game::scenario::{GameRunner, P0, P1};
 use engine::types::ability::CoinFlipResult::{Lost, Won};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
-use engine::types::replay::{ReplayLog, SIMULTANEOUS_FLIP_FORMAT_VERSION};
+use engine::types::game_state::{
+    AutoPassRequest, GameState, PersistedGameState, TurnBoundary, WaitingFor,
+};
+use engine::types::replay::{ReplayLog, REPLAY_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION};
 
 const WITH_THUMB: &str =
     include_str!("../fixtures/coin_flips_v0_148_v12_flock_with_krarks_thumb.json");
@@ -38,11 +40,15 @@ const FIRST_KEEP_PROMPT_SAVE: &[u8] =
 fn load(recording: &str) -> ReplayPlayer {
     let log: ReplayLog = serde_json::from_str(recording).expect("decode the released recording");
     assert_eq!(log.format_version, Some(12), "the released writer's format");
+    play(log)
+}
+
+fn play(log: ReplayLog) -> ReplayPlayer {
     let db = Arc::new(
         CardDatabase::from_integration_fixture().expect("load the integration card database"),
     );
     ReplayPlayer::load(log, Some(&db), &ComboTable::default())
-        .expect("the production loader accepts the released recording")
+        .expect("the production loader accepts the recording")
 }
 
 fn sheep(state: &GameState) -> usize {
@@ -50,6 +56,14 @@ fn sheep(state: &GameState) -> usize {
         .battlefield
         .iter()
         .filter(|id| state.objects[id].name == "Rabid Sheep")
+        .count()
+}
+
+fn scoundrels(state: &GameState) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| state.objects[id].name == "Tavern Scoundrel")
         .count()
 }
 
@@ -94,6 +108,57 @@ fn a_recording_is_refused_where_the_released_engine_flipped_one_coin_at_a_time()
             "{label}: {error:?}"
         );
     }
+}
+
+/// One action can resolve the flips and also pass on into the next turn, whose start empties
+/// the journal the check reads. The released Tavern Scoundrel recording is cut before the two
+/// passes that resolve Flock, and both players end the turn there instead: P1's request
+/// resolves the flips and begins the next turn. The older format is refused at that step; the
+/// current one replays it, across the turn.
+#[test]
+fn a_recording_is_refused_where_the_flips_and_a_new_turn_share_an_action() {
+    let step = 175;
+    let ended_turn = |format_version| {
+        let mut log: ReplayLog =
+            serde_json::from_str(COPIES_SCOUNDREL).expect("decode the released recording");
+        assert_eq!(log.format_version, Some(12), "the released writer's format");
+        log.actions.truncate(step as usize - 1);
+        for player in [P0, P1] {
+            log.push_action(
+                player,
+                GameAction::SetAutoPass {
+                    mode: AutoPassRequest::UntilTurnBoundary {
+                        until: TurnBoundary::EndOfCurrentTurn,
+                        first_pass: Default::default(),
+                    },
+                },
+            );
+        }
+        log.format_version = Some(format_version);
+        play(log)
+    };
+
+    let mut current = ended_turn(REPLAY_FORMAT_VERSION);
+    let before = current.seek(step).expect("the prefix replays");
+    assert_eq!(before.stack.len(), 1, "the flips are still to come");
+    let turn = before.turn_number;
+    let after = current.seek(step + 1).expect("the current format replays");
+    assert_eq!(scoundrels(after), 3, "both flips were won");
+    assert_eq!(after.turn_number, turn + 1, "a new turn began");
+
+    let mut released = ended_turn(12);
+    released.seek(step).expect("the prefix replays");
+    let error = released
+        .seek(step + 1)
+        .expect_err("the step that flips is refused");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == step && message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))
+        ),
+        "{error:?}"
+    );
 }
 
 /// Two lost flips of Flock have no branch to follow, so the released engine reached the same
