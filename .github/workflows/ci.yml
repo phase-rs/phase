@@ -1308,8 +1308,8 @@ jobs:
         run: cd client && pnpm test -- --run --coverage
 
   draft-match-wasm-proof:
-    # Runs on the engines browser-wasm builds, so it is skipped with that job in
-    # the merge queue.
+    # Runs on the engines browser-wasm builds, so it is skipped with that job
+    # everywhere but a push to main.
     name: Draft match proof (real WASM)
     needs: browser-wasm
     runs-on: ubuntu-latest
@@ -1353,11 +1353,13 @@ jobs:
     # Builds the wasm-e2e engines once for every browser test shard and for
     # draft-match-wasm-proof.
     #
-    # Skipped in the merge queue, which skips both dependents too. None of the
-    # three is a required check, so they cannot stop a merge there, yet they were
-    # about half of each queue run's runner time. Pull requests run them before
-    # the queue, and the push to main runs them again before staging deploys.
-    if: github.event_name != 'merge_group'
+    # Runs only on a push to main, where it gates the staging deploy; skipping it
+    # skips both dependents too. None of the three is a required check, so they
+    # cannot stop a merge, yet they were about half of each run's runner time. On
+    # 2026-12-23 pull requests held 55 of the 60 runner slots, 28 of them with
+    # browser shards, and merge queue groups waited so long for a runner that
+    # they hit the queue's 120-minute limit.
+    if: github.event_name == 'push'
     name: Browser tests (build WASM)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1409,13 +1411,12 @@ jobs:
     # At six shards the suite (~170 test-minutes) left shards at 23-33 minutes,
     # so most main runs timed out and skipped the staging deploy. At nine
     # shards and ~190 test-minutes the split by test count leaves shards 1 and 9
-    # at 25-30+ minutes, which skipped every deploy again from 2026-12-20. Fork
-    # pull requests run this job, so they keep the 30-minute bound; a main run
-    # gets 45, because a timeout there also blocks the staging deploy.
+    # at 25-30+ minutes, which skipped every deploy again from 2026-12-20. A
+    # timeout here blocks the staging deploy, so shards get 45 minutes.
     name: Browser tests (real WASM, shard ${{ matrix.shard }}/9)
     needs: browser-wasm
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 45 }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
