@@ -6811,7 +6811,7 @@ fn trigger_combat_damage_installs_until_next_turn_damage_doubler() {
     else {
         panic!("expected AddTargetReplacement, got {:?}", exec.effect);
     };
-    assert_eq!(*target, TargetFilter::TriggeringPlayer);
+    assert_eq!(target.filter(), Some(&TargetFilter::TriggeringPlayer));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -51064,7 +51064,9 @@ fn trigger_aboleth_spawn_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Creature],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::creature()
+                ),
                 entrant: CausingObject::Any,
             },
             source: CausedAbilitySource::CausingObject,
@@ -51107,7 +51109,9 @@ fn trigger_strict_proctor_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent()
+                ),
                 entrant: CausingObject::Any,
             },
             source: CausedAbilitySource::Any,

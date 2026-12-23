@@ -66,7 +66,11 @@ export function CombatArrow({
   const showFlow = concerning && !minimal && !reducedMotion && !activelyGrowing;
 
   return (
-    <g data-arrow-key={arrowKey} opacity={dimmed ? ARROW_DIMMED_OPACITY : undefined}>
+    <g
+      data-arrow-key={arrowKey}
+      className={reducedMotion ? undefined : "combat-arrow-step-back"}
+      opacity={dimmed ? ARROW_DIMMED_OPACITY : undefined}
+    >
       {/* Growth is emphasis; the assignment line is readable before it starts,
           while the head stays at the end of the growing line. */}
       {activelyGrowing && (

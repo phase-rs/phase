@@ -36,7 +36,8 @@ export const ARROW_UNDER_STROKE_OPACITY = 0.65;
 
 export const ARROW_BLOCKED_DASH = "9 7";
 export const ARROW_BLOCKED_OPACITY = 0.6;
-export const ARROW_DIMMED_OPACITY = 0.15;
+/** An arrow that steps back while the player examines another card's arrows. */
+export const ARROW_DIMMED_OPACITY = 0.3;
 
 export const ARROW_FLOW_DASH = "2 22";
 export const ARROW_FLOW_WIDTH = 0.8;
