@@ -1350,7 +1350,7 @@ jobs:
         working-directory: client
 
   browser-wasm:
-    # Builds the wasm-dev engines once for every browser test shard and for
+    # Builds the wasm-e2e engines once for every browser test shard and for
     # draft-match-wasm-proof.
     #
     # Skipped in the merge queue, which skips both dependents too. None of the
@@ -1382,7 +1382,7 @@ jobs:
           node-version: 24
 
       - name: Build both WASM engines
-        run: ./scripts/build-wasm.sh wasm-dev
+        run: ./scripts/build-wasm.sh wasm-e2e
 
       - name: Require generated bindings
         run: |
