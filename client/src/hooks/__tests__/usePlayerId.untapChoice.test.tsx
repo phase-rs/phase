@@ -12,7 +12,7 @@
 import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, WaitingFor } from "../../adapter/types";
+import type { WaitingFor } from "../../adapter/types";
 import { TargetingOverlay } from "../../components/targeting/TargetingOverlay.tsx";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
@@ -20,6 +20,12 @@ import { useUiStore } from "../../stores/uiStore";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../test/factories/gameStateFactory.ts";
 import { getCanActForWaitingState, useCanActForWaitingState } from "../usePlayerId";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
 
 const SHACKLES_ID = 42;
 
@@ -41,7 +47,6 @@ const DRAW_ORDER_P1: WaitingFor = {
 function seedSharedTeamMindslaver(
   localSeat: number,
   waitingFor: WaitingFor,
-  dispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>().mockResolvedValue([]),
 ) {
   const shackles = buildGameObject({
     id: SHACKLES_ID,
@@ -67,10 +72,9 @@ function seedSharedTeamMindslaver(
       },
     }),
     waitingFor,
-    dispatch,
   });
   useMultiplayerStore.setState({ activePlayerId: localSeat, isSpectator: false });
-  return dispatch;
+  return dispatchActionMock.mockClear();
 }
 
 function UntapPromptHost() {

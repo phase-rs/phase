@@ -112,6 +112,8 @@ interface CardPreviewProps {
    *  otherwise the card of this name, so that it never follows a named card into hiding. */
   openedAs?: string | null;
   backFaceName?: string | null;
+  /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
+  showsOtherFace?: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -221,6 +223,7 @@ export function CardPreview({
   objectGeneration,
   openedAs,
   backFaceName,
+  showsOtherFace = false,
   backCatalogName,
   faceIndex,
   position,
@@ -388,6 +391,7 @@ export function CardPreview({
           openedAs={openedAs}
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
+          showsOtherFace={showsOtherFace}
           faceIndex={faceIndex}
           position={position}
           scryfallId={scryfallId}
@@ -484,6 +488,7 @@ function CardPreviewInner({
   objectGeneration,
   openedAs,
   backFaceName: backFaceNameProp,
+  showsOtherFace,
   backCatalogName,
   faceIndex,
   position,
@@ -503,6 +508,7 @@ function CardPreviewInner({
   objectGeneration?: number;
   openedAs?: string | null;
   backFaceName: string | null;
+  showsOtherFace: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -688,9 +694,8 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  const showOtherFace = canSwitchFaces && (
-    (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
-  );
+  const facesSwitched = (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace);
+  const showOtherFace = canSwitchFaces && facesSwitched !== showsOtherFace;
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
@@ -1491,8 +1496,8 @@ function CardPreviewInner({
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
-              : !suppressArtLookup && backFaceName != null && !showOtherFace
-                ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
+              : !suppressArtLookup && backFaceName != null && !facesSwitched
+                ? (isTransformed !== showOtherFace ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
             altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}

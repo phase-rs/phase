@@ -68,12 +68,10 @@ describe("KeywordStrip", () => {
     { label: "mana payment until window blur", waitingFor: buildManaPaymentWaitingFor(), action: { type: "CancelCast" }, blur: true },
   ])("does not pass a consumed Escape press through to $label", ({ waitingFor, action, removeMarker, blur }) => {
     const previous = useGameStore.getState();
-    const dispatch = vi.fn().mockResolvedValue([]);
     vi.mocked(dispatchAction).mockClear();
-    // Escape answers a prompt through the store, or cancels a cast through the animated dispatch.
-    const sent = () => [...dispatch.mock.calls, ...vi.mocked(dispatchAction).mock.calls].map(([sentAction]) => sentAction);
+    const sent = () => vi.mocked(dispatchAction).mock.calls.map(([sentAction]) => sentAction);
     const gameState = buildGameState({ waiting_for: waitingFor });
-    useGameStore.setState({ gameState, waitingFor, dispatch, stateHistory: [], viewerInteraction: null });
+    useGameStore.setState({ gameState, waitingFor, stateHistory: [], viewerInteraction: null });
     try {
       const { rerender } = render(<KeyboardHarness showMarker />);
       fireEvent.click(screen.getByRole("button"));

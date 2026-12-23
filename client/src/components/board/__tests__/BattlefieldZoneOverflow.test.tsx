@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -274,8 +274,6 @@ describe("BattlefieldZoneOverflow", () => {
   });
 
   describe("global activation boundary", () => {
-    const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
-
     function mountPriorityKeyboard(autoPass = false) {
       renderOverflow();
       const gameState = useGameStore.getState().gameState;
@@ -285,7 +283,7 @@ describe("BattlefieldZoneOverflow", () => {
         auto_pass: autoPass ? { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } : {},
       };
       act(() => {
-        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai", dispatch: legacyDispatch });
+        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai" });
         useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });
         useUiStore.setState({ helpSheetOpen: false, flexEditMode: false });
       });
@@ -304,7 +302,6 @@ describe("BattlefieldZoneOverflow", () => {
 
     beforeEach(() => {
       dispatchActionMock.mockReset().mockResolvedValue(undefined);
-      legacyDispatch.mockReset().mockResolvedValue([]);
       usePreferencesStore.setState({ collapseLands: "auto" });
     });
 
@@ -320,7 +317,6 @@ describe("BattlefieldZoneOverflow", () => {
       outside.focus();
       fireEvent.keyDown(outside, { key: " " });
       expect(dispatchActionMock.mock.calls).toEqual([[{ type: "PassPriority" }]]);
-      expect(legacyDispatch).not.toHaveBeenCalled();
       dispatchActionMock.mockClear();
 
       const close = openAndFocusClose();
@@ -329,7 +325,6 @@ describe("BattlefieldZoneOverflow", () => {
 
       expect(event.defaultPrevented).toBe(false);
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(legacyDispatch).not.toHaveBeenCalled();
       expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
     });
 
@@ -342,7 +337,6 @@ describe("BattlefieldZoneOverflow", () => {
 
       expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
       expect(dispatchActionMock).not.toHaveBeenCalled();
-      expect(legacyDispatch).not.toHaveBeenCalled();
     });
 
     it.each(["button", "body"])("retains outside Space and auto-pass toggling on %s", (target) => {
@@ -365,7 +359,6 @@ describe("BattlefieldZoneOverflow", () => {
         [{ type: "SetAutoPass", data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } }],
         [{ type: "CancelAutoPass" }],
       ]);
-      expect(legacyDispatch).not.toHaveBeenCalled();
     });
   });
 

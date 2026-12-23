@@ -289,10 +289,7 @@ export function TargetingOverlay({
   const canActForWaitingState = useCanActForWaitingState();
   const localPlayerId = usePlayerId();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
-  // CR 733.1: a cancelled cast carries SpellCastCancelled, which the animation
-  // pipeline normalizes into the stack-withdrawal / return-flight step.
-  const cancelDispatch = useGameDispatch();
+  const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
@@ -585,8 +582,8 @@ export function TargetingOverlay({
   }, [measurePromptEdges, setPromptEdges]);
 
   const handleCancel = useCallback(() => {
-    void cancelDispatch({ type: "CancelCast" });
-  }, [cancelDispatch]);
+    void dispatch({ type: "CancelCast" });
+  }, [dispatch]);
 
   const handlePlayerTarget = useCallback(
     (targetPlayerId: number) => {
@@ -615,8 +612,8 @@ export function TargetingOverlay({
 
   const handleCancelBoardChoice = useCallback(() => {
     if (!boardChoice?.cancelAction) return;
-    void cancelDispatch(boardChoice.cancelAction);
-  }, [boardChoice, cancelDispatch]);
+    void dispatch(boardChoice.cancelAction);
+  }, [boardChoice, dispatch]);
 
   const titleId = useId();
 

@@ -35,17 +35,16 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutModal.tsx";
 
-// The pin route leaves through `dispatchInteraction`; the count-only route leaves through the
-// store's own `dispatch`. Both are observed by every routing row, so a regression in either
+// The pin route leaves through `dispatchInteraction`; the count-only route leaves through
+// `dispatchAction`. Both are observed by every routing row, so a regression in either
 // direction fires. The rest of the module is left ORIGINAL, so the preview seam the rows below
 // drive is the real implementation.
+const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
-  dispatchAction: vi.fn(),
+  dispatchAction: dispatchMock,
   dispatchInteraction: vi.fn(),
 }));
-
-const dispatchMock = vi.fn();
 
 const useManaSymbolImage = vi.hoisted(() => vi.fn());
 
@@ -366,7 +365,7 @@ function seed(
     waiting_for: waitingFor,
     ...overrides,
   });
-  setGameStoreForTest({ gameState, waitingFor, dispatch: dispatchMock, viewerInteraction });
+  setGameStoreForTest({ gameState, waitingFor, viewerInteraction });
 }
 
 describe("LoopShortcutModal", () => {
@@ -2360,7 +2359,6 @@ function seedPreviewOffer(store: StoreOverrides = {}) {
   setGameStoreForTest({
     gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: waitingFor }),
     waitingFor,
-    dispatch: dispatchMock,
     viewerInteraction: shortcutInteraction(
       {
         count: fixedCount(1, 5, 5),
