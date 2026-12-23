@@ -4089,7 +4089,25 @@ fn starts_they_continuous_clause_lower(input: &str) -> OracleResult<'_, ()> {
         ),
         value((), preceded(tag("have "), parse_keyword_name)),
         value((), preceded(tag("lose "), parse_keyword_name)),
+        parse_complete_pump_predicate,
     ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 611.2c: "[each ]get [an additional ]+N/+M[ <duration>]" that
+/// ends its sentence. A trailing rider (unless/if/for each/where X) is refused,
+/// so the conjunct stays unsplit and reports unsupported.
+fn parse_complete_pump_predicate(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            opt(tag("each ")),
+            tag("get "),
+            super::lower::parse_pump_modifier_phrase,
+            opt(preceded(tag(" "), parse_duration)),
+            peek(alt((value((), eof), value((), tag("."))))),
+        ),
+    )
     .parse(input)
 }
 
@@ -20179,9 +20197,10 @@ mod tests {
     /// Formation / Overseer of Vault 76 ("put a +1/+1 counter on each [of
     /// those] creature[s] and they gain vigilance until end of turn") and the
     /// multi-keyword list form must all split so the conjunct reaches the
-    /// subject-predicate parser. The bare pronoun stays scoped to keyword
-    /// predicates; P/T `they get ...` forms can carry conditional riders that
-    /// need a separate condition-capable parser path.
+    /// subject-predicate parser. A P/T `they [each] get ...` conjunct splits only
+    /// as a complete predicate (Motivated Pony: "... and they get an additional
+    /// +2/+2 until end of turn"); one that carries a rider (unless / for each /
+    /// where X) stays unsplit, because the split would drop the rider.
     #[test]
     fn bare_and_clause_starts_on_they_anaphoric_continuous_subject() {
         assert!(starts_bare_and_clause(
@@ -20196,8 +20215,27 @@ mod tests {
         // must NOT split — e.g. "destroy target creature and they ..." never
         // occurs, but a non-continuous tail must stay un-split here.
         assert!(!starts_bare_and_clause("they attack this turn"));
-        assert!(!starts_bare_and_clause("they get +1/+1 until end of turn"));
         assert!(!starts_bare_and_clause("they lose 6 life"));
+
+        // Complete P/T predicates split.
+        assert!(starts_bare_and_clause("they get +1/+1 until end of turn"));
+        assert!(starts_bare_and_clause(
+            "they get an additional +2/+2 until end of turn"
+        ));
+        assert!(starts_bare_and_clause("they each get +2/+2"));
+        // Guard: a rider after the P/T change keeps the conjunct whole.
+        assert!(!starts_bare_and_clause(
+            "they get +1/+1 until end of turn unless any player pays {2}"
+        ));
+        assert!(!starts_bare_and_clause(
+            "they get +1/+1 for each creature you control"
+        ));
+        assert!(!starts_bare_and_clause(
+            "they get +x/+x until end of turn, where x is the number of creatures you control"
+        ));
+        // Guard: "get" with a non-P/T object is not a pump predicate.
+        assert!(!starts_bare_and_clause("they get two poison counters"));
+        assert!(!starts_bare_and_clause("they get an emblem"));
     }
 
     /// CR 109.3 + CR 201.4b + CR 608.2k: a bare gendered pronoun ("he"/"she"),
@@ -20208,8 +20246,8 @@ mod tests {
     /// the split the conjunct falls to the imperative-only path and fails closed
     /// to an unimplemented effect named for the pronoun. The verb set mirrors the
     /// singular "it" arms (continuous gains/gets/has/loses + restriction
-    /// doesn't/can't/cannot), NOT the plural "they" arm (which excludes P/T
-    /// "get" for its conditional-rider path).
+    /// doesn't/can't/cannot), NOT the plural "they" arm (which admits P/T
+    /// "get" only as a complete predicate with no rider).
     #[test]
     fn bare_and_clause_starts_on_gendered_pronoun_subjects() {
         assert!(starts_bare_and_clause("he gains flying until end of turn"));
