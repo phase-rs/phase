@@ -2,7 +2,7 @@ use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{LinkedColor, ObjectIncarnationRefExt};
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
 };
@@ -1589,7 +1589,33 @@ fn disclose_hidden_hand_identities(state: &GameState, filtered: &mut GameState) 
         };
         let mut disclosed = canonical.clone();
         disclosed.display_visible_to_viewer = true;
+        disclosed.linked_color = LinkedColor::Legacy;
         filtered.objects.insert(id, disclosed);
+    }
+}
+
+/// The departed-spell half of keeping `GameObject::linked_color` out of a view.
+/// Only records that carry it are written, so a map without one stays shared
+/// with the authoritative state.
+fn omit_departed_linked_colors(filtered: &mut GameState) {
+    let recorded: Vec<(ObjectId, u64)> = filtered
+        .departed_stack_spells
+        .iter()
+        .flat_map(|(object_id, incarnations)| {
+            incarnations
+                .iter()
+                .filter(|(_, departed)| departed.object.linked_color != LinkedColor::Legacy)
+                .map(move |(incarnation, _)| (*object_id, *incarnation))
+        })
+        .collect();
+    for (object_id, incarnation) in recorded {
+        if let Some(departed) = filtered
+            .departed_stack_spells
+            .get_mut(&object_id)
+            .and_then(|incarnations| incarnations.get_mut(&incarnation))
+        {
+            departed.object.linked_color = LinkedColor::Legacy;
+        }
     }
 }
 
@@ -4708,7 +4734,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // those rules from reveal/private-look bookkeeping.
     for (_, object) in filtered.objects.iter_mut() {
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
+        // CR 607.2d: the record is engine bookkeeping. The chosen color itself is
+        // public in `chosen_attributes`; `Legacy` is written as a missing key.
+        object.linked_color = LinkedColor::Legacy;
     }
+    omit_departed_linked_colors(&mut filtered);
 
     redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
@@ -7087,7 +7117,7 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.foretold = false;
         // A stub leaves the key out, so it cannot tell that this card was a
         // permanent that made (or could have made) a linked choice.
-        obj.linked_color = crate::game::game_object::LinkedColor::Legacy;
+        obj.linked_color = LinkedColor::Legacy;
         redact_secret_agenda_choices(obj);
     }
 }
@@ -14589,7 +14619,8 @@ mod tests {
 
     /// CR 402.3: a permanent that chose a color and returned to its owner's hand
     /// is an ordinary hidden card to the opponent; the record of a linked choice
-    /// must not mark it. On the battlefield the choice is public.
+    /// must not mark it. No view carries the record, on the battlefield either:
+    /// there the color is public in `chosen_attributes`.
     #[test]
     fn hidden_card_omits_the_linked_color() {
         let mut scenario = GameScenario::new();
@@ -14637,8 +14668,126 @@ mod tests {
         );
         assert_eq!(
             [on_battlefield, in_hand],
-            [(Zone::Battlefield, true), (Zone::Hand, false)]
+            [(Zone::Battlefield, false), (Zone::Hand, false)]
         );
+    }
+
+    /// CR 607.2d: `GameObject::linked_color` is engine bookkeeping. Every way a
+    /// state reaches a person is a view and omits it at any depth; every way the
+    /// engine hands a state to itself (saves, AI workers) keeps it.
+    ///
+    /// A new way to send a state belongs in one of the two lists below.
+    #[test]
+    fn no_view_carries_the_linked_color() {
+        use crate::game::derived_views::ClientGameStateRef;
+        use crate::types::game_state::{PersistedGameState, TrustedGameStateEnvelope};
+        use serde_json::{to_value, Value};
+
+        fn count(value: &Value) -> usize {
+            match value {
+                Value::Object(fields) => fields
+                    .iter()
+                    .map(|(key, child)| usize::from(key == "linked_color") + count(child))
+                    .sum(),
+                Value::Array(items) => items.iter().map(count).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut scenario = GameScenario::new();
+        let mare = scenario.add_vanilla(P0, 1, 3);
+        let bear = scenario.add_vanilla(P1, 2, 2);
+        let own_card = scenario
+            .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+            .id();
+        let hidden_card = scenario
+            .add_creature_to_hand(P1, "Runeclaw Bear", 2, 2)
+            .id();
+        let mut state = scenario.build().state().clone();
+        state.debug_mode = true;
+        state.debug_permitted.insert(P0);
+        let set = state.objects[&mare].characteristic_set();
+        state.objects.get_mut(&mare).unwrap().linked_color = LinkedColor::Chosen {
+            color: crate::types::mana::ManaColor::Red,
+            set,
+        };
+        let departed = departed_record(state.objects[&mare].clone());
+        state
+            .departed_stack_spells
+            .insert(mare, im::HashMap::from(vec![(1u64, departed)]));
+        for id in [bear, own_card, hidden_card] {
+            assert_eq!(state.objects[&id].linked_color, LinkedColor::Undefined);
+        }
+
+        let owner = filter_state_for_viewer(&state, P0);
+        let revealed = filter_state_for_viewer_with_hand_disclosure(
+            &state,
+            P0,
+            HandDisclosure::DebugRevealAll,
+        );
+        // The carriers are in the views, so their silence below means something.
+        assert!(owner.departed_stack_spells[&mare].contains_key(&1));
+        assert_eq!(owner.objects[&own_card].name, "Grizzly Bears");
+        assert_eq!(revealed.objects[&hidden_card].name, "Runeclaw Bear");
+
+        let views = [
+            // Server messages, P2P guests, native bridge, saved final views.
+            ("own seat", to_value(&owner)),
+            ("opponent", to_value(filter_state_for_viewer(&state, P1))),
+            // The server's spectator sentinel.
+            (
+                "spectator",
+                to_value(filter_state_for_viewer(&state, PlayerId(u8::MAX))),
+            ),
+            (
+                "unseated",
+                to_value(filter_state_for_unseated_viewer(&state)),
+            ),
+            ("debug reveal", to_value(&revealed)),
+            // The browser's own envelope: local seat, P2P host's guest snapshot,
+            // replay viewer (`replay_seek_js`) and the unseated form.
+            (
+                "local seat",
+                to_value(ClientGameStateRef::wrap_with_hand_disclosure(
+                    &state,
+                    P0,
+                    HandDisclosure::DebugRevealAll,
+                )),
+            ),
+            (
+                "guest snapshot",
+                to_value(ClientGameStateRef::wrap_filtered(&state, &owner, Some(P0))),
+            ),
+            (
+                "replay viewer",
+                to_value(ClientGameStateRef::wrap(&state, Some(P0))),
+            ),
+            (
+                "unseated client",
+                to_value(ClientGameStateRef::wrap(&state, None)),
+            ),
+        ];
+        for (name, view) in views {
+            assert_eq!(count(&view.expect(name)), 0, "{name}");
+        }
+
+        // Four live objects and the departed spell.
+        let full_states = [
+            ("raw state", to_value(&state)),
+            // Server database and takeback.
+            (
+                "persisted state",
+                to_value(PersistedGameState::capture(state.clone())),
+            ),
+            // Browser saves, P2P host resume and AI workers.
+            (
+                "trusted envelope",
+                to_value(TrustedGameStateEnvelope::capture(state.clone())),
+            ),
+        ];
+        for (name, full) in full_states {
+            assert_eq!(count(&full.expect(name)), 5, "{name}");
+        }
     }
 
     #[test]

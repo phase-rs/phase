@@ -27884,6 +27884,96 @@ mod state_transport_derived_tests {
     use engine::types::identifiers::ObjectId;
     use engine::types::phase::Phase;
 
+    /// CR 607.2d: every message the server builds from a game state is a view and
+    /// omits `GameObject::linked_color`; the database row keeps it.
+    #[tokio::test]
+    async fn no_server_message_carries_the_linked_color() {
+        use engine::game::{
+            game_object::LinkedColor,
+            scenario::{GameScenario, P0, P1},
+        };
+        use engine::types::mana::ManaColor;
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        let mut scenario = GameScenario::new();
+        let chooser = scenario.add_vanilla(P0, 1, 3);
+        scenario.add_vanilla(P1, 2, 2);
+        session.state = scenario.build().state().clone();
+        let set = session.state.objects[&chooser].characteristic_set();
+        session
+            .state
+            .objects
+            .get_mut(&chooser)
+            .unwrap()
+            .linked_color = LinkedColor::Chosen {
+            color: ManaColor::Red,
+            set,
+        };
+        let (_, joined) = session
+            .join_with_reservation(Default::default(), None, "Guest".into(), None)
+            .unwrap();
+        assert!(joined.objects.contains_key(&chooser));
+
+        let state = &session.state;
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(state);
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state,
+            events: std::borrow::Cow::Borrowed(&[]),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+        let json = |message: ServerMessage| serde_json::to_string(&message).unwrap();
+        let mut views = vec![
+            ("joined seat", serde_json::to_string(&joined).unwrap()),
+            (
+                "spectator start",
+                json(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                json(build_spectator_state_update_message(&key, state, &[], &[], 1).unwrap()),
+            ),
+        ];
+        for seat in [P0, P1] {
+            views.extend([
+                // Also the reconnect message.
+                (
+                    "start",
+                    json(build_game_started_message(
+                        &session,
+                        &decision,
+                        seat,
+                        None,
+                        vec![],
+                    )),
+                ),
+                (
+                    "update",
+                    json(build_state_update_message(&source, &key, seat, vec![], &[])),
+                ),
+                (
+                    "final view",
+                    recipient_terminal_final_view_json(state, seat).unwrap(),
+                ),
+            ]);
+        }
+        for (name, view) in views {
+            assert!(view.contains("Vanilla"), "{name} shows the permanents");
+            assert!(!view.contains("linked_color"), "{name}");
+        }
+        let row = serde_json::to_string(&session.to_persisted()).unwrap();
+        assert_eq!(row.matches("\"linked_color\"").count(), 2);
+    }
+
     #[tokio::test]
     async fn parked_fizzle_is_private_until_delivery_on_every_shared_turn_frame() {
         use engine::game::{
