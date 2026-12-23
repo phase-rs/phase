@@ -18,7 +18,7 @@ export default defineConfig({
   // that folder only when the shard still fails.
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  // The wasm-dev engines (opt-level 2, but no LTO or wasm-opt) are large; a slow
+  // The wasm-e2e engines (size-optimized, but no LTO or wasm-opt) are large; a slow
   // runner needs room to fetch and compile them before the first draft view.
   timeout: 120_000,
   expect: { timeout: 15_000 },
