@@ -55,8 +55,8 @@ export function useCornerPressGuard() {
     },
     onClickCapture: (event: MouseEvent) => {
       const button = buttonOf(event.target);
-      // A keyboard or scripted click has no pointer press behind it: only the combat confirmations opt in,
-      // and only while their words are still hidden.
+      // A keyboard or scripted click has no pointer press behind it: only the combat confirmations and
+      // End turn / Pass All opt in, and only while their words are still hidden.
       if (event.detail === 0) {
         if (!button?.hasAttribute("data-corner-guard-keys") || !wordsHidden(button)) return;
         event.preventDefault();
