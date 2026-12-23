@@ -37629,8 +37629,8 @@ pub fn record_captured_onsets_json(json: &str) -> String {
     serde_json::to_string(&document).expect("a committed capture re-serializes")
 }
 
-/// CR 608.2h + CR 400.7: bind reads to one incarnation, never an older
-/// departure of the same storage id.
+/// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
+/// snapshot is read. A reveal observation reads the live object by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
     /// CR 701.20b: None observes the live object without moving it.
@@ -38644,10 +38644,10 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_causes: im::HashMap<TrackedSetId, im::HashMap<ObjectId, ThisWayCause>>,
 
-    /// CR 608.2h + CR 400.7: a producing departure or live observation
-    /// binds characteristic reads to that incarnation. A later producing
-    /// departure replaces the observation alongside its cause. Unstamped
-    /// selections and legacy saves keep the live-or-cache fallback.
+    /// CR 608.2h + CR 400.7: a producing departure binds characteristic reads
+    /// to that incarnation's snapshot. A live observation reads the object by
+    /// id, until a later producing departure replaces it and its cause.
+    /// Unstamped selections and legacy saves keep the live-or-cache fallback.
     #[serde(default, skip_serializing_if = "im::HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::im_hash_map_of_im_hash_map")]
     pub tracked_set_member_origins:
