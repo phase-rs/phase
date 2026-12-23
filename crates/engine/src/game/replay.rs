@@ -40,6 +40,7 @@ use crate::types::zones::Zone;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::effects::flip_coin::pays_wins_together;
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
@@ -416,6 +417,7 @@ impl ReplayPlayer {
                 .then(|| state.waiting_for.acting_player())
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
+            let coin_run_parked_before = state.active_coin_flip_frame().is_some();
             let journal_before = state.resolved_rules_journal.entries().len();
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
@@ -487,6 +489,12 @@ impl ReplayPlayer {
                 &state,
                 journal_before,
                 recorded.seq,
+            )?;
+            reject_pre_simultaneous_flip_concession(
+                self.log.format_version,
+                coin_run_parked_before,
+                &state,
+                recorded,
             )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
@@ -581,18 +589,25 @@ fn reject_pre_window_combat_recording(
 /// CR 614.1a + CR 608.2c: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION`
 /// flipped the coins of one instruction one at a time. It asked for each keep choice
 /// before the next flip, ran each branch before the next flip, and dropped what the run
-/// still owed when a branch paused. The current engine diverges from it only if the step
-/// just replayed left one of these behind:
+/// still owed when a branch paused. The current engine can diverge from it only if the
+/// step just replayed shows one of these:
 ///
 /// 1. a keep choice over several flips, which the recording answered one by one;
 /// 2. a run that waits beneath a paused branch and still owes work. A pause always
 ///    outlives the step that opened it, so the run is found on the resolution stack; a
 ///    run that owes nothing more lost nothing before, and replays;
-/// 3. an ordering choice for triggers after a run that followed the branch of a flip among
-///    several. The flips are now published together, ahead of the branches' own events, so
-///    the recorded order can name other triggers. The step's own journal entries, those
-///    from `journal_before` on, hold the position such a run installs; a flip-until-you-lose
-///    run and separate single flips publish as before and install none.
+/// 3. a run of several flips that followed a branch. The flips are now published together,
+///    ahead of the branches: a permanent a branch creates no longer sees the later flips
+///    (a token that is a copy of Tavern Scoundrel), and the rewards are paid together. The
+///    step's own journal entries, those from `journal_before` on, hold the position such a
+///    run installs before a branch;
+/// 4. a flip-until-you-lose run that paid a reward which is now paid once for all wins
+///    ([`pays_wins_together`]). One replacement effect applies to all of it, not to the
+///    first win only.
+///
+/// Conditions 3 and 4 also refuse games that would replay unchanged. A single flip, a run
+/// of several flips without a branch to follow, and any other flip-until-you-lose run
+/// publish and pay as before.
 fn reject_pre_simultaneous_flip_recording(
     format_version: Option<u32>,
     state: &GameState,
@@ -612,27 +627,62 @@ fn reject_pre_simultaneous_flip_recording(
             ResolutionFrame::CoinFlip(pending) if pending.kind.owes_work_after_branch()
         )
     });
-    let flip_triggers_ordered = matches!(state.waiting_for, WaitingFor::OrderTriggers { .. })
-        && state
-            .resolved_rules_journal
-            .entries_since(journal_before)
-            .iter()
-            .any(|entry| match &entry.command {
-                Some(ResolvedRulesCommand::FrameTransition(command)) => matches!(
-                    &command.transition,
-                    ResolvedFrameTransition::Push {
-                        frame: ResolutionFrame::CoinFlip(pending)
-                    } if matches!(pending.kind, PendingCoinFlipKind::Settling { .. })
-                ),
+    let followed_together = state
+        .resolved_rules_journal
+        .entries_since(journal_before)
+        .iter()
+        .any(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::FrameTransition(command)) => match &command.transition {
+                ResolvedFrameTransition::Push {
+                    frame: ResolutionFrame::CoinFlip(pending),
+                } => match pending.kind {
+                    PendingCoinFlipKind::Settling { .. } => true,
+                    PendingCoinFlipKind::Rewards { .. } => pending
+                        .win_effect
+                        .as_deref()
+                        .is_some_and(pays_wins_together),
+                    PendingCoinFlipKind::Exactly { .. } | PendingCoinFlipKind::UntilLoss { .. } => {
+                        false
+                    }
+                },
                 _ => false,
-            });
-    if several_flips_offered || run_owes_work || flip_triggers_ordered {
+            },
+            _ => false,
+        });
+    if several_flips_offered || run_owes_work || followed_together {
         return Err(ReplayError::Desync {
             index,
             message: format!(
                 "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: it \
                  flipped the coins of one instruction one at a time, but the engine now flips \
                  them all before any choice"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 800.4a: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION` left a coin-flip
+/// run parked, or let another player finish it, when its controller or its flipper
+/// conceded at a keep choice. The current engine ends the run. Any concession over a parked
+/// run is refused unless it ends the game, even one that leaves the run in place.
+fn reject_pre_simultaneous_flip_concession(
+    format_version: Option<u32>,
+    coin_run_parked_before: bool,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    if coin_run_parked_before
+        && format_version.is_some_and(|version| version < SIMULTANEOUS_FLIP_FORMAT_VERSION)
+        && matches!(recorded.action, GameAction::Concede { .. })
+        && state.game_end.is_none()
+    {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
+                 player conceded during a run of coin flips, which stayed parked when it was \
+                 recorded (CR 800.4a)"
             ),
         });
     }
@@ -1313,12 +1363,13 @@ mod tests {
     use crate::game::stickers::sticker_registration;
     use crate::test_support::shared_card_db;
     use crate::types::ability::{
-        Effect, ResolvedAbility, TargetRef, TriggerBaseSetInstanceRef,
+        Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TriggerBaseSetInstanceRef,
         TriggerDefinitionOccurrenceRef,
     };
     use crate::types::actions::{
         GameAction, MulliganChoice, ResolveAllConsentDecision, ResolveAllScope,
     };
+    use crate::types::counter::CounterType;
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
@@ -2088,13 +2139,12 @@ mod tests {
         log.push_action(actor, action);
     }
 
-    /// CR 603.3b: an older recording that orders triggers after a run followed the branch
-    /// of one flip among several is refused. A flip-until-you-lose run publishes its flips
-    /// as before, so an order chosen after its rewards (Okaun and Zndrsplt) replays, as does
-    /// a step without an ordering choice, a run of an earlier step, and the current format.
+    /// CR 608.2c: an older recording is refused at a step where a run of several flips
+    /// followed a branch, or where a flip-until-you-lose run paid its wins with tokens. Any
+    /// other flip-until-you-lose run, a run of an earlier step, and the current format replay.
     #[test]
-    fn a_trigger_order_after_a_followed_counted_run_is_rejected_in_an_older_recording() {
-        let ordering_after = |kind: PendingCoinFlipKind| {
+    fn a_followed_run_of_several_flips_is_rejected_in_an_older_recording() {
+        let after_run = |kind: PendingCoinFlipKind, reward: Option<Effect>| {
             let mut state = GameState::new_two_player(1);
             state
                 .resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
@@ -2102,7 +2152,14 @@ mod tests {
                         source_id: ObjectId(5),
                         controller: PlayerId(0),
                         flipper: PlayerId(0),
-                        win_effect: None,
+                        win_effect: reward.map(|effect| {
+                            Box::new(ResolvedAbility::new(
+                                effect,
+                                Vec::new(),
+                                ObjectId(5),
+                                PlayerId(0),
+                            ))
+                        }),
                         lose_effect: None,
                         kind,
                         chain_root_targets: Vec::new(),
@@ -2114,38 +2171,83 @@ mod tests {
             state
                 .take_active_coin_flip_frame()
                 .expect("the branch completed");
-            state.waiting_for = WaitingFor::OrderTriggers {
-                player: PlayerId(0),
-                triggers: Vec::new(),
-            };
             state
         };
-        let counted = ordering_after(PendingCoinFlipKind::Settling {
-            kept: Vec::new(),
-            remaining: 0,
-            indicated: None,
-            call: None,
-        });
-        let until_loss = ordering_after(PendingCoinFlipKind::Rewards { owed_wins: 0 });
-        let mut no_order = counted.clone();
-        no_order.waiting_for = WaitingFor::Priority {
-            player: PlayerId(0),
-        };
+        let one = || QuantityExpr::Fixed { value: 1 };
+        let paid = || PendingCoinFlipKind::Rewards { owed_wins: 0 };
+        let counted = after_run(
+            PendingCoinFlipKind::Settling {
+                kept: Vec::new(),
+                remaining: 0,
+                indicated: None,
+                call: None,
+            },
+            None,
+        );
+        let counters = after_run(
+            paid(),
+            Some(Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: one(),
+                target: TargetFilter::SelfRef,
+            }),
+        );
+        let cards = after_run(
+            paid(),
+            Some(Effect::Draw {
+                count: one(),
+                target: TargetFilter::Controller,
+            }),
+        );
         let check = |version, state: &GameState, journal_before| {
             reject_pre_simultaneous_flip_recording(Some(version), state, journal_before, 7)
         };
 
         let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+        for refused in [&counted, &counters] {
+            assert!(matches!(
+                check(before, refused, 0),
+                Err(ReplayError::Desync { index: 7, message })
+                    if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))
+            ));
+            let step_start = refused.resolved_rules_journal.entries().len();
+            assert!(check(before, refused, step_start).is_ok());
+            assert!(check(REPLAY_FORMAT_VERSION, refused, 0).is_ok());
+        }
+        assert!(check(before, &cards, 0).is_ok());
+    }
+
+    /// CR 800.4a: an older recording in which a player concedes while a run is parked is
+    /// refused, unless that ends the game.
+    #[test]
+    fn a_concession_during_a_parked_run_is_rejected_in_an_older_recording() {
+        let state = GameState::new_two_player(1);
+        let concede = RecordedAction {
+            seq: 7,
+            actor: PlayerId(1),
+            action: GameAction::Concede {
+                player_id: PlayerId(1),
+            },
+            kind: RecordedActionKind::Submitted,
+            pile_disclosures: Vec::new(),
+        };
+        let pass = RecordedAction {
+            action: GameAction::PassPriority,
+            ..concede.clone()
+        };
+        let before = Some(SIMULTANEOUS_FLIP_FORMAT_VERSION - 1);
+        let check = reject_pre_simultaneous_flip_concession;
         assert!(matches!(
-            check(before, &counted, 0),
-            Err(ReplayError::Desync { index: 7, message })
-                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))
+            check(before, true, &state, &concede),
+            Err(ReplayError::Desync { index: 7, .. })
         ));
-        let step_start = counted.resolved_rules_journal.entries().len();
-        assert!(check(before, &counted, step_start).is_ok());
-        assert!(check(before, &until_loss, 0).is_ok());
-        assert!(check(before, &no_order, 0).is_ok());
-        assert!(check(REPLAY_FORMAT_VERSION, &counted, 0).is_ok());
+        assert!(check(before, false, &state, &concede).is_ok());
+        assert!(check(before, true, &state, &pass).is_ok());
+        assert!(check(Some(REPLAY_FORMAT_VERSION), true, &state, &concede).is_ok());
+        let mut ended = state;
+        apply(&mut ended, PlayerId(1), concede.action.clone()).expect("P1 may concede");
+        assert!(ended.game_end.is_some(), "reach guard");
+        assert!(check(before, true, &ended, &concede).is_ok());
     }
 
     /// A format 11 recording of a real game with an Auto-pass window: two players

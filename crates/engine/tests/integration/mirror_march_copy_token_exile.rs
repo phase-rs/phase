@@ -12,11 +12,11 @@
 //! per-win inside the `FlipCoins { flips: UntilLoss }` win_effect.
 //!
 //! The same per-win quantifier also trails a win clause: Crazed Firecat's
-//! "Put a +1/+1 counter on this creature for each flip you won." runs its
-//! one-counter placement once per win inside the same `FlipCoins { flips: UntilLoss }` loop.
+//! "Put a +1/+1 counter on this creature for each flip you won." puts one counter per win
+//! from the same `FlipCoins { flips: UntilLoss }` run, all at once.
 //!
 //! CR references (verified against docs/MagicCompRules.txt):
-//!   - CR 705.2: the flip-until-lose win effect runs once per win.
+//!   - CR 705.2 + CR 608.2c: the flip-until-lose win effect counts the won flips.
 //!   - CR 707.2: a token that's a copy copies the entering creature's copiable
 //!     values (name / P-T / subtypes).
 //!   - CR 603.7c: the delayed exile affects only the created tokens.
@@ -36,6 +36,7 @@ use crate::support::only_coin_set;
 const CRAZED_FIRECAT: &str = "When this creature enters, flip a coin until you lose a flip. Put a +1/+1 counter on this creature for each flip you won.";
 const MIRROR_MARCH: &str = "Whenever a nontoken creature you control enters, flip a coin until you lose a flip. For each flip you won, create a token that's a copy of that creature. Those tokens gain haste. Exile them at the beginning of the next end step.";
 const TAVERN_SCOUNDREL: &str = "Whenever you win a coin flip, create two Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")\n{1}, {T}, Sacrifice another permanent: Flip a coin.";
+const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
 const KRARKS_THUMB: &str = "If you would flip a coin, instead flip two coins and ignore one.";
 
 /// CR 707.2 + CR 603.7c (#5966): with Mirror March out, a nontoken creature
@@ -220,6 +221,31 @@ fn crazed_firecat_immediate_loss_puts_no_counters() {
     // Seed 1 loses the first flip: zero wins, zero counters. Pairs with the
     // positive test above, which proves the win clause is reached.
     assert_eq!(crazed_firecat_counters_after_etb(1), 0);
+}
+
+/// CR 608.2c + CR 614.1a: "Put a +1/+1 counter on this creature for each flip you won" puts
+/// both counters at once, so Hardened Scales ("If one or more +1/+1 counters would be put on
+/// a creature you control, that many plus one +1/+1 counters are put on it instead.") adds
+/// one, not one per flip.
+#[test]
+fn hardened_scales_adds_one_counter_to_a_whole_crazed_firecat_run() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
+    let firecat = scenario
+        .add_creature_to_hand_from_oracle(P0, "Crazed Firecat", 4, 4, CRAZED_FIRECAT)
+        .id();
+    let mut runner = scenario.build();
+    // Seed 2 flips win, win, lose.
+    runner.state_mut().rng = GameRng::seed_from_u64(2);
+    runner.cast(firecat).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&firecat]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
 }
 
 /// CR 608.2c + CR 603.2: Mirror March finishes flipping before creating its

@@ -1877,10 +1877,21 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a: a surviving player's keep choice belongs to the ability that flips.
+        // Once that ability's controller has left, there is nothing to answer.
+        if super::effects::flip_coin::keep_choice_is_orphaned(state, &leaving_set) {
+            state.set_waiting_for(WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            });
+        }
+
         // CR 800.4a: a coin-flip run parked beneath a prompt this departure ended
-        // goes with its controller, and so do the instructions after it.
-        if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-            super::effects::flip_coin::abandon_runs_of_departed(state, &leaving_set);
+        // goes with its controller, and so do the instructions after it. A run whose
+        // flipper left ends too, and a surviving controller's next instruction is owed.
+        if matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && super::effects::flip_coin::abandon_runs_of_departed(state, &leaving_set)
+        {
+            resume = DepartureResume::ResolutionTail;
         }
 
         // CR 800.4a + CR 608.2m + CR 608.2n: a paused spell the departure sweeps

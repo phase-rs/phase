@@ -60,13 +60,16 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 16 flips every coin of one instruction before a player keeps any
 /// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
 /// flips before choosing which to ignore"), so one action answers for all of them;
-/// publishes those results together, ahead of the branches; and finishes the run
-/// after a branch that pauses. Formats 2–15 did all three one flip at a time.
-/// `ReplayPlayer` rejects such a recording at the first step with a keep choice over
-/// several flips, a paused branch above flips or rewards still owed, or a trigger
-/// order chosen after a run of several flips followed a branch. Every other recording
-/// replays: a single flip and a flip-until-you-lose run are unchanged, and the RNG
-/// draws keep their order because no printed branch of a counted run draws from it.
+/// publishes those results together, ahead of the branches; finishes the run after a
+/// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
+/// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
+/// the same time"). Formats 2–15 did all four one flip at a time. `ReplayPlayer` rejects
+/// such a recording at the first step with a keep choice over several flips, a paused
+/// branch above flips or rewards still owed, a run of several flips that followed a
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins, or
+/// a concession that leaves the game going while a run is parked. Every other recording
+/// replays: a single flip, several flips with no branch to follow,
+/// and any other flip-until-you-lose run are unchanged.
 pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.

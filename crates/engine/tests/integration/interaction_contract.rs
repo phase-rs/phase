@@ -7719,17 +7719,51 @@ fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
     );
 }
 
-/// CR 705.1 + CR 614.1a: one group per flip, one coin of each, in any order.
+/// CR 705.1 + CR 614.1a: one group per flip, one coin of each, in any order. Flock of Rabid
+/// Sheep with X = 2 under Krark's Thumb stops at a real keep prompt over [won, lost] and
+/// [lost, won]. P0 picks the second flip's coin first: its coin 1, then the first flip's
+/// coin 0. Both picks are wins; applied in the order they were sent, they would keep the two
+/// lost coins.
 #[test]
 fn coin_keep_groups_take_one_coin_of_each_flip() {
+    use engine::types::ability::CoinFlipCall;
     use engine::types::ability::CoinFlipResult::{Lost, Won};
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::{GameRng, RandomDraw};
+    use rand::Rng;
 
-    let mut state = GameState::new_two_player(42);
-    state.waiting_for = WaitingFor::CoinFlipKeepChoice {
-        player: P0,
-        sets: vec![vec![Won, Lost], vec![Won, Lost]],
-        call: None,
-    };
+    let db = load_db().expect("printed integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+    let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+    let mut runner = scenario.build();
+    drop(runner.cast(flock).x(2).commit());
+    let seed = (0..10_000)
+        .find(|&seed| {
+            let mut rng = GameRng::seed_from_u64(seed);
+            [true, false, false, true]
+                .iter()
+                .all(|&won| rng.draw(RandomDraw::Outcome).random_bool(0.5) == won)
+        })
+        .expect("a seed produces the pinned coins");
+    runner.state_mut().rng_seed = seed;
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.act(GameAction::PassPriority).expect("a legal pass");
+    }
+    let mut state = runner.state().clone();
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::CoinFlipKeepChoice {
+            player: P0,
+            sets: vec![vec![Won, Lost], vec![Lost, Won]],
+            call: Some(CoinFlipCall::Called),
+        }
+    );
     bind(&mut state, "coin-multi-keep");
     let view = priority_view(&state);
     let InteractionOpportunityResponse::Schema {
@@ -7748,23 +7782,38 @@ fn coin_keep_groups_take_one_coin_of_each_flip() {
     );
     assert_eq!(candidates.len(), 4);
 
-    let valid = preview_interaction(
-        &state,
+    let mut kept = state.clone();
+    let applied = submit_interaction(
+        &mut kept,
         P0,
-        &InteractionPreviewRequest {
-            request_id: PreviewRequestId("coin-valid".to_string()),
+        InteractionSubmission {
             interaction_id: view.opportunities[0].interaction_id.clone(),
             response: InteractionResponse::Sequence {
-                choice_ids: vec![candidates[3].id.clone(), candidates[1].id.clone()],
+                choice_ids: vec![candidates[3].id.clone(), candidates[0].id.clone()],
             },
         },
+    )
+    .expect("one coin of each flip is a legal answer");
+    let flips: Vec<_> = applied
+        .result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CoinFlipped { won, .. } => Some(*won),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        flips,
+        [true, true],
+        "each pick keeps the coin of its own flip"
     );
     assert_eq!(
-        valid.status,
-        InteractionPreviewStatus::Rejected {
-            reason: InteractionReasonCode::ReducerRejected,
-        },
-        "one coin of each flip materializes before the synthetic state's missing frame rejects"
+        kept.battlefield
+            .iter()
+            .filter(|id| kept.objects[id].name == "Rabid Sheep")
+            .count(),
+        2
     );
     for (label, picks) in [
         ("two coins of one flip", vec![0, 1]),

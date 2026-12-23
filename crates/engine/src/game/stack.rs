@@ -216,6 +216,13 @@ pub(super) fn abandon_active_resolution_carrier(
                 .expect("the checked ChangeZone owner is the active frame");
         }
     }
+    // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
+    // as-enters question (CR 614.12a).
+    if state.active_copy_token().is_some() {
+        let _ = state
+            .take_active_copy_token()
+            .expect("the checked CopyToken owner is the active frame");
+    }
     if state.active_coin_flip_frame().is_none() {
         let _ = state
             .clear_active_ability_continuation()

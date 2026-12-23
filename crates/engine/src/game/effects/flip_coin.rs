@@ -10,8 +10,8 @@ use crate::game::replacement::{self, ReplacementResult};
 #[cfg(test)]
 use crate::types::ability::AbilityDefinition;
 use crate::types::ability::{
-    CoinFlipCall, CoinFlipResult, CoinFlipRun, Effect, EffectError, EffectKind, ResolvedAbility,
-    TargetRef,
+    CoinFlipCall, CoinFlipResult, CoinFlipRun, Effect, EffectError, EffectKind, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 use crate::types::events::{flip_result, CoinFlipReading, GameEvent};
 use crate::types::game_state::{
@@ -319,6 +319,84 @@ fn run_flip_branch(
     Ok(ResolutionProgress::Complete)
 }
 
+/// CR 608.2c + CR 705.2: "for each flip you won, create a token" is one instruction whose
+/// count is the number of wins, so all its tokens are created together ("All of the tokens
+/// enter the battlefield at the same time", Mirror March ruling, 2019-01-25), and one
+/// replacement effect applies to all of them. The same goes for "put a +1/+1 counter on
+/// this creature for each flip you won" (Crazed Firecat).
+///
+/// The count field of such a reward, or `None` for one that is followed once per win:
+/// - the reward itself, or an instruction after it, carries a choice, a cost, a condition
+///   or a repetition of its own;
+/// - a later instruction does anything but name the tokens just created ("Those tokens
+///   gain haste. Exile them at the beginning of the next end step.");
+/// - the number per win is not printed, so each win reads it anew;
+/// - any other effect (extra turns, card draws, nested flips), whose repetitions happen
+///   one after another.
+fn count_paid_per_win(reward: &mut ResolvedAbility) -> Option<&mut i32> {
+    let is_bare = |node: &ResolvedAbility| {
+        !node.optional
+            && node.optional_for.is_none()
+            && node.condition.is_none()
+            && node.else_ability.is_none()
+            && node.unless_pay.is_none()
+            && node.repeat_for.is_none()
+            && node.player_scope.is_none()
+    };
+    if !is_bare(reward) {
+        return None;
+    }
+    let mut next = reward.sub_ability.as_deref();
+    while let Some(node) = next {
+        let object = match &node.effect {
+            Effect::GenericEffect { target, .. } => target.as_ref(),
+            Effect::CreateDelayedTrigger { effect, .. } => effect.effect.target_filter(),
+            _ => None,
+        };
+        if !is_bare(node) || object != Some(&TargetFilter::LastCreated) {
+            return None;
+        }
+        next = node.sub_ability.as_deref();
+    }
+    let count = match &mut reward.effect {
+        // CR 508.4: "for each player" tokens take their number from the list of players.
+        Effect::Token {
+            attack_destination: TokenAttackDestination::EachPlayer { .. },
+            ..
+        }
+        | Effect::CopyTokenOf {
+            attack_destination: TokenAttackDestination::EachPlayer { .. },
+            ..
+        } => return None,
+        Effect::Token {
+            count,
+            additional_members,
+            ..
+        } if additional_members.is_empty() => count,
+        Effect::CopyTokenOf { count, .. } | Effect::PutCounter { count, .. } => count,
+        _ => return None,
+    };
+    match count {
+        QuantityExpr::Fixed { value } => Some(value),
+        _ => None,
+    }
+}
+
+/// Whether the rewards of `won`, a run's win branch, are paid together (see
+/// [`count_paid_per_win`]).
+pub(crate) fn pays_wins_together(won: &ResolvedAbility) -> bool {
+    count_paid_per_win(&mut won.clone()).is_some()
+}
+
+/// CR 608.2c: the one instruction that pays `wins` won flips at once, if `won` is such a
+/// reward.
+fn reward_for_wins(won: &ResolvedAbility, wins: usize) -> Option<ResolvedAbility> {
+    let mut reward = won.clone();
+    let count = count_paid_per_win(&mut reward)?;
+    *count = count.saturating_mul(i32::try_from(wins).unwrap_or(i32::MAX));
+    Some(reward)
+}
+
 // Safety cap prevents infinite loops with pathological RNG seeds.
 const MAX_FLIPS: u32 = 1000;
 
@@ -461,13 +539,36 @@ impl FlipRun<'_> {
         result: CoinFlipResult,
         events: &mut Vec<GameEvent>,
     ) -> Result<ResolutionProgress, EffectError> {
+        self.follow(state, self.branch(result), events)
+    }
+
+    fn follow(
+        &self,
+        state: &mut GameState,
+        branch: Option<&ResolvedAbility>,
+        events: &mut Vec<GameEvent>,
+    ) -> Result<ResolutionProgress, EffectError> {
         run_flip_branch(
             state,
-            self.branch(result),
+            branch,
             self.chain_root_targets,
             self.branch_context,
             events,
         )
+    }
+
+    /// The single instruction that pays the won coins among `kept`, if there is any win and
+    /// the run rewards its wins together. A run that also has a branch for lost flips
+    /// follows its branches in flip order.
+    fn reward_for_kept(&self, kept: &[CoinFlipResult]) -> Option<ResolvedAbility> {
+        let wins = kept
+            .iter()
+            .filter(|&&result| result == CoinFlipResult::Won)
+            .count();
+        if wins == 0 || self.lose_effect.is_some() {
+            return None;
+        }
+        reward_for_wins(self.win_effect?, wins)
     }
 
     /// CR 608.2c: follow one branch (`follow`) of a run that owes `owed` afterwards.
@@ -695,8 +796,26 @@ fn drive_flip_run(
             }
             FlipRunStep::Settle { kept, remaining } => match kept.split_first() {
                 None => FlipRunStep::Flip(PendingCoinFlipKind::Exactly { remaining }),
-                Some((&result, rest)) => match grouping {
-                    FlipBranchGrouping::Single => {
+                Some((&result, rest)) => match (grouping, run.reward_for_kept(&kept)) {
+                    // CR 608.2c: one instruction pays every win. The flip followed last is
+                    // the last one of the batch.
+                    (FlipBranchGrouping::CountedRepeat, Some(reward)) => {
+                        run.record(state, *rest.last().unwrap_or(&result), set);
+                        let owed = PendingCoinFlipKind::Settling {
+                            kept: Vec::new(),
+                            remaining,
+                            indicated: set.indicated(),
+                            call: run.call,
+                        };
+                        let next = FlipRunStep::Settle {
+                            kept: Vec::new(),
+                            remaining,
+                        };
+                        run.follow_above(state, owed, next, events, |run, state, events| {
+                            run.follow(state, Some(&reward), events)
+                        })?
+                    }
+                    (FlipBranchGrouping::Single, _) => {
                         run.follow_flip(state, result, set, events)?;
                         FlipRunStep::Settle {
                             kept: rest.to_vec(),
@@ -704,7 +823,7 @@ fn drive_flip_run(
                         }
                     }
                     // Nothing to follow, so nothing can wait above the run.
-                    FlipBranchGrouping::CountedRepeat if run.branch(result).is_none() => {
+                    (FlipBranchGrouping::CountedRepeat, None) if run.branch(result).is_none() => {
                         run.record(state, result, set);
                         FlipRunStep::Settle {
                             kept: rest.to_vec(),
@@ -713,7 +832,7 @@ fn drive_flip_run(
                     }
                     // CR 608.2c: the branches of a multi-flip run are one instruction
                     // expanded by a count, so they share the counted-repeat fence.
-                    FlipBranchGrouping::CountedRepeat => {
+                    (FlipBranchGrouping::CountedRepeat, None) => {
                         let owed = PendingCoinFlipKind::Settling {
                             kept: rest.to_vec(),
                             remaining,
@@ -746,19 +865,24 @@ fn drive_flip_run(
             FlipRunStep::Reward { owed_wins } if owed_wins == 0 || run.win_effect.is_none() => {
                 FlipRunStep::Finished
             }
-            // CR 608.2c + CR 705.2: "for each flip you won" is one instruction expanded
-            // by a count, so every reward shares the counted-repeat fence.
+            // CR 608.2c + CR 705.2: "for each flip you won" is one instruction. Its count is
+            // the number of wins where that can be said in one go; otherwise it is expanded
+            // by that count, and every reward shares the counted-repeat fence.
             FlipRunStep::Reward { owed_wins } => {
-                let owed_wins = owed_wins - 1;
+                let together = run
+                    .win_effect
+                    .and_then(|won| reward_for_wins(won, owed_wins as usize));
+                let owed_wins = if together.is_some() { 0 } else { owed_wins - 1 };
                 run.follow_above(
                     state,
                     PendingCoinFlipKind::Rewards { owed_wins },
                     FlipRunStep::Reward { owed_wins },
                     events,
-                    |run, state, events| {
-                        super::within_counted_repeat_iteration(state, |state| {
+                    |run, state, events| match &together {
+                        Some(reward) => run.follow(state, Some(reward), events),
+                        None => super::within_counted_repeat_iteration(state, |state| {
                             run.run_branch(state, CoinFlipResult::Won, events)
-                        })
+                        }),
                     },
                 )?
             }
@@ -998,13 +1122,28 @@ pub(crate) fn active_coin_flip_is_resumable(state: &GameState) -> bool {
             .is_some_and(|pending| pending.kind.follows_a_branch())
 }
 
-/// CR 800.4a: drop the coin-flip runs on top of the resolution stack whose controller has
-/// left the game, each with the instructions that player still owed after it.
-pub(crate) fn abandon_runs_of_departed(state: &mut GameState, leaving: &HashSet<PlayerId>) {
-    while state
-        .active_coin_flip_frame()
-        .is_some_and(|pending| leaving.contains(&pending.controller))
-    {
+/// CR 800.4a: whether the open keep choice belongs to a run whose controller left. The
+/// ability that flips ceased to exist with them, whoever flips for it (Planar Chaos, "that
+/// player flips a coin").
+pub(crate) fn keep_choice_is_orphaned(state: &GameState, leaving: &HashSet<PlayerId>) -> bool {
+    matches!(state.waiting_for, WaitingFor::CoinFlipKeepChoice { .. })
+        && state
+            .active_coin_flip_frame()
+            .is_some_and(|pending| leaving.contains(&pending.controller))
+}
+
+/// CR 800.4a: drop the coin-flip runs on top of the resolution stack that a departure
+/// ended: a run whose controller left, with the instructions that player still owed after
+/// it, and a run whose flipper left before keeping a coin: nobody else can win or lose
+/// that flip (CR 705.2). A surviving controller's instructions after the run stay.
+/// Returns whether a run ended.
+pub(crate) fn abandon_runs_of_departed(state: &mut GameState, leaving: &HashSet<PlayerId>) -> bool {
+    let mut ended = false;
+    while state.active_coin_flip_frame().is_some_and(|pending| {
+        leaving.contains(&pending.controller)
+            || (!pending.kind.follows_a_branch() && leaving.contains(&pending.flipper))
+    }) {
+        ended = true;
         let _ = state.take_active_coin_flip_frame();
         if state
             .active_ability_continuation()
@@ -1013,6 +1152,7 @@ pub(crate) fn abandon_runs_of_departed(state: &mut GameState, leaving: &HashSet<
             let _ = state.clear_active_ability_continuation();
         }
     }
+    ended
 }
 
 /// CR 608.2c: continue a coin-flip run once the branch that paused above it has finished:
@@ -1029,6 +1169,18 @@ pub(crate) fn drain_active_coin_flip(state: &mut GameState, events: &mut Vec<Gam
     let Ok(Some(pending)) = state.take_active_coin_flip_frame() else {
         return;
     };
+    // CR 800.4a: the controller left while another player answered inside the branch. The
+    // ability ceased to exist, so nothing else of the run happens.
+    if !crate::game::players::is_alive(state, pending.controller) {
+        if state
+            .active_ability_continuation()
+            .is_some_and(|after| after.chain.controller == pending.controller)
+        {
+            let _ = state.clear_active_ability_continuation();
+        }
+        super::resume_resolution_frames(state, events);
+        return;
+    }
     // CR 705.3: the flips a split run still owes belong to the set underway and are read
     // like it. A run that only owes rewards flips and records nothing more.
     let (set, call) = match &pending.kind {
@@ -2279,6 +2431,72 @@ mod tests {
                 result: None,
             }
         ));
+        assert_eq!(state.resolution_coin_flip, None);
+    }
+
+    /// CR 705.2: a run that counts heads pays them together like a run that counts wins, but
+    /// none of its flips is won or lost: not in an event, and not in the result a later "if
+    /// you lose the flip" reads.
+    #[test]
+    fn a_face_only_run_pays_its_heads_together_without_a_win_or_a_loss() {
+        let mut state = GameState::new_two_player(42);
+        let source = crate::game::zones::create_object(
+            &mut state,
+            crate::types::identifiers::CardId(1),
+            PlayerId(0),
+            "Counter".to_string(),
+            crate::types::zones::Zone::Battlefield,
+        );
+        state.resolution_coin_flip = Some(ResolutionCoinFlip {
+            flipper: PlayerId(0),
+            result: CoinFlipResult::Lost,
+        });
+        let ability = bound_coin(
+            Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly {
+                    count: QuantityExpr::Fixed { value: 8 },
+                    call: CoinFlipCall::FaceOnly,
+                },
+                win_effect: Some(Box::new(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::PutCounter {
+                        counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                        count: QuantityExpr::Fixed { value: 1 },
+                        target: TargetFilter::SelfRef,
+                    },
+                ))),
+                lose_effect: None,
+                flipper: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        let mut heads = 0;
+        let mut flips = 0;
+        for event in &events {
+            if let GameEvent::CoinFlipped { won, reading, .. } = event {
+                flips += 1;
+                heads += u32::from(*won);
+                assert!(matches!(
+                    reading,
+                    Some(CoinFlipReading::FaceOnly { result: None, .. })
+                ));
+            }
+        }
+        assert_eq!(flips, 8);
+        assert!((2..8).contains(&heads), "reach guard: heads and tails");
+        let additions: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterAdded { count, .. } => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(additions, [heads], "one instruction pays every head");
         assert_eq!(state.resolution_coin_flip, None);
     }
 
@@ -3710,7 +3928,7 @@ mod branch_context_tests {
     }
 
     /// Runs "Flip <count> coins. For each flip you win, put a +1/+1 counter on
-    /// ~" through `resolve_effect` (which opens the node's instruction scope)
+    /// ~", with "and you gain 1 life" where `and_gain_life`, through `resolve_effect` (which opens the node's instruction scope)
     /// with the given draws, and returns the `CounterAdded` leads on the source.
     /// No printed fixed-count run of more than one flip in the checked corpus
     /// places counters in a per-flip branch. Goblin Traprunner has that
@@ -3719,13 +3937,14 @@ mod branch_context_tests {
     fn per_flip_counter_leads(
         count: i32,
         draws: &[bool],
+        and_gain_life: bool,
     ) -> (
         Vec<GameEvent>,
         Vec<Option<crate::types::game_state::InstructionLead>>,
     ) {
         let (mut state, _creature, source) = game_losing_the_flip();
         state.rng = GameRng::seed_from_u64(seed_for(draws));
-        let win = AbilityDefinition::new(
+        let mut win = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::PutCounter {
                 counter_type: crate::types::counter::CounterType::Plus1Plus1,
@@ -3733,6 +3952,15 @@ mod branch_context_tests {
                 target: TargetFilter::SelfRef,
             },
         );
+        if and_gain_life {
+            win.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+            )));
+        }
         let ability = bound_coin(
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
@@ -3766,11 +3994,12 @@ mod branch_context_tests {
     /// CR 705.2 + CR 608.2c: the per-flip branches of a multi-flip run ("Flip
     /// two coins. For each flip you win, ...") are one instruction expanded by
     /// a count, so their placements share the counted-repeat fence (no lead,
-    /// one group per recipient). A single flip ("Flip a coin. If you win the
+    /// one group per recipient). Counters alone are placed at once, which is one
+    /// placement with its own lead. A single flip ("Flip a coin. If you win the
     /// flip, ...") is no repetition: its placement keeps its own lead.
     #[test]
     fn exactly_run_branch_placements_share_the_fence() {
-        let (events, leads) = per_flip_counter_leads(2, &[true, true]);
+        let (events, leads) = per_flip_counter_leads(2, &[true, true], true);
         let wins = events
             .iter()
             .filter(|e| matches!(e, GameEvent::CoinFlipped { won: true, .. }))
@@ -3783,7 +4012,18 @@ mod branch_context_tests {
             "the branches of a multi-flip run carry no instruction lead"
         );
 
-        let (events, leads) = per_flip_counter_leads(1, &[true]);
+        let (events, leads) = per_flip_counter_leads(2, &[true, true], false);
+        let placed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterAdded { count, .. } => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placed, [2], "both wins are paid by one placement");
+        assert!(matches!(leads[..], [Some(_)]), "{leads:?}");
+
+        let (events, leads) = per_flip_counter_leads(1, &[true], false);
         assert!(
             events
                 .iter()

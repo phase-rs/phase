@@ -6,18 +6,21 @@
 //! Each test saves and reloads the game at every prompt, because the owed work
 //! lives on the resolution stack.
 
+use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, QuantityExpr, TargetFilter,
+    AbilityDefinition, AbilityKind, CoinFlipRun, Effect, EffectKind, PtValue, QuantityExpr,
+    TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, RandomDraw, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::keywords::KeywordKind;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolution::{PendingCoinFlipKind, ResolutionFrame, ResolutionStateWire};
@@ -82,6 +85,11 @@ struct Drive {
 /// Resolve the stack, reloading at each prompt: keep the first coin of each flip,
 /// accept optional instructions, decline replacements, choose the creature type Sheep.
 fn drive(runner: &mut GameRunner) -> Drive {
+    drive_answering(runner, 1)
+}
+
+/// [`drive`], answering each replacement with option `replacement`.
+fn drive_answering(runner: &mut GameRunner, replacement: usize) -> Drive {
     let mut drive = Drive {
         pauses: Vec::new(),
         flips: Vec::new(),
@@ -106,7 +114,7 @@ fn drive(runner: &mut GameRunner) -> Drive {
             ),
             WaitingFor::ReplacementChoice { .. } => (
                 Some(Prompt::Replacement),
-                GameAction::ChooseReplacement { index: 1 },
+                GameAction::ChooseReplacement { index: replacement },
             ),
             WaitingFor::NamedChoice { options, .. } => {
                 assert!(options.iter().any(|option| option == "Sheep"));
@@ -166,8 +174,8 @@ fn tokens(runner: &GameRunner, name: &str) -> usize {
 
 /// Flock of Rabid Sheep, X = 3, three won flips, with Moonlit Meditation ("The first
 /// time you would create one or more tokens each turn, you may instead create that many
-/// tokens that are copies of enchanted permanent."). The first Sheep opens Moonlit's
-/// prompt; declined, all three Sheep are made. With Krark's Thumb the keep choice for
+/// tokens that are copies of enchanted permanent."). The Sheep are created together, so
+/// Moonlit asks once; declined, all three Sheep are made. With Krark's Thumb the keep choice for
 /// all three pairs comes first.
 #[test]
 fn a_replacement_prompt_in_the_first_branch_keeps_the_other_flips() {
@@ -219,13 +227,16 @@ fn a_replacement_prompt_in_the_first_branch_keeps_the_other_flips() {
     }
 }
 
-/// Flock of Rabid Sheep, X = 3, three won flips, after Mystic Reflection on Metallic Mimic
-/// ("As this creature enters, choose a creature type. ... Each other creature you control
-/// of the chosen type enters with an additional +1/+1 counter on it."). The first Sheep
-/// enters as a Mimic and asks for its type before it enters (CR 614.12a). The run goes on
-/// only once it has entered, so both later Sheep get its counter (CR 608.2c).
-#[test]
-fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch() {
+/// P0 casts Mystic Reflection ("Choose target nonlegendary creature. The next time one or
+/// more creatures or planeswalkers enter this turn, they enter as copies of the chosen
+/// creature.") on their Metallic Mimic ("As this creature enters, choose a creature type.
+/// ... Each other creature you control of the chosen type enters with an additional +1/+1
+/// counter on it."), then flips three coins with `spell` and wins them all. Returns the
+/// prompts and each token with its +1/+1 counters.
+fn tokens_after_mystic_reflection(
+    spell: impl FnOnce(&mut GameScenario) -> ObjectId,
+    x: Option<u32>,
+) -> (Drive, Vec<(String, u32)>, ObjectId) {
     let db = shared_card_db().expect("printed integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -237,20 +248,21 @@ fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch()
     }
     let mimic = scenario.add_real_card(P0, "Metallic Mimic", Zone::Battlefield, db);
     let mystic = scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
-    let flock = scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db);
+    let spell = spell(&mut scenario);
     let mut runner = scenario.build();
     runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
     runner.cast(mystic).target_object(mimic).resolve();
-    drop(runner.cast(flock).x(3).commit());
+    let cast = runner.cast(spell);
+    drop(match x {
+        Some(x) => cast.x(x).commit(),
+        None => cast.commit(),
+    });
     pin(&mut runner, &[W, W, W]);
 
     let drive = drive(&mut runner);
 
-    let prompts: Vec<_> = drive.pauses.iter().map(|pause| &pause.prompt).collect();
-    assert_eq!(prompts, [&Prompt::CreatureType]);
-    assert_eq!(drive.flips, [W, W, W]);
     let state = runner.state();
-    let made: Vec<_> = state
+    let made = state
         .battlefield
         .iter()
         .map(|id| &state.objects[id])
@@ -259,18 +271,157 @@ fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch()
             let counters = object
                 .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1);
-            (object.name.as_str(), counters.copied().unwrap_or(0))
+            (object.name.clone(), counters.copied().unwrap_or(0))
         })
         .collect();
+    (drive, made, spell)
+}
+
+/// CR 608.2c: "For each flip you win, create a 2/2 green Sheep" is one instruction, so
+/// all three Sheep of Flock of Rabid Sheep enter at once and Mystic Reflection covers
+/// them all. Each asks for its own creature type.
+///
+/// The +1/+1 counters are not checked: the token batch enters tokens that ask as they enter
+/// one after another, so a later Mimic gets counters from the earlier ones. It does so for
+/// any spell that creates several tokens, with or without coins.
+#[test]
+fn mystic_reflection_covers_every_token_of_a_run() {
+    let db = shared_card_db().expect("printed integration card database");
+    let (drive, made, flock) = tokens_after_mystic_reflection(
+        |scenario| scenario.add_real_card(P0, "Flock of Rabid Sheep", Zone::Hand, db),
+        Some(3),
+    );
+    let prompts: Vec<_> = drive.pauses.iter().map(|pause| &pause.prompt).collect();
+    assert_eq!(prompts, [&Prompt::CreatureType; 3]);
+    assert_eq!(drive.flips, [W, W, W]);
+    let names: Vec<_> = made.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Metallic Mimic"; 3]);
+    assert_eq!(finished_runs(&drive, flock), 1);
+}
+
+/// "Flip three coins. For each flip you win, create a Sheep token and you gain 1 life." The
+/// life gain does not name the token, so each win is followed on its own. The first Sheep
+/// enters as a Mimic and asks for its type before it enters (CR 614.12a). The run goes on
+/// only once it has entered, so both later Sheep get its counter (CR 608.2c). No printed
+/// card has this shape, so the spell is an effect literal.
+#[test]
+fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch() {
+    let mut sheep = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Token {
+            name: "Sheep".to_string(),
+            power: PtValue::Fixed(2),
+            toughness: PtValue::Fixed(2),
+            types: vec!["Creature".to_string(), "Sheep".to_string()],
+            colors: vec![ManaColor::Green],
+            keywords: Vec::new(),
+            tapped: false,
+            count: QuantityExpr::Fixed { value: 1 },
+            owner: TargetFilter::Controller,
+            attach_to: None,
+            enters_attacking: false,
+            attack_destination: Default::default(),
+            enters_blocking: None,
+            supertypes: Vec::new(),
+            static_abilities: Vec::new(),
+            enter_with_counters: Vec::new(),
+            additional_members: Vec::new(),
+        },
+    );
+    sheep.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        },
+    )));
+    let (drive, made, spell) = tokens_after_mystic_reflection(
+        |scenario| {
+            let mut builder = scenario.add_spell_to_hand(P0, "Sheep and Life", true);
+            builder.with_ability_definition(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::FlipCoins {
+                    flips: CoinFlipRun::Exactly {
+                        count: QuantityExpr::Fixed { value: 3 },
+                        call: Default::default(),
+                    },
+                    win_effect: Some(Box::new(sheep)),
+                    lose_effect: None,
+                    flipper: TargetFilter::Controller,
+                },
+            ));
+            builder.with_mana_cost(ManaCost::zero());
+            builder.id()
+        },
+        None,
+    );
+    let prompts: Vec<_> = drive.pauses.iter().map(|pause| &pause.prompt).collect();
+    assert_eq!(prompts, [&Prompt::CreatureType]);
+    let token = |name: &str, counters| (name.to_string(), counters);
     assert_eq!(
         made,
         [
-            ("Metallic Mimic", 0),
-            ("Rabid Sheep", 1),
-            ("Rabid Sheep", 1)
+            token("Metallic Mimic", 0),
+            token("Sheep", 1),
+            token("Sheep", 1)
         ]
     );
-    assert_eq!(finished_runs(&drive, flock), 1);
+    assert_eq!(finished_runs(&drive, spell), 1);
+}
+
+/// Mirror March ("Whenever a nontoken creature you control enters, flip a coin until you
+/// lose a flip. For each flip you won, create a token that's a copy of that creature. Those
+/// tokens gain haste. Exile them at the beginning of the next end step.") with Moonlit
+/// Meditation on Grizzly Bears: Hill Giant enters and P0 wins two flips. "All of the tokens
+/// enter the battlefield at the same time" (ruling, 2019-01-25), so one prompt replaces
+/// both. The replaced tokens are still "those tokens": they gain haste and are exiled.
+#[test]
+fn one_replacement_covers_every_token_of_mirror_march() {
+    let db = shared_card_db().expect("printed integration card database");
+    for (accept, copied) in [(true, "Grizzly Bears"), (false, "Hill Giant")] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let moonlit = scenario.add_real_card(P0, "Moonlit Meditation", Zone::Battlefield, db);
+        let march = scenario.add_real_card(P0, "Mirror March", Zone::Battlefield, db);
+        let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Hand, db);
+        let mut runner = scenario.build();
+        assert_eq!(runner.state().objects[&bears].attachments, [moonlit]);
+        drop(runner.cast(giant).commit());
+        pin(&mut runner, &[W, W, L]);
+
+        let drive = drive_answering(&mut runner, usize::from(!accept));
+
+        let prompts: Vec<_> = drive.pauses.iter().map(|pause| &pause.prompt).collect();
+        assert_eq!(prompts, [&Prompt::Replacement], "accept={accept}");
+        assert_eq!(drive.flips, [W, W, L]);
+        assert_eq!(finished_runs(&drive, march), 1);
+        let state = runner.state();
+        let made: Vec<_> = state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id].is_token)
+            .collect();
+        assert_eq!(made.len(), 2, "accept={accept}");
+        for id in &made {
+            assert_eq!(state.objects[id].name, copied);
+            assert!(object_has_effective_keyword_kind(
+                state,
+                *id,
+                KeywordKind::Haste
+            ));
+        }
+
+        runner.advance_to_end_step();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(made.iter().all(|id| !state.battlefield.contains(id)));
+        assert!(state.battlefield.contains(&giant) && state.battlefield.contains(&bears));
+    }
 }
 
 /// "You may gain `amount` life."
@@ -640,5 +791,215 @@ fn a_run_ends_when_its_controller_leaves_at_a_prompt() {
             assert_ne!(player, P0, "{prompt:?}");
             runner.act(GameAction::PassPriority).expect("a legal pass");
         }
+    }
+}
+
+/// Planar Chaos, verbatim.
+const PLANAR_CHAOS: &str = "At the beginning of your upkeep, flip a coin. If you lose the flip, sacrifice this enchantment.\nWhenever a player casts a spell, that player flips a coin. If they lose the flip, counter that spell.";
+
+/// A three-player game with full enough libraries, at P0's precombat main phase.
+fn three_players() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, PlayerId(2)] {
+        for card in ["Card 1", "Card 2", "Card 3"] {
+            scenario.add_card_to_library_top(player, card);
+        }
+    }
+    scenario
+}
+
+/// Pass until something other than priority is asked.
+fn pass_to_prompt(runner: &mut GameRunner) {
+    for _ in 0..12 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            return;
+        }
+        runner.act(GameAction::PassPriority).expect("a legal pass");
+    }
+    panic!("no prompt opened");
+}
+
+/// CR 800.4a: P1 controls Planar Chaos. P0, who controls Krark's Thumb, casts Grizzly
+/// Bears, and one of the two concedes while P0 chooses which coin to keep.
+/// - P1, the controller, leaves: the trigger, its prompt and the run go with them. No coin
+///   was flipped, both coins on the table were losses, and the Bears still resolve.
+/// - P0, the flipper, leaves: nobody can keep a coin, so the run ends and P1 and P2 play on.
+#[test]
+fn a_keep_choice_ends_when_the_runs_controller_or_its_flipper_leaves() {
+    let db = shared_card_db().expect("printed integration card database");
+    for leaver in [P1, P0] {
+        let mut scenario = three_players();
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P0, "Krark's Thumb", Zone::Battlefield, db);
+        scenario.add_enchantment_from_oracle(P1, "Planar Chaos", PLANAR_CHAOS);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        let mut runner = scenario.build();
+        drop(runner.cast(bears).commit());
+        pin(&mut runner, &[L, L]);
+        pass_to_prompt(&mut runner);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::CoinFlipKeepChoice { player: P0, sets, .. } if sets.len() == 1
+            ),
+            "reach guard: {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            runner
+                .state()
+                .active_coin_flip_frame()
+                .map(|run| (run.controller, run.flipper)),
+            Some((P1, P0)),
+            "reach guard: controller and chooser differ"
+        );
+        reload(&mut runner);
+
+        let mut events = runner
+            .act(GameAction::Concede { player_id: leaver })
+            .expect("a player may concede")
+            .events;
+
+        let state = runner.state();
+        assert!(state.resolution_stack.is_empty(), "{leaver:?}");
+        assert!(state.resolving_stack_entry.is_none(), "{leaver:?}");
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player != leaver));
+        assert_eq!(state.stack.len(), usize::from(leaver == P1), "{leaver:?}");
+        for _ in 0..4 {
+            events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("the others play on")
+                    .events,
+            );
+        }
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, GameEvent::CoinFlipped { .. })),
+            "{leaver:?}: no flip has a result"
+        );
+        assert_eq!(
+            runner.state().battlefield.contains(&bears),
+            leaver == P1,
+            "{leaver:?}"
+        );
+    }
+}
+
+/// CR 800.4a: P0's "Flip two coins. For each flip you win, each opponent discards a card."
+/// asks P1 inside the branch of the first won flip, and P0 concedes there. P1's own answer
+/// stands, but the second flip's branch belonged to P0 and never happens.
+#[test]
+fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
+    let mut scenario = three_players();
+    for player in [P1, PlayerId(2)] {
+        for card in ["Hand 1", "Hand 2", "Hand 3"] {
+            scenario.add_creature_to_hand(player, card, 1, 1);
+        }
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Two Coins",
+            true,
+            "Flip two coins. For each flip you win, each opponent discards a card.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    drop(runner.cast(spell).commit());
+    pin(&mut runner, &[W, W]);
+    pass_to_prompt(&mut runner);
+    let WaitingFor::DiscardChoice { player: P1, .. } = &runner.state().waiting_for else {
+        panic!("reach guard: {:?}", runner.state().waiting_for);
+    };
+    reload(&mut runner);
+
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 may concede");
+
+    for _ in 0..12 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { cards, .. } => GameAction::SelectCards {
+                cards: cards[..1].to_vec(),
+            },
+            WaitingFor::Priority { .. } if runner.state().resolution_stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the action is legal");
+    }
+    let state = runner.state();
+    assert!(state.resolution_stack.is_empty() && state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    for player in &state.players[1..] {
+        assert!(player.hand.len() >= 2, "one branch discards one card each");
+    }
+    assert_eq!(
+        state.players[1].hand.len(),
+        2,
+        "P1 answered the open choice"
+    );
+}
+
+/// CR 800.4a + CR 614.12a: Mirror March copies Metallic Mimic twice, and P0 concedes while
+/// the first copy asks for its creature type. The second copy, the rest of the trigger and
+/// the run go with P0. (The copy that asked still enters; so does any token paused there,
+/// with or without coins.)
+#[test]
+fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = three_players();
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Mirror March", Zone::Battlefield, db);
+    let mimic = scenario.add_real_card(P0, "Metallic Mimic", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    drop(runner.cast(mimic).commit());
+    pass_to_prompt(&mut runner);
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Sheep".to_string(),
+        })
+        .expect("the entering Mimic's own choice");
+    pin(&mut runner, &[W, W, L]);
+    pass_to_prompt(&mut runner);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. })
+            && runner.state().active_copy_token().is_none()
+            && runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| matches!(frame, ResolutionFrame::CopyToken(_))),
+        "reach guard: a copy asks above its instruction: {:?}",
+        runner.state().resolution_stack
+    );
+    reload(&mut runner);
+
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 may concede");
+
+    let state = runner.state();
+    assert!(
+        state.resolution_stack.is_empty(),
+        "{:?}",
+        state.resolution_stack
+    );
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(tokens(&runner, "Metallic Mimic") <= 1, "no second copy");
+    for _ in 0..4 {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0)
+        );
+        runner.act(GameAction::PassPriority).expect("a legal pass");
     }
 }
