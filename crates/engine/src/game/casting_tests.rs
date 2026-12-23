@@ -946,7 +946,7 @@ fn route_filter_selections_skip_permanents_without_a_costed_tap_ability() {
     assert!(
         crate::game::perf_counters::snapshot().restriction_static_mode_gate_scans
             >= plain.len() as u64,
-        "the full enumeration must evaluate every untapped source, or the zero above proves nothing"
+        "the full enumeration must reach activation restrictions on this board, or the zero above proves nothing"
     );
 }
 
