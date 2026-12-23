@@ -722,8 +722,9 @@ for (const [name, width, height, hasTouch] of [
       });
     });
 
-    test("the hand and the bar stay where they are when a card is dropped at either end", async ({ page }) => {
-      await loadHand(page, 2);
+    // With seven cards in the small window the hand is wider than the bar.
+    for (const count of name === "small window" ? [5, 7] : [5]) test(`${count} cards: the hand and the bar stay where they are when a card is dropped at either end`, async ({ page }) => {
+      await loadHand(page, 2, Array.from({ length: count }, (_, i) => HAND[i % HAND.length]));
       const order = await shownHand(page);
       const pointer = await pointerOf(page);
       const drop = async (id: number, on: number, past: number, expected: number[]) => {
@@ -740,8 +741,9 @@ for (const [name, width, height, hasTouch] of [
         await page.waitForTimeout(1000);
         return centreMoved(page);
       };
-      const [first, second, third, fourth, last] = order;
-      const right = await drop(first, last, 5, [second, third, fourth, first, last]);
+      const [first, second] = order;
+      const last = order[count - 1];
+      const right = await drop(first, last, 5, [...order.slice(1, -1), first, last]);
       await restingHand(page);
       const left = await drop(first, second, -5, order);
       expect({ right, left }).toEqual({ right: 0, left: 0 });
