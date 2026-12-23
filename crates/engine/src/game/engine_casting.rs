@@ -168,6 +168,7 @@ impl CastUndoAction {
             | GameAction::SetMayTriggerAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }

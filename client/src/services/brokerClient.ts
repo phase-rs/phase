@@ -6,7 +6,11 @@ import type {
   MatchConfig,
   PeerInfo,
 } from "../adapter/types";
-import { lobbyProtocolRequiredForFormatConfig, type ServerInfo } from "../adapter/ws-adapter";
+import {
+  lobbyProtocolRequiredForFormatConfig,
+  MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION,
+  type ServerInfo,
+} from "../adapter/ws-adapter";
 import { isFormatConfigShape } from "../adapter/format-config-shape";
 import {
   HandshakeError,
@@ -202,7 +206,13 @@ export function makeBrokerClient(socket: PhaseSocket): BrokerClient {
         return;
       }
 
-      const needed = req.formatConfig ? lobbyProtocolRequiredForFormatConfig(req.formatConfig) : null;
+      const formatFloor = req.formatConfig ? lobbyProtocolRequiredForFormatConfig(req.formatConfig) : null;
+      const loopDetectionFloor = req.matchConfig.loop_detection?.type === "Tournament"
+        ? MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION
+        : null;
+      const needed = formatFloor === null && loopDetectionFloor === null
+        ? null
+        : Math.max(formatFloor ?? 0, loopDetectionFloor ?? 0);
       if (
         needed !== null
         && (serverInfo.lobbyProtocolVersion === undefined || serverInfo.lobbyProtocolVersion < needed)

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
@@ -27,13 +27,11 @@ const RESTORE = "Restore dialog";
 // UI-driven dialog in the real DialogHost under Priority, where Space would
 // pass priority. The host renders its restore tab outside the peeked dialog.
 describe("DialogHost restore tab global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -47,7 +45,7 @@ describe("DialogHost restore tab global activation boundary", () => {
       .withPlayers(0, 1)
       .priority(0)
       .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     act(() => useUiStore.setState({ enchantmentsDialogPlayer: 1 }));
     renderWithShortcuts(
       <DialogHost>
@@ -72,7 +70,6 @@ describe("DialogHost restore tab global activation boundary", () => {
 
     expect(screen.queryByRole("button", { name: RESTORE })).not.toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("leaves Escape on the restore tab to the global auto-pass cancel", () => {
