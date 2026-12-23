@@ -522,7 +522,7 @@ fn active_key_and_effective_match() {
     let r = start(s, id);
     presented(&r, id, "{2}");
     let (squad, sid) = spell(SQUAD, "CCCCCCB");
-    queued(&squad, sid, Origin::Squad, 0);
+    super::repeatable::admitted(&squad, sid, Origin::Squad, 0);
     let other = &offer(&squad, sid).1.additional_cost_queue[0];
     assert_eq!(other.origin_ordinal, 0);
     assert!(
@@ -614,7 +614,7 @@ fn distinct_tail() {
     let (r, id) = spell(VINE, "CCB");
     presented(&r, id, "{2}");
     let (squad, sid) = spell(SQUAD, "CCCCCCB");
-    queued(&squad, sid, Origin::Squad, 0);
+    super::repeatable::admitted(&squad, sid, Origin::Squad, 0);
     let tail = &offer(&squad, sid).1.additional_cost_queue[0];
     let mut bad = r.state().clone();
     let p = pending(&mut bad);
@@ -750,11 +750,16 @@ fn mixed_suffix() {
         let (mut r, id) = granted(SQUAD, "CCCCCCCCB", P0);
         legacy_offspring(&r, id, "{2}", 0, 2);
         answer(&mut r, i);
-        let key = queued(&r, id, Origin::Squad, 0);
+        let check = if i == 0 {
+            queued
+        } else {
+            super::repeatable::admitted
+        };
+        let key = check(&r, id, Origin::Squad, 0);
         assert_eq!(key.origin_ordinal, 0);
         assert_eq!(offer(&r, id).1.additional_cost_queue.len(), 1);
         answer(&mut r, 0);
-        assert_eq!(key, queued(&r, id, Origin::Squad, 1));
+        assert_eq!(key, check(&r, id, Origin::Squad, 1));
         answer(&mut r, 1);
         let records = [
             Payment::new(Origin::Offspring, 1),
@@ -990,7 +995,7 @@ fn filtered_binding() {
     }
 }
 
-fn face(state: &GameState, id: ObjectId) -> &engine::types::card::CardFace {
+pub(super) fn face(state: &GameState, id: ObjectId) -> &engine::types::card::CardFace {
     state
         .card_db
         .as_ref()
@@ -1301,12 +1306,18 @@ fn live_frames() -> Value {
     assert_ne!(first, r.state().active_interaction_slots[0].interaction_id);
     record("MultipleSecond", &r, id, None);
     record_legacy_frames(&mut frames);
+    super::repeatable::record_frames(&mut frames);
     frames
 }
 
 fn record_legacy_frames(frames: &mut Value) {
     let mut record = |name: &str, r: &GameRunner| {
-        withheld(r.state());
+        if !matches!(
+            name,
+            "Squad" | "SquadAgain" | "Replicate" | "ReplicateAgain"
+        ) {
+            withheld(r.state());
+        }
         frames[name] = capture(r, authorized_submitters(r.state())[0]);
     };
     for (label, name, budget, fodder, player) in [
@@ -1328,7 +1339,14 @@ fn record_legacy_frames(frames: &mut Value) {
         let mut r = start(s, id);
         record(label, &r);
         if matches!(label, "Squad" | "Replicate") {
+            let o = if label == "Squad" {
+                Origin::Squad
+            } else {
+                Origin::Replicate
+            };
+            super::repeatable::admitted(&r, id, o, 0);
             answer(&mut r, 0);
+            super::repeatable::admitted(&r, id, o, 1);
             record(&format!("{label}Again"), &r);
         }
     }
@@ -1371,7 +1389,7 @@ fn offspring_serde() {
     let recorded: Value =
         serde_json::from_str(&std::fs::read_to_string(frame_path()).unwrap()).unwrap();
     assert_eq!(recorded, live_frames());
-    for frame in recorded.as_object().unwrap().values() {
+    for (name, frame) in recorded.as_object().unwrap() {
         let actor = frame["chooser"].as_u64().unwrap() as usize;
         assert!(frame["viewers"][1 - actor]
             .get("choice_presentation")
@@ -1380,9 +1398,26 @@ fn offspring_serde() {
             let decoded: engine::game::derived_views::ChoicePresentation =
                 serde_json::from_value(view.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
+            let family = match name.as_str() {
+                "Squad" | "SquadAgain" | "Replicate" | "ReplicateAgain" => {
+                    let declared = u32::from(name.ends_with("Again"));
+                    json!({"type":"Repeatable","keyword":name.trim_end_matches("Again"),"declared":declared,"next_total":declared+1})
+                }
+                "Arco0" | "Pyro0" | "Spree0" | "Leap0" | "Arco1" | "Pyro1" | "Spree1" | "Leap1"
+                | "Arco2" | "Pyro2" | "Spree2" | "Leap2" => {
+                    let keyword = if name.starts_with("Arco") {
+                        "Squad"
+                    } else {
+                        "Replicate"
+                    };
+                    let n = name.chars().last().unwrap().to_digit(10).unwrap();
+                    json!({"type":"Repeatable","keyword":keyword,"declared":n,"next_total":n+1})
+                }
+                _ => json!({"type":"Once","keyword":"Offspring"}),
+            };
             assert_eq!(
                 view["question"],
-                json!({"type":"PayKeywordCost","keyword":"Offspring","cost":frame["wait"]["data"]["cost"]["data"]["cost"]["cost"]})
+                json!({"type":"PayKeywordCost","family":family,"cost":frame["wait"]["data"]["cost"]["data"]["cost"]["cost"]})
             );
         }
     }
