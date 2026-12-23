@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef, useEffect } from "react";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -149,7 +149,21 @@ interface Fixture {
 }
 let activeFixture: Fixture | undefined;
 
+// A test that times out keeps running. Left alone, its setup goes on to seed
+// stores, stub the platform and take over `activeFixture` inside the tests that
+// follow, so one slow test turned many red. Each await in setup stops it here.
+let testRun = 0;
+function whileSameTest() {
+  const run = testRun;
+  return async <T,>(step: Promise<T>): Promise<T> => {
+    const value = await step;
+    if (run !== testRun) throw new Error("setup left over from a test that already ended");
+    return value;
+  };
+}
+
 async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}): Promise<Fixture> {
+  const live = whileSameTest();
   const entry = {
     oracle_id: ORACLE, name: dfc ? "Alpha // Reverse" : "Alpha", face_names: dfc ? ["alpha", "reverse"] : ["alpha"], layout: dfc ? "transform" : "normal",
     mana_cost: "{1}", cmc: 1, type_line: "Creature", colors: [], color_identity: [], keywords: [],
@@ -190,10 +204,10 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
     }
     throw new Error(`Unexpected fixture request ${String(input)}`);
   }));
-  const preferences = (await import("../../../stores/preferencesStore.ts")).usePreferencesStore;
+  const preferences = (await live(import("../../../stores/preferencesStore.ts"))).usePreferencesStore;
   preferences.setState({ ...preferences.getInitialState(), language: "en", showOwnerPrintings: true,
     artOverrides: { [ORACLE]: { scryfallId: VIEWER, setCode: "pin", collectorNumber: "3" } }, artChain: [] });
-  const connectivity = (await import("../../../stores/connectivityStore.ts")).useConnectivityStore;
+  const connectivity = (await live(import("../../../stores/connectivityStore.ts"))).useConnectivityStore;
   connectivity.setState({ forcedOffline: false, browserOnline: true });
   for (const [id, full, crop] of [[OWNER_A, URL_A, CROP_A], [OWNER_B, URL_B, "/owner-b-crop.jpg"], [VIEWER, URL_V, CROP_V]]) {
     for (const face of [0, 1]) {
@@ -206,15 +220,15 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
       }
     }
   }
-  const service = await import("../../../services/scryfall.ts");
-  await service.loadScryfallData();
-  const store = (await import("../../../stores/gameStore.ts")).useGameStore;
-  const ui = (await import("../../../stores/uiStore.ts")).useUiStore;
-  const animation = (await import("../../../stores/animationStore.ts")).useAnimationStore;
+  const service = await live(import("../../../services/scryfall.ts"));
+  await live(service.loadScryfallData());
+  const store = (await live(import("../../../stores/gameStore.ts"))).useGameStore;
+  const ui = (await live(import("../../../stores/uiStore.ts"))).useUiStore;
+  const animation = (await live(import("../../../stores/animationStore.ts"))).useAnimationStore;
   ui.setState(ui.getInitialState());
-  const multiplayer = (await import("../../../stores/multiplayerStore.ts")).useMultiplayerStore;
+  const multiplayer = (await live(import("../../../stores/multiplayerStore.ts"))).useMultiplayerStore;
   multiplayer.setState({ activePlayerId: 0, isSpectator: false });
-  const { setGameStoreForTest } = await import("../../../test/helpers/gameStoreHelpers.ts");
+  const { setGameStoreForTest } = await live(import("../../../test/helpers/gameStoreHelpers.ts"));
   function seed(objects: GameObject[], overrides: Partial<GameState> = {}) {
     const state = gameStateFactory.withPlayers(0, 1).withObjects(...objects).build(overrides);
     setGameStoreForTest({ gameState: state, gameMode: "online",
@@ -245,7 +259,18 @@ async function toggleCycle(env: Fixture, container: HTMLElement, ownerUrl = URL_
   await expectImage(container, ownerUrl);
 }
 
+// The first load of the card, settings and page graph is mostly Vite
+// transforming it, seconds on a busy machine. Pay that once here rather than
+// inside the first test's limit; each test still re-evaluates a fresh graph.
+beforeAll(async () => {
+  await import("../../modal/CardChoiceModal.tsx");
+  await import("../../settings/PreferencesModal.tsx");
+  await import("../../../pages/GamePage.tsx");
+  vi.resetModules();
+}, 120_000);
+
 beforeEach(() => {
+  testRun += 1;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetModules();
   vi.doUnmock("../../../services/platform.ts");
@@ -256,6 +281,7 @@ beforeEach(() => {
   localStorage.clear();
 });
 afterEach(() => {
+  testRun += 1;
   cleanup();
   document.querySelectorAll("[data-owner-probe]").forEach((node) => node.remove());
   act(() => activeFixture?.reset());
