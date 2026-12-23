@@ -1088,7 +1088,10 @@ mod kor_blademaster {
             assert_parsed(&runner, kor, Keyword::DoubleStrike);
 
             // CR 611.3a: the grant follows the live set of equipped Warriors.
-            equip_greaves(&mut runner, greaves, bears, &[kor, piker, bears]);
+            equip_greaves(&mut runner, greaves, piker, &[kor, piker, bears]);
+            assert!(runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
+            // CR 702.18a: the Piker has shroud here. It loses double strike as the Greaves move.
+            equip_greaves(&mut runner, greaves, bears, &[kor, bears]);
             assert!(!runner.state().objects[&bears].has_keyword(&Keyword::DoubleStrike));
             assert!(!runner.state().objects[&piker].has_keyword(&Keyword::DoubleStrike));
             // CR 702.18a: the Bears now have shroud and cannot be targeted.
