@@ -6811,7 +6811,7 @@ fn trigger_combat_damage_installs_until_next_turn_damage_doubler() {
     else {
         panic!("expected AddTargetReplacement, got {:?}", exec.effect);
     };
-    assert_eq!(*target, TargetFilter::TriggeringPlayer);
+    assert_eq!(target.filter(), Some(&TargetFilter::TriggeringPlayer));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -51064,7 +51064,9 @@ fn trigger_aboleth_spawn_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![CoreType::Creature],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::creature()
+                ),
                 entrant: CausingObject::Any,
             },
             source: CausedAbilitySource::CausingObject,
@@ -51107,7 +51109,9 @@ fn trigger_strict_proctor_entering_observer() {
         def.mode,
         TriggerMode::AbilityTriggered {
             cause: TriggerCause::EntersBattlefield {
-                core_types: vec![],
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent()
+                ),
                 entrant: CausingObject::Any,
             },
             source: CausedAbilitySource::Any,
@@ -53661,6 +53665,55 @@ fn cast_provenance_intervening_if_supports_gendered_pronouns_and_word_boundaries
             def.condition
         );
     }
+}
+
+/// CR 118.12a + CR 608.2h: Combustion Man's damage alternative rides the Destroy
+/// ability, is offered to the targeted permanent's controller, and reads its amount
+/// from the ability source's power.
+#[test]
+fn combustion_man_unless_controller_takes_damage_equal_to_source_power() {
+    let parsed = parse_oracle_text(
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has Combustion Man deal damage to them equal to his power.",
+        "Combustion Man",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Assassin".to_string()],
+    );
+    assert_eq!(parsed.parse_warnings, vec![]);
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one trigger, got {:?}", parsed.triggers);
+    };
+    assert_eq!(trigger.mode, TriggerMode::Attacks);
+    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(trigger.unless_pay, None);
+
+    let execute = trigger.execute.as_ref().expect("trigger must execute");
+    let Effect::Destroy { target, .. } = execute.effect.as_ref() else {
+        panic!("expected Destroy, got {:?}", execute.effect);
+    };
+    assert_eq!(*target, TargetFilter::Typed(TypedFilter::permanent()));
+
+    let unless_pay = execute
+        .unless_pay
+        .as_ref()
+        .expect("the Destroy ability must carry the damage alternative");
+    assert_eq!(unless_pay.payer, TargetFilter::ParentTargetController);
+    assert_eq!(
+        unless_pay.cost,
+        AbilityCost::EffectCost {
+            effect: Box::new(Effect::DealDamage {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                    },
+                },
+                target: TargetFilter::Player,
+                damage_source: None,
+                excess: None,
+            }),
+        }
+    );
 }
 
 // -----------------------------------------------------------------------

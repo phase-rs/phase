@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use draft_core::pack_source::PackSource;
 use draft_core::types::{
-    DraftAction, DraftClockPolicy, DraftClockState, DraftConfig, DraftDeckSubmission, DraftFlow,
-    DraftKind, DraftPairing, DraftSeat, DraftSelectionPolicy, DraftStatus, PackDistribution,
-    PairingStatus, PodPolicy,
+    DraftAction, DraftClockPolicy, DraftConfig, DraftDeckSubmission, DraftFlow, DraftKind,
+    DraftPairing, DraftSeat, DraftSelectionPolicy, DraftStatus, PackDistribution, PairingStatus,
+    PodPolicy,
 };
 use draft_core::view::DraftPlayerView;
 use engine::database::ComboTable;
@@ -1053,23 +1053,13 @@ impl DraftSession {
             .filter_map(|(seat, _)| u8::try_from(seat).ok());
         match &self.schedule {
             DraftSchedule::Fifo(_) => {
-                let fifo = self.session.fifo.as_ref()?;
                 // The time core's next operation would observe: core's own
                 // clamp, never a server copy of it.
                 let now_ms = self.session.clock_reading(now_ms).ok().flatten()?;
+                // A head at or past its deadline is core's expiry's to take,
+                // and a frozen one waits: core's one admission rule.
                 bot_seats.find_map(|seat| {
-                    let prompt = fifo.seats.get(usize::from(seat))?.prompt.as_ref()?;
-                    // A head at or past its deadline is core's expiry's to
-                    // take, and a frozen one waits.
-                    let open = match prompt.clock.as_ref().map(|clock| clock.state) {
-                        None => true,
-                        Some(DraftClockState::Running { deadline_ms }) => deadline_ms > now_ms,
-                        Some(DraftClockState::Frozen { .. }) => false,
-                    };
-                    if !open {
-                        return None;
-                    }
-                    draft_core::pick_pass::legal_auto_selection(&self.session, seat)
+                    draft_core::pick_pass::legal_auto_selection_at(&self.session, seat, now_ms)
                         .map(|action| BotSelection::Fifo { seat, action })
                 })
             }

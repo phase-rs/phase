@@ -115,6 +115,10 @@ pub struct QuantityContext<'a> {
     /// when it was made. A top-level `SelfRef` attack-history read names only
     /// that incarnation's declarations. `None` everywhere else.
     pub source_incarnation: Option<u64>,
+    /// CR 614.12 + CR 616.1: pre-choice player life snapshot for a staged
+    /// multi-member battlefield entry's condition/modifier reads. `None`
+    /// everywhere else (including all payment-affordability checks).
+    pub pre_choice_life: Option<&'a [crate::types::game_state::PreChoicePlayerLife]>,
 }
 
 impl<'a> QuantityContext<'a> {
@@ -134,6 +138,7 @@ impl<'a> QuantityContext<'a> {
             event_amount: None,
             granting_object: None,
             source_incarnation: None,
+            pre_choice_life: None,
         }
     }
 
@@ -4602,6 +4607,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         spell: None,
         granting_object: None,
         source_incarnation: None,
+        pre_choice_life: None,
     }
 }
 
@@ -4830,6 +4836,7 @@ pub fn resolve_quantity_with_parked_targets(
                 event_amount: None,
                 granting_object: None,
                 source_incarnation: None,
+                pre_choice_life: None,
             },
             &[],
             None,
@@ -5818,15 +5825,17 @@ fn resolve_ref_exact(
     // simultaneous event has no static effect yet (a co-entering March of the
     // Machines has not made an existing artifact a creature). The view has no
     // co-entrant on its battlefield, so the recursion ends there.
-    if ctx.entering.is_some() {
+    if ctx.entering.is_some()
+        && crate::game::engine_replacement::quantity_ref_reads_battlefield(qty)
+    {
         if let Some(view) = state
             .active_pre_entry_battlefield_snapshot()
             .and_then(|snapshot| {
-                crate::game::engine_replacement::pre_entry_rules_view(state, snapshot)
+                crate::game::pre_entry_view::PreEntrySnapshotView::of_snapshot(state, snapshot)
             })
         {
             return resolve_ref_exact(
-                &view,
+                view.board(),
                 qty,
                 controller,
                 ctx,
@@ -5927,7 +5936,11 @@ fn resolve_ref_exact(
                 targets,
                 ability,
             ) {
-                Some(pid) => crate::game::players::team_life_total(state, pid),
+                Some(pid) => crate::game::players::team_life_total_with_override(
+                    state,
+                    pid,
+                    ctx.pre_choice_life,
+                ),
                 None => resolve_per_team_life(state, scope, controller, ctx, targets, ability),
             }
         }
@@ -5997,7 +6010,7 @@ fn resolve_ref_exact(
         // The difference is exact and saturates once.
         QuantityRef::LifeAboveStarting => player.map_or(0, |p| {
             i64_to_i32_saturating(
-                crate::game::players::team_life_sum(state, p.id)
+                crate::game::players::team_life_sum_with_override(state, p.id, ctx.pre_choice_life)
                     - i64::from(state.starting_life_total(p.id)),
             )
         }),
@@ -9042,6 +9055,7 @@ pub(crate) fn distinct_counter_kinds_among(
             // CR 201.5a: the definition's granter stamp, as every filter-derived read carries it.
             granting_object: filter_ctx.granting_object,
             source_incarnation: None,
+            pre_choice_life: None,
         };
         let targets = filter_ctx
             .ability
@@ -11311,23 +11325,27 @@ fn resolve_per_team_life(
         // `team_life_total` reads 0 (`shared_life_members` returns empty
         // for a departed player off-2HG), so leaving them in this fold lets
         // 0 win a `Min` read below every live player's actual life.
-        PlayerScope::Opponent { aggregate } => crate::game::players::aggregate_over_teams(
-            state,
-            state
-                .players
-                .iter()
-                .filter(|p| p.id != controller && !p.is_eliminated)
-                .map(|p| p.id),
-            *aggregate,
-        ),
+        PlayerScope::Opponent { aggregate } => {
+            crate::game::players::aggregate_over_teams_with_override(
+                state,
+                state
+                    .players
+                    .iter()
+                    .filter(|p| p.id != controller && !p.is_eliminated)
+                    .map(|p| p.id),
+                *aggregate,
+                ctx.pre_choice_life,
+            )
+        }
         // CR 102.1 + CR 104.3 + CR 104.5 + CR 800.4: aggregate over all
         // players' teams still in the game, optionally excluding the
         // `exclude` anchor ("each OTHER player").
         PlayerScope::AllPlayers { aggregate, exclude } => {
+            let pre_choice_life = ctx.pre_choice_life;
             let excluded_id = exclude.as_deref().and_then(|ex| {
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
-            crate::game::players::aggregate_over_teams(
+            crate::game::players::aggregate_over_teams_with_override(
                 state,
                 state
                     .players
@@ -11335,6 +11353,7 @@ fn resolve_per_team_life(
                     .filter(|p| Some(p.id) != excluded_id && !p.is_eliminated)
                     .map(|p| p.id),
                 *aggregate,
+                pre_choice_life,
             )
         }
         _ => 0,
