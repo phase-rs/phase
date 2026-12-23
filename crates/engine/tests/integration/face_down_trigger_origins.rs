@@ -701,7 +701,7 @@ fn trigger_added_to_a_copy_of_a_card_without_triggers_has_no_printed_origin() {
 
 /// CR 707.9a: the same with Barkhide Troll ("This creature enters with a +1/+1
 /// counter on it."). A copy that enters with counters gets the added trigger
-/// after it has entered, in another place in the engine.
+/// while its entry is being completed, in another place in the engine.
 #[test]
 fn trigger_added_to_a_copy_that_enters_with_counters_has_no_printed_origin() {
     let (board, token) = heat_shimmer_copy("Barkhide Troll");
