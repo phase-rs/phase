@@ -31,6 +31,7 @@ import {
   ARROW_QUIET_WIDTH,
   ARROW_TONE_COLORS,
   arrowIsDimmed,
+  type ArrowEndpoints,
 } from "../targeting/arrowVisuals.ts";
 import type { ObjectId, PlayerId } from "../../adapter/types.ts";
 
@@ -176,7 +177,15 @@ export function AttackTargetLines() {
   }, [combat, isMultiplayer, perspectivePlayerId, objects, attackTargets]);
 
   const positions = useAttackerArrowPositions(arrows);
-  const focus = useArrowFocusTarget(arrows.length > 0);
+  // Positions change every frame a card moves; the arrows on screen rarely do.
+  const drawnKeys = positions.map((position) => position.key).join(" ");
+  const endpoints = useMemo<ArrowEndpoints[]>(() => {
+    const onScreen = new Set(drawnKeys.split(" "));
+    return arrows
+      .filter((arrow) => onScreen.has(attackerArrowKey(arrow.attackerId, arrow.target)))
+      .map((arrow) => ({ objectIds: arrow.attachedObjectIds, playerIds: arrow.attachedPlayerIds }));
+  }, [arrows, drawnKeys]);
+  const focus = useArrowFocusTarget(endpoints);
 
   const arrowData = useMemo<AttackArrowData[]>(
     () => positions.map((position) => toArrowData(position, blockedAttackerIds)),

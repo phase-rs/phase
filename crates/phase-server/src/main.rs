@@ -32056,6 +32056,150 @@ mod live_spectator_tests {
         }
     }
 
+    #[test]
+    fn spectator_state_update_shares_identity_safe_phasing_log_with_all_seats() {
+        use engine::database::card_db::CardDatabase;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 3],
+        );
+        let visible = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let secrets = ["Arbor Elf", "Llanowar Elves"]
+            .map(|name| (name, scenario.add_real_card(P0, name, Zone::Library, &db)));
+        let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        // CR 701.40a: manifest both library cards face down without publishing their faces.
+        for _ in secrets {
+            engine::game::morph::manifest(runner.state_mut(), P0, &mut Vec::new()).unwrap();
+        }
+        for (_, id) in secrets {
+            assert!(runner.state().objects[&id].face_down);
+        }
+
+        runner.cast(protection).commit();
+        let settled = (0..2)
+            .map(|_| runner.act(GameAction::PassPriority).unwrap())
+            .find(|result| {
+                result
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, GameEvent::PermanentPhasedOut { .. }))
+            })
+            .expect("Teferi's Protection phases out all three permanents in one apply batch");
+        assert!(matches!(settled.waiting_for, WaitingFor::Priority { .. }));
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            settled
+                .events
+                .iter()
+                .filter(|event| { matches!(event, GameEvent::PermanentPhasedOut { .. }) })
+                .count(),
+            3
+        );
+
+        let state = runner.state();
+        let full_key = server_core::FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation: 1,
+        };
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state,
+            events: settled.events.as_slice().into(),
+            log_entries: &settled.log_entries,
+            decision: None,
+            saying: false,
+        }
+        .guarded(&full_key.game_code)
+        .unwrap();
+        let seat_frame = |seat| {
+            serde_json::to_value(build_state_update_message(
+                &source,
+                &full_key,
+                seat,
+                Vec::new(),
+                &[],
+            ))
+            .unwrap()
+        };
+        let owner = seat_frame(P0);
+        let opponent = seat_frame(P1);
+        let spectator = serde_json::to_value(
+            build_spectator_state_update_message(
+                &full_key,
+                state,
+                &source.events,
+                source.log_entries,
+                source.revision,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let log = &owner["data"]["log_entries"];
+        assert_eq!(log, &opponent["data"]["log_entries"]);
+        assert_eq!(log, &spectator["data"]["log_entries"]);
+        let entries = log.as_array().unwrap();
+        let serialized = serde_json::to_string(log).unwrap();
+        for (name, id) in secrets {
+            // CR 708.5: only the controller may inspect their face-down permanent, even phased out.
+            assert_eq!(
+                owner["data"]["state"]["objects"][id.0.to_string()]["name"],
+                name
+            );
+            assert!(!serialized.contains(name), "shared log disclosed {name}");
+            assert!(!serialized.contains(&format!("(unknown #{})", id.0)));
+            assert!(
+                entries
+                    .iter()
+                    .flat_map(|entry| entry["segments"].as_array().unwrap())
+                    .all(|segment| segment["value"]["object_id"] != serde_json::json!(id)),
+                "shared log disclosed the face-down permanent id {id:?}"
+            );
+        }
+
+        let mut phasing: Vec<String> = entries
+            .iter()
+            .filter(|entry| {
+                entry["category"] == "State" && entry["presentation"]["importance"] == "Context"
+            })
+            .map(|entry| {
+                entry["segments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|segment| {
+                        let value = &segment["value"];
+                        if let Some(text) = value.as_str() {
+                            text
+                        } else {
+                            assert_eq!(value["object_id"], serde_json::json!(visible));
+                            value["name"].as_str().unwrap()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        phasing.sort_unstable();
+        assert_eq!(
+            phasing,
+            [
+                "A permanent phased out",
+                "A permanent phased out",
+                "Grizzly Bears phased out"
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn game_spectator_reservation_rejects_when_game_is_at_cap() {
         let spectators: SharedGameSpectators = Arc::new(Mutex::new(HashMap::new()));
@@ -59877,6 +60021,103 @@ mod auto_pass_refusal_wire_tests {
         (wire, derived)
     }
 
+    mod transport {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../engine/tests/integration/choice_presentation/repeatable/transport.rs"
+        ));
+    }
+    #[tokio::test]
+    async fn repeatable_transport() {
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::GameState;
+        use engine::types::interaction::InteractionSubmission;
+        use engine::types::player::PlayerId;
+        struct Server<'a> {
+            session: &'a mut GameSession,
+            tokens: Vec<String>,
+            db: &'a engine::database::card_db::CardDatabase,
+        }
+        impl transport::Transport for Server<'_> {
+            fn install(&mut self, state: GameState) {
+                self.session.state = state;
+            }
+            fn state(&self) -> GameState {
+                self.session.state.clone()
+            }
+            fn act(&mut self, actor: PlayerId, action: GameAction) -> bool {
+                self.session
+                    .handle_action_with_card_db_outcome_at(
+                        &self.tokens[usize::from(actor.0)],
+                        action,
+                        Some(self.db),
+                        1,
+                    )
+                    .is_ok()
+            }
+            fn submit(&mut self, actor: PlayerId, input: InteractionSubmission) -> bool {
+                self.session
+                    .handle_interaction_with_rejection_at(
+                        &self.tokens[usize::from(actor.0)],
+                        input,
+                        1,
+                    )
+                    .is_ok()
+            }
+            fn view(&self, state: &GameState, seat: PlayerId) -> serde_json::Value {
+                let key = server_core::FullSessionKey {
+                    game_code: "COST".into(),
+                    generation: 1,
+                };
+                let spectator = serde_json::to_value(
+                    build_spectator_state_update_message(&key, state, &[], &[], 1).unwrap(),
+                )
+                .unwrap();
+                assert!(spectator["data"]["derived"]
+                    .get("choice_presentation")
+                    .is_none());
+                let (wire, decoded) = sent_frame(state, seat);
+                let prompt = &wire["data"]["derived"]["choice_presentation"];
+                assert_eq!(
+                    serde_json::to_value(decoded.choice_presentation).unwrap(),
+                    *prompt
+                );
+                prompt.clone()
+            }
+        }
+        let db = std::sync::Arc::new(
+            engine::database::card_db::CardDatabase::from_integration_fixture().unwrap(),
+        );
+        let mut manager = SessionManager::new();
+        let (code, first) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        let mut tokens = vec![first];
+        for i in 1..3 {
+            tokens.push(
+                session
+                    .join_with_reservation(Default::default(), None, format!("Seat {i}"), None)
+                    .unwrap()
+                    .0,
+            );
+        }
+        let mut host = Server {
+            session: &mut session,
+            tokens,
+            db: &db,
+        };
+        transport::run(&mut host, &db);
+    }
     #[tokio::test]
     async fn kicker_transport() {
         use engine::game::derived_views::ClientGameStateRef;
@@ -60116,7 +60357,7 @@ mod auto_pass_refusal_wire_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","keyword":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","keyword":keyword},"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");
