@@ -41,7 +41,7 @@ export type HandAreaSection = keyof HandArea;
  * the graveyard card to pay a cost. Those are excluded here so a Delve payment
  * doesn't dump the entire graveyard into the hand fan; the player exiles them
  * from the graveyard delve modal (`ZoneViewer`, `canDelveFromGraveyard`), which
- * keeps exactly the actions this hook drops.
+ * keeps exactly the actions this selector drops.
  */
 function selectCastableZoneObjects(
   state: GameState | null | undefined,
