@@ -2461,7 +2461,7 @@ fn format_segments_inner(
             num(*result as i32),
         ],
 
-        GameEvent::CoinFlipped { player_id, won } => vec![
+        GameEvent::CoinFlipped { player_id, won, .. } => vec![
             player_seg(state, *player_id),
             text(" flips a coin: "),
             text(if *won { "wins" } else { "loses" }),
@@ -4034,6 +4034,7 @@ mod tests {
             GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: true,
+                reading: None,
             },
             GameEvent::RingTemptsYou {
                 player_id: PlayerId(0),
@@ -5366,6 +5367,7 @@ mod counter_count_log_tests {
             count,
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&removed(1 << 31), &state);
         assert_eq!(segments[0], LogSegment::Text("2147483648".into()));
@@ -5388,6 +5390,7 @@ mod counter_count_log_tests {
             actor: PlayerId(0),
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&added, &state);
         assert_eq!(segments[0], LogSegment::Text("4294967295".into()));
@@ -5500,6 +5503,7 @@ mod counter_count_log_tests {
             count: 3,
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&three, &state);
         assert_eq!(segments[0], LogSegment::Number(3));
@@ -5510,6 +5514,7 @@ mod counter_count_log_tests {
             count: 1,
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         };
         assert_eq!(
             format_segments(&one, &state)[3],

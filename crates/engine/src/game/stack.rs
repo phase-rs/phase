@@ -13811,6 +13811,7 @@ mod tests {
                 actor: PlayerId(0),
                 instruction_lead: None,
                 zone: None,
+                battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));

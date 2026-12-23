@@ -1314,6 +1314,7 @@ mod tests {
                 count: 1,
                 instruction_lead: None,
                 zone: None,
+                battlefield_incarnation: Default::default(),
             }],
         );
         // Direct observable of the fix: the marking layer raised the mana gate.

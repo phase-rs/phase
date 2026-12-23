@@ -12373,6 +12373,7 @@ mod counter_event_amount_tests {
             count,
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -12384,6 +12385,7 @@ mod counter_event_amount_tests {
             actor: PlayerId(0),
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 

@@ -22,6 +22,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
 use crate::types::card_type::CoreType;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{
     GameEvent, ManaAbilityTriggerState, ManaTapState, TriggeredAbilityOrigin,
 };
@@ -3021,6 +3022,18 @@ impl FiringGroup {
                 _ => None,
             })
             .sum();
+        // One event can name one permanent: keep the incarnation all members name.
+        let mut incarnations = group.events.iter().map(|event| match event {
+            GameEvent::CounterRemoved {
+                battlefield_incarnation,
+                ..
+            } => *battlefield_incarnation.get(),
+            _ => None,
+        });
+        let agreed = incarnations
+            .next()
+            .flatten()
+            .filter(|first| incarnations.all(|other| other == Some(*first)));
         if let Some(GameEvent::CounterRemoved {
             object_id,
             counter_type,
@@ -3035,6 +3048,7 @@ impl FiringGroup {
                 count: total,
                 instruction_lead,
                 zone,
+                battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
         group
@@ -6292,12 +6306,14 @@ impl DepartureWindowObserver {
                     count,
                     instruction_lead: Some(lead),
                     zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
                     zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
                     object_id,
@@ -6306,6 +6322,7 @@ impl DepartureWindowObserver {
                     actor,
                     instruction_lead: Some(lead),
                     zone,
+                    battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
@@ -6313,6 +6330,7 @@ impl DepartureWindowObserver {
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
                     zone: *zone,
+                    battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
             })
@@ -29151,6 +29169,7 @@ pub mod tests {
                 actor: PlayerId(0),
                 instruction_lead: None,
                 zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
                 object_id: saga,
@@ -29227,6 +29246,7 @@ pub mod tests {
             actor: PlayerId(0),
             instruction_lead: None,
             zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -48082,6 +48102,7 @@ pub mod tests {
                 actor: PlayerId(0),
                 instruction_lead: None,
                 zone: None,
+                battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
                 object_id: countered,
@@ -48090,6 +48111,7 @@ pub mod tests {
                 actor: PlayerId(0),
                 instruction_lead: None,
                 zone: None,
+                battlefield_incarnation: Default::default(),
             },
         ];
 
@@ -60590,6 +60612,7 @@ pub mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         (state, events)
     }
@@ -74317,5 +74340,189 @@ mod legacy_object_tap_tally_restore_tests {
             TapTallyObservability::of(&state, None),
             TapTallyObservability::Unread
         );
+    }
+}
+
+/// CR 400.7: which permanent a counter event names is display data. The two places that rebuild a
+/// counter event keep it, and no rules identity reads it. `DisplayOnly` values always compare
+/// equal, so events are built from JSON and their numbers read back from it.
+#[cfg(test)]
+mod counter_recipient_incarnation_tests {
+    use super::*;
+    use crate::analysis::repetition_delta::position_eq;
+    use crate::types::display_only::rules_projection;
+    use crate::types::game_state::{loop_states_equal, ZoneChangeRecord};
+    use crate::types::zones::Zone;
+
+    const KINDS: [&str; 2] = ["CounterAdded", "CounterRemoved"];
+
+    fn counter_event(kind: &str, count: u32, lead: Option<usize>, stamp: Option<u64>) -> GameEvent {
+        let mut json = serde_json::json!({
+            "type": kind,
+            "data": { "object_id": 9, "counter_type": "P1P1", "count": count },
+        });
+        if let Some(lead) = lead {
+            json["data"]["instruction_lead"] = serde_json::json!(lead);
+        }
+        if let Some(stamp) = stamp {
+            json["data"]["battlefield_incarnation"] = serde_json::json!(stamp);
+        }
+        serde_json::from_value(json).expect("a counter event")
+    }
+
+    fn data(event: &GameEvent) -> serde_json::Value {
+        serde_json::to_value(event).expect("an event serializes")["data"].take()
+    }
+
+    fn stamp(event: &GameEvent) -> Option<u64> {
+        data(event)
+            .get("battlefield_incarnation")
+            .map(|stamp| stamp.as_u64().expect("a present stamp is a number"))
+    }
+
+    /// CR 603.2c: simultaneous removals from one permanent are one event for a "whenever one or more
+    /// counters are removed" trigger. That event keeps the number only if every removal names the
+    /// same permanent.
+    #[test]
+    fn a_summed_removal_keeps_only_an_agreed_number() {
+        let state = GameState::new_two_player(42);
+        for (first, second, agreed) in [
+            (Some(4), Some(4), Some(4)),
+            (Some(0), Some(0), Some(0)),
+            (Some(4), Some(6), None),
+            (Some(4), None, None),
+            (None, Some(4), None),
+            (None, None, None),
+        ] {
+            let members = vec![
+                (0, counter_event("CounterRemoved", 2, None, first)),
+                (1, counter_event("CounterRemoved", 3, None, second)),
+            ];
+            let group = FiringGroup::fold_counter_removed(&state, members);
+            let [summed] = group.events.as_slice() else {
+                panic!("one summed removal, got {:?}", group.events);
+            };
+            assert_eq!(data(summed)["object_id"], 9);
+            assert_eq!(data(summed)["count"], 5);
+            assert_eq!(stamp(summed), agreed, "{first:?} with {second:?}");
+        }
+    }
+
+    /// The admission filter drops the synthetic extra-turn accounting event.
+    /// Rebasing changes the kept counter event's instruction lead from 1 to 0 and preserves its stamp.
+    #[test]
+    fn a_rebased_counter_event_keeps_its_number() {
+        let state = GameState::new_two_player(42);
+        let observer = DepartureWindowObserver {
+            departure: ObservedDeparture {
+                before_count: 2,
+                presence_start: 0,
+                instruction_start: 2,
+                record: ZoneChangeRecord::test_minimal(
+                    ObjectId(50),
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ),
+            },
+            admission: DepartureAdmission::AnyEvent,
+        };
+        for kind in KINDS {
+            let events = [
+                GameEvent::ExtraTurnCreated {
+                    player_id: PlayerId(0),
+                    anchor: PlayerId(0),
+                },
+                counter_event(kind, 2, Some(1), Some(4)),
+            ];
+            assert_eq!(data(&events[1])["instruction_lead"], 1);
+            let visible = observer.visible_batch(&state, &events);
+            let [kept] = visible.as_slice() else {
+                panic!("the observer sees only the counter event, got {visible:?}");
+            };
+            assert_eq!(serde_json::to_value(kept).unwrap()["type"], kind);
+            assert_eq!(data(kept)["count"], 2);
+            assert_eq!(data(kept)["instruction_lead"], 0, "the lead was rebased");
+            assert_eq!(stamp(kept), Some(4), "{kind}");
+        }
+    }
+
+    fn state_storing(event: &GameEvent) -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.stack.push_back(StackEntry {
+            id: ObjectId(600),
+            source_id: ObjectId(9),
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(9),
+                ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    ObjectId(9),
+                    PlayerId(0),
+                )),
+                condition: None,
+                trigger_event: Some(event.clone()),
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state
+    }
+
+    /// CR 104.4b: a repeated position is the same position although its stored counter event names
+    /// a later permanent, and a claimed event is recognized whichever number it carries. The count
+    /// is a rules value, so it separates each of them.
+    #[test]
+    fn no_rules_identity_reads_the_number() {
+        for kind in KINDS {
+            let first = counter_event(kind, 1, None, Some(4));
+            let later = counter_event(kind, 1, None, Some(6));
+            let bare = counter_event(kind, 1, None, None);
+            let more = counter_event(kind, 2, None, Some(4));
+            assert_eq!((stamp(&first), stamp(&later)), (Some(4), Some(6)));
+
+            let [first_state, later_state, more_state] = [&first, &later, &more].map(state_storing);
+            assert!(loop_states_equal(&first_state, &first_state.clone()));
+            assert!(loop_states_equal(&first_state, &later_state), "{kind}");
+            assert!(!loop_states_equal(&first_state, &more_state));
+            assert!(
+                position_eq(&first_state.stack[0], &later_state.stack[0]),
+                "{kind}"
+            );
+            assert!(!position_eq(&first_state.stack[0], &more_state.stack[0]));
+
+            let events = [first.clone(), later.clone()];
+            assert_eq!(trigger_event_occurrence(&events, 1), 1, "{kind}");
+            assert_eq!(
+                trigger_event_occurrence(&[first.clone(), more.clone()], 1),
+                0
+            );
+
+            let claim = |event: &GameEvent| ConsumedTriggerEventOccurrence {
+                event: event.clone(),
+                occurrence: 0,
+                scope: ConsumedTriggerEventScope::AllCollectors,
+            };
+            let unclaimed = |event: &GameEvent| {
+                filter_consumed_trigger_events_from(
+                    std::slice::from_ref(event),
+                    0,
+                    TriggerCollectionRequester::Ordinary,
+                    &[claim(&bare)],
+                )
+                .len()
+            };
+            assert_eq!(unclaimed(&first), 0, "{kind}: the claim matches");
+            assert_eq!(unclaimed(&more), 1);
+
+            let projected = |event: &GameEvent| rules_projection(event).expect("a projection");
+            assert_eq!(projected(&first), projected(&later), "{kind}");
+            assert_eq!(projected(&first), projected(&bare), "{kind}");
+            assert_ne!(projected(&first), projected(&more));
+        }
     }
 }

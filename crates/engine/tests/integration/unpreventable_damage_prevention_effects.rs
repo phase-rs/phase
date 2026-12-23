@@ -4397,6 +4397,7 @@ fn counters_added_to(events: &[GameEvent], id: ObjectId) -> Vec<(u32, PlayerId)>
                 actor,
                 instruction_lead: _,
                 zone: _,
+                battlefield_incarnation: _,
             } if *object_id == id => Some((*count, *actor)),
             _ => None,
         })

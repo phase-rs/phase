@@ -6524,6 +6524,7 @@ impl AdvanceOperands for GameEvent {
             | Self::CoinFlipped {
                 player_id: _,
                 won: _,
+                reading: _,
             }
             | Self::RoomEntered {
                 player_id: _,
@@ -7048,6 +7049,7 @@ impl AdvanceOperands for GameEvent {
                 actor: _,
                 instruction_lead: _,
                 zone: _,
+                battlefield_incarnation: _, // DisplayOnly: no part of the position
             }
             | Self::CounterRemoved {
                 object_id,
@@ -7055,6 +7057,7 @@ impl AdvanceOperands for GameEvent {
                 count,
                 instruction_lead: _,
                 zone: _,
+                battlefield_incarnation: _, // DisplayOnly: no part of the position
             } => {
                 object_id.operands(f);
                 reading(f, ReadingSubject::Reports, ReadingRef::U32(count));
