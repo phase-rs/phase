@@ -61,6 +61,8 @@ interface Flight {
   parked: Box;
   /** The slot the flight was last aiming at before the hand committed the card. */
   aimed: Box;
+  /** Whether the hand's row was still gliding sideways when that slot was first predicted. */
+  gliding: boolean;
 }
 
 /** Records every flight from inside the page's own frames. */
@@ -68,6 +70,7 @@ async function recordFlights(page: Page, handCard: string, count: number) {
   await page.evaluate(({ handCard, count }) => {
     const seen: { parked?: unknown; trail: TrailPoint[] } = { trail: [] };
     let aimed: unknown;
+    let gliding: boolean | undefined;
     Object.assign(window, { drawFlight: seen });
     // The slot it predicts, while the hand still shows the old count. Read as it is written, not once a
     // frame: a slow page can commit the hand before it has painted the flight at all.
@@ -76,6 +79,7 @@ async function recordFlights(page: Page, handCard: string, count: number) {
       if (aim == null || document.querySelectorAll(handCard).length !== count) return;
       const [left, top, width, height] = aim.split(",").map(Number);
       aimed = { left, top, width, height };
+      gliding ??= (document.querySelector('[data-flex-zone="playerHandRow"]')?.getAnimations().length ?? 0) > 0;
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-draw-aim"] });
     const sample = () => {
       const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
@@ -84,7 +88,7 @@ async function recordFlights(page: Page, handCard: string, count: number) {
       if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
         seen.trail.push({ at: performance.now(), left, top, width, height });
-        seen.parked = { parked: { left, top, width, height }, aimed };
+        seen.parked = { parked: { left, top, width, height }, aimed, gliding };
       }
       requestAnimationFrame(sample);
     };
@@ -147,6 +151,9 @@ async function drawForTurn(
   const card = page.locator(`${handCard} >> nth=${count}`);
   const face = card.locator("xpath=descendant-or-self::*[@data-draw-hand-card]").first();
   await expect(card).toBeVisible();
+  // A slow page can read the same box twice within one frame of a glide, so the glide itself must be over.
+  await expect.poll(() => page.evaluate(() =>
+    document.querySelector('[data-flex-zone="playerHandRow"]')?.getAnimations().length ?? 0)).toBe(0);
   let last = "";
   await expect.poll(async () => {
     const box = JSON.stringify(await face.boundingBox());
@@ -246,6 +253,7 @@ for (const [width, height] of [[3840, 2160], [1920, 1080]] as const) {
       });
       expect(toGo, "the hand has a way to go").toBeGreaterThan(40);
     });
+    expect(flight.gliding, "the hand was still gliding when the draw took aim").toBe(true);
     expectSameSlot(flight.aimed, slot);
   });
 }
