@@ -454,8 +454,8 @@ jobs:
           name: nextest-archive
 
       - name: Download test archive again if the first copy was cut off
-        # The action can stop partway through this 4 GB file and still pass. It
-        # sets download-path only once the whole file has arrived.
+        # The action can stop partway through these large files and still pass.
+        # It sets download-path only once the whole file has arrived.
         if: steps.test-archive.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -465,6 +465,14 @@ jobs:
         run: mkdir -p target
 
       - name: Download test runtime binaries
+        id: test-binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-runtime-binaries
+          path: target/debug
+
+      - name: Download test runtime binaries again if the first copy was cut off
+        if: steps.test-binaries.outputs.download-path == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-runtime-binaries
