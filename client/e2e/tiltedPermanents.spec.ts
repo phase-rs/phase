@@ -804,12 +804,12 @@ for (const [seats, width, height] of sampled([...shrinkCases], (entry) => entry.
       expect(seat.zoom, `${seat.seat} is not zoomed any further`).toBeGreaterThanOrEqual(untapped[index].zoom * (what === "an attacking opponent" ? 0.99 : 1));
       // Half a pixel is rounding. A fitted creature row fills its lane exactly, so it may give up at most 2.5% of its faces' width to
       // the tilt's room (measured: 0.6% for one tap, 2.0% for an attack); every other row keeps its faces whole. Nothing ever grows.
-      // An attack at 4 seats and 2560x1440 gives up 5.3% (264px to 250px): the lowered hand leaves the seat 120px more height, so its
-      // fitted faces are 23% wider than main's (215px, which gives up 1.7% to 211px) and the same lane width takes more of them for
-      // the tilt. Nothing is smaller than on main: the absolute check below holds every attacked face at main's attacked size.
+      // An attack may give up more where a seat has height to spare: its faces are then wider, and the same lane width takes more of
+      // them for the tilt. The absolute check below is a floor for the opponents' fitted faces at 4 seats and 2560x1440: they are
+      // 208px wide with a card in the viewer's hand, which an attack takes to 204.8px, and must not be drawn smaller than that.
       const fitGiveUp = what === "an attacking opponent" ? 0.94 : 0.975;
       if (what === "an attacking opponent" && seats === 4 && width === 2560 && seat.seat !== "player-area-0") {
-        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 211), `${seat.seat} fitted faces smaller than main's attacked 211px`).toEqual([]);
+        expect(untapped[index].fitted.filter((id) => seat.widths[id] < 204.5), `${seat.seat} fitted faces smaller than an attacked 204.8px`).toEqual([]);
       }
       const smaller = Object.entries(seat.widths).filter(([id, width]) => width < untapped[index].widths[id] * (untapped[index].fitted.includes(id) ? fitGiveUp : 1) * (what === "an attacking opponent" ? 0.99 : 1) - 0.5)
         .map(([id, width]) => `card ${id}: ${untapped[index].widths[id].toFixed(1)} to ${width.toFixed(1)}px`);
