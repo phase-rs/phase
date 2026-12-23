@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   motion,
@@ -2115,10 +2115,14 @@ type ActivateLabel = {
   loyalty: { amount: number; iconClasses: string | null; text: string } | null;
 };
 
+const DIALOG_SELECTOR = "dialog, [role=dialog], [role=alertdialog]";
+
 // A permanent can also be inspected inside a drawer. Leave scrolling with
 // that surface even when it has reached the beginning or end of its content.
-function ownsVerticalScroll(target: Element) {
-  if (target.closest("dialog, [role=dialog], [role=alertdialog]")) return true;
+// `inspectedFrom` is a dialog that keeps only what its own scroll areas use.
+function ownsVerticalScroll(target: Element, inspectedFrom: Element | null = null) {
+  const dialog = target.closest(DIALOG_SELECTOR);
+  if (dialog && dialog !== inspectedFrom) return true;
   for (let el: Element | null = target; el && el !== document.body; el = el.parentElement) {
     const { overflowY } = getComputedStyle(el);
     if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return true;
@@ -2126,11 +2130,11 @@ function ownsVerticalScroll(target: Element) {
   return false;
 }
 
-function canPagePreview(panel: HTMLElement, target: EventTarget | null) {
+function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspectedFrom: Element | null) {
   if (!(target instanceof Element)) return true;
   if (target instanceof HTMLElement && target.isContentEditable) return false;
   if (target.closest("input, textarea, select, [role=region][tabindex]")) return false;
-  return panel.contains(target) || !ownsVerticalScroll(target);
+  return panel.contains(target) || !ownsVerticalScroll(target, inspectedFrom);
 }
 
 /** The pointer often has to stay on the permanent to keep its preview open. */
@@ -2138,6 +2142,15 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
   const { t } = useTranslation("game");
   const isPresent = useIsPresent();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inspectedFromRef = useRef<Element | null>(null);
+  // The dialog or drawer around the inspected card, if any. Its focus must not
+  // block paging: it keeps the wheel over that card, and a preview that follows
+  // the pointer can't be reached. Kept while the pointer is on the info itself.
+  const inspectedFrom = useCallback((panel: HTMLElement) => {
+    const card = document.querySelector("[data-card-hover]:hover");
+    if (card && !panel.contains(card)) inspectedFromRef.current = card.closest(DIALOG_SELECTOR);
+    return inspectedFromRef.current;
+  }, []);
   const [showKeys, setShowKeys] = useState(false);
   const [overflow, setOverflow] = useState(false);
 
@@ -2147,7 +2160,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
     const available = panel.parentElement!;
     // Include the space taken by the paging hint when deciding whether it
     // is still needed. Otherwise the hint can keep itself on screen.
-    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement));
+    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement, inspectedFrom(panel)));
     const measure = () => {
       setOverflow(panel.scrollHeight > available.clientHeight);
       updateKeys();
@@ -2163,7 +2176,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
       document.removeEventListener("focusin", updateKeys);
       document.removeEventListener("focusout", updateKeys);
     };
-  }, []);
+  }, [inspectedFrom]);
 
   useEffect(() => {
     if (!isPresent || !overflow) return;
@@ -2172,7 +2185,7 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "PageDown" && event.key !== "PageUp") return;
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (!canPagePreview(panel, event.target)) return;
+      if (!canPagePreview(panel, event.target, inspectedFrom(panel))) return;
       event.preventDefault();
       panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
     }
@@ -2190,13 +2203,14 @@ function PreviewInfoScroll({ objectId, children }: { objectId: number; children:
         : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
       panel.scrollTop += event.deltaY * unit;
     }
-    window.addEventListener("keydown", onKeyDown);
+    // Capture: a dialog that contains focus stops key events at its own edge.
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("wheel", onWheel, true);
     };
-  }, [isPresent, objectId, overflow]);
+  }, [inspectedFrom, isPresent, objectId, overflow]);
 
   return (
     <div className="flex min-h-0 flex-col">

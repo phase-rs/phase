@@ -1709,6 +1709,61 @@ describe("battlefield preview scrolling", () => {
     unmount();
     expect(page("PageUp")).toBe(true);
   });
+
+  it("pages from the dialog whose card opened the preview unless its focused part scrolls", () => {
+    const measures: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measures.push(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container } = render(
+      <>
+        {/* A dialog that contains focus stops key events at its own edge. */}
+        <div role="dialog" tabIndex={-1} onKeyDown={(event) => event.stopPropagation()}>
+          <button>Decline</button>
+          <div style={{ overflowY: "auto" }}><button data-card-hover="">Card</button></div>
+        </div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <CardPreview cardName={object.name} objectId={object.id} />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    Object.defineProperties(info, { clientHeight: { value: 100 }, scrollHeight: { value: 350 } });
+    Object.defineProperty(info.parentElement, "clientHeight", { value: 120 });
+    act(() => measures.forEach((measure) => measure()));
+    const dialog = screen.getByRole("dialog");
+    const card = screen.getByRole("button", { name: "Card" });
+    const press = (control: HTMLElement) => {
+      act(() => { control.blur(); control.focus(); });
+      info.scrollTop = 0;
+      fireEvent.keyDown(control, { key: "PageDown" });
+      return { paged: info.scrollTop > 0, hint: screen.queryByText("PgUp / PgDn") != null };
+    };
+    // The pointer is on a battlefield card: the dialog keeps its keys.
+    expect(press(dialog)).toEqual({ paged: false, hint: false });
+
+    // jsdom has no pointer, so answer the browser's hover test for it.
+    const query = document.querySelector.bind(document);
+    let hovered: Element = card;
+    const hover = vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
+      selector === "[data-card-hover]:hover" ? hovered : query(selector));
+    const pages = { paged: true, hint: true };
+    expect(press(dialog)).toEqual(pages);
+    expect(press(screen.getByRole("button", { name: "Decline" }))).toEqual(pages);
+    // Another dialog, and a part of this one that scrolls, still own the keys.
+    expect(press(screen.getByRole("button", { name: "Concede" }))).toEqual({ paged: false, hint: false });
+    expect(press(card)).toEqual(pages);
+    Object.defineProperty(card.parentElement, "scrollHeight", { value: 200 });
+    expect(press(card)).toEqual({ paged: false, hint: false });
+    // Moving onto the info itself doesn't hand the keys back.
+    hovered = info;
+    expect(press(dialog)).toEqual(pages);
+    hover.mockRestore();
+  });
 });
 
 describe("responsive preview ceiling", () => {

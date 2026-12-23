@@ -10,7 +10,7 @@ const scrollTop = (element: Locator) => element.evaluate((el) => el.scrollTop);
 // land row to exercise wheel forwarding from the battlefield.
 const cards = ["Forest", "Mountain"];
 
-async function openBoard(page: Page, cardPreviewMode: "side" | "shift", surface?: "keyword" | "log" | "lands" | "support") {
+async function openBoard(page: Page, cardPreviewMode: "follow" | "side" | "shift", surface?: "keyword" | "log" | "lands" | "support") {
   const state = sceneState("board", 2);
   const objects = state.objects as Record<number, GameObject>;
   // Keep the hand fan clear of the land row at this height.
@@ -174,16 +174,18 @@ test("paging keys stay with the focused log filters", async ({ page }) => {
   await expect(hint).toBeHidden();
 });
 
-for (const zone of ["lands", "support"] as const) {
-  test(`wheel over a card scrolls the ${zone} drawer without a paging hint`, async ({ page }) => {
-    const { info, hint } = await openBoard(page, "side", zone);
+for (const [mode, zone] of [["side", "lands"], ["side", "support"], ["follow", "lands"], ["follow", "support"]] as const) {
+  test(`${mode} preview from the ${zone} drawer pages to its last row while the wheel scrolls the drawer`, async ({ page }) => {
+    const { info, hint } = await openBoard(page, mode, zone);
     const launcher = page.getByTestId("player-area-0").getByRole("button", { name: new RegExp(`^Open ${zone} drawer`) });
     // The library can cover the centre of the lands button. Its count
     // remains exposed on the right, even with the card back loaded.
     if (zone === "lands") await launcher.getByText(/^\d+$/).click();
     else await launcher.click();
-    const drawer = page.getByRole("dialog").locator("[data-card-swing-clip]").first();
+    const dialog = page.getByRole("dialog");
+    const drawer = dialog.locator("[data-card-swing-clip]").first();
     await expect(drawer).toBeVisible();
+    await expect(dialog).toBeFocused();
     // Aim at the bottom of the visible cards, where the docked scroll body
     // would otherwise take the wheel before it could reach the right drawer.
     const point = await drawer.locator("[data-permanent-card]").evaluateAll((cards) =>
@@ -194,8 +196,18 @@ for (const zone of ["lands", "support"] as const) {
     await page.mouse.move(point!.x, point!.y);
     await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
     expect(await drawer.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
-    await expect(hint).toBeHidden();
     await page.mouse.wheel(0, 180);
     await expect.poll(() => scrollTop(drawer)).toBeGreaterThan(0);
+
+    // The wheel can bring another card under the pointer. Page the preview that is open now.
+    const last = info.getByText("Card name: Lightning Bolt");
+    await expect(last).not.toBeInViewport();
+    const before = await scrollTop(drawer);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("PageDown");
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    expect(await scrollTop(drawer)).toBe(before);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("PageUp");
+    await expect.poll(() => scrollTop(info)).toBe(0);
   });
 }
