@@ -212,6 +212,33 @@ fn an_archenemy_hero_who_left_earlier_still_wins() {
     assert_eq!(departed(&result.departures[1]), [(P0, Some(4), false)]);
 }
 
+/// CR 104.2c: a losing side shares its place too, whenever its members left.
+#[test]
+fn heroes_beaten_one_by_one_share_a_place() {
+    let mut runner = main_phase_game(FormatConfig::archenemy(), 4);
+    for hero in [P3, P2, P1] {
+        concede(&mut runner, hero);
+    }
+    assert_over(&runner, false);
+
+    let result = only_result(&runner);
+    assert_eq!(
+        places(&result),
+        [
+            (vec![P0], 1, true),
+            (vec![P1], 2, false),
+            (vec![P2], 2, false),
+            (vec![P3], 2, false),
+        ]
+    );
+    let left: Vec<_> = result.departures.iter().flat_map(departed).collect();
+    assert_eq!(
+        left,
+        [(P3, None, false), (P2, None, false), (P1, Some(2), false)],
+        "a hero has no place while another is still in"
+    );
+}
+
 /// The archenemy and one hero leave together while another hero wins: their places differ.
 #[test]
 fn places_differ_inside_one_departure() {
@@ -406,4 +433,10 @@ fn a_save_keeps_the_record_and_an_older_save_is_marked() {
         ]
     );
     assert_eq!(lives(&result), [Some(20), Some(20), Some(20), None]);
+
+    // The save of a finished game keeps its result.
+    let save = serde_json::to_value(runner.state()).expect("save");
+    let restored: GameState = serde_json::from_value(save).expect("restore a finished game");
+    assert_eq!(restored.game_record.get(), runner.state().game_record.get());
+    assert_eq!(derive_views(&restored, None).shown_result, Some(0));
 }

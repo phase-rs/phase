@@ -1517,6 +1517,53 @@ mod tests {
         assert_eq!(shown(&state), Some(1));
     }
 
+    /// A drawn game has no winners, and neither has a match its event settles without one, so
+    /// only the game's number tells the two results apart.
+    #[test]
+    fn a_drawn_game_is_not_the_result_of_a_match_settled_without_a_winner() {
+        let seat = |main: &str| PlayerDeckPayload {
+            main_deck: vec![entry(main, 7)],
+            ..Default::default()
+        };
+        let mut state = GameState::new_two_player(11);
+        state.match_config.match_type = MatchType::Bo3;
+        let payload = DeckPayload {
+            player: seat("P0"),
+            opponent: seat("P1"),
+            ..Default::default()
+        };
+        load_deck_into_state(&mut state, &payload);
+        let _ = start_game_winner_plays_first(&mut state);
+
+        let shown =
+            |state: &GameState| crate::game::derived_views::derive_views(state, None).shown_result;
+        let settled = |state: &GameState| {
+            let mut state = state.clone();
+            apply_trusted_match_settlement(&mut state, None).expect("settle the match");
+            assert!(state.match_forfeit_result.is_none());
+            let record = state.game_record.get().as_ref().expect("game one ended");
+            assert_eq!(record.finished.len(), 1);
+            state
+        };
+
+        // CR 104.4b: a loop of mandatory actions draws game one.
+        crate::game::elimination::end_game(&mut state, None, &mut Vec::new());
+        handle_game_over_transition(&mut state);
+        assert_eq!(state.match_phase, MatchPhase::BetweenGames);
+        assert_eq!(shown(&state), Some(0));
+        assert_eq!(shown(&settled(&state)), None, "settled between the games");
+
+        restart_between_games_with_starting_player(
+            &mut state,
+            PlayerId(1),
+            PlayerId(1),
+            &mut vec![],
+        )
+        .expect("game two starts");
+        assert_eq!(shown(&state), None);
+        assert_eq!(shown(&settled(&state)), None, "settled during game two");
+    }
+
     #[test]
     fn apply_between_games_actions_restarts_next_game() {
         let mut state = GameState::new_two_player(11);

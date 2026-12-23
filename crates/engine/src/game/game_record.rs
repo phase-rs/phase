@@ -205,7 +205,7 @@ fn departure_index(departures: &[GameDeparture], player: PlayerId) -> Option<usi
     })
 }
 
-/// How far a life total got, worst first.
+/// How far a side got, worst first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Finish {
     /// Out, but the departure was not recorded.
@@ -222,8 +222,9 @@ fn standings(
     winners: &[PlayerId],
     departures: &[GameDeparture],
 ) -> Vec<GameStanding> {
-    // CR 104.4a: the last departure drew the game when it left nobody who could play on. A
-    // Horde seat has no life total and never leaves, so it does not count as playing on.
+    // CR 104.4a + CR 104.4d: the last departure drew the game when it left nobody who could
+    // play on. A Horde seat has no life total and never leaves, so it does not count as
+    // playing on.
     let drawing_departure = (winners.is_empty()
         && state
             .players
@@ -237,34 +238,29 @@ fn standings(
             .iter()
             .any(|seat| seat.id == *player && !seat.is_eliminated)
     };
-    // CR 104.2c: a side stands or falls together, so in a draw a member who left earlier did as
-    // well as the rest of their side.
-    let side_drew = |player: &PlayerId| {
-        winners.is_empty()
-            && topology::winning_side(state, *player).iter().any(|member| {
-                is_in(member)
-                    || (drawing_departure.is_some()
-                        && departure_index(departures, *member) == drawing_departure)
-            })
+    // CR 104.2c: a side stands or falls together, so a member who left earlier did as well as
+    // the rest of their side, whether it won, drew or lost. It is out with its last member.
+    let finish_of = |player: PlayerId| {
+        let side = topology::winning_side(state, player);
+        let last_out = side
+            .iter()
+            .filter_map(|member| departure_index(departures, *member))
+            .max();
+        if side.iter().any(|member| winners.contains(member)) {
+            Finish::Won
+        } else if side.iter().any(is_in)
+            || (drawing_departure.is_some() && last_out == drawing_departure)
+        {
+            Finish::StillIn
+        } else {
+            last_out.map_or(Finish::Unrecorded, Finish::Out)
+        }
     };
+    // Players who share a life total are on one side.
     let finishes: Vec<(Vec<PlayerId>, Finish)> = life_totals(state)
         .into_iter()
         .map(|members| {
-            let finish = if members.iter().any(|member| winners.contains(member)) {
-                Finish::Won
-            } else if members
-                .iter()
-                .any(|member| is_in(member) || side_drew(member))
-            {
-                Finish::StillIn
-            } else {
-                // A shared life total is out with its last member.
-                members
-                    .iter()
-                    .filter_map(|member| departure_index(departures, *member))
-                    .max()
-                    .map_or(Finish::Unrecorded, Finish::Out)
-            };
+            let finish = finish_of(members[0]);
             (members, finish)
         })
         .collect();

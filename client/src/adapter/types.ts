@@ -5753,7 +5753,7 @@ export interface GameState {
   match_config?: MatchConfig;
   match_phase?: MatchPhase;
   match_score?: MatchScore;
-  /** Absent when the event settled the match without a winner. */
+  /** Present only after a match forfeit or a settlement that named a winner. */
   match_forfeit_result?: MatchForfeitResult;
   game_number?: number;
   current_starting_player?: PlayerId;
