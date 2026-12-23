@@ -8,9 +8,9 @@ use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
-    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CostPaidObjectSnapshot, EffectKind,
-    FilterProp, TargetFilter, TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter,
-    TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CoinFace, CoinFlipCall,
+    CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
+    ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
 };
 use super::card::PrintedCardRef;
 use super::card_printing::SharedPrinting;
@@ -1357,6 +1357,55 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// CR 705.2 + CR 705.3: What a settled flip reveals and whether anyone won or lost it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CoinFlipReading {
+    Called {
+        result: CoinFlipResult,
+    },
+    FaceOnly {
+        face: CoinFace,
+        /// An indicated result can grant a win even though the flip was not called.
+        result: Option<CoinFlipResult>,
+    },
+}
+
+impl CoinFlipReading {
+    pub(crate) fn from_outcome(
+        call: CoinFlipCall,
+        won_or_heads: bool,
+        indicated: Option<CoinFlipResult>,
+    ) -> Self {
+        match call {
+            CoinFlipCall::Called => Self::Called {
+                result: CoinFlipResult::from_won(won_or_heads),
+            },
+            CoinFlipCall::FaceOnly => Self::FaceOnly {
+                face: if won_or_heads {
+                    CoinFace::Heads
+                } else {
+                    CoinFace::Tails
+                },
+                result: indicated,
+            },
+        }
+    }
+}
+
+/// Interpret a result for rules. Only legacy events lack a reading and retain
+/// the old win/loss interpretation of the branch bit.
+pub(crate) fn flip_result(
+    won_or_heads: bool,
+    reading: Option<CoinFlipReading>,
+) -> Option<CoinFlipResult> {
+    match reading {
+        Some(CoinFlipReading::Called { result }) => Some(result),
+        Some(CoinFlipReading::FaceOnly { result, .. }) => result,
+        None => Some(CoinFlipResult::from_won(won_or_heads)),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -2549,7 +2598,14 @@ pub enum GameEvent {
     /// CR 705: A coin was flipped.
     CoinFlipped {
         player_id: PlayerId,
+        /// Legacy branch bit: “won, or heads.” Do not read this as won;
+        /// `reading` reports whether the flip actually had a winner or loser.
         won: bool,
+        /// Absent when the kind of flip is unknown (older builds, saves, or hosts).
+        /// Game rules fall back to `won` only when this is absent, never when a
+        /// present reading says the flip was neither won nor lost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<CoinFlipReading>,
     },
     /// CR 701.54: The Ring tempted a player.
     RingTemptsYou {

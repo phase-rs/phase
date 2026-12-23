@@ -60602,6 +60602,7 @@ pub mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         (state, events)
     }
