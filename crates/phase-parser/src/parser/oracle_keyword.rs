@@ -3811,7 +3811,7 @@ mod tests {
             "Each Sliver card in each player's hand has slivercycling {3}."
         )
         .is_none());
-        // Synthetic: no printed card puts text after a typecycling cost (the
+        // Synthetic: no printed card puts a condition after a typecycling cost (the
         // nearest printed line is Sojourner's Companion's, above). CR 702.29e gives
         // typecycling no condition, so unexplained trailing text must not be
         // consumed as the keyword.
@@ -8046,8 +8046,8 @@ mod router_registry_tests {
                 parse_router_keyword_line(line).is_some(),
                 "real typecycling line must strictly route: {line:?}"
             );
-            // Synthetic: no printed card puts text after a typecycling cost. CR
-            // 702.29e gives typecycling no condition, so a line with unexplained
+            // Synthetic: no printed card puts a condition after a typecycling cost.
+            // CR 702.29e gives typecycling no condition, so a line with unexplained
             // trailing text must not be consumed as the keyword.
             let hostile = format!("{line}{SEMANTIC_SUFFIX}");
             assert!(
