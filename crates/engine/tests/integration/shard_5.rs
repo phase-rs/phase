@@ -236,6 +236,7 @@ mod source_scoped_loyalty_grant;
 mod source_spending_costs;
 mod sower_phase_out_ends_presence_bound_steal;
 mod space_beleren_sector_foundation;
+mod space_beleren_sector_prompt;
 mod spara_bodyguard_impossible_choose;
 mod spark_double_as_enters;
 mod spear_of_bashenga_attacks_monarch_5249;

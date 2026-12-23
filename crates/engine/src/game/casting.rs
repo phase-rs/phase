@@ -40574,6 +40574,7 @@ pub(crate) fn mana_ability_payment_modes(
         | GameAction::CipherEncode { .. }
         | GameAction::ChooseLegend { .. }
         | GameAction::ChooseBattleProtector { .. }
+        | GameAction::AssignSectors { .. }
         | GameAction::SetAutoPass { .. }
         | GameAction::CancelAutoPass
         | GameAction::SetPhaseStops { .. }

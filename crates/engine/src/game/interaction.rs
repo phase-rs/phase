@@ -428,6 +428,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::ReplacementDecisionOrder { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::CopyRetarget { .. }
         | WaitingFor::CombatTaxPayment { .. } => {
             HumanResponseModel::ExactCandidates(AuditedExactCandidates)
@@ -707,6 +708,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::ReplacementDecisionOrder { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::AssistChoosePlayer { .. }
         | WaitingFor::CopyRetarget { .. } => (
             InteractionWaitingForCode::Choose,
@@ -1265,6 +1267,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::CipherEncode
         | GameActionKind::ChooseLegend
         | GameActionKind::ChooseBattleProtector
+        | GameActionKind::AssignSectors
         | GameActionKind::SetAutoPass
         | GameActionKind::AssignCombatDamage
         | GameActionKind::AssignBlockerDamage
@@ -6108,6 +6111,7 @@ fn selection_projection(
         | WaitingFor::ReplacementDecisionOrder { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
@@ -7540,6 +7544,8 @@ fn project_action_payload(
         GameAction::ChooseBattleProtector { protector } => {
             push_player_surface(surfaces, *protector, InteractionRoleCode::Protector)
         }
+        // DEFERRED(P6): the sector-assignment modal owns action surfaces.
+        GameAction::AssignSectors { .. } => {}
         GameAction::SetAutoPass { .. }
         | GameAction::SetPhaseStops { .. }
         | GameAction::SetPriorityPassingMode { .. }
@@ -8041,6 +8047,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::CipherEncode { .. } => InteractionActionCode::CipherEncode,
         GameAction::ChooseLegend { .. } => InteractionActionCode::ChooseLegend,
         GameAction::ChooseBattleProtector { .. } => InteractionActionCode::ChooseBattleProtector,
+        GameAction::AssignSectors { .. } => InteractionActionCode::AssignSectors,
         GameAction::SetAutoPass { .. } => InteractionActionCode::SetAutoPass,
         GameAction::CancelAutoPass => InteractionActionCode::CancelAutoPass,
         GameAction::SetPhaseStops { .. } => InteractionActionCode::SetPhaseStops,
@@ -14854,6 +14861,7 @@ mod continuity_tests {
             | GameActionKind::CipherEncode
             | GameActionKind::ChooseLegend
             | GameActionKind::ChooseBattleProtector
+            | GameActionKind::AssignSectors
             | GameActionKind::SetAutoPass
             | GameActionKind::AssignCombatDamage
             | GameActionKind::AssignBlockerDamage

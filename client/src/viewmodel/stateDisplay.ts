@@ -156,6 +156,7 @@ export const DECISION_BY_VARIANT: Record<WaitingFor["type"], DecisionId> = {
   SecretAgendaChoice: "decide",
   CompanionReveal: "decide",
   ChooseLegend: "choosePermanents",
+  SectorAssignment: "choosePermanents",
   CommanderZoneChoice: "decide",
   BattleProtectorChoice: "choosePlayers",
   TributeChoice: "decide",

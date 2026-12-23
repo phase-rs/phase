@@ -218,6 +218,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "ChooseLegend",
     "CommanderZoneChoice",
     "BattleProtectorChoice",
+    "SectorAssignment",
     "NamedChoice",
     "OpponentGuess",
     "CostTypeChoice",

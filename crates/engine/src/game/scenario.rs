@@ -2486,6 +2486,7 @@ impl GameRunner {
             WaitingFor::TopOrBottomChoice { .. } => "TopOrBottomChoice",
             WaitingFor::ChooseLegend { .. } => "ChooseLegend",
             WaitingFor::BattleProtectorChoice { .. } => "BattleProtectorChoice",
+            WaitingFor::SectorAssignment { .. } => "SectorAssignment",
             WaitingFor::ProliferateChoice { .. } => "ProliferateChoice",
             WaitingFor::TimeTravelChoice { .. } => "TimeTravelChoice",
             WaitingFor::AssistChoosePlayer { .. } => "AssistChoosePlayer",

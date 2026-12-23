@@ -2915,6 +2915,11 @@ function GamePageContent({
                 <CipherEncodeModal />
               )}
 
+            {/* CR 704.5u: sector-assignment scaffold — renders nothing until
+                the P6 modal lands. Unreachable pre-regen: no card data
+                carries space sculptor, so the engine never parks this. */}
+            {waitingFor?.type === "SectorAssignment" && null}
+
             {/* CR 701.43d: Optional "exert as it attacks" choice (Combat Celebrant). */}
             {waitingFor?.type === "ExertChoice" &&
               canActForWaitingState && (

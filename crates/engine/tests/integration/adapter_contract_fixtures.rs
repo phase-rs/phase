@@ -638,6 +638,45 @@ fn waiting_for_priority_fixture_matches_curated_client_contract() {
 }
 
 #[test]
+fn waiting_for_sector_assignment_fixture_matches_curated_client_contract() {
+    let parsed: WaitingFor = serde_json::from_str(include_str!(
+        "../../../../fixtures/adapter-contract/waiting_for_sector_assignment.json"
+    ))
+    .unwrap();
+    match parsed {
+        WaitingFor::SectorAssignment { player, creatures } => {
+            assert_eq!(player.0, 1);
+            assert_eq!(
+                creatures,
+                vec![ObjectId(10), ObjectId(11)],
+                "prompt offers exactly the curated creatures"
+            );
+        }
+        other => panic!("wrong variant: {other:?}"),
+    }
+}
+
+#[test]
+fn game_action_assign_sectors_fixture_matches_curated_client_contract() {
+    use engine::types::sector::Sector;
+
+    let parsed: GameAction = serde_json::from_str(include_str!(
+        "../../../../fixtures/adapter-contract/game_action_assign_sectors.json"
+    ))
+    .unwrap();
+    match parsed {
+        GameAction::AssignSectors { assignments } => {
+            assert_eq!(assignments.len(), 2);
+            assert_eq!(assignments[0].creature.0, 10);
+            assert_eq!(assignments[0].sector, Sector::Alpha);
+            assert_eq!(assignments[1].creature.0, 11);
+            assert_eq!(assignments[1].sector, Sector::Beta);
+        }
+        other => panic!("wrong variant: {other:?}"),
+    }
+}
+
+#[test]
 fn waiting_for_category_choice_fixture_matches_curated_client_contract() {
     let parsed: WaitingFor = serde_json::from_str(include_str!(
         "../../../../fixtures/adapter-contract/waiting_for_category_choice.json"

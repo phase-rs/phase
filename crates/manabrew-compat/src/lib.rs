@@ -3101,6 +3101,7 @@ pub fn convert_available_action(
         | GameAction::ChoosePair { .. }
         | GameAction::ChooseLegend { .. }
         | GameAction::ChooseBattleProtector { .. }
+        | GameAction::AssignSectors { .. }
         | GameAction::SelectCategoryPermanents { .. }
         | GameAction::ChooseKeptCreatures { .. }
         | GameAction::ChooseKeptPermanents { .. } => {

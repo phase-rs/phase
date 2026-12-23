@@ -497,6 +497,11 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         GameAction::AssignCombatDamage { assignments, .. } => {
             bound_list("AssignCombatDamage.assignments", assignments.len())?;
         }
+        // CR 704.5u: a client-supplied per-creature binding list; bound the
+        // wire length here, the engine re-validates the exact offered set.
+        GameAction::AssignSectors { assignments } => {
+            bound_list("AssignSectors.assignments", assignments.len())?;
+        }
         GameAction::AssignBlockerDamage { assignments } => {
             bound_list("AssignBlockerDamage.assignments", assignments.len())?;
         }

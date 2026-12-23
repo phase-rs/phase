@@ -1,0 +1,15 @@
+{
+  "type": "AssignSectors",
+  "data": {
+    "assignments": [
+      {
+        "creature": 10,
+        "sector": "Alpha"
+      },
+      {
+        "creature": 11,
+        "sector": "Beta"
+      }
+    ]
+  }
+}

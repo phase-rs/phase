@@ -16,6 +16,7 @@ use super::mana::{ManaPipId, ManaSourceSelection, ManaType, TapsForManaSelection
 use super::match_config::DeckCardCount;
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
+use super::sector::Sector;
 use super::un_actions::{SayPhraseReport, UnAction};
 use super::zones::Zone;
 use crate::analysis::decision_template::{
@@ -161,6 +162,16 @@ pub struct LibraryTopArrangement {
     pub holder: PlayerId,
     pub top: Vec<ObjectId>,
     pub bottom: Vec<ObjectId>,
+}
+
+/// CR 704.5u: one creature-to-sector binding inside a
+/// `GameAction::AssignSectors` submission. The handler re-validates every
+/// binding against live state (fail-closed V1–V7) before writing
+/// `GameObject.sector`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SectorAssignment {
+    pub creature: ObjectId,
+    pub sector: Sector,
 }
 
 #[derive(
@@ -838,6 +849,13 @@ pub enum GameAction {
     /// battle's new protector when the SBA pauses with a `BattleProtectorChoice`.
     ChooseBattleProtector {
         protector: PlayerId,
+    },
+    /// CR 704.5u: Assign every offered creature to a sector, answering
+    /// `WaitingFor::SectorAssignment`. The submission must name exactly the
+    /// offered creature set; anything else is rejected with the prompt
+    /// untouched.
+    AssignSectors {
+        assignments: Vec<SectorAssignment>,
     },
     /// Set auto-pass mode for the acting player (CR 117.4).
     SetAutoPass {
@@ -2255,6 +2273,11 @@ impl ObjectRefs for GameAction {
             Self::ChooseLegend { keep } => {
                 keep.for_each_object_ref_mut(f);
             }
+            Self::AssignSectors { assignments } => {
+                for assignment in assignments {
+                    assignment.creature.for_each_object_ref_mut(f);
+                }
+            }
             Self::SetPriorityYield { op } => {
                 op.for_each_object_ref_mut(f);
             }
@@ -3242,6 +3265,7 @@ impl GameAction {
             | GameAction::ChooseAssistPlayer { .. }
             | GameAction::CommitAssistPayment { .. }
             | GameAction::ChooseBattleProtector { .. }
+            | GameAction::AssignSectors { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }
@@ -3639,6 +3663,16 @@ mod tests {
                 None,
             ),
             (GameAction::CancelAutoPass, None),
+            // CR 704.5u: a bulk list answer has no single anchor — no source.
+            (
+                GameAction::AssignSectors {
+                    assignments: vec![SectorAssignment {
+                        creature: oid,
+                        sector: Sector::Alpha,
+                    }],
+                },
+                None,
+            ),
             (
                 GameAction::SetPriorityPassingMode {
                     mode: crate::types::game_state::PriorityPassingMode::SkipLowUseWindows,

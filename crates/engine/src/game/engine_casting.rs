@@ -163,6 +163,7 @@ impl CastUndoAction {
             | GameAction::CipherEncode { .. }
             | GameAction::ChooseLegend { .. }
             | GameAction::ChooseBattleProtector { .. }
+            | GameAction::AssignSectors { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

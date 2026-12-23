@@ -3531,6 +3531,11 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
+        // CR 704.5u: sector-assignment candidates. DEFERRED(P6): the stub
+        // returns empty (fail-soft) — the prompt is unreachable pre-P6 (no
+        // emitter, sculptor ungrantable), and a panic would turn any future
+        // surprise into a crash. P6 fills the arm + policy.
+        WaitingFor::SectorAssignment { .. } => Vec::new(),
         // CR 701.54a: Choose a ring-bearer from candidate creatures.
         WaitingFor::ChooseRingBearer { player, candidates } => candidates
             .iter()

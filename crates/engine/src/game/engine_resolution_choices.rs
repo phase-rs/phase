@@ -3543,6 +3543,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::CipherEncodeChoice { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::CategoryChoice { .. }
             | WaitingFor::EachPlayerCopyChosenSelection { .. }
             | WaitingFor::KeepWithinTotalPowerChoice { .. }
@@ -12897,6 +12898,95 @@ pub(super) fn handle_resolution_choice(
             }
             ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority {
                 // CR 704.5x + CR 704.3 + CR 800.4j: the check that raised this choice can also have removed the active player.
+                player: super::engine::living_priority_seat(state),
+            })
+        }
+        // CR 704.5u: the prompted player assigns every offered creature to a
+        // sector. Fail-closed V1–V7: any violation rejects the WHOLE
+        // submission with `waiting_for` untouched (legend pattern — the
+        // prompt stays). Re-running the SBA fixpoint (via the Priority
+        // resumption) finds the next player still needing assignment.
+        (
+            WaitingFor::SectorAssignment { player, creatures },
+            GameAction::AssignSectors { assignments },
+        ) => {
+            // V1: submission length equals offered length.
+            if assignments.len() != creatures.len() {
+                return Err(EngineError::InvalidAction(format!(
+                    "V1: sector assignment must name exactly {} creatures, got {}",
+                    creatures.len(),
+                    assignments.len()
+                )));
+            }
+            // V3: no duplicate creatures in the submission (before V2 so a
+            // duplicate reports here rather than as a set mismatch).
+            {
+                let mut seen = HashSet::new();
+                for assignment in assignments.iter() {
+                    if !seen.insert(assignment.creature) {
+                        return Err(EngineError::InvalidAction(format!(
+                            "V3: sector assignment names {:?} twice",
+                            assignment.creature
+                        )));
+                    }
+                }
+            }
+            // V2: offered set equals submitted set exactly (sort both;
+            // catches missing/extra).
+            {
+                let mut offered = creatures;
+                let mut submitted: Vec<ObjectId> = assignments.iter().map(|a| a.creature).collect();
+                offered.sort();
+                submitted.sort();
+                if offered != submitted {
+                    return Err(EngineError::InvalidAction(
+                        "V2: sector assignment must name exactly the offered creatures".to_string(),
+                    ));
+                }
+            }
+            // V4–V7, live re-validation per creature: on the battlefield
+            // (V4), still a creature (V5), still controlled by `player`
+            // (V6), still unassigned (V7).
+            for assignment in assignments.iter() {
+                let obj = match state.objects.get(&assignment.creature) {
+                    Some(obj) if obj.zone == Zone::Battlefield && obj.is_phased_in() => obj,
+                    _ => {
+                        return Err(EngineError::InvalidAction(format!(
+                            "V4: sector assignment names {:?}, which is not on the battlefield",
+                            assignment.creature
+                        )));
+                    }
+                };
+                if !obj
+                    .card_types
+                    .core_types
+                    .contains(&crate::types::card_type::CoreType::Creature)
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V5: sector assignment names {:?}, which is not a creature",
+                        assignment.creature
+                    )));
+                }
+                if obj.controller != player {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V6: sector assignment names {0:?}, which {1:?} does not control",
+                        assignment.creature, player
+                    )));
+                }
+                if obj.sector.is_some() {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V7: sector assignment names {:?}, which is already assigned",
+                        assignment.creature
+                    )));
+                }
+            }
+            for assignment in assignments.iter() {
+                if let Some(obj) = state.objects.get_mut(&assignment.creature) {
+                    obj.sector = Some(assignment.sector);
+                }
+            }
+            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority {
+                // CR 704.5u + CR 704.3 + CR 800.4j: the check that raised this choice can also have removed the active player.
                 player: super::engine::living_priority_seat(state),
             })
         }

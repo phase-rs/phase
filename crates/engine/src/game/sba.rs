@@ -16,6 +16,7 @@ use crate::types::game_state::{
     CommanderDamageEntry, GameState, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::keywords::Keyword;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -523,6 +524,21 @@ fn run_state_based_action_iterations(
             // CR 704.5x + CR 310.11: Battle with no (or illegal) protector —
             // controller chooses an appropriate protector; graveyard if none can be chosen.
             check_battle_protector(state, events, &mut any_performed, &battlefield_snapshot);
+            if mid_resolution_entry_pauses_sba(state) {
+                return (DepartureResume::Settled, performed || any_performed);
+            }
+
+            // CR 704.5u: If a creature isn't assigned to a sector, its
+            // controller assigns it to one — opponents assign first. Last
+            // prompting position: last-park-wins makes this the visible
+            // prompt when co-pending with legend/battle prompts (M1 pins it).
+            check_sector_assignment(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                waiting,
+            );
             if mid_resolution_entry_pauses_sba(state) {
                 return (DepartureResume::Settled, performed || any_performed);
             }
@@ -2988,6 +3004,101 @@ fn check_battle_protector(
                 });
                 return;
             }
+        }
+    }
+}
+
+/// CR 704.5u: If a creature isn't assigned to a sector, its controller assigns
+/// it to one. Opponents assign first: non-sculptor-controllers, then sculptor
+/// controllers, APNAP within each group (CR 101.4). One player per pass — the
+/// SBA fixpoint re-runs for the next player, or re-prompts if new unassigned
+/// creatures appeared (tokens, late entry).
+///
+/// Group key (pinned): controls a phased-in battlefield permanent with space
+/// sculptor — the permanent half of liveness. Stack/waiting ability sources
+/// do not move players between groups.
+///
+/// Last prompting position in the pass (wired after the battle-protector
+/// check): when co-pending with legend/battle prompts this is the VISIBLE
+/// prompt — last-park-wins (`set_waiting_for` overwrites unconditionally and
+/// parking sets nothing, so the loop exits with the last park showing).
+/// Sector prompts drain first (one player per fixpoint round), then
+/// legend/battle re-park.
+///
+/// Emits no event (derived-state write; the wipe half likewise emits none),
+/// and a park leaves `any_performed` untouched (legend/battle pattern).
+fn check_sector_assignment(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    any_performed: &mut bool,
+    battlefield_snapshot: &[ObjectId],
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) {
+    let _ = events;
+    let _ = any_performed;
+    // Per-check liveness, threading the pass's waiting batch (never `&[]`):
+    // `check_zero_loyalty` runs before this check and can flip live→dead
+    // mid-pass. Mutual exclusion with the wipe: if the wipe fired, the
+    // sculptor precondition fails and there is no prompt.
+    if !space_sculptor_is_live(state, waiting) {
+        return;
+    }
+    // Unassigned battlefield creatures in ascending id order — the parked
+    // payload order. No singleton-choice fast path: a 3-way choice is never
+    // vacuous (unlike battle's, deliberately not mirrored).
+    let mut unassigned: Vec<ObjectId> = battlefield_snapshot
+        .iter()
+        .copied()
+        .filter(|id| {
+            live_battlefield_object(state, id).is_some_and(|obj| {
+                obj.card_types.core_types.contains(&CoreType::Creature) && obj.sector.is_none()
+            })
+        })
+        .collect();
+    if unassigned.is_empty() {
+        return;
+    }
+    unassigned.sort();
+    // Sculptor-controller set: controls a phased-in battlefield permanent
+    // with space sculptor (mirrors the permanent half of liveness).
+    let sculptor_controllers: HashSet<PlayerId> = battlefield_snapshot
+        .iter()
+        .filter_map(|id| live_battlefield_object(state, id))
+        .filter(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
+        .map(|obj| obj.controller)
+        .collect();
+    // CR 101.4 APNAP from the active player via `next_player_in_turn_order`
+    // (Reversed-honoring, skips eliminated). The visited guard also covers
+    // an eliminated active seat, which the walker never returns to.
+    let mut apnap = vec![state.active_player];
+    let mut next = crate::game::players::next_player_in_turn_order(state, state.active_player);
+    while next != state.active_player && !apnap.contains(&next) {
+        apnap.push(next);
+        next = crate::game::players::next_player_in_turn_order(state, next);
+    }
+    // Two groups — non-sculptor-controllers first, then sculptor
+    // controllers — skipping eliminated players and players with no
+    // unassigned creatures. One player per pass: park and bare-return.
+    for group_sculptor in [false, true] {
+        for player in apnap.iter().copied() {
+            if !crate::game::players::is_alive(state, player) {
+                continue;
+            }
+            if sculptor_controllers.contains(&player) != group_sculptor {
+                continue;
+            }
+            let creatures: Vec<ObjectId> = unassigned
+                .iter()
+                .copied()
+                .filter(|id| {
+                    live_battlefield_object(state, id).is_some_and(|obj| obj.controller == player)
+                })
+                .collect();
+            if creatures.is_empty() {
+                continue;
+            }
+            state.set_waiting_for(WaitingFor::SectorAssignment { player, creatures });
+            return;
         }
     }
 }

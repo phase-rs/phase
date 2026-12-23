@@ -628,6 +628,7 @@ pub enum InteractionActionCode {
     CipherEncode,
     ChooseLegend,
     ChooseBattleProtector,
+    AssignSectors,
     SetAutoPass,
     CancelAutoPass,
     SetPhaseStops,

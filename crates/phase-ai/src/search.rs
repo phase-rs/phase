@@ -3233,6 +3233,12 @@ fn fallback_with_deadline(
             .first()
             .map(|&protector| GameAction::ChooseBattleProtector { protector }),
 
+        // CR 704.5u: DEFERRED(P6) — no policy ships; take whatever the
+        // engine issued, `None` on the empty stub (honest "no legal action").
+        WaitingFor::SectorAssignment { .. } => {
+            issued(|action| matches!(action, GameAction::AssignSectors { .. }))
+        }
+
         // Proliferate: choose nothing.
         WaitingFor::ProliferateChoice { .. } => Some(GameAction::SelectTargets {
             targets: Vec::new(),

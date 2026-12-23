@@ -34571,6 +34571,15 @@ pub enum WaitingFor {
         battle_id: ObjectId,
         candidates: Vec<PlayerId>,
     },
+    /// CR 704.5u: A creature that isn't assigned to a sector is assigned to one
+    /// by its controller. Opponents of the sculptor's controller assign first,
+    /// then sculptor controllers, APNAP within each group (CR 101.4). Parked
+    /// one player per SBA pass; the fixpoint re-runs for the next player.
+    /// Answered by `GameAction::AssignSectors`.
+    SectorAssignment {
+        player: PlayerId,
+        creatures: Vec<ObjectId>,
+    },
     /// CR 701.34a: Player chooses any number of permanents and/or players that have
     /// counters on them, then adds one counter of each kind already there.
     ProliferateChoice {
@@ -36094,6 +36103,7 @@ impl WaitingFor {
             WaitingFor::ChooseLegend { .. } => "ChooseLegend",
             WaitingFor::CommanderZoneChoice { .. } => "CommanderZoneChoice",
             WaitingFor::BattleProtectorChoice { .. } => "BattleProtectorChoice",
+            WaitingFor::SectorAssignment { .. } => "SectorAssignment",
             WaitingFor::ProliferateChoice { .. } => "ProliferateChoice",
             WaitingFor::TimeTravelChoice { .. } => "TimeTravelChoice",
             WaitingFor::AssistChoosePlayer { .. } => "AssistChoosePlayer",
@@ -36258,6 +36268,7 @@ impl WaitingFor {
             | WaitingFor::CompanionReveal { player, .. }
             | WaitingFor::ChooseLegend { player, .. }
             | WaitingFor::BattleProtectorChoice { player, .. }
+            | WaitingFor::SectorAssignment { player, .. }
             | WaitingFor::ProliferateChoice { player, .. }
             | WaitingFor::TimeTravelChoice { player, .. }
             | WaitingFor::AssistChoosePlayer { player, .. }
@@ -36561,6 +36572,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -36852,6 +36864,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -37079,6 +37092,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -45880,6 +45894,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
