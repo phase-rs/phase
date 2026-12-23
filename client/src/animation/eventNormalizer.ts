@@ -1,3 +1,4 @@
+import { withPreventedHits } from "./preventedHits.ts";
 import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
@@ -1117,7 +1118,8 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
-  let events = reported;
+  const { events: played, prevented } = withPreventedHits(reported);
+  let events = played;
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
@@ -1218,7 +1220,14 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
   const targetsIllegalReports: TargetsIllegalReport[] = [];
+  /** What a flurry shows as prevented: that part of every hit it presents. */
+  const carryPrevented = (step: AnimationStep, indices: Iterable<number>) => {
+    let total = 0;
+    for (const index of indices) total += prevented.get(events[index]) ?? 0;
+    if (total > 0) step.effects[0].prevented = total;
+  };
   for (const replacement of aggregateReplacements) {
+    carryPrevented(replacement.steps[0], replacement.skipIndices);
     for (const index of replacement.skipIndices) skipIndices.add(index);
   }
 
@@ -1240,6 +1249,7 @@ export function normalizeEvents(
       ? null
       : findFallbackRun(events, index, pacingMultipliers, heldLosses, skipIndices);
     if (fallbackRun) {
+      carryPrevented(fallbackRun.step, Array.from({ length: fallbackRun.nextIndex - index }, (_, at) => index + at));
       steps.push(fallbackRun.step);
       for (const consumed of fallbackRun.consumedIndices ?? []) skipIndices.add(consumed);
       index = fallbackRun.nextIndex - 1;
@@ -1276,6 +1286,8 @@ export function normalizeEvents(
     }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
+    const stopped = prevented.get(event);
+    if (stopped) effect.prevented = stopped;
     if (isBoardFlightEvent(event, options?.postEventState)) {
       // The event decides the candidate stack-layout time; the presenter drops
       // it when the slide or flight is not actually shown. A cancelled cast's

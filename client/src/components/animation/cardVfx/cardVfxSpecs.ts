@@ -71,6 +71,8 @@ export interface DamageStrikeSpec {
   origin: ResolvingOrigin;
   target: DamageStrikeTarget;
   amount: number;
+  /** All of it was prevented: the strike ends at the shield and marks nothing. */
+  caught?: true;
   pace: number;
   owningStepMs: number;
   /** True while this hit has not landed. */
@@ -275,7 +277,7 @@ function exileDissolveSpecFor(
 
 function damageStrikeSpecFor(
   event: AnimationEvent,
-  { pre, pace, owningStepMs, snapshotSeq }: CardFlightSpecContext,
+  { pre, pace, owningStepMs, snapshotSeq, prevented }: CardFlightSpecContext,
 ): DamageStrikeSpec | null {
   if (pace <= 0 || event.type !== "DamageDealt") return null;
   const cause = damageCauseOf(event, pre);
@@ -289,7 +291,9 @@ function damageStrikeSpecFor(
     if (!object) return null;
     target = { kind: "permanent", objectId: ref.Object, face: visibleAnimationImageSnapshot(object) };
   }
-  return { kind: "damage", ...cause, target, amount, pace, owningStepMs, snapshotSeq };
+  const strike = { kind: "damage" as const, ...cause, target, pace, owningStepMs, snapshotSeq };
+  // What was prevented sizes the strike that would have dealt it.
+  return amount === 0 && prevented ? { ...strike, amount: prevented, caught: true } : { ...strike, amount };
 }
 
 // CR 701.6a: to counter a spell or ability is to cancel it, removing it from

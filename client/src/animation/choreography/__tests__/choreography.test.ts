@@ -24,6 +24,7 @@ import { cancelPresentationTails } from "../../presentationTail.ts";
 import { rememberReleaseFromElement } from "../../releaseOrigin.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { formatLifeReadout, useDisplayedLife } from "../../../hooks/useDisplayedLife.ts";
+import { usePreventionCues } from "../../preventionCues.ts";
 
 const slams = vi.hoisted(() => ({
   impact: null as (() => void) | null,
@@ -1012,6 +1013,54 @@ describe("a combat pair's returning hit", () => {
     const { calls, scheduled } = present(() => null, [slamAtPlayer]);
     expect(scheduled).toEqual([]);
     expect(calls).toEqual(["particles.playerDamage", "landDamageHit:3:true"]);
+  });
+
+  describe("whose damage was prevented", () => {
+    const shields = () => usePreventionCues.getState().cues.map(({ amount, froms }) => [amount, froms.length]);
+    const caught = (hit: StepEffect, dealt = 0): StepEffect => {
+      if (hit.event.type !== "DamageDealt") throw new Error("expected a hit");
+      return { ...hit, event: { ...hit.event, data: { ...hit.event.data, amount: dealt } }, prevented: 3 };
+    };
+    beforeEach(() => usePreventionCues.setState({ cues: [] }));
+
+    it("still swings, and at contact shows only the shields", () => {
+      slams.knockbacks = 0;
+      const { calls, scheduled } = present(() => boardObjectElement(), [caught(strike(X, Y)), caught(strike(Y, X))]);
+
+      expect(slams.impact).not.toBeNull();
+      expect([shields(), scheduled]).toEqual([[], []]);
+      slams.impact!();
+      expect(shields()).toEqual([[3, 0], [3, 0]]);
+      expect(calls).toEqual([]);
+      expect(slams.knockbacks).toBe(0);
+    });
+
+    it("hurts as usual with what got through, and shields the rest", () => {
+      const { calls } = present(() => boardObjectElement(), [caught(slamAtPlayer, 2)]);
+      slams.impact!();
+      expect(shields()).toEqual([[3, 0]]);
+      expect(calls).toEqual(["particles.playerDamage", "landDamageHit:2:true"]);
+    });
+
+    it("shows the number of the half of an exchange that got through", () => {
+      const { calls } = present(() => boardObjectElement(), [caught(strike(X, Y)), strike(Y, X)]);
+      slams.impact!();
+      expect(shields()).toEqual([[3, 0]]);
+      expect(calls).toEqual(["float:-3:#ef4444"]);
+    });
+
+    it("shields at once, with a streak, a spell that nothing shows on its way", () => {
+      const { calls } = present(() => null, [caught(damageDealt)]);
+      expect(shields()).toEqual([[3, 1]]);
+      expect(calls).toEqual([]);
+    });
+
+    it("lands a prevented swarm as one shield", () => {
+      const swarm = effectFor({ type: "GroupedDamageFlurry", data: { player_id: 1, source_ids: [X], total_damage: 0, hit_count: 12 } });
+      const { calls, specs } = run({ ...swarm, prevented: 12 }, "accept");
+      expect(shields()).toEqual([[12, 0]]);
+      expect([calls, specs]).toEqual([["particles.damageFlurry"], []]);
+    });
   });
 
   it("shows both numbers at once when no card can slam", () => {

@@ -214,6 +214,8 @@ export interface CardFlightSpecContext {
   draw?: DrawPresentation;
   quietRemoval?: QuietRemovalTiming | null;
   reportedBattlefieldExit?: Zone | null;
+  /** How much of a hit was prevented (`StepEffect.prevented`). */
+  prevented?: number;
   quietRemovalPacing?: number;
   removalSignal?: AbortSignal;
   removalBounds?: PresentingBounds;

@@ -97,6 +97,9 @@ export interface StepEffect {
    *  the pre-event state. Absent for non-combat damage and for calls with no
    *  pre-event state (today's fixed slam). */
   strikeBand?: CombatStrikeBand;
+  /** How much of this hit was prevented. The hit's own amount is what was dealt: 0 when all of it was
+   *  prevented, and then it swings but hurts nothing (`withPreventedHits`). */
+  prevented?: number;
 }
 
 export interface AnimationStep {

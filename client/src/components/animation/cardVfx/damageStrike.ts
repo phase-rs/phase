@@ -56,6 +56,8 @@ import { jetGeometry, jetLength, jetPoint, MIST, WATER } from "./waterEffects.ts
 
 /** The impact, in seconds before pace: both causes land together. */
 const IMPACT_S = DAMAGE_CAUSE_IMPACT_MS / 1000;
+/** A strike a shield caught goes out against it, before its impact can spread. */
+const CAUGHT_TAIL_S = 0.08;
 /** The fireball gathers at its source this long, then flies until the impact. */
 export const FIRE_CHARGE_S = 0.14;
 /** A bolt takes this long to draw from its source to its target. */
@@ -326,6 +328,8 @@ export interface DamageStrikeParams {
   to: CardPose;
   /** The struck permanent; `null` for a player. */
   hit: DamageHitParams | null;
+  /** What a shield caught this strike over; it flies as it would have and marks nothing. */
+  caught?: "player" | "permanent";
   amount: number;
   tier: CardVfxTier;
   pace: number;
@@ -852,13 +856,13 @@ export function createDamageStrike(
   const impact = hit ? { u: rand(0.35, 0.65), v: rand(0.3, 0.55) } : { u: 0.5, v: 0.5 };
   const S = worldPoint(params.from, 0.5, 0.5);
   const T = worldPoint(params.to, impact.u, impact.v);
-  const scale = hit ? 0.8 + Math.min(params.amount, 8) * 0.07 : 0.7;
+  const scale = hit || params.caught === "permanent" ? 0.8 + Math.min(params.amount, 8) * 0.07 : 0.7;
   const dist = Math.hypot(T[0] - S[0], T[1] - S[1]) || 1;
   const dir: Vec2 = [(T[0] - S[0]) / dist, (T[1] - S[1]) / dist];
-  const { cause, to, tier, pace, onImpact, awaited } = params;
+  const { cause, to, tier, pace, onImpact, awaited, caught } = params;
   const contact = { atS: IMPACT_S, land: onImpact, redrawWhenLate: awaited };
   const timeline = new EffectClock(null, pace, contact);
-  const timing = { endS: IMPACT_S + TAIL_S[cause], pace, impact: contact, startMs: null, timeline };
+  const timing = { endS: IMPACT_S + (caught ? CAUGHT_TAIL_S : TAIL_S[cause]), pace, impact: contact, startMs: null, timeline };
   const look = (parts: EffectParts) =>
     CAUSES[cause]({
       ...parts,

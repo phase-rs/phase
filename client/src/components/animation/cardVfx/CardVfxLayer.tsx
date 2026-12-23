@@ -730,8 +730,9 @@ class CardVfxController {
       tier: this.tier,
       pace: spec.pace,
       awaited: spec.awaited,
+      caught: spec.caught && target.kind,
     };
-    if (target.kind === "player") {
+    if (target.kind === "player" || spec.caught) {
       scene.startDamageStrike({ ...strike, hit: null, onImpact });
       return;
     }
