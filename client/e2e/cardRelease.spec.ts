@@ -675,8 +675,8 @@ for (const [name, width, height, hasTouch] of [
       const extra = await detours(page);
       // Sent home to its old slot first, the card walks the length of the hand twice.
       for (const id of order) expect(extra[id].extra, id === first ? "the dropped card" : `card ${id}`).toBeLessThan(cardWidth / 4);
-      // The arc and the turning take a few pixels. A shift applied along a card's own tilt takes far more.
-      for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 12);
+      // The arc and the turning take up to 1.4% of a card's width. A shift applied along a card's own tilt takes over 3.5%.
+      for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 40);
       expect(await previewedOnItsWay(page, first), "the large preview flashed over the table").toBe(false);
 
       if (name !== "desktop") return;
