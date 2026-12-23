@@ -128,6 +128,49 @@ function isSameObject(a: ObjectIncarnationRef | null | undefined, b: ObjectIncar
   return a?.object_id === b?.object_id && a?.incarnation === b?.incarnation;
 }
 
+/** How far a resting finger can wander, in px: it is never quite still. A mouse that moves has moved. */
+const FINGER_REST_PX = 3;
+
+/** Where each pointer last came to, whether the stack's bubble was there, and whether it is a finger that landed on it and has not left it. */
+interface PointerRest { x: number; y: number; onCallout: boolean; landedOnCallout: boolean }
+const restByPointer = new Map<number, PointerRest>();
+
+function isCalloutAt(x: number, y: number): boolean {
+  return document.elementFromPoint?.(x, y)?.closest("[data-stack-callout]") != null;
+}
+
+/** The touchable card at a point, whether or not the stack's bubble covers it there. */
+function touchableUnderCallout(x: number, y: number): ObjectIncarnationRef | null {
+  return touchableAt(document.elementsFromPoint?.(x, y).find((element) => !element.closest("[data-stack-callout]")), x, y);
+}
+
+/**
+ * Whether the bubble a mouse had moved onto has left it: that uncovers the card, unlike a card
+ * sliding in. A window that moves under the mouse takes it to another client point.
+ */
+function calloutUncovered({ pointerId, clientX, clientY }: PointerEvent): boolean {
+  const rest = restByPointer.get(pointerId);
+  return rest?.onCallout === true && rest.x === clientX && rest.y === clientY && !isCalloutAt(clientX, clientY);
+}
+
+/**
+ * Whether the stack's bubble came over a resting pointer, or left a resting finger that had
+ * landed on it, rather than the pointer moving. That changes nothing: a pointer that rests on its
+ * card while the bubble slides over it and off again has touched it once, and a finger put down
+ * on the bubble has not touched the card the bubble leaves bare. A finger that has crossed the
+ * edge of a card's face, however little it moved, has not rested.
+ */
+function calloutMovedAt({ pointerId, pointerType, clientX: x, clientY: y }: PointerEvent): boolean {
+  const onCallout = isCalloutAt(x, y);
+  const rest = restByPointer.get(pointerId);
+  const isResting = rest !== undefined && Math.hypot(x - rest.x, y - rest.y) <= (pointerType === "touch" ? FINGER_REST_PX : 0);
+  if (rest && isResting && rest.onCallout !== onCallout && (onCallout || rest.landedOnCallout)
+    && isCalloutAt(rest.x, rest.y) === onCallout
+    && isSameObject(touchableUnderCallout(rest.x, rest.y), touchableUnderCallout(x, y))) return true;
+  restByPointer.set(pointerId, { x, y, onCallout, landedOnCallout: onCallout && pointerType === "touch" && (rest?.landedOnCallout ?? true) });
+  return false;
+}
+
 /**
  * Pointer `pointerId` is now over touchable `target` (or over none). Entering
  * a touchable object is one touch; staying on it is not another. A press on
@@ -353,8 +396,9 @@ function onPointerOver(event: PointerEvent): void {
   const element = event.pointerType === "mouse" ? elementAt(event) : event.target as Element | null;
   if (event.pointerType === "mouse") {
     if (!positionByPointer.has(event.pointerId)) return;
-    if (isSamePoint(event)) return noteStillMouse(event, element);
+    if (isSamePoint(event) && !calloutUncovered(event)) return noteStillMouse(event, element);
   }
+  if (calloutMovedAt(event)) return rememberPosition(event, element);
   endSlidContact(event, element);
   rememberPosition(event, element);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
@@ -374,7 +418,8 @@ function onPointerOver(event: PointerEvent): void {
  */
 function onPointerMove(event: PointerEvent): void {
   const element = elementAt(event);
-  if (event.pointerType === "mouse" && isSamePoint(event)) return noteStillMouse(event, element);
+  if (event.pointerType === "mouse" && isSamePoint(event) && !calloutUncovered(event)) return noteStillMouse(event, element);
+  if (calloutMovedAt(event)) return rememberPosition(event, element);
   endSlidContact(event, element);
   rememberPosition(event, element);
   pointerOverHit(event.pointerId, element, event.clientX, event.clientY);
@@ -432,6 +477,7 @@ function onPointerOut(event: PointerEvent): void {
   slidOff.delete(event.pointerId);
   pointerOverTouchable(event.pointerId, null);
   positionByPointer.set(event.pointerId, null);
+  restByPointer.delete(event.pointerId);
 }
 
 /** A lifted finger stops touching; its next contact is a new touch. */
@@ -440,6 +486,7 @@ function onPointerEnd(event: PointerEvent): void {
   leavePictureContact(event.pointerId);
   overByPointer.delete(event.pointerId);
   positionByPointer.delete(event.pointerId);
+  restByPointer.delete(event.pointerId);
 }
 
 const listeners: [string, (event: PointerEvent) => void][] = [
@@ -492,6 +539,7 @@ export function retainTouchTracking(): () => void {
     consumedEnd = undefined;
     overByPointer.clear();
     positionByPointer.clear();
+    restByPointer.clear();
     pictureContacts.clear();
     slidOff.clear();
   };

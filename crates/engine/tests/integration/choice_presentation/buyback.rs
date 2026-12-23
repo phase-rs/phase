@@ -79,6 +79,9 @@ pub(super) fn presented(r: &GameRunner, id: ObjectId, c: &str) -> Value {
 }
 
 pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str) -> Value {
+    family_view(r, id, c, json!({"type":"Once","keyword":keyword}))
+}
+pub(super) fn family_view(r: &GameRunner, id: ObjectId, c: &str, family: Value) -> Value {
     let state = r.state();
     let obj = &state.objects[&id];
     let before = checkpoint(state);
@@ -105,7 +108,7 @@ pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str)
         })
     });
     let mut expected = json!({
-        "question":{"type":"PayKeywordCost","keyword":keyword,"cost":price(c)},
+        "question":{"type":"PayKeywordCost","family":family,"cost":price(c)},
         "source":{"name":obj.name,"object_id":id},
         "trigger_events":[], "done_steps":[], "later_steps":[],
         "default_answer":null, "outcomes":outcomes
@@ -1166,11 +1169,11 @@ fn repeat_reload() {
             let (mut s, id) = board(name, budget);
             let fodder = card(&mut s, P1, "Memnite", Zone::Battlefield);
             let r = start(s, id);
-            let key = queued(&r, id, origin, 0);
+            let key = super::repeatable::admitted(&r, id, origin, 0);
             let mut r = restore(checkpoint(r.state()));
             bind_interaction_authority(r.state_mut(), InteractionSessionId("again".into()))
                 .unwrap();
-            assert_eq!(queued(&r, id, origin, 0), key);
+            assert_eq!(super::repeatable::admitted(&r, id, origin, 0), key);
             for ordinal in [true, false] {
                 let mut bad = r.state().clone();
                 let active = pending(&mut bad).additional_cost_prompt.as_mut().unwrap();
@@ -1179,6 +1182,7 @@ fn repeat_reload() {
                 } else {
                     active.grant_source = Some(fodder);
                 }
+                withheld(&bad);
                 let before = checkpoint(&bad);
                 assert!(matches!(
                     apply(&mut bad, P0, GameAction::DecideOptionalCost { index: i }),
@@ -1188,7 +1192,7 @@ fn repeat_reload() {
             }
             answer(&mut r, i);
             if i == 0 {
-                assert_eq!(queued(&r, id, origin, 1), key);
+                assert_eq!(super::repeatable::admitted(&r, id, origin, 1), key);
                 answer(&mut r, 1);
             }
             target_if_needed(&mut r, fodder);
@@ -1378,7 +1382,7 @@ fn buyback_serde() {
     ))
     .unwrap();
     assert_eq!(recorded, live_frames());
-    for frame in recorded.as_object().unwrap().values() {
+    for (name, frame) in recorded.as_object().unwrap() {
         let actor = frame["chooser"].as_u64().unwrap() as usize;
         assert!(frame["viewers"][1 - actor]
             .get("choice_presentation")
@@ -1386,6 +1390,14 @@ fn buyback_serde() {
         if let Some(view) = frame["viewers"][actor].get("choice_presentation") {
             let decoded: engine::game::derived_views::ChoicePresentation =
                 serde_json::from_value(view.clone()).unwrap();
+            assert_eq!(
+                view["question"]["family"],
+                if name == "Repeat" {
+                    json!({"type":"Repeatable","keyword":"Squad","declared":0,"next_total":1})
+                } else {
+                    json!({"type":"Once","keyword":"Buyback"})
+                }
+            );
             assert_eq!(serde_json::to_value(decoded).unwrap(), *view);
             assert_eq!(
                 view["question"]["cost"],
