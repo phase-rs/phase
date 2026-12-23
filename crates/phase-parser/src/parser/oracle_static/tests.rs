@@ -30954,7 +30954,7 @@ fn static_each_instant_and_sorcery_spell_you_cast_has_casualty() {
 
 #[test]
 fn static_creature_cards_not_on_battlefield_have_flash() {
-    // Leyline of Anticipation variant: "Creature cards you own that aren't on the battlefield have flash."
+    // Teferi, Mage of Zhalfir and Teferi, Druid of Argoth.
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
             .unwrap();
@@ -30975,22 +30975,9 @@ fn static_creature_cards_not_on_battlefield_have_flash() {
     }
 }
 
-// CR 611.3 + CR 205.1b + CR 109.4/CR 109.5: Dune Chanter — the compound-subject
-// off-battlefield-owned land-type static. "Lands you control" (battlefield,
-// controller-scoped) and "land cards you own that aren't on the battlefield"
-// (off-battlefield, owner-scoped) are independently resolvable subject
-// conjuncts, but the PREDICATE here (CR 613.1d Layer 4 `AddSubtype`) applies
-// through the Layer system, which only iterates battlefield objects.
-// `game/off_zone_characteristics.rs` is the sole off-battlefield continuous-
-// effect path and its allowlist is keyword-only (`AddKeyword` and siblings) —
-// it has no notion of `AddSubtype`. Folding the off-battlefield conjunct into
-// `affected` here would make the static CLAIM a scope the engine cannot
-// realize, silently under-delivering while looking fully parsed — worse than
-// not claiming it at all. So this line must decline entirely rather than
-// produce a partial or over-scoped static (mirrors the established precedent
-// on Arcane Adaptation/Maskwood Nexus/Rukarumel, whose off-battlefield "same
-// is true for..." tail is left as an `Unimplemented` residual for the same
-// engine-capability reason).
+// CR 611.3 + CR 205.1b + CR 109.5: Dune Chanter. "Lands you control" and "land cards you own that
+// aren't on the battlefield" are separate subject conjuncts, and no handler parses the second for
+// a land type change. The whole line must decline rather than parse with only the first conjunct.
 #[test]
 fn dune_chanter_compound_off_battlefield_type_change_declines_rather_than_misrepresent() {
     let result = parse_static_line(
@@ -31026,7 +31013,7 @@ fn parse_dune_chanter_full_oracle_gaps_off_battlefield_line_preserves_siblings()
     });
     assert!(
         !has_wrong_desert_static,
-        "must not claim the Desert grant at all until off-battlefield type-changing effects are realizable: {:?}",
+        "must not claim the Desert grant while the off-battlefield conjunct is unparsed: {:?}",
         result.statics
     );
 
@@ -31071,36 +31058,39 @@ fn single_subject_additive_land_type_static_not_hijacked_by_compound_conjunct_br
     );
 }
 
-// No-regression: `parse_owned_off_battlefield_subject_filter` was extracted
-// from `parse_spells_have_keyword`'s Pattern 2 (Leyline of Anticipation class)
-// as a behavior-preserving refactor — the filter's controller and off-
-// battlefield zone scoping must be byte-for-byte the same after extraction,
-// not just the coarse `type_filters.contains(Creature)` the older test checks.
+// SHAPE. CR 108.2 + CR 108.3 + CR 400.1: Teferi, Mage of Zhalfir's grant covers cards its
+// controller owns in every zone but the battlefield, whoever casts them.
 #[test]
-fn spells_have_keyword_pattern2_owned_off_battlefield_filter_shape_preserved() {
-    use crate::types::zones::Zone;
-
+fn owned_off_battlefield_flash_grant_covers_every_zone_but_the_battlefield() {
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
-            .expect("Leyline of Anticipation-style flash grant must still parse");
-    match &def.affected {
-        Some(TargetFilter::Typed(tf)) => {
-            assert!(tf.type_filters.contains(&TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(
-                tf.properties
-                    .iter()
-                    .any(|p| matches!(p, FilterProp::InAnyZone { zones }
-                    if zones.contains(&Zone::Hand)
-                        && zones.contains(&Zone::Graveyard)
-                        && zones.contains(&Zone::Exile)
-                        && zones.contains(&Zone::Command))),
-                "must carry the off-battlefield zone scope: {:?}",
-                tf.properties
-            );
-        }
-        other => panic!("Expected Some(Typed filter), got {other:?}"),
-    }
+            .expect("Teferi's flash grant parses");
+    let Some(TargetFilter::Typed(tf)) = &def.affected else {
+        panic!("expected a typed filter, got {:?}", def.affected)
+    };
+    assert_eq!(tf.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(tf.controller, None);
+    assert_eq!(
+        tf.properties,
+        vec![
+            FilterProp::Owned {
+                controller: ControllerRef::You,
+            },
+            FilterProp::RepresentedByCard,
+            FilterProp::InAnyZone {
+                zones: vec![
+                    Zone::Library,
+                    Zone::Hand,
+                    Zone::Graveyard,
+                    Zone::Stack,
+                    Zone::Exile,
+                    Zone::Command,
+                ],
+            },
+        ]
+    );
+    // CR 113.6: the static functions while Teferi is on the battlefield.
+    assert_eq!(def.active_zones, vec![Zone::Battlefield]);
 }
 
 // `parse_owned_off_battlefield_subject_filter` must be all-consuming: it is
@@ -31123,6 +31113,14 @@ fn owned_off_battlefield_subject_filter_declines_trailing_garbage() {
         )
         .is_none(),
         "leading noise before the type phrase must not be silently dropped either"
+    );
+    // Synthetic; nearest printed card Teferi, Mage of Zhalfir.
+    assert!(
+        parse_owned_off_battlefield_subject_filter(
+            "Instant and sorcery cards you own that aren't on the battlefield"
+        )
+        .is_none(),
+        "a type phrase that isn't one typed filter must not lose the owner and the zones"
     );
     assert!(
         parse_owned_off_battlefield_subject_filter(

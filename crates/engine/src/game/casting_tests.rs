@@ -19331,7 +19331,7 @@ fn cast_with_keyword_flash_allows_creature_spell_outside_normal_timing() {
         &mut state,
         CardId(23),
         PlayerId(0),
-        "Leyline".to_string(),
+        "Teferi, Mage of Zhalfir".to_string(),
         Zone::Battlefield,
     );
     state
