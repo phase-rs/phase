@@ -1742,4 +1742,38 @@ describe("P2P draft guest receive ordering", () => {
     expect(events.some((event) => event.type === "viewUpdated")).toBe(true);
     expect(guest.view).toEqual(view(2));
   });
+
+  it("changes nothing for a FIFO selection sent by the host", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const decode = vi.spyOn(protocol, "decodeDraftWireMessage");
+    const { guest, conn, events } = createGuest({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+    const initialized = guest.initialize();
+    await conn.receiveRaw(rawMessage(welcome(view(1))));
+    await initialized;
+    events.length = 0;
+    const decodes = decode.mock.calls.length;
+
+    await conn.receiveRaw(rawMessage({
+      type: "draft_fifo_select",
+      requestId: "r-1",
+      selection: {
+        prompt_id: FIFO_PROMPT,
+        picked_card_instance_ids: ["c1"],
+        burned_card_instance_ids: [],
+        effect_card_instance_ids: [],
+      },
+    }));
+
+    // Reach: the frame reached the production decoder and decoded.
+    expect(decode.mock.calls.length).toBe(decodes + 1);
+    expect(warn.mock.calls
+      .filter(([label]) => label === "[DraftPeerSession] decode error:")
+      .map(([, error]) => String(error))).toEqual([]);
+    expect(events).toEqual([]);
+
+    // The session stays current: a later legacy view is still installed.
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view: view(2) }));
+    expect(events.some((event) => event.type === "viewUpdated")).toBe(true);
+    expect(guest.view).toEqual(view(2));
+  });
 });
