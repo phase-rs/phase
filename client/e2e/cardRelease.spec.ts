@@ -608,6 +608,7 @@ const previewedOnItsWay = (page: Page, id: number) => page.evaluate((id) => {
 
 for (const [name, width, height, hasTouch] of [
   ["desktop", 1920, 1080, false], ["small window", 1100, 700, false], ["low window", 1200, 480, false], ["iPad landscape, finger", 1024, 768, true],
+  ["large iPad, finger", 1366, 1024, true],
 ] as const) {
   test.describe(`${name}, reorder path`, () => {
     test.use({ viewport: { width, height }, hasTouch });
@@ -677,7 +678,6 @@ for (const [name, width, height, hasTouch] of [
       // The arc and the turning take a few pixels. A shift applied along a card's own tilt takes far more.
       for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 12);
       expect(await previewedOnItsWay(page, first), "the large preview flashed over the table").toBe(false);
-      expect(await centreMoved(page), "the whole hand and the bar slid aside").toBeLessThan(1);
 
       if (name !== "desktop") return;
       await test.step("a card on the board hovered before the dropped one has landed still shows its preview", async () => {
@@ -720,6 +720,31 @@ for (const [name, width, height, hasTouch] of [
         expect(faceX, "the pointer reached the land").not.toBeNull();
         expect(Math.abs(faceX! - rest), "the card was still on its way then").toBeGreaterThan(3);
       });
+    });
+
+    test("the hand and the bar stay where they are when a card is dropped at either end", async ({ page }) => {
+      await loadHand(page, 2);
+      const order = await shownHand(page);
+      const pointer = await pointerOf(page);
+      const drop = async (id: number, on: number, past: number, expected: number[]) => {
+        const from = await pointOn(page, id);
+        const to = await pointOn(page, on);
+        await pointer.down(from.x, from.y);
+        await pointer.to(to.x + past, from.y);
+        await page.waitForTimeout(500);
+        await recordHandPaths(page);
+        await page.waitForTimeout(50);
+        await pointer.up();
+        await expect.poll(() => shownHand(page)).toEqual(expected);
+        // Longer than the hand takes to find its centre again.
+        await page.waitForTimeout(1000);
+        return centreMoved(page);
+      };
+      const [first, second, third, fourth, last] = order;
+      const right = await drop(first, last, 5, [second, third, fourth, first, last]);
+      await restingHand(page);
+      const left = await drop(first, second, -5, order);
+      expect({ right, left }).toEqual({ right: 0, left: 0 });
     });
 
     test("a dropped card caught on its way still ends in a slot, and so does every other card", async ({ page }) => {

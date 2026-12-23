@@ -193,7 +193,7 @@ describe("useCardGesture", () => {
     await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
     stop();
     expect(shown).toBe(0);
-    act(() => useUiStore.getState().inspectObject(null));
+    act(() => useUiStore.getState().dismissPreview());
   });
 
   it("holds back only the hand's own hover while a reordered card is on its way", async () => {
