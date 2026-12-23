@@ -19,8 +19,8 @@ use serde_json::Value;
 const OWNER: PlayerId = PlayerId(0);
 const FOE: PlayerId = PlayerId(1);
 
-/// Four seats and every event of one turn: Flamewar's intel counters on two cards exiled face
-/// down, Battlegrowth on a Bears that Cloudshift blinked, Fate Transfer moving that counter to
+/// Four seats, and every event from the first main phase of the turn after Flamewar was cast:
+/// Flamewar's intel counters on two cards exiled face down, Battlegrowth on a Bears that Cloudshift blinked, Fate Transfer moving that counter to
 /// another Bears, and Unexpected Fangs on a manifested card, with All Will Be One's trigger for
 /// both of its counters still on the stack.
 pub struct Board {
@@ -66,18 +66,23 @@ fn act(runner: &mut GameRunner, action: GameAction, events: &mut Vec<GameEvent>)
     events.extend(result.events);
 }
 
-/// Passes priority, aiming triggers at `FOE`, until `done`.
+/// Passes priority without attacking or blocking, aiming triggers at `FOE`, until `done`.
 fn pass_until(
     runner: &mut GameRunner,
     events: &mut Vec<GameEvent>,
     done: impl Fn(&GameState) -> bool,
 ) {
-    for _ in 0..100 {
+    // A round of four turns takes the most passes.
+    for _ in 0..400 {
         if done(runner.state()) {
             return;
         }
         let action = match &runner.state().waiting_for {
             WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
             WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
                 assignments: vec![],
             },
@@ -115,6 +120,9 @@ pub fn board(db: &CardDatabase) -> Board {
     let growth = scenario.add_real_card(OWNER, "Battlegrowth", Zone::Hand, db);
     let transfer = scenario.add_real_card(OWNER, "Fate Transfer", Zone::Hand, db);
     let fangs = scenario.add_real_card(OWNER, "Unexpected Fangs", Zone::Hand, db);
+    // One card for each seat's draw while the turn comes round. The first card added is on top.
+    let draws = [0, 1, 2, 3]
+        .map(|seat| scenario.add_real_card(PlayerId(seat), "Forest", Zone::Library, db));
     // Names found nowhere else on the board.
     let library: Vec<(ObjectId, String)> = [
         "Serra Angel",
@@ -132,17 +140,21 @@ pub fn board(db: &CardDatabase) -> Board {
     let mut events = Vec::new();
 
     add_mana(&mut runner, &[ManaType::Black, ManaType::Red]);
-    let cast = runner
+    runner
         .cast(flamewar)
         .alternative_cast(AlternativeCastDecision::Alternative)
         .resolve();
-    events.extend_from_slice(cast.events());
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&flamewar)
-        .expect("Flamewar")
-        .summoning_sick = false;
+    // CR 302.6: Flamewar has no haste, so it attacks on its controller's next turn.
+    let cast_on = runner.state().turn_number;
+    pass_until(&mut runner, &mut events, |state| {
+        state.turn_number > cast_on
+            && state.active_player == OWNER
+            && state.phase == Phase::PreCombatMain
+            && at_empty_priority(state)
+    });
+    let in_hand = |id: &ObjectId| runner.state().objects[id].zone == Zone::Hand;
+    assert!(draws.iter().all(in_hand), "every seat drew its Forest");
+    events.clear();
     events.extend(runner.advance_to_phase_collecting_events(Phase::DeclareAttackers));
     let attack = runner
         .declare_attackers(&[(flamewar, AttackTarget::Player(FOE))])

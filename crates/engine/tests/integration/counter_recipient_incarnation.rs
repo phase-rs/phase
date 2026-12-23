@@ -286,22 +286,30 @@ fn suspended_time_counters_name_no_permanent() {
     assert_eq!(runner.state().objects[&search].zone, Zone::Exile);
     assert_eq!(added(&events, search), [(2, None)]);
 
-    // P0's next turn begins.
-    let state = runner.state_mut();
-    state.turn_number += 2;
-    state.phase = Phase::Untap;
-    state.active_player = P0;
-    state.priority_player = P0;
-    state.waiting_for = WaitingFor::Priority { player: P0 };
-    let mut events = runner.advance_to_phase_collecting_events(Phase::Upkeep);
-    for _ in 0..10 {
-        if runner.state().stack.is_empty() {
+    // On to P0's next upkeep, until the suspend trigger has resolved.
+    let suspended_on = runner.state().turn_number;
+    let mut events = Vec::new();
+    for _ in 0..200 {
+        let state = runner.state();
+        if state.turn_number > suspended_on
+            && state.active_player == P0
+            && state.phase == Phase::Upkeep
+            && state.stack.is_empty()
+        {
             break;
         }
-        let passed = runner.act(GameAction::PassPriority).expect("pass priority");
-        events.extend(passed.events);
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            other => panic!("the test has no answer to {other:?}"),
+        };
+        events.extend(runner.act(action).expect("the turn goes on").events);
     }
-    assert_eq!(runner.state().phase, Phase::Upkeep);
+    let state = runner.state();
+    assert_eq!((state.active_player, state.phase), (P0, Phase::Upkeep));
     assert_eq!(runner.state().objects[&search].zone, Zone::Exile);
     assert_eq!(removed(&events, search), [(1, None)]);
 }
