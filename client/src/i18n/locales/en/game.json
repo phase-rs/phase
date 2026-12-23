@@ -1334,6 +1334,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",

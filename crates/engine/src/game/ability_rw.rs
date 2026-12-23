@@ -3405,11 +3405,14 @@ fn legacy_effect(x: &Effect) -> bool {
         // CR 725.1 + CR 115.1: "target opponent becomes the monarch".
         | Effect::BecomeMonarch { target }
         | Effect::GrantCastingPermission { target, .. }
-        | Effect::AddTargetReplacement { target, .. }
         | Effect::DiscardCard { target, .. }
         // CR 122.1 + CR 603.2c: only the reproduction target carries a legacy tag;
         // the per-kind magnitude is a plain enum with no batch-prompt semantics.
         | Effect::ReproduceEventCounters { target, .. } => legacy_target_filter(target),
+
+        Effect::AddTargetReplacement { target, .. } => {
+            target.filter().is_some_and(legacy_target_filter)
+        }
 
         Effect::PutOnTopOrBottom {
             target,

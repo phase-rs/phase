@@ -1298,6 +1298,8 @@
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
       "rematch": "Revanche",
+      "saveLog": "Enregistrer le journal",
+      "saveReplay": "Enregistrer le replay",
       "viewBoard": "Voir le plateau",
       "showResults": "Voir les résultats",
       "reviewBanner": "Partie terminée : consultation du plateau",

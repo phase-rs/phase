@@ -49,7 +49,7 @@
 //! `Effect`, `QuantityRef`, `QuantityExpr`, `AbilityCondition`, `TargetFilter`,
 //! `ObjectScope`, `TriggerCondition`, `TriggerDefinition`, `DelayedTriggerCondition`,
 //! `Duration` (its `ForAsLongAs` `StaticCondition`), `StaticCondition`, `PlayerFilter`,
-//! `ReplacementCondition`, the target-count and target-set specs (`MultiTargetSpec`,
+//! `ReplacementCondition`, `ReplacementRecipient`, the target-count and target-set specs (`MultiTargetSpec`,
 //! `TargetSelectionConstraint`), the loop and modal headers (`RepeatContinuation`,
 //! `ModalChoice`), and the player scope selectors (`PlayerScope`, `ControllerRef`,
 //! `CountScope`). The `ResolvedAbility` and `ModalChoice` fields are destructured
@@ -109,12 +109,13 @@ use crate::types::ability::{
     NameStickerSet, ObjectScope, ParsedCondition, PendingEntersModifications,
     PerpetualGrantModification, PerpetualModification, PlayerFilter, PlayerScope, PtValue,
     QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
-    ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility, SearchSelectionConstraint,
-    SolveCondition, SpellCastingOption, SpellStackToGraveyardReplacement, StaticCondition,
-    TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
-    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TurnWindow, TypedFilter,
-    UnlessPayModifier, UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause,
-    ZoneChangeOccurrence, ZoneChoiceCandidateSource, ZoneOwner,
+    ReplacementRecipient, ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility,
+    SearchSelectionConstraint, SolveCondition, SpellCastingOption,
+    SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
+    TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
+    TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
+    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChangeOccurrence, ZoneChoiceCandidateSource,
+    ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -2266,7 +2267,13 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             replacement,
             target,
         } => Axes::CONSERVATIVE
-            .or(scan_target_filter(target, target_ctx, mode))
+            .or(match target {
+                ReplacementRecipient::Filter(filter) => {
+                    scan_target_filter(filter, target_ctx, mode)
+                }
+                // A prior instruction result, not a filter or triggering-event read.
+                ReplacementRecipient::PriorDamageRecipients => Axes::NONE,
+            })
             .or(replacement_definition_axes(
                 replacement,
                 None,
