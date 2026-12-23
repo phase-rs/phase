@@ -844,10 +844,31 @@ pub enum FixedCostKeyword {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+pub enum KeywordCostFamily {
+    Once {
+        keyword: FixedCostKeyword,
+    },
+    Repeatable {
+        keyword: RepeatableCostKeyword,
+        declared: u32,
+        next_total: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatableCostKeyword {
+    /// CR 702.157a: one more squad declaration.
+    Squad,
+    /// CR 702.56a: one more replicate declaration.
+    Replicate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
 pub enum ChoiceQuestion {
     /// CR 601.2b: announce this addition before payment.
     PayKeywordCost {
-        keyword: FixedCostKeyword,
+        family: KeywordCostFamily,
         cost: ManaCost,
     },
     /// CR 702.33a: the offered addition, before determining the total cost.
@@ -1279,11 +1300,16 @@ fn optional_cost_presentation(
         {
             return None;
         }
-        let (keyword, cost) = match origin {
+        let (family, cost) = match origin {
             AdditionalCostOrigin::Other => {
                 let price = casting_costs::buyback_declaration(state)?;
                 casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
-                (FixedCostKeyword::Buyback, price)
+                (
+                    KeywordCostFamily::Once {
+                        keyword: FixedCostKeyword::Buyback,
+                    },
+                    price,
+                )
             }
             AdditionalCostOrigin::Offspring => {
                 let price = casting_costs::offspring_declaration(state)?;
@@ -1294,12 +1320,33 @@ fn optional_cost_presentation(
                 {
                     return None;
                 }
-                (FixedCostKeyword::Offspring, price)
+                (
+                    KeywordCostFamily::Once {
+                        keyword: FixedCostKeyword::Offspring,
+                    },
+                    price,
+                )
+            }
+            AdditionalCostOrigin::Squad | AdditionalCostOrigin::Replicate => {
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                {
+                    return None;
+                }
+                let (keyword, price, declared) =
+                    casting_costs::repeatable_declaration(state, *origin, &seen.keywords)?;
+                (
+                    KeywordCostFamily::Repeatable {
+                        keyword,
+                        declared,
+                        next_total: declared.checked_add(1)?,
+                    },
+                    price,
+                )
             }
             AdditionalCostOrigin::Kicker
             | AdditionalCostOrigin::Casualty
-            | AdditionalCostOrigin::Squad
-            | AdditionalCostOrigin::Replicate
             | AdditionalCostOrigin::Conspire
             | AdditionalCostOrigin::Bargain
             | AdditionalCostOrigin::Teamwork
@@ -1307,7 +1354,7 @@ fn optional_cost_presentation(
             | AdditionalCostOrigin::Printed => return None,
         };
         (
-            ChoiceQuestion::PayKeywordCost { keyword, cost },
+            ChoiceQuestion::PayKeywordCost { family, cost },
             [
                 outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
                 outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
