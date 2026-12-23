@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { cancelFrame, frame } from "framer-motion";
+import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
@@ -643,7 +643,9 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
-  it("does not jump when a card at the edge of the screen turns out sideways while the zoom glides there", async () => {
+  it.each([
+    ["sideways", 1], ["sideways", 4], ["sideways", 10], ["upright", 1], ["upright", 4], ["upright", 10],
+  ] as const)("does not jump when a card at the edge of the screen turns out %s after frame %s of the glide there", async (way, frames) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
       id: Number(id), zone: "Hand", name: String(name), printed_ref: { oracle_id: `oracle-${id}`, face_name: String(name) },
@@ -662,6 +664,9 @@ describe("CardPreview chosen attributes", () => {
       document.body.append(source);
       return source;
     });
+    // Before its art turns, the second card lies the other way.
+    const artOf = { sideways: "oracle-212", upright: null };
+    previewArt.rotatedOracleId = artOf[way === "sideways" ? "upright" : "sideways"];
     const preview = (index: number, late = false) => (
       <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} faceIndex={late ? 0 : undefined} />
     );
@@ -669,28 +674,39 @@ describe("CardPreview chosen attributes", () => {
     const width = () => Number.parseFloat(zoom().querySelector<HTMLElement>("[data-hand-preview-frame]")!.parentElement!.style.width);
     const middle = () => Number.parseFloat(zoom().style.left) + width() / 2
       + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom().style.transform)?.[1] ?? "0");
-    const seen: { x: number; width: number }[] = [];
-    const sample = () => { seen.push({ x: middle(), width: width() }); };
+    const seen: { x: number; width: number; time: number }[] = [];
+    let turn = () => {};
+    const sample = () => {
+      seen.push({ x: middle(), width: width(), time: frameData.timestamp });
+      // The test's own clock, so a slow machine doesn't end the glide early. The art turns right
+      // behind a painted frame, and the next one is painted at the same time: the glide adds
+      // nothing to the difference between the two.
+      if (seen.length === frames) turn();
+      else frameData.timestamp += 1000 / 60;
+    };
     try {
       const { rerender } = render(preview(0));
       await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
-      const upright = width();
+      turn = () => {
+        previewArt.rotatedOracleId = artOf[way];
+        act(() => rerender(preview(1, true)));
+      };
+      MotionGlobalConfig.useManualTiming = true;
       rerender(preview(1));
       frame.postRender(sample, true);
-      await waitFor(() => expect(seen.length).toBeGreaterThan(3), { interval: 5, timeout: 3000 });
-      expect(zoom().style.transform, "it still glides").not.toBe("none");
-      previewArt.rotatedOracleId = "oracle-212";
-      rerender(preview(1, true));
-      await waitFor(() => expect(zoom().style.transform).toBe("none"), { timeout: 3000 });
+      await waitFor(() => {
+        expect(seen.length).toBeGreaterThan(frames + 1);
+        expect(zoom().style.transform).toBe("none");
+      }, { timeout: 3000 });
 
-      const turned = seen.findIndex((at) => at.width !== upright);
-      expect(turned).toBeGreaterThan(0);
+      const [before, after] = seen.slice(frames - 1);
+      expect(after.time, "both frames are painted at the same time of the glide").toBe(before.time);
+      expect(Math.abs(after.width - before.width) / 2, "the face changes its shape between them").toBeGreaterThan(50);
+      expect(after.x, "the middle stays where it was").toBeCloseTo(before.x, 0);
+      expect(before.x - middle(), "the zoom was still on its way").toBeGreaterThan(50);
       expect(zoom().style.left).toBe("16px");
-      // Half the difference in width is 64 px. The glide itself goes left and never back.
-      const growth = (seen[turned].width - upright) / 2;
-      expect(growth).toBeGreaterThan(50);
-      expect(seen[turned].x - seen[turned - 1].x).toBeLessThan(growth / 2);
     } finally {
+      MotionGlobalConfig.useManualTiming = false;
       cancelFrame(sample);
       for (const source of sources) source.remove();
     }
