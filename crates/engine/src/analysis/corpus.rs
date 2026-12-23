@@ -307,7 +307,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Mikaeus, the Unhallowed", "Triskelion"],
             family: ResourceFamily::Damage,
             win_kind: WinKind::LethalDamage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_mikaeus_triskelion),
+            spec: offer(9, drive_mikaeus_triskelion),
         },
         ComboRow {
             name: "Sanguine Bond + Exquisite Blood",
@@ -442,8 +442,11 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Combat Celebrant", "Helm of the Host"],
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
-            spec: deferred(
-                Deferral::NotReached(NotReached::NoSpanNamed),
+            spec: refused(
+                Cover(FodderGrowth([
+                    vec![GrownNotInert, NonObjectRemainder],
+                    vec![GrownNotInert, NonObjectRemainder],
+                ])),
                 drive_celebrant_helm,
             ),
         },
@@ -3060,6 +3063,13 @@ impl Board {
         played(self.runner, self.stop, self.play, self.score)
     }
 
+    /// The board played to its reading, and the state it stopped at.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn played_to(mut self) -> (Option<Driven>, GameState) {
+        let reading = answer_to_offer(&mut self.runner, self.stop, scored(self.play, self.score));
+        (reading, self.runner.state().clone())
+    }
+
     /// The board played with P1 armed with `response` under `stance`: the reading and the final
     /// state.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -3303,6 +3313,20 @@ fn widest_attack(state: &GameState) -> Option<GameAction> {
             _ => (0, std::cmp::Reverse(*at)),
         })
         .map(|(_, action)| action)
+}
+
+/// The newest Combat Celebrant attacks P1 alone, so each repetition attacks with what it made.
+fn newest_celebrant_attack(state: &GameState) -> Option<GameAction> {
+    if !matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+        return None;
+    }
+    Some(GameAction::DeclareAttackers {
+        attacks: vec![(
+            newest(state, "Combat Celebrant")?,
+            crate::game::combat::AttackTarget::Player(P1),
+        )],
+        bands: vec![],
+    })
 }
 
 /// A two-seat board at P0's precombat main, each library `library` Islands deep.
@@ -3916,7 +3940,7 @@ fn drive_marwyn_sword(db: &CardDatabase) -> Option<Driven> {
 
 /// Triskelion "Remove a +1/+1 counter from this creature: It deals 1 damage to any target" under
 /// Mikaeus' undying, cast from hand.
-fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn mikaeus_triskelion_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(
         &mut sc,
@@ -3927,10 +3951,10 @@ fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
     )?;
     put(&mut sc, db, P0, "Triskelion", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 6)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -3941,7 +3965,7 @@ fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
                     .and_then(|id| ab_id(s, id, nonmana))
             })
         },
-        |s, a| {
+        score: |s, a| {
             let counters = on_bf(s, "Triskelion")
                 .first()
                 .map_or(0, |id| plus_counters(s, *id));
@@ -3951,7 +3975,11 @@ fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
                 names_card(s, a, "Triskelion")
             }
         },
-    )
+    })
+}
+
+fn drive_mikaeus_triskelion(db: &CardDatabase) -> Option<Driven> {
+    mikaeus_triskelion_board(db)?.played()
 }
 
 /// Sanguine Bond's "Whenever you gain life, target opponent loses that much life" and Exquisite
@@ -4409,7 +4437,7 @@ pub(crate) fn celebrant_helm_board(db: &CardDatabase, armed: Option<&Response>) 
     Some(Board {
         runner,
         stop: 40,
-        play: widest_attack,
+        play: newest_celebrant_attack,
         score: |s, a| match a {
             GameAction::ChooseExert { exert } => i32::from(*exert) * 3,
             _ => names_id(a, newest(s, "Combat Celebrant")) * 2 + accepts(a),

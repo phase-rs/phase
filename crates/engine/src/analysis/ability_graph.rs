@@ -1314,6 +1314,12 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         }),
         // CR 500.7: a turn-begin trigger fires once per turn.
         TriggerMode::TurnBegin => Some(AxisKey::ExtraTurn),
+        // CR 701.43d + CR 508.1g + CR 607.2h: the trigger linked to "you may exert [this
+        // creature] as it attacks" fires only as it attacks; a creature exerted some other way
+        // (as a cost) needs no combat.
+        TriggerMode::Exerted => {
+            matches!(trig.valid_card, Some(TargetFilter::SelfRef)).then_some(AxisKey::Combat)
+        }
         // ----- remaining modes with no modeled producer ⇒ inert (None) -----
         TriggerMode::ChangesController { .. }
         | TriggerMode::DamageReceived
@@ -1354,7 +1360,6 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::TakesInitiative
         | TriggerMode::LosesGame
         | TriggerMode::Championed
-        | TriggerMode::Exerted
         | TriggerMode::Crewed
         | TriggerMode::Crews
         | TriggerMode::Saddled
@@ -3967,6 +3972,42 @@ mod tests {
             cycle_holds(&names, "Molten Lavamancer", AbilitySlot::Trigger(0)),
             "reach: a noncombat damage source closes the cycle the combat did not"
         );
+    }
+
+    /// CR 701.43d + CR 508.1g: a trigger linked to exerting its creature as it attacks consumes
+    /// the combat axis, so Combat Celebrant's added combat phase closes its cycle; "whenever you
+    /// exert a creature" stays inert.
+    #[test]
+    fn a_self_exert_trigger_consumes_combat_and_an_exert_watcher_does_not() {
+        let exert_axes = |name: &str| -> Vec<(bool, Option<AxisKey>)> {
+            face(name)
+                .triggers
+                .iter()
+                .filter(|trig| trig.mode == TriggerMode::Exerted)
+                .map(|trig| {
+                    (
+                        matches!(trig.valid_card, Some(TargetFilter::SelfRef)),
+                        trigger_axis(trig),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            exert_axes("Combat Celebrant"),
+            [(true, Some(AxisKey::Combat))]
+        );
+        assert_eq!(
+            exert_axes("Vizier of the True"),
+            [(true, Some(AxisKey::Combat)), (false, None)]
+        );
+        let celebrant = NodeOrigin {
+            source: 0,
+            slot: AbilitySlot::Trigger(0),
+        };
+        assert!(candidate_cycles(&[face("Combat Celebrant")])
+            .iter()
+            .any(|cycle| cycle.members.contains(&celebrant)
+                && cycle.unbounded.contains(&ResourceAxis::CombatPhases)));
     }
 
     /// CR 505.1a + CR 500.8: a trigger a postcombat main phase begins for, whether it stores that

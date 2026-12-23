@@ -259,7 +259,17 @@ fn judge_compares_reading_against_expectation() {
     )));
 
     let celebrant = "Combat Celebrant + Helm of the Host";
-    assert!(is_deferred(&judged(celebrant, Some(Driven::NoSpanNamed))));
+    let grown = || {
+        use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, NonObjectRemainder};
+        vec![GrownNotInert, NonObjectRemainder]
+    };
+    assert!(is_deferred(&judged(
+        celebrant,
+        Some(Driven::Refused(OfferRefusal::Cover(
+            crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth([grown(), grown()])
+        )))
+    )));
+    assert!(is_failed(&judged(celebrant, Some(Driven::NoSpanNamed))));
     assert!(is_failed(&judged(celebrant, Some(Driven::Resolved))));
     assert!(is_failed(&judged(
         celebrant,
@@ -2211,4 +2221,42 @@ fn the_time_sieve_rows_carried_span_is_offered_its_library_term() {
             .is_some_and(|span| matches!(span.source, SpanSource::Carried(_))),
         "the offered span is the carried one"
     );
+}
+
+/// CR 732.1b: Triskelion's second undying return names its activations from the first one since
+/// the return before, ahead of the last activation's span, and that whole cycle is the offer; its
+/// first return names only the last activation's span.
+#[test]
+fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
+    use crate::game::play_trace::{play_trace_view, NamingCause};
+    let (reading, state) = corpus::mikaeus_triskelion_board(card_db())
+        .expect("the Mikaeus board")
+        .played_to();
+    let view = play_trace_view(&state).expect("the window's trace");
+    let restored: Vec<_> = view
+        .named
+        .iter()
+        .filter(|span| span.cause == NamingCause::Restored)
+        .collect();
+    let mut returns: Vec<usize> = restored.iter().map(|span| span.end).collect();
+    returns.dedup();
+    assert!(returns.len() >= 2, "two returns reached: {restored:?}");
+    let starts = |end: usize| -> Vec<usize> {
+        restored
+            .iter()
+            .filter(|span| span.end == end)
+            .map(|span| span.start)
+            .collect()
+    };
+    assert_eq!(starts(returns[0]).len(), 1, "{restored:?}");
+    let second = starts(returns[1]);
+    assert!(
+        second.len() == 2 && second[0] < second[1],
+        "the whole cycle, then its last activation: {restored:?}"
+    );
+    assert_eq!(
+        view.offered.map(|span| (span.start, span.end)),
+        Some((second[0], returns[1]))
+    );
+    assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
 }
