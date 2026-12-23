@@ -15,6 +15,8 @@ mod logging;
 mod metrics;
 mod persistence;
 #[cfg(test)]
+mod seat_removal_tests;
+#[cfg(test)]
 mod socket_bootstrap_audit_tests;
 mod socket_control;
 mod socket_decode;
@@ -29637,6 +29639,203 @@ mod full_socket_authority_tests {
             rx.recv().await.unwrap(),
             ServerMessage::StateUpdate { .. }
         ));
+    }
+
+    /// A guest who attached at seat 2 of three, after the host removed seat 1:
+    /// the session and the route map have the guest at 1, while the socket's
+    /// identity still says 2.
+    struct RenumberedGuest {
+        state: SharedState,
+        connections: SharedConnections,
+        identity: SocketIdentity,
+        tx: socket_mailbox::Sender,
+        rx: socket_mailbox::Receiver,
+        code: String,
+        host_token: String,
+        guest_token: String,
+    }
+
+    async fn renumbered_guest() -> RenumberedGuest {
+        struct NoDecks;
+
+        impl DeckResolver for NoDecks {
+            fn resolve(
+                &self,
+                _choice: &DeckChoice,
+            ) -> Result<engine::game::deck_loading::PlayerDeckList, String> {
+                Err("removing an open seat resolves no deck".to_string())
+            }
+        }
+
+        let mut manager = SessionManager::new();
+        let (code, host_token) = manager
+            .create_game_n_players(
+                PlayerDeckPayload::default(),
+                None,
+                "host".to_string(),
+                None,
+                3,
+                Default::default(),
+                Some(engine::types::format::FormatConfig::free_for_all()),
+            )
+            .expect("a room of three");
+        let state: SharedState = Arc::new(Mutex::new(manager));
+        let connections: SharedConnections = Arc::new(Mutex::new(HashMap::new()));
+        let guest_token = "guest-token".to_string();
+        {
+            let mut session = lock_session(&state, &code).await.unwrap();
+            session.player_tokens[2] = guest_token.clone();
+            session.connected[2] = true;
+            session.full_runtime = Some(FullRuntime {
+                key: server_core::FullSessionKey {
+                    game_code: code.clone(),
+                    generation: 1,
+                },
+                activation_epoch: None,
+            });
+        }
+        let (tx, rx) = socket_mailbox::channel();
+        let mut identity = empty_identity();
+        let attached = attach_full_seat(
+            &state,
+            &connections,
+            &mut identity,
+            code.clone(),
+            guest_token.clone(),
+            &tx,
+        )
+        .await;
+        assert_eq!(attached, Ok(PlayerId(2)));
+
+        {
+            let mut session = lock_session(&state, &code).await.unwrap();
+            let mut seats = session.seat_state();
+            let delta = seat_reducer::apply(
+                &mut seats,
+                seat_reducer::types::SeatMutation::Remove { seat_index: 1 },
+                &ReducerCtx {
+                    platform: phase_ai::config::Platform::Native,
+                    deck_resolver: &NoDecks,
+                },
+            )
+            .expect("an open seat can be removed");
+            session.apply_seat_delta(
+                seats,
+                &delta,
+                &CardDatabase::default(),
+                &ComboTable::default(),
+            );
+            assert_eq!(session.player_for_token(&guest_token), Some(PlayerId(1)));
+            let mut routes = connections.lock().await;
+            let players = routes.get_mut(&code).expect("the guest is routed");
+            let route = players.remove(&PlayerId(2)).expect("the guest's route");
+            players.insert(PlayerId(1), route);
+        }
+        RenumberedGuest {
+            state,
+            connections,
+            identity,
+            tx,
+            rx,
+            code,
+            host_token,
+            guest_token,
+        }
+    }
+
+    #[tokio::test]
+    async fn resync_answers_a_renumbered_guest_with_their_own_view() {
+        let RenumberedGuest {
+            state,
+            connections,
+            identity,
+            tx,
+            mut rx,
+            code,
+            guest_token,
+            ..
+        } = renumbered_guest().await;
+        let spectators = Arc::new(Mutex::new(HashMap::new()));
+        let context = ServerContext::default();
+        handle_resync_state(
+            &state,
+            &connections,
+            &spectators,
+            &identity,
+            &tx,
+            tx.try_admit_resync().unwrap(),
+            &context,
+        )
+        .await;
+        match rx.try_recv().expect("a resync is always answered") {
+            ServerMessage::StateUpdate { state, .. } => {
+                assert_eq!(state.viewer_projection, Some(PlayerId(1)));
+            }
+            other => panic!("the guest still owns its route: {other:?}"),
+        }
+
+        let (unrouted_tx, mut unrouted_rx) = socket_mailbox::channel();
+        let mut unrouted = empty_identity();
+        unrouted.set_session(code, PlayerId(1), guest_token);
+        handle_resync_state(
+            &state,
+            &connections,
+            &spectators,
+            &unrouted,
+            &unrouted_tx,
+            unrouted_tx.try_admit_resync().unwrap(),
+            &context,
+        )
+        .await;
+        assert!(
+            matches!(unrouted_rx.try_recv(), Ok(ServerMessage::Error { .. })),
+            "a valid token without the seat's route reads nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renumbered_guest_may_reconnect_its_own_seat_only() {
+        let guest = renumbered_guest().await;
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.guest_token),
+                &guest.state,
+                &guest.connections,
+                &guest.identity,
+                &guest.tx,
+            )
+            .await,
+            None,
+            "the guest renews the seat it was moved to"
+        );
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.host_token),
+                &guest.state,
+                &guest.connections,
+                &guest.identity,
+                &guest.tx,
+            )
+            .await,
+            Some(FULL_SOCKET_AUTHORITY_REJECTION),
+            "the host's seat is not the guest's to take"
+        );
+
+        let (unrouted_tx, _unrouted_rx) = socket_mailbox::channel();
+        let mut unrouted = empty_identity();
+        unrouted.set_session(guest.code.clone(), PlayerId(1), guest.guest_token.clone());
+        assert_eq!(
+            full_socket_authority_rejection(
+                &reconnect(&guest.code, &guest.guest_token),
+                &guest.state,
+                &guest.connections,
+                &unrouted,
+                &unrouted_tx,
+            )
+            .await,
+            Some(FULL_SOCKET_AUTHORITY_REJECTION),
+            "a socket another one replaced cannot renew the seat"
+        );
     }
 
     #[tokio::test]
