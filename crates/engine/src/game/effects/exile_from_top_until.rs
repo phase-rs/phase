@@ -261,7 +261,7 @@ pub fn resolve(
     //
     // * CumulativeThreshold: there is no single hit card. The sub_ability
     //   chain (if any) reads from `TargetFilter::ExiledBySource` to address
-    //   the whole exiled set (Improvisation Capstone, Dream Harvest). Run it
+    //   the whole exiled set (Improvisation Capstone). Run it
     //   with the original target list intact.
     if let Some(ref sub) = ability.sub_ability {
         match until {
