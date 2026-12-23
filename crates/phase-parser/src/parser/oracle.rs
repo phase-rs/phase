@@ -15997,6 +15997,7 @@ mod has_unimplemented_wrapper_recursion_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 win_effect: Some(payload("flips_win")),
                 lose_effect: Some(payload("flips_lose")),

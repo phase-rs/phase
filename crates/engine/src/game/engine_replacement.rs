@@ -12617,6 +12617,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let battlefield_before = state.battlefield.clone();
@@ -12754,6 +12755,7 @@ mod tests {
             source_id: replacement_source,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let battlefield_before = state.battlefield.clone();
 
@@ -12923,6 +12925,7 @@ mod tests {
                 source_id: replacement_source,
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }),
             copy: None,
             enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,

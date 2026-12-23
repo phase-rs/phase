@@ -60,7 +60,7 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
@@ -154,7 +154,10 @@ impl LayerZoneObjectCache {
 /// exactly that comparison) and `TargetFilter::SpecificObject { id }` to
 /// `object_id == id`. Neither variant carries a `FilterProp`, a zone marker or
 /// a controller clause that could admit a second object.
-fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Option<ObjectId> {
+pub(super) fn filter_names_single_object(
+    filter: &TargetFilter,
+    source_id: ObjectId,
+) -> Option<ObjectId> {
     match filter {
         TargetFilter::SelfRef => Some(source_id),
         TargetFilter::SpecificObject { id } => Some(*id),
@@ -3789,6 +3792,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.copied_room_halves = None;
     // CR 722.2b + CR 613.1a: likewise the copied prepare spell.
     obj.copied_prepare_face = None;
+    obj.copied_solve_condition = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
     obj.layer1_name_origin = obj.base_name_origin;
@@ -14295,6 +14299,7 @@ fn apply_continuous_effect_filtered(
         None
     };
     let all_creature_types = state.all_creature_types.clone();
+    let copied_card_data = state.copied_card_data;
     // CR 201.5a: a granted body's by-name references bind to the granting object.
     let granter = state
         .objects
@@ -14366,6 +14371,12 @@ fn apply_continuous_effect_filtered(
                     modification_index: effect.mod_index,
                 };
                 apply_copiable_values(obj, values, copy_effect);
+                if copied_card_data == CopiedCardData::HeldByPermanent {
+                    obj.copied_solve_condition = obj
+                        .case_state
+                        .as_ref()
+                        .and_then(|case| case.solve_condition.clone());
+                }
                 // CR 613.1a + CR 607.5: the last applied copy effect supplies this
                 // pass's characteristic abilities; a later copy overwrites it
                 // (timestamp order).
@@ -15573,6 +15584,10 @@ fn compute_copiable_values_where(
             }
             _ => {}
         }
+    }
+    // CR 708.2: face-down characteristics override all Layer-1a ability data.
+    if obj.face_down || state.copied_card_data == CopiedCardData::HeldByPermanent {
+        values.solve_condition = None;
     }
     // CR 707.2: Copies must receive synthesized keyword companion triggers when
     // the copiable snapshot carries the keyword but omits its dies trigger.
@@ -34862,6 +34877,7 @@ mod tests {
             static_definitions: Default::default(),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
             name_origin: Default::default(),
         };
         let _ = state
@@ -38135,6 +38151,7 @@ mod tests {
                     static_definitions: Arc::new(Vec::new()),
                     room_halves: None,
                     prepare_face: None,
+                    solve_condition: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),

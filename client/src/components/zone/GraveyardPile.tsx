@@ -91,7 +91,7 @@ export function GraveyardPile({ playerId, onClick, size }: GraveyardPileProps) {
 
   // CR 702.66: during a Delve payment the graveyard cards aren't shown in the
   // hand fan (they carry only a mana-payment tap, excluded by
-  // useCastableZoneObjects), so glow the pile to invite the player to open the
+  // useHandArea), so glow the pile to invite the player to open the
   // delve modal (ZoneViewer's `canDelveFromGraveyard`). Engine-authoritative:
   // glow exactly when a graveyard card has a mana-payment (delve) action.
   const hasDelveableCards = useGameStore((s) => {

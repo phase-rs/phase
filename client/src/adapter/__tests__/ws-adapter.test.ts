@@ -48,7 +48,7 @@ import {
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { kickerActions } from "./kickerFixture";
-import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, actionFrames, protocolDeclaration } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
@@ -549,7 +549,7 @@ describe("WebSocketAdapter", () => {
         expect(socket.close).toHaveBeenCalledOnce();
         expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
       } else {
-        const { wait, view } = capturedDeclaration("SquadAgain");
+        const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1);
         socket.dispatchSynthetic("message", JSON.stringify({ type: "GameStarted", data: {
           state: { ...createMockState(), waiting_for: wait }, derived: { choice_presentation: view },
           your_player: 0, player_token: "token", full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 1,
@@ -747,19 +747,31 @@ describe("WebSocketAdapter", () => {
     },
   );
 
-  it.each(repeatableFrames)("submits each captured declaration once for %s", async (name) => {
-    const { wait, view } = capturedDeclaration(name);
+  it.each(actionFrames)("submits each captured declaration once for %s", async (name) => {
+    const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
+    if (chooser !== adapter.playerId) {
+      adapter.dispose();
+      adapter = new WebSocketAdapter("wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+        "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null });
+      const init = adapter.initialize();
+      ws = await completeHandshake(adapter);
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "GameStarted", data: { state: createMockState(), your_player: chooser },
+      }));
+      await init;
+    }
     const update = (state: unknown, derived = {}) => ws.dispatchSynthetic("message", JSON.stringify({
-      type: "StateUpdate", data: { state, derived, events: [], log_entries: [], legal_actions: [] },
+      type: "StateUpdate", data: { state, derived, viewer_interaction: interaction, events: [], log_entries: [], legal_actions: [] },
     }));
     for (const action of kickerActions) {
       update({ ...createMockState(), waiting_for: wait }, { choice_presentation: view });
       const active = await adapter.getState();
       expect(active.waiting_for).toEqual(wait);
       expect(adapter.playerId).toBe(chooser);
-      expect(wait.data.player).toBe(chooser);
-      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      if (interaction) expect((await adapter.getLegalActions()).viewerInteraction).toEqual(interaction);
+      expect(wait.data.player).toBe(0);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view?.interaction_id);
       const before = ws.send.mock.calls.length;
       const pending = adapter.submitAction(structuredClone(action), chooser);
       update(createMockState());
@@ -2915,7 +2927,7 @@ describe("WebSocketAdapter", () => {
           await vi.advanceTimersByTimeAsync(1000);
           const hello = JSON.parse(HEARTBEAT_HELLO);
           hello.data.protocol_version = version;
-          const { wait, view } = capturedDeclaration("SquadAgain");
+          const { wait, view } = protocolDeclaration(version === PROTOCOL_VERSION - 1);
           const candidate = MockWebSocket.last!;
           const adopted = await completeHandshake(subject, JSON.stringify(hello), JSON.stringify({
             type: "GameStarted", data: {
