@@ -3799,10 +3799,8 @@ pub(crate) fn accumulate_batch_prevention(
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
         runtime_execute: None,
-        hits: DisplayOnly::new(im::vector![PreventedHit {
-            source_id: source,
-            amount: prevented_amount,
-        }]),
+        // Clamped like `amount` above, so the two always agree.
+        hits: PreventedHit::alone(source, prevented_amount.min(i32::MAX as u32)),
         is_combat: DisplayOnly::new(Some(is_combat)),
     };
     match tally.entry((applied_key, recipient.clone())) {
@@ -3857,6 +3855,7 @@ fn prevention_rider_is_held(
 
 /// CR 615.7 + CR 615.13: whole hits and individual points spend the same
 /// shield and contribute to the same simultaneous prevention application.
+#[allow(clippy::too_many_arguments)]
 fn debit_next_prevention(
     state: &mut GameState,
     key: AppliedReplacementKey,

@@ -6111,7 +6111,8 @@ pub(super) fn damage_received_filters_match(
 ///
 /// `trigger.damage_kind` and `trigger.valid_source` are consulted only as a
 /// refusal: `GameEvent::DamagePrevented` carries no combat flag a rule may
-/// read (`is_combat` and `hits` are display only) and its `source_id` names the shield host, so a kind qualifier or source filter
+/// read (`is_combat` and `hits` are display only) and its `source_id` names
+/// the shield host, so a kind qualifier or source filter
 /// cannot be honored on this event and the def stays silent. The parser
 /// refuses those phrasings rather than accepting the text and dropping the
 /// qualifier; this matcher extends the same honesty to typed defs.
@@ -7913,8 +7914,9 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
-            hits: Default::default(),
-            is_combat: Default::default(),
+            // Filled in, and still nothing a qualifier may read.
+            hits: crate::types::events::PreventedHit::alone(source, 3),
+            is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);
 

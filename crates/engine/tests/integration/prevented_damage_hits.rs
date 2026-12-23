@@ -7,6 +7,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_events_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PreventedHit};
 use engine::types::game_state::WaitingFor;
@@ -88,6 +89,13 @@ fn fight(
         };
         events.extend(runner.act(action).expect("combat action").events);
     }
+    assert!(
+        matches!(
+            runner.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ),
+        "combat must finish"
+    );
     events
 }
 
@@ -154,6 +162,56 @@ fn a_partly_prevented_hit_lists_only_the_prevented_part() {
         vec![(TargetRef::Player(P1), 4, vec![(attacker, 4)], Some(true))]
     );
     assert_eq!(damage_dealt(&events), 1);
+}
+
+/// CR 615.7: two attackers share one shield; the shares add up to what it stopped.
+#[test]
+fn attackers_sharing_one_shield_add_up_to_its_amount() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let one = scenario.add_creature(P0, "One", 3, 3).id();
+    let two = scenario.add_creature(P0, "Two", 3, 3).id();
+    let hands = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mending Hands", true, MENDING_HANDS)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(hands).target_player(P1).resolve();
+
+    let events = fight(&mut runner, &[one, two], &[]);
+
+    let got = prevented(&events);
+    assert_eq!(got.len(), 1, "one prevention for one shield and recipient");
+    let (target, amount, shares, is_combat) = &got[0];
+    assert_eq!(
+        (target, *amount, *is_combat),
+        (&TargetRef::Player(P1), 4, Some(true))
+    );
+    assert_eq!(shares.iter().map(|share| share.1).sum::<u32>(), 4);
+    let sources: Vec<_> = shares.iter().map(|share| share.0).collect();
+    assert_eq!(sources, vec![one.min(two), one.max(two)]);
+}
+
+/// CR 122.1c: a shield counter prevents combat damage and names the attacker too.
+#[test]
+fn a_shield_counter_names_the_creature_it_stopped() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
+    let blocker = scenario.add_creature(P1, "Blocker", 0, 4).id();
+    scenario.with_counter(blocker, CounterType::Shield, 1);
+    let mut runner = scenario.build();
+
+    let events = fight(&mut runner, &[attacker], &[(blocker, attacker)]);
+
+    assert_eq!(
+        prevented(&events),
+        vec![(
+            TargetRef::Object(blocker),
+            2,
+            vec![(attacker, 2)],
+            Some(true)
+        )]
+    );
 }
 
 #[test]

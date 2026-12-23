@@ -10231,8 +10231,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
-                    hits: Default::default(),
-                    is_combat: Default::default(),
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10777,8 +10776,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
-                    hits: Default::default(),
-                    is_combat: Default::default(),
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })
@@ -10945,8 +10943,7 @@ mod tests {
                     source_id,
                     target,
                     amount,
-                    hits: Default::default(),
-                    is_combat: Default::default(),
+                    ..
                 } => Some((*source_id, target.clone(), *amount)),
                 _ => None,
             })

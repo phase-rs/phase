@@ -33140,10 +33140,13 @@ pub(crate) fn combine_prevented_display<'a>(
         });
         unknown |= row_hits.is_empty();
         for hit in row_hits.get() {
-            match hits.iter_mut().find(|h| h.source_id == hit.source_id) {
+            match hits.iter().position(|h| h.source_id == hit.source_id) {
                 // Clamped like the tally's own `i32` amount.
-                Some(total) => {
-                    total.amount = total.amount.saturating_add(hit.amount).min(i32::MAX as u32)
+                Some(at) => {
+                    hits[at].amount = hits[at]
+                        .amount
+                        .saturating_add(hit.amount)
+                        .min(i32::MAX as u32);
                 }
                 None => hits.push_back(*hit),
             }
@@ -33166,8 +33169,8 @@ pub(crate) fn prevented_hits_less(
     }
     let mut left = total.get().clone();
     for hit in paid.get() {
-        if let Some(row) = left.iter_mut().find(|h| h.source_id == hit.source_id) {
-            row.amount = row.amount.saturating_sub(hit.amount);
+        if let Some(at) = left.iter().position(|h| h.source_id == hit.source_id) {
+            left[at].amount = left[at].amount.saturating_sub(hit.amount);
         }
     }
     left.retain(|hit| hit.amount > 0);
@@ -65596,8 +65599,8 @@ mod tests {
                 amount: 2,
                 damage_source: None,
                 runtime_execute: None,
-                hits: Default::default(),
-                is_combat: Default::default(),
+                hits: PreventedHit::alone(ObjectId(77), 2),
+                is_combat: DisplayOnly::new(Some(true)),
             }],
             unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
@@ -65682,6 +65685,16 @@ mod tests {
              and CR 120.3's recipient round-trips WITH it, so a parked batch resumes naming \
              the player the damage was headed at rather than re-deriving one at drain time"
         );
+        // Display-only values always compare equal, so read them.
+        let shown = &parked.prevention_tally[0];
+        assert_eq!(
+            shown.hits.get().iter().copied().collect::<Vec<_>>(),
+            vec![PreventedHit {
+                source_id: ObjectId(77),
+                amount: 2,
+            }]
+        );
+        assert_eq!(*shown.is_combat.get(), Some(true));
     }
 
     /// MED-4 populated old-save fixture: a parked batch whose tally uses
