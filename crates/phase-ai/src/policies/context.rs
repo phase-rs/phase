@@ -81,8 +81,9 @@ impl<'a> PolicySweep<'a> {
         }
     }
 
-    /// Ordinary root scoring, including parallel workers, uses the ranked verdict
-    /// when admitted. Only the canonical chooser redirects lower land draws.
+    /// Only searched roots, including parallel workers, use this tie-break
+    /// under the search continuation. Without an accepted rung the scorer
+    /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws.
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// Require complete forecasts for two to four issued hand lands. Check
@@ -90,7 +91,8 @@ impl<'a> PolicySweep<'a> {
     /// timing and newly enabled casts. Instant timing rules out ranking.
     /// Allow only land, mana or pass offers at root. Refuse if a further land
     /// play remains, a land face is a creature or has a static definition,
-    /// or any play changes another object in any zone or a life total.
+    /// or a play changes the entrant's types or abilities, another object,
+    /// a player beyond normal play accounting, or which battlefield statics apply.
     /// Self-entry triggers and pending triggers also rule out ranking.
     /// Only a unique best land may offer an action other than mana or passing.
     ///
@@ -98,8 +100,9 @@ impl<'a> PolicySweep<'a> {
     /// abilities or casts awaiting a step, target or cost condition (combat
     /// ninjutsu, flashback instants, spectacle before combat damage), effect
     /// payments, attack or block costs, and cards or mana that arrive later.
-    /// A land-dependent rule another permanent applies to a player can also
-    /// go unnoticed if stored on no object and it changes no offered action.
+    /// Search can miss a land-dependent rule affecting a player or permanent
+    /// when only a filter's result changes, leaving objects, players, offers
+    /// and the set of applying statics unchanged.
     pub(crate) fn admit_land_preference(
         &mut self,
         ai_player: PlayerId,

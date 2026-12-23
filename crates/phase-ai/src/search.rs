@@ -3240,6 +3240,10 @@ fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
 struct RootScoringContext {
     deadline: Option<engine::util::Deadline>,
     land_selection: LandSelection,
+    #[cfg(test)]
+    before_rung: Option<engine::util::Deadline>,
+    #[cfg(test)]
+    accepted_depths: Vec<Option<u32>>,
 }
 
 impl RootScoringContext {
@@ -3347,7 +3351,7 @@ fn score_candidates_uncertified(
             None,
             root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
     // Battlefield-entry outcomes are scored on the live resolution prompt.
@@ -3360,7 +3364,7 @@ fn score_candidates_uncertified(
             (config.search.determinization_samples > 0).then_some(deadline),
             root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
     let k = config.search.determinization_samples;
@@ -3373,7 +3377,7 @@ fn score_candidates_uncertified(
             None,
             root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
 
@@ -4033,7 +4037,7 @@ fn score_candidates_core(
         deadline_override,
         &mut RootScoringContext::default(),
         RootReuse::Fresh,
-        PromptAnswerValidation::EachCandidate,
+        RootScoringPass::new(PromptAnswerValidation::EachCandidate),
     )
 }
 
@@ -4136,6 +4140,27 @@ impl RootDecisionContext {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LandAdmission {
+    Search,
+    Disabled,
+}
+
+#[derive(Clone, Copy)]
+struct RootScoringPass {
+    prompt_answers: PromptAnswerValidation,
+    lands: LandAdmission,
+}
+
+impl RootScoringPass {
+    fn new(prompt_answers: PromptAnswerValidation) -> Self {
+        Self {
+            prompt_answers,
+            lands: LandAdmission::Search,
+        }
+    }
+}
+
 /// [`score_candidates_core`] over a decision state whose priority domain may
 /// already have been built for this decision, with the caller's knowledge of
 /// the root. Under [`RootReuse::FromChooser`] the contract's candidates stand
@@ -4150,7 +4175,7 @@ fn score_candidates_core_for_root(
     deadline_override: Option<engine::util::Deadline>,
     root_scoring: &mut RootScoringContext,
     root: RootReuse<'_>,
-    prompt_answers: PromptAnswerValidation,
+    pass: RootScoringPass,
 ) -> Vec<(GameAction, f64)> {
     root_scoring.land_selection = LandSelection::Ordinary;
     let (state, ai_player) = (domain.state, domain.ai_player);
@@ -4228,7 +4253,7 @@ fn score_candidates_core_for_root(
     root_scoring.start(services.deadline);
     #[cfg(test)]
     ROOT_SEARCH_DEADLINES.with_borrow_mut(|deadlines| deadlines.push(services.deadline));
-    services.prompt_answers = prompt_answers;
+    services.prompt_answers = pass.prompt_answers;
 
     // Combat decisions bypass the candidate pipeline entirely — the combat AI
     // reads directly from game state and never uses generated candidates.
@@ -4268,9 +4293,8 @@ fn score_candidates_core_for_root(
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
     let mut sweep = PolicySweep::new(state, &ctx);
-    sweep.admit_land_preference(ai_player, config, services.deadline);
-    if sweep.land_preference.is_some() {
-        root_scoring.land_selection = LandSelection::PreferHighest;
+    if config.search.enabled && pass.lands == LandAdmission::Search {
+        sweep.admit_land_preference(ai_player, config, services.deadline);
     }
     let gated = gate_prepared_candidates(
         &mut sweep,
@@ -4337,8 +4361,35 @@ fn score_candidates_core_for_root(
             branching,
         );
 
+        #[cfg(test)]
+        if let Some(deadline) = root_scoring.before_rung {
+            services.deadline = deadline;
+        }
         match run_iterative_deepening(state, ranked, tactical_weight, config, &mut services) {
-            Ok(scored) => scored,
+            Ok(result) => {
+                #[cfg(test)]
+                root_scoring.accepted_depths.push(result.accepted_depth);
+                if sweep.land_preference.is_some() {
+                    if result.accepted_depth.is_none() {
+                        // Admission can change both the beam and its tactical floor.
+                        // Rebuild under the same deadline without the tie-break.
+                        return score_candidates_core_for_root(
+                            domain,
+                            config,
+                            session,
+                            deadline_override,
+                            root_scoring,
+                            root,
+                            RootScoringPass {
+                                lands: LandAdmission::Disabled,
+                                ..pass
+                            },
+                        );
+                    }
+                    root_scoring.land_selection = LandSelection::PreferHighest;
+                }
+                result.scores
+            }
             Err(FailedAdmittedAnswer(failed)) => {
                 // An answer the gate admitted without simulating it
                 // (`PromptAnswerValidation::AtSubmission`) failed when the search
@@ -4357,7 +4408,10 @@ fn score_candidates_core_for_root(
                     deadline_override,
                     root_scoring,
                     root,
-                    PromptAnswerValidation::EachCandidate,
+                    RootScoringPass {
+                        prompt_answers: PromptAnswerValidation::EachCandidate,
+                        ..pass
+                    },
                 )
             }
         }
@@ -4468,6 +4522,12 @@ fn lend_deferral_witness(rung: &mut [RootRungScore]) {
 #[derive(Debug)]
 struct FailedAdmittedAnswer(Box<GameAction>);
 
+struct DeepeningResult {
+    scores: Vec<(GameAction, f64)>,
+    /// None means the tactical floor. Depth zero is an accepted search.
+    accepted_depth: Option<u32>,
+}
+
 /// Runs rung-0..=ceiling iterative deepening over the pre-ranked root beam.
 /// Extracted from `score_candidates_core` so tests can construct
 /// `PlannerServices`, run the loop, and inspect witness state (`rung_stats`,
@@ -4499,7 +4559,8 @@ fn run_iterative_deepening(
     tactical_weight: f64,
     config: &AiConfig,
     services: &mut PlannerServices<'_>,
-) -> Result<Vec<(GameAction, f64)>, FailedAdmittedAnswer> {
+) -> Result<DeepeningResult, FailedAdmittedAnswer> {
+    let mut accepted_depth = None;
     // Iterative deepening: rung 0 (quiesced eval per candidate) -> ceiling.
     // Return the deepest *fully completed* rung. The deepest rung reproduces
     // origin/main's fixed-depth pass; the TT (per-decision, on `services`)
@@ -4653,6 +4714,7 @@ fn run_iterative_deepening(
                     rotate_pv_to_front(&mut ranked, pv);
                 }
             }
+            accepted_depth = Some(iter_depth);
             best_scored = rung_scored; // deepest fully-completed rung so far
         } else {
             break;
@@ -4678,7 +4740,10 @@ fn run_iterative_deepening(
     }
     let mut out = best_scored;
     out.sort_by(|a, b| a.0.cmp_stable(&b.0));
-    Ok(out)
+    Ok(DeepeningResult {
+        scores: out,
+        accepted_depth,
+    })
 }
 
 /// Deterministic principal-variation selection over a completed rung's scores.
@@ -16974,7 +17039,8 @@ mod tests {
             &config,
             &mut hostile_services,
         )
-        .expect("services that simulate every answer admit none unsimulated");
+        .expect("services that simulate every answer admit none unsimulated")
+        .scores;
         let mut control_services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let control_result = run_iterative_deepening(
             &state,
@@ -16990,7 +17056,8 @@ mod tests {
             &config,
             &mut control_services,
         )
-        .expect("services that simulate every answer admit none unsimulated");
+        .expect("services that simulate every answer admit none unsimulated")
+        .scores;
         assert_eq!(hostile_result[0].1, control_result[0].1);
         assert!(
             hostile_result[0].1 > -900.0,
@@ -17057,7 +17124,8 @@ mod tests {
         let mut services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let ranked = build_root_beam(&state, &services);
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
 
         assert!(!out.is_empty(), "rung 0 produces the floor");
         // Reach-guard: rung 0 ran (non-vacuous).
@@ -17103,7 +17171,8 @@ mod tests {
             PlannerServices::new_default(PlayerId(0), &config, PolicyRegistry::shared());
         let ranked = vec![RankedCandidate::new(cast.clone(), f64::NEG_INFINITY)];
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert_eq!(
             services.memo_witness.successor_simulations + services.memo_witness.successor_hits,
             0,
@@ -17139,7 +17208,8 @@ mod tests {
             PlannerServices::new_default(PlayerId(0), &config, PolicyRegistry::shared());
         let ranked = vec![RankedCandidate::new(held.clone(), score).with_deferral(Some(deferral))];
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert!(
             services.memo_witness.successor_simulations > 0,
             "reach: the held candidate requests its successor simulation"
@@ -17195,7 +17265,8 @@ mod tests {
         let mut services =
             PlannerServices::new_default(PlayerId(0), &beam_only, PolicyRegistry::shared());
         let scored = run_iterative_deepening(&state, beam(), 0.1, &beam_only, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert_eq!(scored.len(), 4, "reach guard: every beam answer is scored");
         assert_eq!(
             services.memo_witness.successor_simulations, 4,
@@ -17308,7 +17379,8 @@ mod tests {
         let ranked = build_root_beam(&state, &services);
         assert!(!ranked.is_empty(), "reach-guard: the beam is non-empty");
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert!(!out.is_empty(), "the tactical-only floor is still returned");
         assert!(
             services.rung_stats.is_empty(),
@@ -17376,7 +17448,8 @@ mod tests {
             cfg1.search.max_depth = 2; // ceiling 1
             let mut s = PlannerServices::new_default(PlayerId(0), &cfg1, policies);
             let rung1 = run_iterative_deepening(&state, ranked.clone(), tw, &cfg1, &mut s)
-                .expect("services that simulate every answer admit none unsimulated");
+                .expect("services that simulate every answer admit none unsimulated")
+                .scores;
             pv_argmax(&rung1).cloned().expect("rung 1 has an argmax")
         };
         assert_ne!(b, a, "reach-guard: the PV must differ from ranked[0]");
@@ -17423,7 +17496,8 @@ mod tests {
         // rotates B to the front and searches it first with the fresh per-rung pool.
         let mut services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let out = run_iterative_deepening(&state, ranked, tw, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
 
         // TT-contamination reach-guard: the measured/control equality is TT-free.
         assert_eq!(
@@ -17482,7 +17556,8 @@ mod tests {
             cfg0.search.planner_mode = PlannerMode::BeamOnly; // ceiling 0
             let mut s = PlannerServices::new_default(PlayerId(0), &cfg0, policies);
             let rung0 = run_iterative_deepening(&state, ranked.clone(), tw, &cfg0, &mut s)
-                .expect("services that simulate every answer admit none unsimulated");
+                .expect("services that simulate every answer admit none unsimulated")
+                .scores;
             pv_argmax(&rung0).cloned().expect("rung 0 has an argmax")
         };
         // Reach-guard: rung-0 argmax must differ from ranked[0], else pre-rotating
@@ -17497,6 +17572,7 @@ mod tests {
             let mut s = PlannerServices::new_default(PlayerId(0), &config, policies);
             run_iterative_deepening(&state, ranked.clone(), tw, &config, &mut s)
                 .expect("services that simulate every answer admit none unsimulated")
+                .scores
         };
         // Run 2: beam pre-rotated so B0 is first (mimics an un-gated rung-0 rotate).
         let out_prerotated = {
@@ -17505,6 +17581,7 @@ mod tests {
             let mut s = PlannerServices::new_default(PlayerId(0), &config, policies);
             run_iterative_deepening(&state, pre, tw, &config, &mut s)
                 .expect("services that simulate every answer admit none unsimulated")
+                .scores
         };
 
         assert_ne!(
@@ -23870,7 +23947,8 @@ one on the bottom of your library.";
             "reach-guard: the root beam is non-empty"
         );
         let scored = run_iterative_deepening(state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let trace = DeepeningTrace {
             scored: score_bits(&scored),
             rung_stats: services.rung_stats.clone(),
@@ -24326,7 +24404,7 @@ one on the bottom of your library.";
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
             },
-            PromptAnswerValidation::EachCandidate,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
         );
         assert!(
             scored
@@ -24416,7 +24494,7 @@ one on the bottom of your library.";
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
             },
-            PromptAnswerValidation::EachCandidate,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
         );
         assert_eq!(root_witnesses(), (0, 1));
         assert_eq!(score_bits(&recomputed), score_bits(&direct));
@@ -24499,7 +24577,7 @@ one on the bottom of your library.";
                 deadline_override,
                 root_scoring,
                 RootReuse::Fresh,
-                PromptAnswerValidation::EachCandidate,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
             ))
         };
 
@@ -24579,7 +24657,7 @@ one on the bottom of your library.";
                 deadline_override,
                 &mut RootScoringContext::default(),
                 RootReuse::Fresh,
-                PromptAnswerValidation::EachCandidate,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
             )
         };
 
@@ -25567,10 +25645,12 @@ one on the bottom of your library.";
 
         let mut services0 = PlannerServices::new_default(P0, &config, &empty);
         let s0 = run_iterative_deepening(&state, r0, tw, &config, &mut services0)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let mut services1 = PlannerServices::new_default(P0, &config, &empty);
         let s1 = run_iterative_deepening(&state, r1, tw, &config, &mut services1)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         for services in [&services0, &services1] {
             assert_eq!(services.rung_stats.len(), 2, "rungs 0 and 1 ran");
             assert!(
@@ -26351,10 +26431,12 @@ one on the bottom of your library.";
         };
         let mut services0 = PlannerServices::new_default(P0, &searched, &empty);
         let s0 = run_iterative_deepening(&state, r0.clone(), tw, &searched, &mut services0)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let mut services1 = PlannerServices::new_default(P0, &searched, &empty);
         let s1 = run_iterative_deepening(&state, r1.clone(), tw, &searched, &mut services1)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let rung1_cont = |action: &GameAction| score_of(&s0, action) - rung1_tactical(action) * tw;
 
         let (control_runner, control_key, blank) = key_board(UntapTarget::Blank);
@@ -29443,6 +29525,111 @@ mod land_root_tests {
     }
 
     #[test]
+    fn observed_easy() {
+        let cfg =
+            create_config_for_players(AiDifficulty::Easy, Platform::Native, 4).into_measurement(42);
+        assert!(!cfg.search.enabled);
+        // Admission removed, seeds 0..64. P passes, F plays Forest, R plays Ridgeline.
+        for (lands, expected) in [
+            (
+                ["Forest", "Restless Ridgeline"],
+                "PFPFFFFPFPFRFPFRFFRRFPFRFPPPFRPFRFPFRPPRRFFFFPPFPFRFRFRFRFRPRPRF",
+            ),
+            (
+                ["Restless Ridgeline", "Forest"],
+                "PFPFFFRPRPRFFPRFFRFFRPRFRPPPRFPRFFPRFPPFFRFFRPPRPRFRFRFRFRFPFPFF",
+            ),
+        ] {
+            let (state, _, _) = setup(
+                &["Mountain"],
+                &lands,
+                &["Cultivate"],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            LAND_ANALYSES.set(0);
+            let draws = (0..64)
+                .map(|seed| {
+                    match choose_action(&state, P0, &cfg, &mut ChaCha20Rng::seed_from_u64(seed))
+                        .unwrap()
+                    {
+                        GameAction::PlayLand { object_id, .. } => {
+                            state.objects[&object_id].name.chars().next().unwrap()
+                        }
+                        GameAction::PassPriority => 'P',
+                        other => panic!("{other:?}"),
+                    }
+                })
+                .collect::<String>();
+            assert_eq!(draws, expected);
+            assert_eq!(LAND_ANALYSES.get(), 0);
+        }
+    }
+
+    #[test]
+    fn observed_expired() {
+        let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, 4);
+        assert!(config.search.enabled && !config.execution_mode.is_measurement());
+        for lands in [
+            ["Forest", "Restless Ridgeline"],
+            ["Restless Ridgeline", "Forest"],
+        ] {
+            let (state, ids, _) = setup(
+                &["Mountain"],
+                &lands,
+                &["Cultivate"],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let score = |deadline, context: &mut RootScoringContext, admission| {
+                score_candidates_core_for_root(
+                    &RootPriorityDomain::new(&state, P0),
+                    &config,
+                    &AiSession::arc_from_game(&state),
+                    Some(deadline),
+                    context,
+                    RootReuse::Fresh,
+                    RootScoringPass {
+                        prompt_answers: PromptAnswerValidation::EachCandidate,
+                        lands: admission,
+                    },
+                )
+            };
+            let base = score(
+                Deadline::after(0),
+                &mut RootScoringContext::default(),
+                LandAdmission::Disabled,
+            );
+            assert_eq!(
+                land_ids(&base.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>()),
+                ids
+            );
+            let mut expired = RootScoringContext::default();
+            assert_eq!(
+                score(Deadline::after(0), &mut expired, LandAdmission::Search),
+                base
+            );
+            assert_eq!(expired.accepted_depths, [None]);
+            assert_eq!(expired.land_selection, LandSelection::Ordinary);
+
+            // An already expired forecast refuses admission. Also expire the
+            // budget at the first rung guard, after a successful forecast.
+            let mut late = RootScoringContext {
+                before_rung: Some(Deadline::after(0)),
+                ..Default::default()
+            };
+            LAND_ANALYSES.set(0);
+            assert_eq!(
+                score(Deadline::none(), &mut late, LandAdmission::Search),
+                base
+            );
+            assert_eq!(LAND_ANALYSES.get(), 1);
+            assert_eq!(late.accepted_depths, [None, None]);
+            assert_eq!(late.land_selection, LandSelection::Ordinary);
+        }
+    }
+
+    #[test]
     fn picks_only_redirect_lower_lands() {
         let (s, _, _) = setup(
             &[],
@@ -29691,7 +29878,20 @@ mod land_root_tests {
     ) {
         for reverse in [false, true] {
             let ginger = matches!(name, "ginger" | "ginger_control");
-            let duel = ginger || matches!(name, "ape" | "ape_control");
+            let duel = ginger
+                || matches!(
+                    name,
+                    "bell"
+                        | "bell_control"
+                        | "living"
+                        | "living_control"
+                        | "crasher"
+                        | "crasher_control"
+                        | "raceway"
+                        | "raceway_control"
+                        | "ape"
+                        | "ape_control"
+                );
             let seats = if duel { 2 } else { 4 };
             let mut scenario = GameScenario::new_n_player(seats, 42);
             scenario.at_phase(Phase::PreCombatMain);
@@ -29731,7 +29931,12 @@ mod land_root_tests {
             );
             if duel {
                 state.players[0].life = 20;
-                state.players[1].life = 2;
+                state.players[1].life = match name {
+                    "bell" | "bell_control" => 1,
+                    "crasher" | "crasher_control" => 5,
+                    "living" | "living_control" | "raceway" | "raceway_control" => 20,
+                    _ => 2,
+                };
             } else if rift {
                 state.players[1].life = 3;
             }
@@ -29849,6 +30054,14 @@ mod land_root_tests {
     free_turn_rows! {
         presence_undamaged: "undamaged", &["Maro"], &["Island","Forest","Swamp"], &[], &[];
         presence_undamaged_control: "undamaged_control", &["Grizzly Bears"], &["Island","Forest","Swamp"], &[], &[U,U,U];
+        observed_bell: "bell", &["Kormus Bell", "Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], &[];
+        observed_bell_control: "bell_control", &["Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], &[LEFT,T];
+        observed_living: "living", &["Island", "Island", "Living Lands"], &["Forest", "Dimir Guildgate"], &[], &[];
+        observed_living_control: "living_control", &["Island", "Island"], &["Forest", "Dimir Guildgate"], &[], &[LEFT,T];
+        observed_crasher: "crasher", &["Island", "Island", "Island", "Island", "Island", "Island", "Glacial Crasher"], &["Mountain", "Dimir Guildgate"], &[], &[];
+        observed_crasher_control: "crasher_control", &["Island", "Island", "Island", "Island", "Island", "Island", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], &[LEFT,T];
+        observed_raceway: "raceway", &["Mountain", "Mountain", "Grizzly Bears"], &["Amonkhet Raceway", "Dimir Guildgate"], &[], &[];
+        observed_raceway_control: "raceway_control", &["Mountain", "Mountain", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], &[LEFT,T];
         presence_ape: "ape", &["Mountain", "Kird Ape"], &["Forest", "Dimir Guildgate"], &[], &[];
         presence_ape_control: "ape_control", &["Mountain", "Grizzly Bears"], &["Forest", "Dimir Guildgate"], &[], &[LEFT, T];
         presence_tower: "tower", &["Island"; 2], &["Reliquary Tower", "Dimir Guildgate"], &["Air Elemental"; 7], &[];

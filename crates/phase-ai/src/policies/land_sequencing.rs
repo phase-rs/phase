@@ -1,7 +1,8 @@
 //! Land-play sequencing tactical policy.
 //!
-//! At an admitted root the land forecast replaces the local tempo charge.
-//! Other sweeps and incomplete forecasts use the card-local verdict below.
+//! Only searched roots use the forecast as a tie-break under the search
+//! continuation. It replaces the local tempo charge for an admitted decision
+//! with an accepted rung. Heuristics and tactical floors use the local verdict.
 //!
 //! CR 305.1: every `PlayLand` candidate is otherwise unscored — `PlayLand` is
 //! declared in `BoardDevelopmentPolicy.decision_kinds()` but its `score()` only

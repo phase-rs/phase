@@ -35,7 +35,22 @@ impl Row {
     fn seats(&self) -> u8 {
         if matches!(
             self.name,
-            "lava" | "bolt" | "bolt_shortcut" | "ginger" | "ginger_control" | "ape" | "ape_control"
+            "kraken"
+                | "bell"
+                | "bell_control"
+                | "living"
+                | "living_control"
+                | "crasher"
+                | "crasher_control"
+                | "raceway"
+                | "raceway_control"
+                | "lava"
+                | "bolt"
+                | "bolt_shortcut"
+                | "ginger"
+                | "ginger_control"
+                | "ape"
+                | "ape_control"
         ) {
             2
         } else {
@@ -142,6 +157,14 @@ rows! {
     tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
     exploration: &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], NotRanked, &[];
     exploration_last: &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], Fix, &["Simic Guildgate"];
+    bell: &["Kormus Bell", "Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], NotRanked, &[];
+    bell_control: &["Mass Hysteria"], &["Swamp", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    living: &["Island", "Island", "Living Lands"], &["Forest", "Dimir Guildgate"], &[], NotRanked, &[];
+    living_control: &["Island", "Island"], &["Forest", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    crasher: &["Island", "Island", "Island", "Island", "Island", "Island", "Glacial Crasher"], &["Mountain", "Dimir Guildgate"], &[], NotRanked, &[];
+    crasher_control: &["Island", "Island", "Island", "Island", "Island", "Island", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
+    raceway: &["Mountain", "Mountain", "Grizzly Bears"], &["Amonkhet Raceway", "Dimir Guildgate"], &[], NotRanked, &[];
+    raceway_control: &["Mountain", "Mountain", "Grizzly Bears"], &["Mountain", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
     ape: &["Mountain", "Kird Ape"], &["Forest", "Dimir Guildgate"], &[], NotRanked, &[];
     ape_control: &["Mountain", "Grizzly Bears"], &["Forest", "Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
     tower: &["Island"; 2], &["Reliquary Tower", "Dimir Guildgate"], &["Air Elemental"; 7], NotRanked, &[];
@@ -261,6 +284,14 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         s.with_life(
             p,
             match (n, row.name) {
+                (1, "bell" | "bell_control") => 1,
+                (1, "crasher" | "crasher_control") => 5,
+                (1, "kraken") => 6,
+                (
+                    _,
+                    "kraken" | "bell" | "bell_control" | "living" | "living_control" | "crasher"
+                    | "crasher_control" | "raceway" | "raceway_control",
+                ) => 20,
                 (0, "ginger" | "ginger_control" | "ape" | "ape_control") => 20,
                 (1, "ginger" | "ginger_control" | "ape" | "ape_control") => 2,
                 (0, "r12" | "r12b") => 1,
@@ -290,6 +321,9 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         ));
     }
     match row.name {
+        "kraken" => {
+            s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        }
         "r9" | "r9b" => {
             s.add_real_card(P1, "Mountain", Zone::Battlefield, db);
         }
@@ -393,6 +427,11 @@ fn run(row: &Row, report: bool) {
         }
         // Public scoring is deterministic under this fixed measurement config.
         let mut scores = score_candidates(&s, P0, &config);
+        let ordinary = matches!(row.name, "bell" | "living" | "raceway" | "crasher").then(|| {
+            let mut stable = scores.clone();
+            stable.sort_by(|a, b| a.0.cmp_stable(&b.0));
+            stable
+        });
         scores.sort_by(|a, b| b.1.total_cmp(&a.1));
         let mut counts = [0usize; 3];
         let mut below_max = 0;
@@ -421,6 +460,20 @@ fn run(row: &Row, report: bool) {
         for seed in 0..64 {
             let mut rng = SmallRng::seed_from_u64(seed);
             let choice = choose_action(&s, P0, &config, &mut rng).unwrap();
+            if let Some(stable) = &ordinary {
+                let expected = phase_ai::search::select_safe_action_from_scores(
+                    &s,
+                    stable,
+                    config.temperature,
+                    &mut SmallRng::seed_from_u64(seed),
+                );
+                assert_eq!(
+                    Some(&choice),
+                    expected.as_ref(),
+                    "{} {reverse} {seed}",
+                    row.name
+                );
+            }
             if row.name == "bolt_shortcut" {
                 assert!(cast(&choice) && issued.contains(&choice), "{choice:?}");
             }
@@ -553,4 +606,31 @@ fn run(row: &Row, report: bool) {
 #[test]
 fn fixes_are_nonempty() {
     assert!(ROWS.iter().any(|r| r.label == Fix && !r.best.is_empty()));
+}
+
+#[test]
+fn kraken_filter_observation() {
+    let row = Row {
+        name: "kraken",
+        board: &["Island", "Island", "Kraken of the Straits"],
+        lands: &["Island", "Dimir Guildgate"],
+        spells: &[],
+        label: NotRanked,
+        best: &[],
+    };
+    let cfg =
+        create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+    for reverse in [false, true] {
+        let (state, ids, _) = position(&row, reverse);
+        let mut counts = [0; 3];
+        for seed in 0..64 {
+            let action =
+                choose_action(&state, P0, &cfg, &mut SmallRng::seed_from_u64(seed)).unwrap();
+            let index = land(&action)
+                .and_then(|id| ids.iter().position(|x| *x == id))
+                .unwrap_or(2);
+            counts[index] += 1;
+        }
+        eprintln!("KRAKEN {reverse} Island/Guildgate/other {counts:?}");
+    }
 }

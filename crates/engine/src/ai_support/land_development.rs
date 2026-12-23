@@ -5,6 +5,8 @@ use crate::game::{
     engine::{
         apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
     },
+    functioning_abilities::active_static_definitions_indexed,
+    game_object::GameObject,
     printed_cards::swap_object_faces,
     replacement,
     restrictions::spell_confined_to_sorcery_timing,
@@ -23,6 +25,7 @@ use crate::types::{
     zones::{EtbTapState, Zone},
 };
 use crate::util::deadline::Deadline;
+use std::collections::BTreeSet;
 
 /// CR 603.6a: a printed self-entry ability can exist even when no trigger
 /// remains on the stack (CR 603.3d: no legal target).
@@ -38,10 +41,7 @@ pub fn is_etb_self_trigger(trigger: &TriggerDefinition) -> bool {
         && matches!(trigger.valid_card, Some(TargetFilter::SelfRef))
 }
 
-// CR 712.12: inspect the face the play elects, before simulation or layering.
-fn entry_definitions(original: &crate::game::game_object::GameObject) -> Option<SelfEntryTrigger> {
-    let projected = land_face_played(original);
-    let face = projected.as_ref().unwrap_or(original);
+fn entry_definitions(face: &GameObject) -> Option<SelfEntryTrigger> {
     // CR 604.1: a static ability can change a player rule without changing
     // any object. CR 305.9: playing a creature land also adds a creature.
     if !face.base_static_definitions.is_empty()
@@ -119,13 +119,33 @@ pub struct LandPlayFacts {
 pub struct LandSideEffects {
     /// Objects added, removed or changed in any zone, counted once per ID.
     pub changed_objects: usize,
-    pub changed_life_totals: usize,
+    /// Seats changed beyond the hand play and land count.
+    pub changed_players: usize,
+    /// Battlefield definitions that started or stopped applying.
+    pub changed_statics: usize,
+}
+
+// CR 604.1: a static's condition can change without changing its source.
+fn applying_statics(state: &GameState) -> BTreeSet<(ObjectId, usize)> {
+    state
+        .battlefield
+        .iter()
+        .flat_map(|&id| {
+            active_static_definitions_indexed(state, &state.objects[&id], None)
+                .map(move |(index, _)| (id, index))
+        })
+        .collect()
 }
 
 impl LandSideEffects {
     // CR 117.5: state-based actions run before priority. CR 400.7: a card
     // returning to the same zone can still be a new object.
-    fn between(root: &GameState, next: &GameState, land: ObjectId) -> Self {
+    fn between(
+        root: &GameState,
+        next: &GameState,
+        land: ObjectId,
+        root_statics: &BTreeSet<(ObjectId, usize)>,
+    ) -> Self {
         // CR 613.1: continuous effects can change characteristics in place.
         let changed_or_gone = root
             .objects
@@ -137,19 +157,29 @@ impl LandSideEffects {
             .keys()
             .filter(|id| **id != land && !root.objects.contains_key(id))
             .count();
-        let changed_life_totals = root
-            .players
-            .iter()
-            .filter(|p| {
-                next.players
-                    .iter()
-                    .find(|q| q.id == p.id)
-                    .is_none_or(|q| q.life != p.life)
-            })
-            .count();
+        // CR 305.1 + CR 305.2a: only the active player's hand and play count
+        // change for the hand play itself. Compare every other field as-is.
+        let changed_players = root.players.len().abs_diff(next.players.len())
+            + root
+                .players
+                .iter()
+                .zip(&next.players)
+                .filter(|&(old, new)| {
+                    if old.id != root.active_player {
+                        return old != new;
+                    }
+                    let mut expected = old.clone();
+                    expected.hand.retain(|&id| id != land);
+                    expected.lands_played_this_turn += 1;
+                    &expected != new
+                })
+                .count();
         Self {
             changed_objects: changed_or_gone + appeared,
-            changed_life_totals,
+            changed_players,
+            changed_statics: root_statics
+                .symmetric_difference(&applying_statics(next))
+                .count(),
         }
     }
 }
@@ -290,9 +320,14 @@ pub fn analyze_land_plays_with_work(
     {
         return None;
     }
+    let root_statics = applying_statics(state);
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
-        let Some(self_entry_trigger) = entry_definitions(&state.objects[&land]) else {
+        // CR 712.12: both comparisons use the same elected land face.
+        let original = &state.objects[&land];
+        let projected = land_face_played(original);
+        let face = projected.as_ref().unwrap_or(original);
+        let Some(self_entry_trigger) = entry_definitions(face) else {
             facts.push(None);
             continue;
         };
@@ -300,6 +335,17 @@ pub fn analyze_land_plays_with_work(
             facts.push(None);
             continue;
         };
+        // CR 613.1d + CR 613.1f: layers can change the entrant itself.
+        let entrant = &next.objects[&land];
+        if entrant.card_types != face.card_types
+            || entrant.abilities != face.abilities
+            || entrant.static_definitions != face.static_definitions
+            || entrant.trigger_definitions != face.trigger_definitions
+            || entrant.keywords != face.keywords
+        {
+            facts.push(None);
+            continue;
+        }
         let (offered, enabled_now) = if next.stack.is_empty() {
             let mut actions = Vec::new();
             for action in scan.priority_actions(&next)? {
@@ -333,7 +379,7 @@ pub fn analyze_land_plays_with_work(
                 }
             }
         }
-        let side_effects = LandSideEffects::between(state, &next, land);
+        let side_effects = LandSideEffects::between(state, &next, land, &root_statics);
         // CR 305.1: the play itself never goes on the stack. Decline the slot
         // if a non-trigger object or inconsistent source would go unreported.
         let pending = next

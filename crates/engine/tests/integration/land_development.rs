@@ -1081,7 +1081,8 @@ fn check_land_reader(reader: &str, board: &str, enabling: &str, boosted: (i32, i
             fact(&facts, id).side_effects,
             LandSideEffects {
                 changed_objects: usize::from(id == land),
-                changed_life_totals: 0,
+                changed_statics: usize::from(id == land),
+                ..Default::default()
             }
         );
     }
@@ -1145,12 +1146,16 @@ fn side_effects_include_lethal_damage_after_hand_shrinks() {
             .set_damage_marked(damage);
         let facts = analyze(r.state());
         assert_eq!(facts.lands.len(), 3);
+        // CR 704.5g: lethal damage adds Maro to its owner's graveyard
+        // and removes its static definition from the battlefield.
+        let dies = usize::from(damage == 2);
         for id in &ids {
             assert_eq!(
                 fact(&facts, *id).side_effects,
                 LandSideEffects {
                     changed_objects: 1,
-                    changed_life_totals: 0
+                    changed_players: dies,
+                    changed_statics: dies,
                 }
             );
         }
@@ -1317,5 +1322,113 @@ fn x2_player_control() {
     assert_eq!(lands.len(), 2);
     for actor in [P0, P1] {
         assert!(analyze_land_plays(s, actor, &lands, LIMITS, Deadline::none()).is_none());
+    }
+}
+
+fn play_to_priority(r: &mut GameRunner, id: ObjectId) {
+    play(r, id);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+}
+
+#[test]
+fn animated_land_changes_types_and_can_gain_haste() {
+    use engine::types::{card_type::CoreType, keywords::Keyword};
+    for (board, name, haste) in [
+        (&["Kormus Bell", "Mass Hysteria"][..], "Swamp", true),
+        (&["Living Lands", "Island", "Island"], "Forest", false),
+    ] {
+        let (mut r, ids) = position(board, &[name, "Dimir Guildgate"]);
+        let facts = analyze(r.state());
+        assert_eq!(facts.work.entry_simulations, 2);
+        assert_eq!(
+            fact(&facts, ids[1]).side_effects,
+            LandSideEffects::default()
+        );
+        let creature = |s: &GameState| {
+            s.objects[&ids[0]]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature)
+        };
+        assert!(!creature(r.state()));
+        play_to_priority(&mut r, ids[0]);
+        // CR 613.1d + CR 613.1f: animation precedes granting haste to creatures.
+        assert!(creature(r.state()));
+        assert_eq!(
+            r.state().objects[&ids[0]]
+                .keywords
+                .contains(&Keyword::Haste),
+            haste
+        );
+        assert_eq!(facts.lands.iter().flatten().count(), 1);
+    }
+}
+
+#[test]
+fn speed_is_a_player_change_beyond_the_hand_and_land_count() {
+    for (name, speed) in [("Mountain", None), ("Amonkhet Raceway", Some(1))] {
+        let (mut r, ids) = position(
+            &["Mountain", "Mountain", "Grizzly Bears"],
+            &[name, "Dimir Guildgate"],
+        );
+        let facts = analyze(r.state());
+        let mut expected = r.state().players.clone();
+        assert_eq!(expected[0].speed, None);
+        play_to_priority(&mut r, ids[0]);
+        // CR 305.1 + CR 305.2a: account for exactly the hand play.
+        assert_eq!(expected[0].hand.remove(0), ids[0]);
+        expected[0].lands_played_this_turn += 1;
+        // CR 702.179a: the Raceway also starts its controller's speed.
+        expected[0].speed = speed;
+        assert_eq!(r.state().players, expected);
+        assert_eq!(
+            fact(&facts, ids[0]).side_effects,
+            LandSideEffects {
+                changed_players: usize::from(speed.is_some()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            fact(&facts, ids[1]).side_effects,
+            LandSideEffects::default()
+        );
+    }
+}
+
+#[test]
+fn mountain_switches_off_the_static_attack_restriction() {
+    use engine::game::functioning_abilities::active_static_definitions_indexed;
+    let mut board = vec!["Island"; 6];
+    board.push("Glacial Crasher");
+    let (r, ids) = position(&board, &["Mountain", "Dimir Guildgate"]);
+    let crasher = r.state().battlefield[6];
+    let applying = |s: &GameState| {
+        active_static_definitions_indexed(s, &s.objects[&crasher], None)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let facts = analyze(r.state());
+    // CR 508.1c: the attack restriction applies only without a Mountain.
+    assert_eq!(applying(r.state()), [0]);
+    for id in ids.iter().copied() {
+        let mut fork = GameRunner::from_state(r.state().clone());
+        play_to_priority(&mut fork, id);
+        assert_eq!(fork.state().objects[&crasher], r.state().objects[&crasher]);
+        assert_eq!(
+            applying(fork.state()),
+            if id == ids[0] { vec![] } else { vec![0] }
+        );
+        assert_eq!(
+            fact(&facts, id).side_effects,
+            LandSideEffects {
+                changed_statics: usize::from(id == ids[0]),
+                ..Default::default()
+            }
+        );
     }
 }
