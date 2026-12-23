@@ -14122,6 +14122,37 @@ mod tests {
     }
 
     #[test]
+    fn loop_guard_stops_a_cancelled_offer_cast() {
+        let mut state = make_state();
+        let madness = add_spell_to_hand(&mut state, PlayerId(0), "Dark Withering", 6);
+        let miracle = add_spell_to_hand(&mut state, PlayerId(0), "Temporal Mastery", 7);
+        let offer_casts = [
+            GameAction::CastSpellAsMadness {
+                object_id: madness,
+                card_id: state.objects[&madness].card_id,
+                payment_mode: CastPaymentMode::Auto,
+            },
+            GameAction::CastSpellAsMiracle {
+                object_id: miracle,
+                card_id: state.objects[&miracle].card_id,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        ];
+        for cancelled in [false, true] {
+            if cancelled {
+                state.cancelled_casts.extend([madness, miracle]);
+            }
+            for action in &offer_casts {
+                assert_eq!(
+                    priority_action_is_allowed_by_loop_guards(&state, PlayerId(0), action),
+                    !cancelled,
+                    "cancelled: {cancelled}, {action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn search_prefers_board_advantage() {
         // Set up a state where AI (player 0) has options and a board advantage matters
         let mut state = make_state();
