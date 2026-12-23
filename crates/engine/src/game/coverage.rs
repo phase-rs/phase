@@ -4383,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -15394,7 +15397,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -17784,7 +17790,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -18528,7 +18534,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -21341,6 +21347,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -25033,7 +25040,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -25114,7 +25121,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 
@@ -25292,6 +25299,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -25303,6 +25311,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),

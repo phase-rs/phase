@@ -248,6 +248,15 @@ fn mana_clash_caster_and_target_opponent_each_flip_a_coin() {
         vec![P0, P1],
         "exactly the caster and the target flip"
     );
+    // CR 705.2: Mana Clash reads the face, not wins or losses.
+    for event in outcome.events() {
+        if matches!(event, GameEvent::CoinFlipped { .. }) {
+            let wire = serde_json::to_value(event).expect("serialize a settled coin flip");
+            let reading = &wire["data"]["reading"];
+            assert_eq!(reading["type"], "FaceOnly");
+            assert!(reading["result"].is_null(), "{reading}");
+        }
+    }
 }
 
 /// Row 3 (building block: the seat leaf). CR 119.3: "You and target opponent each
