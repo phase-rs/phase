@@ -857,7 +857,7 @@ pub(crate) fn copy_source(
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
 /// the face that's up (CR 707.8). A departed donor carries the faces
-/// from its exact departure observation.
+/// it had as it left.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
 /// answers whether the donor is double-faced. The checks here are the copy's own:

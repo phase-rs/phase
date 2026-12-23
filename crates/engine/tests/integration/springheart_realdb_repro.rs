@@ -1270,7 +1270,7 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
                 | MirrorAnswer::RefuseMissingObservation { legacy: true, .. }
         );
         if legacy {
-            project_v0140(wire, delver, face_up, transform, host == delver, parked);
+            project_v0140(wire, delver, face_up, transform, parked);
         } else if let MirrorAnswer::RefuseMissingObservation { .. }
         | MirrorAnswer::RestoreUnavailable
         | MirrorAnswer::RestoreReplacement = answer
@@ -1789,7 +1789,7 @@ fn mirror_mockery_legacy_grave_history(history: GraveyardHistory) {
     }
 
     let wire = &mut save["state"];
-    project_v0140(wire, donor, DELVER, false, true, false);
+    project_v0140(wire, donor, DELVER, false, false);
     if history == GraveyardHistory::JournalGap {
         let journal = &mut wire["resolved_rules_journal"];
         let ordinal = journal["next_command_ordinal"].as_u64().unwrap();
@@ -1988,7 +1988,7 @@ fn mirror_mockery_checked_front_departure(
     assert_mirror_copy_exiled(&mut current, mirror, other_face.map(|_| false));
 
     let mut legacy = save;
-    project_v0140(&mut legacy["state"], donor, donor_name, false, true, parked);
+    project_v0140(&mut legacy["state"], donor, donor_name, false, parked);
     if other_face.is_some() {
         assert_missing_donor_refused(legacy, mirror, parked, false);
     } else {
@@ -2339,7 +2339,6 @@ fn project_v0140(
     donor: ObjectIncarnationRef,
     face_up: &str,
     back_up: bool,
-    was_mirror_host: bool,
     parked: bool,
 ) {
     // v0.140.0 exports the trusted envelope with ResolutionStateWire v21.
@@ -2363,16 +2362,10 @@ fn project_v0140(
         context.get("transformed_permanent"),
         back_up.then_some(&Value::Bool(true))
     );
-    if was_mirror_host {
-        assert_eq!(
-            record["departure_copy"]["source"]["values"]["name"],
-            face_up
-        );
-    } else {
-        // This unrelated Delver left without attachments. The current writer
-        // records an explicitly unavailable source for that departure.
-        assert_eq!(record["departure_copy"], serde_json::json!({}));
-    }
+    assert_eq!(
+        record["departure_copy"]["source"]["values"]["name"],
+        face_up
+    );
     assert!(context.get("created_outside_game").is_none());
     // The post-tag counter, layer grants and the touch receipt are runtime-only.
     // This board has no priority automation, cleanup, cast permission, or damage

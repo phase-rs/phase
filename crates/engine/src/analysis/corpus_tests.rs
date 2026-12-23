@@ -427,7 +427,7 @@ fn front(name: &str) -> &str {
 }
 
 /// A seed combo's (mechanism, family) class counts when a non-gated corpus row holds its cards, as
-/// the row's own cards under the family its driver judges or as a seed combo inside the row under
+/// the row's own cards under the row's declared family or as a seed combo inside the row under
 /// every family that combo is listed with, whether or not the driver plays them.
 #[test]
 fn every_seed_class_has_a_row_holding_its_cards() {
