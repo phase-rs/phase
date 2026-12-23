@@ -15,9 +15,9 @@ use super::oracle_cost::{
 use super::oracle_modal::split_short_label_prefix;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_at_word_boundaries, scan_contains, split_once_on};
-use super::oracle_quantity::{capitalize_first, parse_cda_quantity};
+use super::oracle_quantity::parse_cda_quantity;
 use super::oracle_target::parse_type_phrase_folding;
-use super::oracle_util::{strip_reminder_text, strip_where_x_is_clause};
+use super::oracle_util::{canonicalize_subtype_name, strip_reminder_text, strip_where_x_is_clause};
 use crate::types::ability::{
     AbilityCost, ActivationRestriction, AdditionalCost, BlightCount, CostObjectCount,
     CostReduction, DiscardSelfScope, Effect, EffectScope, QuantityExpr, SacrificeRequirement,
@@ -1905,11 +1905,7 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         let cost_str = after_cycling.trim();
         if !cost_str.is_empty() {
             // The stored type is title-cased word by word ("Basic Land").
-            let type_name = type_words
-                .split_whitespace()
-                .map(capitalize_first)
-                .collect::<Vec<_>>()
-                .join(" ");
+            let type_name = canonicalize_subtype_name(type_words);
             let colon_form = format!("typecycling:{type_name}:{cost_str}");
             let parsed: Keyword = colon_form.parse().unwrap();
             if !matches!(parsed, Keyword::Unknown(_)) {
@@ -8018,7 +8014,7 @@ mod router_registry_tests {
     /// would REGRESS Sojourner's Enforcermite, whose printed line is
     /// "Affinitycycling {2}" (search for a card *with affinity*). Typecycling's
     /// parameter is any searchable card characteristic, not a type: the live corpus
-    /// carries forest/island/mountain/plains/swamp (land types), sliver/wizard
+    /// carries forest/island/mountain/plains/swamp (land types), halfling/sliver/wizard
     /// (creature types) AND affinity (a KEYWORD), plus the two type combinations
     /// "basic land" (a supertype on a card type) and "artifact land" (two card
     /// types). No lexical rule separates "re"
