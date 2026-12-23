@@ -172,7 +172,7 @@ pub(crate) fn parse_vote_block_ir(
     let mut pre_vote_choose: Option<ChoiceType> = None;
     let mut walk = i.trim_start();
     while !walk.is_empty() {
-        // CR 608.2c: text after every choice's clause is the next printed instruction, run after the ballot.
+        // Once every choice has its body, the remaining text is parsed as the post-vote continuation.
         if slots.iter().all(Option::is_some) {
             break;
         }
@@ -1226,7 +1226,8 @@ fn read_effect_until_next_clause(input: &str) -> (&str, &str) {
     let (head, tail) = scan_split_at_phrase(input, |i| {
         tag_no_case::<_, _, OracleError<'_>>("for each ").parse(i)
     })
-    // CR 608.2c: with no later "for each " clause, the vote quantifier scopes only its own sentence.
+    // With no later "for each " clause, fall back to a sentence boundary: Expropriate prints its
+    // self-exile as a separate instruction.
     .or_else(|| {
         parse_period_sentence(input)
             .ok()
