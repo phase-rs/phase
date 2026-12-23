@@ -15397,7 +15397,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -19918,6 +19921,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let details = |attack_request: TokenAttackRequest| {
             let mut repl = ReplacementDefinition::new(ReplacementEvent::CreateToken);

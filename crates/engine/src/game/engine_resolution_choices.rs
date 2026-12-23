@@ -79,6 +79,10 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
             // CR 115.10a + CR 608.2d: a resolution-chosen turn-up picks the whole
             // object; unchosen candidates are not "the rest".
             | Effect::TurnFaceUp { .. }
+            // CR 707.12a + CR 608.2c: unchosen card copies cease to exist rather
+            // than becoming "the rest" for a trailing sibling clause (e.g.,
+            // "Exile Mizzix's Mastery").
+            | Effect::CastCopyOfCard { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -7539,10 +7543,12 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
             }
-            if !effects::choose_from_zone::selection_satisfies_constraint(
+            let mv_reading = effects::choose_from_zone::choose_from_zone_total_mv_reading(state);
+            if !effects::choose_from_zone::selection_satisfies_constraint_with_mv_reading(
                 state,
                 &chosen,
                 constraint.as_ref(),
+                mv_reading,
             ) {
                 return Err(EngineError::InvalidAction(
                     "Selected cards do not satisfy the tracked-set choice constraint".to_string(),
@@ -12180,6 +12186,7 @@ pub(crate) fn abort_resolution_cast(
 
     validate_resolution_cast_cleanup_authority(player, &cleanup)?;
     withdraw_resolution_cast_delayed_triggers(state, &cleanup)?;
+    crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, hit_card);
 
     let crate::types::ability::ResolutionCastCleanup {
         source_id,

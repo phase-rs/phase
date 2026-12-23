@@ -1601,6 +1601,21 @@ impl ResolutionPosition {
     }
 }
 
+/// The unresolved ability a frame parks, if it parks one whole. `$as` is `as_ref` or `as_mut`.
+macro_rules! paused_ability {
+    ($frame:expr, $as:ident) => {
+        match $frame {
+            ResolutionFrame::AbilityContinuation(frame) => Some(frame.pending.chain.$as()),
+            ResolutionFrame::RepeatFor(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::RepeatUntil(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerPlayerZoneChoice(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerCategoryZoneChoice(frame) => Some(frame.pending.ability.$as()),
+            ResolutionFrame::OptionalEffect(frame) => Some(frame.ability.$as()),
+            _ => None,
+        }
+    };
+}
+
 impl ResolutionStack {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
@@ -5578,6 +5593,18 @@ impl ResolutionStack {
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &ResolutionFrame> {
         self.frames.iter()
+    }
+
+    pub(crate) fn paused_abilities(&self) -> impl Iterator<Item = &ResolvedAbility> {
+        self.frames
+            .iter()
+            .filter_map(|frame| paused_ability!(frame, as_ref))
+    }
+
+    pub(crate) fn paused_abilities_mut(&mut self) -> impl Iterator<Item = &mut ResolvedAbility> {
+        self.frames
+            .iter_mut()
+            .filter_map(|frame| paused_ability!(frame, as_mut))
     }
 
     /// CR 104.4b + CR 400.7: preserve pending choice membership when

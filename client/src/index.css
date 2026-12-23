@@ -2635,21 +2635,6 @@ select.select-dark option {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
 }
 
-/* Directional emphasis only; the assignment remains visible without motion. */
-@keyframes combat-arrow-flow {
-  to { stroke-dashoffset: -48; }
-}
-.combat-arrow-step-back {
-  transition: opacity 150ms ease-out;
-}
-.combat-arrow-flow {
-  animation: combat-arrow-flow 900ms linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .combat-arrow-flow { animation: none; }
-  .combat-arrow-step-back { transition: none; }
-}
-
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
 [data-seat-fit-probe] [data-permanent-card],
 /* The counted pile wrapper carries knockback in translate/rotate/scale and

@@ -22391,7 +22391,11 @@ fn auto_choice_identities(
             // CR 616.1 + CR 615.5: identity is the inline definition by value — the
             // handle cleared and the rider carried — so allocation history never
             // enters a remembered choice.
-            let (definition, rider) = state.split_replacement_rider(definition);
+            let (definition, mut rider) = state.split_replacement_rider(definition);
+            // CR 708.5: the players see this record, so it does not name a copied card.
+            if let Some(rider) = &mut rider {
+                rider.set_copied_face_recursive(None);
+            }
             Some(ReplacementAutoChoiceIdentity::Definition {
                 source: ObjectIncarnationRef::from_object(object),
                 index: rid.index,
@@ -32469,6 +32473,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             };
             let proposed = ProposedEvent::CreateToken {
                 redirected_to: None,
@@ -34651,6 +34656,7 @@ mod tests {
             source_id: ObjectId(999),
             controller: owner_controller,
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -40103,6 +40109,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
             .token_owner_scope(ControllerRef::You)
@@ -40138,6 +40145,7 @@ mod tests {
             source_id: chatterfang,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let proposed = ProposedEvent::CreateToken {
             redirected_to: None,
@@ -40217,6 +40225,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -40312,6 +40321,7 @@ mod tests {
             source_id,
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -40546,6 +40556,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let proposed = ProposedEvent::CreateToken {
@@ -41155,6 +41166,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         }
     }
 
@@ -41415,6 +41427,7 @@ mod tests {
             source_id: ObjectId(0),
             controller: PlayerId(1),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+            copied_face: None,
         };
 
         let proposed = ProposedEvent::CreateToken {
@@ -41963,6 +41976,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -42088,6 +42102,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }
         }
 
@@ -42276,6 +42291,7 @@ mod tests {
                 source_id: ObjectId(0),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             }),
             copy: None,
             enter_tapped: EtbTapState::Unspecified,
@@ -45250,6 +45266,12 @@ mod auto_choice_identity_tests {
                 "reach guard: the two riders are equal"
             );
             assert_eq!(runner.state().replacement_continuations.len(), arena + 2);
+            for rider in runner.state_mut().replacement_continuations.iter_mut() {
+                rider.set_copied_face_recursive(Some(crate::types::card::PrintedCardRef {
+                    oracle_id: "id".to_string(),
+                    face_name: "Hex Parasite".to_string(),
+                }));
+            }
 
             bolt_bear(&mut runner, bolts[0], bear);
             let WaitingFor::ReplacementChoice {
@@ -45281,6 +45303,7 @@ mod auto_choice_identity_tests {
                 "the identities differ only in index"
             );
             assert!(d0.runtime_execute.is_none() && d1.runtime_execute.is_none());
+            assert!(!serde_json::to_string(&key).unwrap().contains("copied_face"));
             let proposed = runner
                 .state()
                 .pending_replacement
