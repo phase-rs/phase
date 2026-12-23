@@ -33158,8 +33158,11 @@ pub(crate) fn combine_prevented_display<'a>(
     (DisplayOnly::new(hits), DisplayOnly::new(kind.flatten()))
 }
 
-/// The breakdown left after `paid` was already reported for the same shield and
-/// recipient.
+/// The breakdown left once `paid`, the part whose rider an older build already
+/// paid for, is taken off the same shield and recipient's total. A `paid` with no
+/// breakdown is such a build's row, so what is left is unknown. It is never a
+/// zero, removal-only row: those belong to shield counters, whose rows hold no
+/// rider and so are never split.
 pub(crate) fn prevented_hits_less(
     total: &DisplayOnly<im::Vector<PreventedHit>>,
     paid: &DisplayOnly<im::Vector<PreventedHit>>,
