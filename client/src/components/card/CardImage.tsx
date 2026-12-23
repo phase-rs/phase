@@ -38,6 +38,8 @@ interface CardImageProps {
    * Distinct from `tapped`, which rotates the card 90° (board rendering).
    */
   tapIndicator?: boolean;
+  /** Marks where the image prints the name, so arrows keep clear of it. */
+  labelsName?: boolean;
   /**
    * Canonical lookup id from `printed_ref.oracle_id` (battlefield call sites).
    * When provided, the image is resolved by oracle id + `faceName`, which is
@@ -58,6 +60,15 @@ interface CardImageProps {
   oracleText?: string;
 }
 
+/** Where an image prints the name, in shares of the card. A battle or Room is printed lying
+ *  on its side: its names, two on a Room, run up the left edge. A flip card has its other
+ *  name upside down at the bottom. */
+const NAME_PLACES = {
+  top: "left-[2%] top-[1%] h-[11.5%] w-[70%]",
+  leftEdge: "left-[3%] top-[4%] h-[87%] w-[11%]",
+  bottom: "left-[28%] top-[84.5%] h-[7.5%] w-[68%]",
+};
+
 export function CardImage({
   cardName,
   size = "normal",
@@ -73,6 +84,7 @@ export function CardImage({
   sleeve,
   faceDownCause,
   tapIndicator = false,
+  labelsName = false,
   oracleId,
   faceName,
   ownerPrinting,
@@ -88,7 +100,7 @@ export function CardImage({
   // Ixidron class, which has no printing) the lookup is skipped entirely and the
   // generic card back is rendered exactly as before.
   const faceDownMarker = faceDownMarkerRef(faceDown, faceDownCause);
-  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(faceDown ? "" : cardName, {
+  const { src, isLoading, isRotated, isFlip, rungs, advanceFailedSource, ownerFace } = useCardImage(faceDown ? "" : cardName, {
     size,
     faceIndex,
     isToken: faceDown ? faceDownMarker !== null : isToken,
@@ -166,6 +178,9 @@ export function CardImage({
           style={borderStyle ?? { border: "1px solid #4b5563" }}
         />
       )}
+      {/* Card backs and markers have no name, and the text tile labels its own heading. */}
+      {labelsName && src && !faceDown && (isRotated ? [NAME_PLACES.leftEdge] : isFlip ? [NAME_PLACES.top, NAME_PLACES.bottom] : [NAME_PLACES.top])
+        .map((place) => <div key={place} data-card-label="name" aria-hidden className={`pointer-events-none absolute ${place}`} />)}
       <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />
       {tapIndicator && (
         <span
