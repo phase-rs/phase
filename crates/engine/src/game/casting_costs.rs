@@ -14448,17 +14448,19 @@ fn required_cost_from_additional(additional: Option<AdditionalCost>) -> Option<A
 }
 
 /// A pending cast the additional-cost authority rebuilds, carrying `lock`'s
-/// cost-determination state and the sacrifice selection it was handed
-/// (CR 601.2b + CR 601.2f).
+/// cost-determination state, the active `casting_variant`, and the sacrifice
+/// selection it was handed (CR 601.2b + CR 601.2f).
 fn pending_cast_keeping(
     object_id: ObjectId,
     card_id: CardId,
     ability: ResolvedAbility,
     cost: ManaCost,
+    casting_variant: CastingVariant,
     lock: &CostLockInput,
     kept_sacrifices: &[DeferredSpellSacrifice],
 ) -> PendingCast {
     let mut pending = PendingCast::new(object_id, card_id, ability, cost);
+    pending.casting_variant = casting_variant;
     lock.apply_to(&mut pending);
     pending.deferred_sacrificed_permanents = kept_sacrifices.to_vec();
     pending
@@ -14572,6 +14574,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
@@ -14722,6 +14725,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
@@ -14786,11 +14790,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             ManaCost::NoCost,
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost.clone();
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute.clone();
@@ -14857,11 +14861,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost.clone();
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute.clone();
@@ -14902,11 +14906,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost.clone();
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute.clone();
@@ -14936,11 +14940,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
                 pending.base_cost = base_cost.clone();
-                pending.casting_variant = casting_variant;
                 pending.casting_permission_index = casting_permission_index;
                 pending.cast_timing_permission = cast_timing_permission;
                 pending.origin_zone = origin_zone;
@@ -14997,11 +15001,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
                 pending.base_cost = base_cost.clone();
-                pending.casting_variant = casting_variant;
                 pending.casting_permission_index = casting_permission_index;
                 pending.cast_timing_permission = cast_timing_permission;
                 pending.distribute = distribute.clone();
@@ -15042,11 +15046,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
                 pending.base_cost = base_cost.clone();
-                pending.casting_variant = casting_variant;
                 pending.casting_permission_index = casting_permission_index;
                 pending.cast_timing_permission = cast_timing_permission;
                 pending.distribute = distribute.clone();
@@ -15079,11 +15083,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
                 pending.base_cost = base_cost.clone();
-                pending.casting_variant = casting_variant;
                 pending.casting_permission_index = casting_permission_index;
                 pending.cast_timing_permission = cast_timing_permission;
                 pending.distribute = distribute.clone();
@@ -15128,11 +15132,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
                     card_id,
                     ability,
                     cost.clone(),
+                    casting_variant,
                     &lock,
                     &kept_sacrifices,
                 );
                 pending.base_cost = base_cost.clone();
-                pending.casting_variant = casting_variant;
                 pending.casting_permission_index = casting_permission_index;
                 pending.cast_timing_permission = cast_timing_permission;
                 pending.distribute = distribute;
@@ -15223,11 +15227,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost.clone();
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         // CR 601.2d: a divided spell keeps its division through the residual's
@@ -15252,11 +15256,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost.clone();
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute;
@@ -15279,11 +15283,11 @@ fn check_additional_cost_or_pay_with_kept_cost(
             card_id,
             ability,
             cost.clone(),
+            casting_variant,
             &lock,
             &kept_sacrifices,
         );
         pending.base_cost = base_cost;
-        pending.casting_variant = casting_variant;
         pending.casting_permission_index = casting_permission_index;
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute;
@@ -19287,6 +19291,24 @@ fn continue_except_sacrificial_mana_payment(
 ///
 /// Shared by `pay_and_push_adventure` (normal casting) and the
 /// `(ManaPayment, PassPriority)` handler (after interactive mana payment).
+/// CR 601.2 + CR 733.1 + CR 715.2a / CR 720.2a: Cancel a pre-payment cast
+/// preserving its `casting_variant`, so Adventure/Omen casts (which keep
+/// `modal_back_face == false`) restore their normal front face and layout kind.
+fn cancel_pre_payment_cast(
+    state: &mut GameState,
+    object_id: ObjectId,
+    card_id: CardId,
+    ability: &ResolvedAbility,
+    cost: &crate::types::mana::ManaCost,
+    casting_variant: CastingVariant,
+    events: &mut Vec<GameEvent>,
+) {
+    let mut pending_for_cancel =
+        PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
+    pending_for_cancel.casting_variant = casting_variant;
+    super::casting::handle_cancel_cast(state, &pending_for_cancel, events);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_cast_pre_payment_checks(
     state: &mut GameState,
@@ -19327,9 +19349,15 @@ fn finalize_cast_pre_payment_checks(
             state, object_id, ability,
         )
     {
-        let pending_for_cancel =
-            PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
-        super::casting::handle_cancel_cast(state, &pending_for_cancel, events);
+        cancel_pre_payment_cast(
+            state,
+            object_id,
+            card_id,
+            ability,
+            cost,
+            casting_variant,
+            events,
+        );
         return Err(EngineError::ActionNotAllowed(
             TERMINAL_CAST_CANCELLATION_ERROR.to_string(),
         ));
@@ -19354,9 +19382,15 @@ fn finalize_cast_pre_payment_checks(
             casting_variant == CastingVariant::Fuse,
         )
     {
-        let pending_for_cancel =
-            PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
-        super::casting::handle_cancel_cast(state, &pending_for_cancel, events);
+        cancel_pre_payment_cast(
+            state,
+            object_id,
+            card_id,
+            ability,
+            cost,
+            casting_variant,
+            events,
+        );
         return Err(EngineError::ActionNotAllowed(
             TERMINAL_PROHIBITED_CAST_ERROR.to_string(),
         ));
@@ -19388,8 +19422,14 @@ fn finalize_cast_pre_payment_checks(
                 Some(cast_transformed)
             }
             CascadeCheck::Rejected { cleanup } => {
-                let waiting_for =
-                    handle_resolution_cast_rejection(state, player, object_id, *cleanup, events)?;
+                let waiting_for = handle_resolution_cast_rejection(
+                    state,
+                    player,
+                    object_id,
+                    casting_variant,
+                    *cleanup,
+                    events,
+                )?;
                 return Ok(FinalizePrePaymentChecks {
                     early_waiting_for: Some(waiting_for),
                     cascade_cast_transformed: false,
@@ -19408,9 +19448,15 @@ fn finalize_cast_pre_payment_checks(
                 casting_permission_index,
             )
         {
-            let pending_for_cancel =
-                PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
-            super::casting::handle_cancel_cast(state, &pending_for_cancel, events);
+            cancel_pre_payment_cast(
+                state,
+                object_id,
+                card_id,
+                ability,
+                cost,
+                casting_variant,
+                events,
+            );
             return Err(EngineError::ActionNotAllowed(
                 TERMINAL_CAST_CANCELLATION_ERROR.to_string(),
             ));
@@ -19424,9 +19470,15 @@ fn finalize_cast_pre_payment_checks(
                 resulting_mv,
             )
         {
-            let pending_for_cancel =
-                PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
-            super::casting::handle_cancel_cast(state, &pending_for_cancel, events);
+            cancel_pre_payment_cast(
+                state,
+                object_id,
+                card_id,
+                ability,
+                cost,
+                casting_variant,
+                events,
+            );
             return Err(EngineError::ActionNotAllowed(
                 TERMINAL_CAST_CANCELLATION_ERROR.to_string(),
             ));
@@ -20184,6 +20236,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
             )
         })
         .map(|cleanup| cleanup.source_id);
+    // CR 202.3d + CR 608.2g + CR 707.12: Capture the elected resolution cast's
+    // source ID before the stack move drops its `ExileWithAltCost` permission,
+    // so post-commit CastCopyOfCard budget deduction targets only its own
+    // parked resume continuation.
+    let resolution_cast_copy_source = casting_permission_index
+        .and(resolution_cast_cleanup)
+        .map(|cleanup| cleanup.source_id);
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard
@@ -20463,6 +20522,34 @@ fn finalize_cast_with_phyrexian_choices_inner(
             .set_first_optional_effect_performed_gate(true);
     }
 
+    // CR 202.3d + CR 608.2g + CR 707.12: When a paused CastCopyOfCard copy
+    // completes full payment and commits onto the stack, deduct its cast spell
+    // mana value from the remaining total-MV budget on the matching parked
+    // CastCopyOfCard resume continuation (`source_id == cleanup_source_id`,
+    // `controller == player`, `target == TargetFilter::None`).
+    // Synchronous CastCopyOfCard commits have no matching parked resume node
+    // yet (and any unrelated outer CastCopyOfCard continuation has a different
+    // source/player or unstarted TrackedSet target), so they never double-deduct
+    // or corrupt outer budgets here; cancelled/rejected casts never reach this
+    // commit site, so their budget stays intact.
+    if let Some(cleanup_source_id) = resolution_cast_copy_source {
+        if let Some(cast_mv) = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.is_copy && obj.zone == Zone::Stack)
+            .map(crate::game::game_object::GameObject::spell_mana_value)
+        {
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                crate::game::effects::cast_copy_of_card::deduct_total_mv_budget_in_chain(
+                    &mut frame.pending.chain,
+                    cleanup_source_id,
+                    player,
+                    cast_mv,
+                );
+            }
+        }
+    }
+
     // A grant whose Oracle wording authorizes ONE cast ("you may cast a creature
     // spell from your graveyard this turn" — Chainer, Nightmare Adept) is used
     // up by the cast it authorized: end the effect that granted it, so no
@@ -20678,6 +20765,19 @@ fn finalize_cast_with_phyrexian_choices_inner(
         cast_event_position,
         GameEvent::spell_cast(state, spell, player),
     );
+    // CR 603.2 + CR 702.40a: When a copy cast commits during resolution
+    // (`CastCopyOfCard`), collect its `SpellCast` observers immediately —
+    // before the resuming effect can cast additional copies in the same
+    // action — so Storm counts only spells cast before this copy and
+    // post-action collection does not double-collect (CR 603.2c).
+    if resolution_cast_copy_source.is_some()
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.is_copy && obj.zone == Zone::Stack)
+    {
+        super::engine::collect_copy_cast_observers(state, events, cast_event_position);
+    }
 
     // Record the resolved-command finalization only after the ledger has minted
     // and the shared authority has stamped the occurrence, so replay reproduces
@@ -21265,12 +21365,14 @@ fn self_ref_change_zone(destination: Zone) -> Effect {
 }
 
 /// CR 608.2g: Unwind a cast-during-resolution-rejected cast — remove the
-/// announcement-time stack entry, dispose of the hit + misses per
-/// `reject_action`, and return priority to the caster.
+/// announcement-time stack entry, restore any swapped alternative spell face
+/// for non-copy cards, dispose of the hit + misses per `reject_action`, and
+/// return priority to the caster.
 fn handle_resolution_cast_rejection(
     state: &mut GameState,
     player: PlayerId,
     object_id: ObjectId,
+    casting_variant: CastingVariant,
     cleanup: ResolutionCastCleanup,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -21299,6 +21401,30 @@ fn handle_resolution_cast_rejection(
     // zone move in `finalize_cast_with_phyrexian_choices`.
     super::casting::remove_announced_spell_from_stack(state, object_id);
     withdraw_legacy_spell_graveyard_replacement(state, object_id);
+    // CR 704.5e + CR 707.12: an ephemeral card copy rejected before final
+    // payment ceases to exist rather than remaining in exile.
+    crate::game::effects::prepare::cease_ephemeral_uncast_copy(state, object_id);
+
+    // CR 715.2a + CR 715.4 / CR 720.2a + CR 720.4 / CR 712.8a / CR 709.3 + CR 733.1:
+    // An aborted pre-payment cast must restore any swapped spell face (including
+    // Adventure/Omen, which intentionally keep `modal_back_face == false`) and
+    // release `cast_face_committed` before the card moves or remains in exile.
+    if state.objects.contains_key(&object_id) {
+        let restore_swapped_face = casting_variant.restores_front_face_after_stack_exit()
+            || state
+                .objects
+                .get(&object_id)
+                .is_some_and(|obj| obj.modal_back_face);
+        if restore_swapped_face {
+            super::stack::restore_alternative_spell_normal_face(state, object_id, casting_variant);
+            if let Some(obj) = state.objects.get_mut(&object_id) {
+                obj.modal_back_face = false;
+            }
+        }
+        crate::game::zones::stamp_cast(state, object_id, |stamp| {
+            stamp.cast_face_committed = false;
+        });
+    }
 
     let needs_choice = match reject_action {
         // CR 702.85a: Cascade — misses + the hit (declined at cast time) all
@@ -26911,6 +27037,71 @@ pub fn ability_cost_has_x(cost: &crate::types::ability::AbilityCost) -> bool {
         | AbilityCost::Behold { .. }
         | AbilityCost::GetPlayerCounters { .. }
         | AbilityCost::SayPhrase { .. } => false,
+    }
+}
+
+/// CR 107.3b: does an alternative `AbilityCost` include a variable `X`
+/// (either the `{X}` mana symbol or a non-mana variable-X component such as
+/// Light Up the Night's "Remove X loyalty counters from among planeswalkers
+/// you control")? Unlike [`ability_cost_has_x`] — which checks only `{X}`
+/// mana symbols for Unbound Flourishing / Magus Lucea Kane — CR 107.3b
+/// exempts any alternative cost that includes X.
+pub(super) fn ability_cost_includes_x(
+    state: &GameState,
+    object_id: ObjectId,
+    cost: &crate::types::ability::AbilityCost,
+) -> bool {
+    use crate::types::ability::{
+        AbilityCost, BlightCount, SacrificeRequirement, TapCreaturesRequirement,
+        REMOVE_COUNTER_COST_X,
+    };
+    match cost {
+        AbilityCost::Mana { cost } | AbilityCost::Waterbend { cost } => cost_has_x(cost),
+        AbilityCost::ManaDynamic { printed, .. } => printed.as_ref().is_some_and(cost_has_x),
+        AbilityCost::NinjutsuFamily { mana_cost, .. } => cost_has_x(mana_cost),
+        AbilityCost::Blight { count } => matches!(count, BlightCount::AnnouncedX { .. }),
+        AbilityCost::PayLife { amount }
+        | AbilityCost::PayEnergy { amount }
+        | AbilityCost::PaySpeed { amount } => amount.contains_x(),
+        AbilityCost::Discard { count, filter, .. } => {
+            is_bare_x_count(count)
+                || filter
+                    .as_ref()
+                    .is_some_and(super::cost_payability::target_filter_has_x_mana_value_constraint)
+        }
+        AbilityCost::Reveal { count, .. } => is_bare_x_count(count),
+        AbilityCost::Sacrifice(cost) => {
+            matches!(cost.requirement, SacrificeRequirement::Variable)
+        }
+        AbilityCost::Exile { count, .. } => *count == EXILE_COST_X,
+        AbilityCost::RemoveCounter { count, .. } => *count == REMOVE_COUNTER_COST_X,
+        AbilityCost::TapCreatures { requirement, .. } => {
+            matches!(requirement, TapCreaturesRequirement::AnnouncedX)
+        }
+        AbilityCost::Composite { costs } | AbilityCost::OneOf { costs } => costs
+            .iter()
+            .any(|sub| ability_cost_includes_x(state, object_id, sub)),
+        AbilityCost::PerCounter { base, .. } => ability_cost_includes_x(state, object_id, base),
+        AbilityCost::KeywordCostOfCastSpell { keyword } => {
+            super::keywords::effective_keyword_mana_cost(state, object_id, *keyword)
+                .is_some_and(|mana_cost| cost_has_x(&mana_cost))
+        }
+        AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Behold { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => false,
     }
 }
 
@@ -36361,6 +36552,7 @@ mod tests {
                 &mut state,
                 PlayerId(0),
                 hit,
+                CastingVariant::Normal,
                 ResolutionCastCleanup {
                     source_id: hit,
                     offer_id: None,

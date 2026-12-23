@@ -284,7 +284,13 @@
   flex: 1 0 auto;
 }
 
-/* Alone on its row it takes the whole width; the cap is only there to leave a neighbour its room. */
+/* Alone on its row it is as wide as the row and no wider, so it keeps its size when its words change; a long
+   translation wraps on a 320px phone. */
+.corner-action-turn:only-child {
+  flex-shrink: 1;
+}
+
+/* The cap is only there to leave a neighbour its room. */
 .corner-action-turn:not(:only-child) {
   max-width: 65%;
 }
@@ -2627,17 +2633,6 @@ select.select-dark option {
 /* Drag feedback never changes the play decision or blocks a click target. */
 [data-play-drag-over]:not([data-play-surface]) {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
-}
-
-/* Directional emphasis only; the assignment remains visible without motion. */
-@keyframes combat-arrow-flow {
-  to { stroke-dashoffset: -48; }
-}
-.combat-arrow-flow {
-  animation: combat-arrow-flow 900ms linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .combat-arrow-flow { animation: none; }
 }
 
 /* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */

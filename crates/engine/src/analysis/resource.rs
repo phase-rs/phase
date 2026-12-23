@@ -20628,6 +20628,7 @@ mod tests {
         let flip = GameEvent::CoinFlipped {
             player_id: p0,
             won: true,
+            reading: None,
         };
         assert!(fires(minotaur, wins, flip), "reach: the win trigger fires");
         assert!((1..=20).all(|face| !fires(minotaur, wins, roll(p0, face))));

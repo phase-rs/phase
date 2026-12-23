@@ -2,10 +2,9 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import {
-  ARROW_ENDPOINT_GAP,
-  ARROW_HEAD_TIP_PROJECTION,
-} from "../src/components/targeting/arrowVisuals.ts";
+
+/** Room between an arrow's tip and the plate it points at, at size 1: PLATE_GAP in arrowGeometry.ts. */
+const PLATE_GAP = 4;
 
 // An attack that connects swings the attacking card at the player it attacked. The board is restored through the shipped Load Game
 // State UI into the real WASM engine, blocks already declared; one pass reaches combat damage, and the swing the engine's own
@@ -17,7 +16,7 @@ const contract = (name: string) =>
   JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8")) as Record<string, unknown>;
 const native = (contract("state_update.json") as { data: { state: Record<string, unknown> & { players: Record<string, unknown>[] } } }).data.state;
 const objectDefaults = contract("game_object.json");
-const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] as string[] };
 const database = {
   "grizzly bears": {
     name: "Grizzly Bears", mana_cost: { type: "Cost", generic: 1, shards: ["Green"] },
@@ -31,6 +30,14 @@ const database = {
     card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Frog", "Spirit"] },
     power: { type: "Fixed", value: 9 }, toughness: { type: "Fixed", value: 3 },
     loyalty: null, defense: null, oracle_text: null, ...noAbilities,
+  },
+  // https://api.scryfall.com/cards/named?exact=Fencing%20Ace
+  "fencing ace": {
+    name: "Fencing Ace", mana_cost: { type: "Cost", generic: 1, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Soldier"] },
+    power: { type: "Fixed", value: 1 }, toughness: { type: "Fixed", value: 1 },
+    loyalty: null, defense: null, ...noAbilities, keywords: ["DoubleStrike"],
+    oracle_text: "Double strike (This creature deals both first-strike and regular combat damage.)",
   },
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
@@ -49,17 +56,17 @@ function object(id: number, owner: number, key: keyof typeof database, overrides
     name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power, base_power: power, toughness, base_toughness: toughness,
     loyalty: null, base_loyalty: null, color: [], base_color: [],
-    keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    keywords: card.keywords, base_keywords: card.keywords, abilities: [], base_abilities: [],
     trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
     replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
   };
 }
 
-function board(seats: number, creatures: number, attacking: number, defending: number) {
+function board(seats: number, creatures: number, attacking: number, defending: number, attacker: keyof typeof database = "yargle, glutton of urborg") {
   const all = Array.from({ length: seats }, (_, id) => id);
   const objects = all.flatMap((seat) => [
     // The attacker hits hardest: the heaviest strike draws back the furthest. Counters keep every Bear its own card.
-    ...Array.from({ length: creatures }, (_, index) => object(attackerOf(seat) + index, seat, index === 0 ? "yargle, glutton of urborg" : "grizzly bears", {
+    ...Array.from({ length: creatures }, (_, index) => object(attackerOf(seat) + index, seat, index === 0 ? attacker : "grizzly bears", {
       counters: index > 0 ? { charge: index } : {}, tapped: seat === attacking && index === 0,
     })),
     ...Array.from({ length: 4 }, (_, index) => object(180 + seat * 100 + index, seat, "forest")),
@@ -107,18 +114,26 @@ async function load(page: Page, layout: "focused" | "split", log: "open" | "clos
 
 interface Box { left: number; top: number; right: number; bottom: number }
 interface Frame extends Box { x: number; y: number; out: number }
+/** One frame: whether a card swings in it, and how strong the strongest attack arrow is. */
+interface ArrowFrame { swings: boolean; arrow: number }
 
 /** Records the card that swings, frame by frame: its middle, and how much of its width or height is off the window. */
 async function followSwing(page: Page) {
   await page.evaluate(() => {
     const path: Frame[] = [];
-    (window as unknown as { swing: Frame[] }).swing = path;
+    const arrows: ArrowFrame[] = [];
+    Object.assign(window, { swing: path, arrowsSeen: arrows });
     const started = performance.now();
     const look = () => {
       // Either form marks the moving surface: an in-place card and a lifted copy both carry data-slamming.
       const moving = document.querySelector<HTMLElement>("[data-slamming]");
 
+      const strengths = Array.from(document.querySelectorAll("[data-arrow-key*='->']"), (arrow) => {
+        const { opacity, visibility } = getComputedStyle(arrow);
+        return visibility === "visible" ? Number(opacity) : 0;
+      });
       const box = moving?.getBoundingClientRect();
+      arrows.push({ swings: Boolean(box?.width), arrow: Math.max(0, ...strengths) });
       if (box?.width) {
         const parts = [box, ...Array.from(moving!.querySelectorAll("svg"), (part) => part.getBoundingClientRect()).filter((part) => part.width > 0)];
         path.push({
@@ -143,6 +158,8 @@ function readSwing(path: Frame[]) {
   const way = path.slice(0, path.indexOf(contact) + 1);
   return { contact, frames: way.length, out: Math.max(...way.map((frame) => frame.out)) };
 }
+
+const arrowsSeen = (page: Page) => page.evaluate(() => (window as unknown as { arrowsSeen: ArrowFrame[] }).arrowsSeen);
 
 /** The plate the attack arrow stops at, and the life total inside it. Clipped like the arrow's live anchors. */
 const arrowTarget = (page: Page, seat: number) => page.evaluate((seat) => {
@@ -208,26 +225,14 @@ const gap = (a: Box, boxes: Box[]) => Math.min(...boxes.map((b) => {
   return x > 0 && y > 0 ? Math.hypot(x, y) : Math.max(x, y);
 }));
 
-/** The visible arrowhead tip of every attack arrow: the path end plus the
- *  marker tip's projection along the end tangent. */
-const arrowTips = (page: Page) => page.evaluate((tipProjection) => Array.from(
-  document.querySelectorAll<SVGPathElement>('path[marker-end="url(#attack-arrow-head)"]'),
-  (path) => {
-    const length = path.getTotalLength();
-    const transform = path.getScreenCTM()!;
-    const end = path.getPointAtLength(length).matrixTransform(transform);
-    const before = path.getPointAtLength(Math.max(0, length - 1)).matrixTransform(transform);
-    const dx = end.x - before.x;
-    const dy = end.y - before.y;
-    const magnitude = Math.hypot(dx, dy) || 1;
-    const strokeWidth = Number.parseFloat(getComputedStyle(path).strokeWidth);
-    const projection = tipProjection * strokeWidth;
-    return {
-      x: end.x + (dx / magnitude) * projection,
-      y: end.y + (dy / magnitude) * projection,
-    };
+/** The tip of every attack arrow's head. */
+const arrowTips = (page: Page) => page.evaluate(() => Array.from(
+  document.querySelectorAll<SVGPathElement>("[data-arrow-key*='->'] [data-arrow-head]"),
+  (head) => {
+    const { e, f } = head.getScreenCTM()!;
+    return { x: e, y: f };
   },
-), ARROW_HEAD_TIP_PROJECTION);
+));
 
 /** Move the opponent's life total by a few pixels inside its own HUD plate. */
 const moveLifeInsidePlate = (page: Page, seat: number) => page.evaluate((seat) => {
@@ -296,7 +301,7 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
   const pairs = moved ? [[1, 0]] : [[0, seats - 1], [1, 0]];
   for (const [attacking, defending] of pairs) {
     test(`${width}x${height} ${seats} seats ${layout}, log ${log}${moved ? ", life total moved" : ""}: seat ${attacking}'s swing lands on seat ${defending}'s life and its arrow stops at the HUD`, async ({ page }) => {
-      const scale = Math.max(1, Math.min(width / 1920, height / 1080));
+      const plateGap = PLATE_GAP * Math.max(1, width / 1920);
       await page.setViewportSize({ width, height });
       await load(page, layout, log, board(seats, 8, attacking, defending));
       if (layout === "focused" && seats > 2 && attacking > 0) {
@@ -312,6 +317,38 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
       expect(life.length, "the attacked player's life total shows").toBeGreaterThan(0);
       const target = await arrowTarget(page, defending);
       const tips = await arrowTips(page);
+      // Before the swing: the arrows make way for it, and are gone once all damage is dealt.
+      if (seats > 2 && defending !== 0) {
+        // An arrow aimed at the middle of the plate would not move when the
+        // life total moves inside that same plate.
+        const restTips = await arrowTips(page);
+        expect(restTips, "the opponent's attack arrow is drawn before the life total moves").toHaveLength(tips.length);
+        const shift = await moveLifeInsidePlate(page, defending);
+        expect(shift.x !== 0 || shift.y !== 0, "premise: the opponent's life total moves inside its plate").toBe(true);
+        await expect.poll(async () => {
+          const moved = await arrowTips(page);
+          return moved.length === restTips.length && moved.every((tip, index) =>
+            Math.abs(tip.x - restTips[index].x) > 0.5 || Math.abs(tip.y - restTips[index].y) > 0.5);
+        }, { timeout: 5_000 }).toBe(true);
+        await page.waitForTimeout(300);
+        const movedTips = await arrowTips(page);
+        const movedTarget = await arrowTarget(page, defending);
+        expect(movedTarget?.life, "the moved life total still shows").not.toBeNull();
+        for (const [index, tip] of movedTips.entries()) {
+          const before = restTips[index] ?? restTips[0];
+          const moved = { x: tip.x - before.x, y: tip.y - before.y };
+          expect.soft(moved.x * shift.x + moved.y * shift.y, "the arrow tip follows the moved life total").toBeGreaterThan(0);
+          const point = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y };
+          expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
+          const edge = gap(point, [movedTarget!.plate]);
+          expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
+          expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
+        }
+        await page.locator(`[data-life-total="${defending}"]`).evaluateAll((all) => {
+          for (const life of all) (life as HTMLElement).style.translate = "";
+        });
+        await expect.poll(() => shownLife(page, defending)).toEqual(life);
+      }
       await followSwing(page);
       await page.keyboard.press("Space");
       await expect.poll(() => page.evaluate(() => (window as unknown as { swing: Frame[] }).swing.length), { timeout: 12_000 }).toBeGreaterThan(0);
@@ -329,6 +366,13 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
         expect(tips, "a 2-seat game draws no player attack arrow").toHaveLength(0);
       } else {
         expect(tips.length, "a multiplayer player attack draws an arrow").toBeGreaterThan(0);
+        const seen = await arrowsSeen(page);
+        expect(seen[0].arrow, "the arrow shows until the damage").toBe(1);
+        // It fades as the card strikes, is gone before the card is back, and doesn't return after the last damage.
+        const swinging = seen.flatMap((frame, index) => (frame.swings ? [index] : []));
+        const struck = seen.slice(swinging[swing.frames - 1]);
+        expect(struck.filter((frame, index) => index > 0 && frame.arrow > struck[index - 1].arrow), "frames in which the arrow comes back").toEqual([]);
+        expect(seen.slice(swinging[swinging.length - 1]).filter(({ arrow }) => arrow > 0), "frames with an arrow after the swing").toEqual([]);
         expect(target, "the attacked seat's HUD plate shows").not.toBeNull();
         const plate = target!.plate;
         const lifeBox = target!.life;
@@ -340,47 +384,43 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
             // The viewer's bar: the visible tip is at the life total's x and one
             // scaled gap above the bar's top edge, never on a control inside it.
             expect.soft(Math.abs(tip.x - lifeCenterX), "px from the viewer arrow's tip to the life total's x").toBeLessThanOrEqual(2);
-            expect.soft(Math.abs(tip.y - (plate.top - ARROW_ENDPOINT_GAP * scale)), "px from the viewer arrow's tip to the bar's top edge").toBeLessThanOrEqual(2);
+            expect.soft(Math.abs(tip.y - (plate.top - plateGap)), "px from the viewer arrow's tip to the bar's top edge").toBeLessThanOrEqual(2);
           } else {
             // An opponent's plate: the visible tip is outside the life number and
-            // outside the plate. trimArrowToAim pulls the tip back one scaled gap
-            // along the aim line from where it enters the plate, so the
-            // perpendicular gap to the plate edge is at most the gap and can be
-            // near zero when the line meets the edge at a shallow angle.
+            // just outside the plate, level with the life total.
             expect.soft(gap(point, [lifeBox!]), "px from the opponent arrow's tip to the life number").toBeGreaterThan(0);
             const edge = gap(point, [plate]);
             expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeGreaterThan(0);
-            expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
-          }
-        }
-        if (defending !== 0) {
-          // An arrow aimed at the middle of the plate would not move when the
-          // life total moves inside that same plate.
-          const restTips = await arrowTips(page);
-          expect(restTips, "the opponent's attack arrow is drawn before the life total moves").toHaveLength(tips.length);
-          const shift = await moveLifeInsidePlate(page, defending);
-          expect(shift.x !== 0 || shift.y !== 0, "premise: the opponent's life total moves inside its plate").toBe(true);
-          await expect.poll(async () => {
-            const moved = await arrowTips(page);
-            return moved.length === restTips.length && moved.every((tip, index) =>
-              Math.abs(tip.x - restTips[index].x) > 0.5 || Math.abs(tip.y - restTips[index].y) > 0.5);
-          }, { timeout: 5_000 }).toBe(true);
-          await page.waitForTimeout(300);
-          const movedTips = await arrowTips(page);
-          const movedTarget = await arrowTarget(page, defending);
-          expect(movedTarget?.life, "the moved life total still shows").not.toBeNull();
-          for (const [index, tip] of movedTips.entries()) {
-            const before = restTips[index] ?? restTips[0];
-            const moved = { x: tip.x - before.x, y: tip.y - before.y };
-            expect.soft(moved.x * shift.x + moved.y * shift.y, "the arrow tip follows the moved life total").toBeGreaterThan(0);
-            const point = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y };
-            expect.soft(gap(point, [movedTarget!.life!]), "px from the moved opponent arrow's tip to the life number").toBeGreaterThan(0);
-            const edge = gap(point, [movedTarget!.plate]);
-            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeGreaterThan(0);
-            expect.soft(edge, "px from the moved opponent arrow's tip to the plate edge").toBeLessThanOrEqual(ARROW_ENDPOINT_GAP * scale + 2);
+            expect.soft(edge, "px from the opponent arrow's tip to the plate edge").toBeLessThanOrEqual(plateGap + 2);
           }
         }
       }
     });
   }
 }
+
+// Red proof: noteStrike in ArrowStage.ts, which hides the arrows while damage shows.
+test("an attack arrow makes way for both hits of a double striker and shows while the game waits between them", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, "split", "closed", board(4, 8, 0, 3, "fencing ace"));
+  const arrow = page.locator("[data-arrow-key*='->']");
+  const life = page.locator('[data-life-total="3"]').first();
+  await expect(arrow).toHaveCSS("opacity", "1");
+  await page.waitForTimeout(2500);
+  /** How often a card has swung, whether an arrow showed as the last one came back, and whether one shows now. */
+  const story = async () => {
+    const seen = await arrowsSeen(page);
+    const ends = seen.flatMap((frame, index) => (frame.swings && seen[index + 1]?.swings === false ? [frame] : []));
+    return { swings: ends.length, arrowAsTheyEnd: ends.map((frame) => frame.arrow > 0), arrowNow: seen[seen.length - 1]?.arrow };
+  };
+  await followSwing(page);
+  await page.keyboard.press("Space");
+  // First-strike damage, then every player gets priority: the attack goes on, and so does its arrow.
+  await expect.poll(story).toEqual({ swings: 1, arrowAsTheyEnd: [false], arrowNow: 1 });
+  await expect(life).toHaveText("19");
+  await page.keyboard.press("Space");
+  await expect(life).toHaveText("18");
+  await expect.poll(story).toEqual({ swings: 2, arrowAsTheyEnd: [false, false], arrowNow: 0 });
+  await page.waitForTimeout(1500);
+  expect(await story(), "it stays away once all damage is dealt").toEqual({ swings: 2, arrowAsTheyEnd: [false, false], arrowNow: 0 });
+});

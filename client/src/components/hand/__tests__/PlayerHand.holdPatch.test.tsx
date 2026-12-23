@@ -361,6 +361,94 @@ describe("PlayerHand slim hold patch", () => {
 });
 
 describe("handHoldPatchGeometry", () => {
+  it.each([
+    { name: "a strip under its neighbour", from: 100, to: 163, at: 120 },
+    { name: "the pointer on its first pixel", from: 100, to: 163, at: 100 },
+    { name: "the pointer on its last pixel", from: 100, to: 163, at: 163 },
+    { name: "a card shown whole", from: 100, to: 100 + CARD_WIDTH - 1, at: 130 },
+  ])("finds the painted edges to the pixel, in few hit tests: $name", ({ from, to, at }) => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x >= from && x <= to ? card : null);
+    try {
+      const patch = handHoldPatchGeometry(layer, { x: at, y: 600 }, card)!;
+      const xs = String(patch.clipPath).slice("polygon(".length, -1).split(", ").map((pair) => 100 + Number(patch.left) + Number.parseFloat(pair));
+      // The last two corners of the seam, below the few pixels kept for the pointer.
+      expect(xs[5]).toBe(from);
+      expect(xs[4]).toBe(to + 1);
+      // Each one makes the browser lay the page out, inside the first frame of the lift.
+      expect(hit.mock.calls.length).toBeLessThan(100);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
+  it("stops at something that covers the middle of the card's row", () => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) =>
+      x >= 100 && x < 100 + CARD_WIDTH && !(x >= 143 && x < 150) ? card : null);
+    try {
+      const patch = handHoldPatchGeometry(layer, { x: 120, y: 600 }, card)!;
+      expect(100 + Number(patch.left) + Number(patch.width)).toBe(143);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
+  // From 120, a coarse search looks at 140 and 144.
+  it.each([
+    ["a neighbour's tilted corner", 142, 1], ["a neighbour's tilted corner", 142, 2], ["a neighbour's tilted corner", 141, 1],
+    ["a neighbour's tilted corner", 141, 3], ["a neighbour's tilted corner", 97, 1], ["a neighbour's tilted corner", 97, 2],
+    ["a neighbour's badge", 142, 1], ["a neighbour's badge", 97, 2],
+    ["another card's hold patch", 142, 1], ["another card's hold patch", 142, 2], ["another card's hold patch", 97, 1],
+  ])("stops at %s that covers x = %s, %s px wide", (what, from, width) => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(80, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(80, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    // Its tip reaches half a pixel into the pointer's row. A patch says nothing by its box.
+    const tip = rect(from - 20, 599.5, CARD_WIDTH, 190);
+    const away = rect(from - 20, 620, CARD_WIDTH, 170);
+    const neighbour = document.createElement("div");
+    neighbour.dataset.handCard = "";
+    neighbour.getBoundingClientRect = () => what === "a neighbour's tilted corner" ? tip : away;
+    if (what !== "a neighbour's tilted corner") {
+      const part = document.createElement("span");
+      if (what === "a neighbour's badge") part.dataset.fanBadge = "";
+      else part.dataset.handHoldPatch = "";
+      part.getBoundingClientRect = () => what === "a neighbour's badge" ? tip : away;
+      neighbour.append(part);
+    }
+    document.body.append(neighbour);
+    // What the strip is when the search cannot miss the cover, on the side the pointer is not.
+    const strip = (covered: (x: number) => boolean) => {
+      const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x, y) =>
+        x >= 80 && x < 80 + CARD_WIDTH && !(y === 600 && covered(x)) ? card : null);
+      const patch = handHoldPatchGeometry(layer, { x: 120, y: 600 }, card)!;
+      hit.mockRestore();
+      return patch;
+    };
+    const end = from + width - 1;
+    try {
+      const expected = strip(from > 120 ? (x) => x >= from : (x) => x <= end);
+      expect(expected).not.toEqual(strip(() => false));
+      expect(strip((x) => x >= from && x <= end)).toEqual(expected);
+    } finally {
+      neighbour.remove();
+    }
+  });
+
   it("keeps the hover point inside the patch when the projected seam crosses the tilted tip", () => {
     appendBar();
     const layer = document.createElement("div");

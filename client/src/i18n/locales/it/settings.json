@@ -478,6 +478,15 @@
       "coreVisuals": "Retro della carta e simboli di mana",
       "nativeEngine": "Motore nativo"
     },
+    "nativeEngineFailures": {
+      "download": "Il download non è terminato. Controlla la connessione e ripeti la preparazione.",
+      "manifest": "Nessun server trovato per questa versione, oppure non è stato possibile leggerne le informazioni.",
+      "verification": "Non è stato possibile verificare i file del server, che non sono stati usati.",
+      "storage": "Impossibile salvare i file. Controlla lo spazio libero e i permessi.",
+      "spawn": "Impossibile avviare il server locale.",
+      "health": "Il server locale non ha risposto oppure è ancora in esecuzione un'altra versione. Riavvia l'app e ripeti la preparazione.",
+      "other": "Impossibile preparare il motore nativo."
+    },
     "capabilityStates": {
       "ready": "Pronto",
       "not-ready": "Non pronto",

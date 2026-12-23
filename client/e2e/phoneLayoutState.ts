@@ -114,7 +114,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "blockers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -173,6 +173,27 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
         objects[id].controller === 0 && !objects[id].tapped && objects[id].card_types.core_types.includes("Creature"));
       return waiting(state, "DeclareAttackers", { player: 0, valid_attacker_ids: attackers, valid_attack_targets: [{ type: "Player", data: 1 }] }, { phase: "DeclareAttackers" });
     }
+    case "blockers": {
+      // Seat 1's creatures attack, and seat 0's untapped creatures may block them.
+      const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { tapped?: boolean }>;
+      const creatures = (state.battlefield as number[]).filter((id) => objects[id].card_types.core_types.includes("Creature"));
+      const blockers = creatures.filter((id) => objects[id].controller === 0 && !objects[id].tapped);
+      const attackers = creatures.filter((id) => objects[id].controller === 1);
+      // The prompt as the engine publishes it (one block each), with the combat it belongs to.
+      return waiting(state, "DeclareBlockers", {
+        player: 0, valid_blocker_ids: blockers,
+        valid_block_targets: Object.fromEntries(blockers.map((id) => [id, attackers])),
+        block_capacities: Object.fromEntries(blockers.map((id) => [id, 1])),
+        block_draft_rooms: Object.fromEntries(blockers.map((id) => [id, [1]])),
+      }, {
+        phase: "DeclareBlockers", active_player: 1,
+        combat: {
+          attackers: attackers.map((id) => ({ object_id: id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+          blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+          damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+        },
+      });
+    }
     case "target": {
       const legal = [...Array.from({ length: seats }, (_, p) => ({ Player: p })), ...[100, 101, 102].map((id) => ({ Object: id }))];
       const slot = { effect_detail: { type: "None" }, effect_kind: "DealDamage", legal_targets: legal, optional: false };
@@ -182,27 +203,28 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 }
 
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
-export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
-  await openSave(page, JSON.stringify(sceneState(scene, seats)), layout);
+export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
+  await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
 }
 
 /** Load a saved game through the same UI. */
-export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto"): Promise<void> {
+export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript((multiplayerBoardLayout) => {
+  await page.addInitScript(([multiplayerBoardLayout, preferences]) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         priorityPassingMode: "FullControl", logPanelLastChoice: "closed", cardPreviewMode: "side", multiplayerBoardLayout,
+        ...preferences,
       },
     }));
-  }, layout);
+  }, [layout, preferences] as const);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(save);

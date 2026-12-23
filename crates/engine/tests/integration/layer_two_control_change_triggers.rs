@@ -811,7 +811,7 @@ fn confiscate_on_risky_move_fires_its_gain_trigger_to_completion() {
     let flips: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect();
@@ -1019,7 +1019,7 @@ fn shackles_hold_risky_move<T>(
     assert!(
         events.iter().any(|event| matches!(
             event,
-            GameEvent::CoinFlipped { player_id, won: true } if *player_id == P1
+            GameEvent::CoinFlipped { player_id, won: true, .. } if *player_id == P1
         )),
         "REACH: P1's gain trigger resolved as a win"
     );
@@ -1086,7 +1086,7 @@ fn shackles_destroyed_before_risky_move_still_fires_its_gain_trigger_for_p0() {
     let flips: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect();
