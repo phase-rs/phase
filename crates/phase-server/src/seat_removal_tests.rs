@@ -478,7 +478,8 @@ impl Room {
             player: chooser, ..
         } = started[0].waiting_for
         else {
-            panic!("a start rests at the CR 103.1 choice");
+            // CR 103.1: One player is determined to choose who takes the first turn.
+            panic!("a start rests at the choice of who takes the first turn");
         };
 
         let mut views = self
