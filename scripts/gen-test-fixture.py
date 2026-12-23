@@ -64,6 +64,8 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # These tests exercise printed cards by parsing their Oracle text at runtime.
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "alaborn grenadier",
+    "bake into a pie",
     "case of the gateway express",
     "chancellor of the dross",
     "chancellor of the tangle",
@@ -82,10 +84,12 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "pillar of flame",
     "prowl, stoic strategist",
     "red sun's zenith",
+    "rhystic shield",
     "rona, disciple of gix",
     "runescale stormbrood",
     "sakashima of a thousand faces",
     "sanctum lurker",
+    "savage offensive",
     "sphinx of foresight",
     "spoils of the vault",
     "voltaic visionary",
