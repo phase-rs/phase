@@ -115,6 +115,8 @@ fn released_recordings_end_as_they_were_played() {
     ] {
         let [before, after] = last_two(recording, 12);
         assert_eq!(after, end, "{name}");
+        // Format 14 came before these rules, so a recording of it ends the same way.
+        assert_eq!(last_two(recording, 14)[1], end, "{name}: format 14");
         let [before_today, after_today] = last_two(recording, 15);
         assert_eq!(
             before_today, before,
@@ -135,7 +137,7 @@ fn released_recordings_end_as_they_were_played() {
 
 #[test]
 fn a_released_recording_of_an_ordinary_class_and_case_is_the_same_under_both_rules() {
-    for version in [12, 15] {
+    for version in [12, 14, 15] {
         assert_eq!(last_two(ORDINARY, version)[1], ORDINARY_END, "{version}");
     }
 }

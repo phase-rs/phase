@@ -37965,11 +37965,11 @@ macro_rules! declare_game_state {
     };
 }
 
-/// What an ability finds of a permanent that left and came back, and what is kept of a card that
+/// What a level ability finds of a permanent that left and came back, and what is kept of a card that
 /// lies face down in a merged permanent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CardIdentityRules {
-    /// CR 400.7: a permanent that came back is a new object, so an old level or solve ability does
+    /// CR 400.7: a permanent that came back is a new object, so an old level ability does
     /// nothing to it. CR 708.9 + CR 730.2f: a face-down component keeps its own face when its
     /// permanent is turned over, and is that card again when it leaves the battlefield.
     #[default]
