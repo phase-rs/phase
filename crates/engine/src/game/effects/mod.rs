@@ -61875,10 +61875,10 @@ mod tests {
         resolve_whole_hand_after_prior_reveal(&mut state, reveal, prior, &[miss]);
     }
 
-    // CR 608.2f: the clause publishes every seat's hand together once all of
-    // them have revealed, so one seat's reveal publishes nothing of its own.
+    // CR 608.2f: any combined publication belongs to the clause, so a seat's
+    // reveal publishes nothing of its own.
     #[test]
-    fn noxious_vapors_seat_leaves_publication_to_the_clause() {
+    fn noxious_vapors_seat_publishes_nothing_of_its_own() {
         let def = crate::parser::oracle_effect::parse_effect_chain(
             "Each player reveals their hand, chooses one card of each color from it, then discards all other nonland cards.",
             AbilityKind::Spell,
@@ -61886,13 +61886,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let template = build_resolved_from_def(&def, ObjectId(0), PlayerId(0));
         for seat in [PlayerId(0), PlayerId(1)] {
-            let card = create_object(
-                &mut state,
-                CardId(1),
-                seat,
-                "Forest".into(),
-                Zone::Hand,
-            );
+            let card = create_object(&mut state, CardId(1), seat, "Forest".into(), Zone::Hand);
             let reveal = bind_scoped_seat(&template, PlayerId(0), seat);
             reveal_hand::resolve(&mut state, &reveal, &mut Vec::new()).unwrap();
             assert!(state.revealed_cards.contains(&card));

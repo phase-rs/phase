@@ -24,9 +24,9 @@ fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Ve
     let Some(target) = crate::types::ability::whole_hand_reveal_target(&ability.effect) else {
         return;
     };
-    // CR 608.2f: "each player reveals their hand" is one disclosure, published
-    // by its clause once every seat has revealed its own hand. `scoped_player`
-    // alone does not mark a seat: a damage trigger also binds its damaged player.
+    // CR 608.2f: a seat of "each player reveals their hand" leaves any combined
+    // publication to its clause. `scoped_player` alone does not mark a seat: a
+    // damage trigger also binds its damaged player.
     if ability.scoped_player.is_some()
         && matches!(
             target,
