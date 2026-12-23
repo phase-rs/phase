@@ -259,16 +259,20 @@ describe("useFitSeatZoom", () => {
      * A 200px seat with 150px of lands at full size; the folded row gets what they leave. Its front card fills the row up to 60px.
      * The row is as high as its last render made it (`drawn`), so at 60px the card sticks out of any smaller room until the row
      * renders again. `pushed`: the row keeps 30px, and what stands above it pushes it down by so much. `intoRow`: the lands reach
-     * into the row by so much, less 40px. `overhang`: the card is so much taller than the room its row leaves it. The row stands 8px inside the seat, and the
+     * into the row by so much, less 40px. `overhang`: the card is so much taller than the room its row leaves it. `above`: so much of the seat
+     * lies empty above the row. `landBelow`: the lands stand right below the front card. `fan`: so much room
+     * for a fan is kept to the right of the card. The row stands 8px inside the seat, and the
      * card at the very edge of the seat. `aside`: the card is 10px inside, and what is fanned out beside it pushes it out by so much.
      */
-    function FoldedSeat({ lands = 150, drawn = 60, pushed, intoRow, overhang, aside }: { lands?: number; drawn?: number; pushed?: number; intoRow?: number; overhang?: number; aside?: number }) {
+    function FoldedSeat({ lands = 150, drawn = 60, pushed, intoRow, overhang, aside, above, landBelow, fan }: {
+      lands?: number; drawn?: number; pushed?: number; intoRow?: number; overhang?: number; aside?: number; above?: number; landBelow?: boolean; fan?: number;
+    }) {
       const ref = useRef<HTMLDivElement>(null);
       useFitSeatZoom(ref, true, "1,2");
       return (
         <div data-play-surface="1" data-seat="">
-          <div ref={ref} data-testid="content" data-lands={lands} data-pushed={pushed} data-into-row={intoRow} data-overhang={overhang} data-aside={aside}>
-            <div data-room=""><div data-battlefield-row="creatures" data-pile-layout="beside" data-seat="" style={{ height: drawn }}><div data-permanent-card="1" data-front="" /></div></div>
+          <div ref={ref} data-testid="content" data-lands={lands} data-pushed={pushed} data-into-row={intoRow} data-overhang={overhang} data-aside={aside} data-above={above} data-land-below={landBelow}>
+            <div data-room=""><div data-battlefield-row="creatures" data-pile-layout="beside" data-seat="" style={{ height: drawn }}><div data-permanent-card="1" data-front="" style={{ marginRight: fan }} /></div></div>
             <div data-battlefield-row="lands" data-seat=""><div data-permanent-card="2" data-land="" /></div>
           </div>
         </div>
@@ -288,8 +292,10 @@ describe("useFitSeatZoom", () => {
           return new DOMRect(10 - Number(content.dataset.aside ?? 10 / zoom) * zoom, top + (height - face) / 2, face * 0.7, face);
         }
         const into = Math.max(0, Number(content.dataset.intoRow ?? 0) * zoom - 40);
+        const above = Number(content.dataset.above ?? 0);
+        if (this === content.parentElement) return new DOMRect(0, -above, 200, 200 + above);
         if (this.hasAttribute("data-pile-layout")) return new DOMRect(8, top, 184, height);
-        if (this.hasAttribute("data-land")) return new DOMRect(into ? 0 : 100, content.dataset.pushed ? 0 : height - into, 40 * zoom, Number(content.dataset.lands) * zoom);
+        if (this.hasAttribute("data-land")) return new DOMRect(into || content.dataset.landBelow ? 0 : 100, content.dataset.pushed ? 0 : height - into, 40 * zoom, Number(content.dataset.lands) * zoom);
         return new DOMRect(0, 0, 200, 200);
       });
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
@@ -339,10 +345,22 @@ describe("useFitSeatZoom", () => {
       expect(zoom).toBeLessThan(0.9065);
     });
 
-    it("keeps full size when the card sticks out of its own row at any zoom", async () => {
-      const { getByTestId } = render(<FoldedSeat lands={150} overhang={20} />);
+    it("keeps full size when the card sticks out of its own row into empty space", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} overhang={20} above={20} />);
       await pass(5000);
       expect(getByTestId("content").style.zoom).toBe("");
+    });
+
+    it.each([
+      ["crosses the edge of the seat", {}],
+      ["lies on a card of the next row", { above: 20, landBelow: true }],
+    ])("shrinks until the card no longer %s when it sticks out of its own row", async (_, board) => {
+      const { getByTestId } = render(<FoldedSeat lands={150} overhang={20} {...board} />);
+      await pass(5000);
+      // 60 * zoom + 20 fits into 200 - 150 * zoom, a quarter pixel over at each end, up to 0.8595.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.85);
+      expect(zoom).toBeLessThan(0.861);
     });
 
     it("shrinks until the card is back inside the seat when a fan beside it pushes it out", async () => {
@@ -352,6 +370,15 @@ describe("useFitSeatZoom", () => {
       const zoom = Number(getByTestId("content").style.zoom);
       expect(zoom).toBeGreaterThan(0.84);
       expect(zoom).toBeLessThan(0.855);
+    });
+
+    it("shrinks until the room for a fan beside the card is inside the seat", async () => {
+      const { getByTestId } = render(<FoldedSeat lands={150} fan={170} />);
+      await pass(5000);
+      // The card fills its room, (200 - 150 * zoom) * zoom, and is 0.7 as wide; with the fan's 170 * zoom that is 200.5px at 0.957.
+      const zoom = Number(getByTestId("content").style.zoom);
+      expect(zoom).toBeGreaterThan(0.945);
+      expect(zoom).toBeLessThan(0.958);
     });
 
     it("keeps no room for a card in a row that shows its button alone", async () => {

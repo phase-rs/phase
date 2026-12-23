@@ -88,17 +88,10 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
     const margins = getComputedStyle(card);
     const left = rect.left - (parseFloat(margins.marginLeft) || 0) * zoom;
     const right = rect.right + (parseFloat(margins.marginRight) || 0) * zoom;
-    const room = card.closest('[data-pile-layout]:not([data-pile-layout="scroll"])')?.parentElement?.getBoundingClientRect();
-    if (room) {
-      // Whether a folded row's front card sticks out of its row by a few pixels depends on where the row last put its button, and no
-      // zoom changes it for good. So it has to be inside the seat, not the row, and counts as high as it lies in the row's room.
-      const top = Math.max(rect.top, room.top);
-      const bottom = Math.max(top, Math.min(rect.bottom, room.bottom));
-      if (left < seat.left - ROW_OVERLAP_PX || right > seat.right + ROW_OVERLAP_PX || top < seat.top - ROW_OVERLAP_PX || bottom > seat.bottom + ROW_OVERLAP_PX) return false;
-      placed.push({ rect: new DOMRect(rect.x, top, rect.width, bottom - top), row });
-      continue;
-    }
-    if (rowRect && (left < rowRect.left - 0.5 || right > rowRect.right + 0.5)) return false;
+    // A folded row's front card is held by the seat, not by its row: by how many pixels it sticks out of the row depends on where the
+    // row last put its button, and no zoom changes that for good.
+    const bounds = card.closest('[data-pile-layout]:not([data-pile-layout="scroll"])') ? seat : rowRect;
+    if (bounds && (left < bounds.left - 0.5 || right > bounds.right + 0.5)) return false;
     // Inside an overflowing scrollport the card is reached by scrolling: the scrollport is what has to fit.
     const frame = scroller ? scroller.getBoundingClientRect() : rect;
     if (frame.left < seat.left - ROW_OVERLAP_PX || frame.right > seat.right + ROW_OVERLAP_PX || frame.top < seat.top - ROW_OVERLAP_PX || frame.bottom > seat.bottom + ROW_OVERLAP_PX) return false;
