@@ -77,15 +77,18 @@ use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::has_cant_be_blocked_static;
 use engine::game::game_object::{AttachTarget, DisplaySource};
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AbilityTag, CharacteristicSetRef, Effect, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, ManaChoiceContext, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, GameState, ManaChoiceContext, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1838,6 +1841,95 @@ fn old_replay_refuses_a_granted_mana_ability_after_sturdy_shields_equip() {
         "Cryptolith Rite's granted ability is pending its color: {:?}",
         state.waiting_for
     );
+}
+
+/// R-M2 (CR 702.140e + CR 707.2): Gemrazer mutates on top of the animated Sturdy
+/// Shield. The merged permanent has the Shield's equip next to Gemrazer's
+/// characteristics, and so does Cackling Counterpart's token copy of it: neither
+/// is an Equipment, and both show Gemrazer's printed identity. Cryptolith Rite's
+/// mana ability follows the equip, where older formats could sort the duplicate
+/// equip first, so an old recording of it is refused on both; at the current
+/// format it plays.
+#[test]
+fn old_replay_refuses_a_granted_mana_ability_on_a_pile_over_sturdy_shield() {
+    let Some((mut runner, _agent, shield, (ensoul, gemrazer, counterpart, rite))) =
+        us_agent_board(|scenario, db| {
+            let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db);
+            let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+            let counterpart = scenario.add_real_card(P0, "Cackling Counterpart", Zone::Hand, db);
+            let rite = scenario.add_real_card(P0, "Cryptolith Rite", Zone::Hand, db);
+            for player in [P0, P1] {
+                for _ in 0..2 {
+                    scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+                }
+            }
+            (ensoul, gemrazer, counterpart, rite)
+        })
+    else {
+        return;
+    };
+    add_mana(&mut runner, P0, &[ManaType::Blue, ManaType::Colorless]);
+    runner.cast(ensoul).target_object(shield).resolve();
+    runner.advance_until_stack_empty();
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::Green, ManaType::Green, ManaType::Colorless],
+    );
+    runner
+        .cast(gemrazer)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(shield)
+        .resolve();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .expect("Gemrazer mutates over Sturdy Shield");
+    runner.advance_until_stack_empty();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&shield].merged_components,
+        vec![gemrazer, shield]
+    );
+    add_mana(
+        &mut runner,
+        P0,
+        &[ManaType::Blue, ManaType::Blue, ManaType::Colorless],
+    );
+    runner.cast(counterpart).target_object(shield).resolve();
+    runner.advance_until_stack_empty();
+    let copies = p0_tokens_named(&runner, "Gemrazer");
+    assert_eq!(copies.len(), 1, "Cackling Counterpart made one copy");
+    cast_cryptolith_rite(&mut runner, rite);
+    advance_to_own_next_precombat_main(&mut runner);
+
+    for source in [shield, copies[0]] {
+        // Reach guards: the shape the token marker alone misses.
+        let object = &runner.state().objects[&source];
+        assert_eq!(object.name, "Gemrazer");
+        assert_eq!(object.display_source, DisplaySource::Card);
+        assert!(object.printed_ref.is_some());
+        assert!(!has_subtype(&runner, source, "Equipment"));
+        let equips = equip_indices(&runner, source);
+        assert_eq!(equips.len(), 1, "the Shield's own equip");
+        let selection = rite_selection(&runner, source);
+        assert!(selection.ability_index > Some(equips[0]));
+
+        let action = GameAction::ActivateManaSource { selection };
+        assert_equip_numbering_refusal(replay_one(&runner, OLD, action.clone()));
+        let state = assert_replays(replay_one(&runner, NEW, action));
+        assert!(state.objects[&source].tapped, "the pile was tapped");
+    }
 }
 
 /// R-R1 (CR 613.1f): Darksteel Mutation ("… and it loses all other abilities

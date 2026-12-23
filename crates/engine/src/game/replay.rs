@@ -20,6 +20,8 @@ use crate::types::ability::{
     Effect, EffectKind, ResolvedAbility,
 };
 use crate::types::actions::GameAction;
+use crate::types::card::PrintedCardRef;
+use crate::types::card_type::CardType;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
 use crate::types::game_state::{
     CopiedCardData, GameState, PendingCounterPostAction, PriorityPassingMode, WaitingFor,
@@ -1110,31 +1112,56 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
     definition.ability_tag == Some(AbilityTag::Equip) || is_intrinsic_equip_grant(definition)
 }
 
-/// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities include a
-/// self-attaching equip from a token's creating text — a true token, or a
-/// layer-1 copy of one (a token copy takes the token's body as its own
-/// abilities). Older formats could grant such an equip a second time through
-/// the token's own static. The marker is `DisplaySource::Token`, which the
-/// layer pass derives for a token with no printed identity (`layers.rs`) and a
-/// copy effect carries from its source; a printed equip (Bonesplitter, or a
-/// copy of it) is `DisplaySource::Card` with a printed identity and never had
-/// that duplicate, so it does not count. A copy built from last-known
-/// information (CR 608.2h: Mystic Reflection, once the chosen creature has left)
-/// has no printed identity and is marked `Card` whenever its source had no token
-/// art, a token included, so a copy without a printed identity counts too. Both
-/// tests are wider than the duplicate's cause, which only fails safe: a token
-/// whose equip came from the token catalog, or a last-known copy of a printed
-/// Equipment, also counts. A copy effect that cannot be found counts as a holder
-/// (fail closed).
+/// CR 111.3 + CR 707.2: whether a set of copiable abilities may hold a
+/// self-attaching equip from a token's creating text. Older formats could grant
+/// such an equip a second time through the token's own static; a printed equip
+/// (Bonesplitter's) never had that duplicate. The ability does not name its
+/// origin, so the set counts unless its characteristics are those of a printed
+/// Equipment: routed to a card, with a printed identity, and an Equipment. Each
+/// part excludes a shape that can carry a token's equip:
+///
+/// - `DisplaySource::Token`: a true token, or a live copy of one. The layer pass
+///   derives the marker for a token with no printed identity (`layers.rs`), and
+///   a copy effect carries it from its source.
+/// - No printed identity: a copy built from last-known information (CR 608.2h:
+///   Mystic Reflection, once the chosen creature has left), which is routed to a
+///   card whenever its source had no token art, a token included.
+/// - Not an Equipment: a merged permanent with a card on top of the token (CR
+///   702.140e: it has the abilities of every component), or a copy of one.
+///
+/// This is wider than the duplicate's cause, which only fails safe: a token
+/// whose equip came from the token catalog, a last-known copy of a printed
+/// Equipment, and a merged permanent over one also count.
+fn may_hold_token_equip(
+    display_source: DisplaySource,
+    printed_ref: Option<&PrintedCardRef>,
+    card_types: &CardType,
+    abilities: &[AbilityDefinition],
+) -> bool {
+    abilities.iter().any(is_intrinsic_equip_grant)
+        && (display_source == DisplaySource::Token
+            || printed_ref.is_none()
+            || !card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Equipment"))
+}
+
+/// CR 111.3 + CR 707.2: whether `object`'s own copiable abilities may include a
+/// token's own equip: a token's (a token copy takes the copied body as its own
+/// abilities), or those of the layer-1 copy effect it is under. A copy effect
+/// that cannot be found counts as a holder (fail closed).
 fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
-    if object.is_token
-        && object.display_source == DisplaySource::Token
-        && object.base_abilities.iter().any(is_intrinsic_equip_grant)
-    {
-        return true;
-    }
     match object.characteristic_set() {
-        CharacteristicSetRef::Own => false,
+        CharacteristicSetRef::Own => {
+            object.is_token
+                && may_hold_token_equip(
+                    object.display_source,
+                    object.base_printed_ref.as_ref(),
+                    &object.base_card_types,
+                    &object.base_abilities,
+                )
+        }
         CharacteristicSetRef::Copied(copy) => {
             let Some(ContinuousModification::CopyValues { values, display }) = state
                 .transient_continuous_effects
@@ -1144,8 +1171,12 @@ fn holds_own_equip(state: &GameState, object: &GameObject) -> bool {
             else {
                 return true;
             };
-            (display.display_source == DisplaySource::Token || display.printed_ref.is_none())
-                && values.abilities.iter().any(is_intrinsic_equip_grant)
+            may_hold_token_equip(
+                display.display_source,
+                display.printed_ref.as_ref(),
+                &values.card_types,
+                &values.abilities,
+            )
         }
     }
 }
