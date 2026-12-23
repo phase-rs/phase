@@ -15,7 +15,8 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 // card is painted at opacity 0 but stays hit-testable (useFlightVeil.ts,
 // useClickPointerType.ts). Each test stops the page's clock before it cancels and
 // steps it until that state appears, so the flight waits for the press however
-// slow the runner is. With the clock stopped, only the press can end the flight.
+// slow the runner is. With the clock stopped it cannot land by itself: the press
+// has to end it, before the same press casts the card again.
 //
 // The open phone drawer covers the targeting prompt's Cancel button, so the
 // drawer test invokes that button's own click handler to cancel while the
@@ -56,6 +57,8 @@ const PREFERENCES = {
 interface RecordedAction { type: string; objectId: number | null; at: number }
 interface RecordedPress { pointerType: string; returning: boolean; at: number }
 interface FlightEndSnapshot {
+  /** Casts sent by then: a flight ended by the press ends before the recast. */
+  castsSent: number;
   stackEntries: number;
   pendingHolds: number;
   handCards: number;
@@ -172,20 +175,23 @@ async function loadCastablePendingCast(page: Page, boardLayout: "split" | "focus
   await ensureFlowNudgeGone(page);
 }
 
-/** Stops the page's clock and lets every animation under way come to rest, so
+/** Stops the page's clock and lets every animation it drives come to rest, so
  *  the surface does not move between aiming and pressing. */
 async function stopClock(page: Page): Promise<void> {
-  // The clock runs on until this call reaches the page, which takes seconds on a slow runner.
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
-  await page.clock.runFor(2000);
+  await test.step("stop the page's clock", async () => {
+    // The clock runs on until this call reaches the page, which takes seconds on a slow runner.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
+    await page.clock.runFor(2000);
+  }, { timeout: 60_000 });
 }
 
 /** Step the stopped clock until the card is in the cancelled-cast return veil
  *  (opacity 0, still hit-testable) and return a press point on it, centred when
  *  the centre is the hit target. The flight then hangs until the clock runs on.
- *  Installs the flight-end observer on the card before returning: its veil is released in the commit that clears the card's
- *  opacity, before the same press's click has sent the re-cast, so the reading
- *  is the post-cancel hand at the instant the flight ends. */
+ *  Installs the flight-end observer on the card before returning: its veil is
+ *  released in the commit that clears the card's opacity, before the same press's
+ *  click has sent the re-cast, so the reading is the post-cancel hand at the
+ *  instant the flight ends. */
 async function returningCardPoint(page: Page, cardSelector: string): Promise<PressPoint> {
   let point = null as PressPoint | null;
   const look = () => page.evaluate(({ card: selector, hand, drawer }) => {
@@ -235,6 +241,7 @@ async function returningCardPoint(page: Page, cardSelector: string): Promise<Pre
           return cs.visibility !== "hidden" && Number(cs.opacity) > 0 && box.width > 0 && box.height > 0;
         };
         state.flightEnd = {
+          castsSent: state.actions.filter(({ type }) => type === "CastSpell").length,
           stackEntries: document.querySelectorAll("[data-stack-entry]").length,
           pendingHolds: document.querySelectorAll("[data-pending-cast-hold]").length,
           handCards: document.querySelectorAll(hand).length,
@@ -298,10 +305,11 @@ async function cardPressPoint(page: Page, cardSelector: string): Promise<PressPo
 }
 
 /** The press landed on the returning card and ended its flight: the clock is
- *  still stopped, so the flight cannot have landed by itself. The card is
- *  painted, and only one copy of it exists in the pressed surface. Then the
- *  clock runs on. The snapshot's DOM node counts (stackEntries, pendingHolds)
- *  are diagnostics only: they are read the instant the veil lifts, while the cancelled spell's stack entry is still
+ *  still stopped, so the flight did not land by itself, and no recast was sent
+ *  yet that could have cut it. The card is painted, and only one copy of it
+ *  exists in the pressed surface. Then the clock runs on. The snapshot's DOM node
+ *  counts (stackEntries, pendingHolds) are diagnostics only: they are read the
+ *  instant the veil lifts, while the cancelled spell's stack entry is still
  *  mounted for its exit animation, so they cannot assert emptiness there. */
 async function expectFlightEnded(page: Page, surface: "fan" | "drawer"): Promise<void> {
   await expect.poll(async () => (await readObservation(page)).flightEnd !== null, {
@@ -311,6 +319,7 @@ async function expectFlightEnded(page: Page, surface: "fan" | "drawer"): Promise
   const state = await readObservation(page);
   const end = state.flightEnd;
   if (!end) throw new Error("the return flight end snapshot is missing");
+  expect(end.castsSent, "the recast ended the return flight, not the press").toBe(0);
   if (surface === "fan") {
     expect(end.handCards, "the fan ended with more than one copy of Lightning Bolt").toBe(1);
     expect(end.handPainted, "the hand card was not painted when the return flight ended").toBe(true);
@@ -396,7 +405,7 @@ test.describe("desktop fan 1366x768, mouse", () => {
     const cancel = page.getByRole("button", { name: "Cancel", exact: true });
     await expect(cancel).toBeVisible({ timeout: 15_000 });
     await stopClock(page);
-    // A locator click waits for frames, and the stopped clock paints none.
+    // A plain mouse click does not wait for the page's frames; its clock is stopped.
     const button = (await cancel.boundingBox())!;
     await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
     const at = await returningCardPoint(page, BOLT_HAND_CARD);
