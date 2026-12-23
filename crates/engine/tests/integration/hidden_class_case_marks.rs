@@ -15,8 +15,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CardIdentityRules, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
-    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    CardIdentityRules, CastPaymentMode, CastingVariant, CopiedCardData, GameState,
+    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
@@ -245,11 +245,13 @@ fn assert_marks(
                 other => panic!("{step}, {label}: unexpected subject {other}"),
             }
         }
-        assert_eq!(
-            wire_mark_paths(state, events, viewer),
-            expected,
-            "{step}, {label}, {card_name}"
-        );
+        let mut found = wire_mark_paths(state, events, viewer);
+        if viewer == P0 {
+            // The controller also keeps what the card was when it was last face up. The other
+            // viewers must not get that, since it is under the hidden card's id.
+            found.retain(|path| !path.starts_with("/state/lki_copiable_values"));
+        }
+        assert_eq!(found, expected, "{step}, {label}, {card_name}");
         if sees_mark && card_name == CLASS {
             assert_eq!(
                 view(state, viewer).objects[&card].class_level,
@@ -972,6 +974,10 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
         // The board has been there since an earlier turn.
         runner.state_mut().zone_changes_this_turn.clear();
         runner.state_mut().card_identity_rules = rules;
+        if rules == CardIdentityRules::Lost {
+            // Format 14 already stopped the solve ability, so this recording is older than that.
+            runner.state_mut().copied_card_data = CopiedCardData::HeldByPermanent;
+        }
         if name == CLASS {
             fund(&mut runner, &[Red, Colorless]);
             runner
