@@ -714,12 +714,39 @@ impl CopySource {
         })
     }
 
-    /// CR 608.2h + CR 707.2: the last-known copiable values of the exact
-    /// incarnation `incarnation`, recorded as it left a public zone. The
-    /// display routing is derived as the departed-source reader in
+    /// CR 608.2h + CR 707.2 + CR 707.8a: the exact incarnation `incarnation`
+    /// as it left a public zone. A battlefield departure reads its departure
+    /// observation whole; a stack departure reads its last-known copiable
+    /// values with the faces and display of its last stack object. Otherwise
+    /// the copy has only the last-known values, and the display routing is
+    /// derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
+        if let Some(donor) = state
+            .incarnation_departure_record(incarnation)
+            .and_then(|record| record.departure_copy.as_ref())
+            .and_then(|observation| observation.source.as_deref())
+        {
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
         let values = last_known_copiable_values(state, incarnation)?.clone();
+        if let Some(spell) = state
+            .departed_stack_spells
+            .get(&incarnation.object_id)
+            .and_then(|history| history.get(&incarnation.incarnation))
+        {
+            return Some(Self {
+                incarnation,
+                departure_faces: double_faces_of(&spell.object, &values),
+                display: spell.object.display_identity(),
+                values,
+            });
+        }
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -829,7 +856,7 @@ pub(crate) fn copy_source(
 /// CR 707.8a: the faces a token copy of `source` gets. `None` unless the copy
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
-/// the face that's up (CR 707.8). A departed attachment donor carries the faces
+/// the face that's up (CR 707.8). A departed donor carries the faces
 /// from its exact departure observation.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
@@ -8099,9 +8126,7 @@ mod tests {
     /// CR 400.7: the faces are read only from the object the copy read its values
     /// from. The live object under the donor's id is a later object (its
     /// incarnation moved on) with a different stored face, and the capture never
-    /// reads that face. This asserts the guard only: whether a departed donor's
-    /// token is single-faced is a known gap, not the CR 707.8a answer, and is not
-    /// asserted here. Nearest printed board: Saw in Half ("Destroy target
+    /// reads that face. This asserts the guard only. Nearest printed board: Saw in Half ("Destroy target
     /// creature. If that creature dies this way, its controller creates two tokens
     /// that are copies of that creature, …") destroying Kessig Prowler.
     #[test]

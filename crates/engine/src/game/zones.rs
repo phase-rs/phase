@@ -8,7 +8,6 @@ use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
-    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
     BattlefieldEntryRecord, ClosedInstruction, DepartureAttachmentSnapshot,
     DepartureCombatSnapshot, DepartureCopyObservation, FaceState, GameState, InstructionLead,
     InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
@@ -3393,38 +3392,11 @@ fn sever_battlefield_attachment_graph_on_exit(
     severed_and_announced
 }
 
-/// CR 608.2h + CR 707.8a: capture a possible attachment copy donor before
-/// the move severs attachments or clears the old object's copiable faces.
+/// CR 608.2h + CR 707.8a: every battlefield departure is a possible copy
+/// donor, so capture it before the move severs attachments or clears the old
+/// object's copiable faces.
 fn observe_departure_copy(state: &GameState, object: &GameObject) -> DepartureCopyObservation {
-    use crate::types::ability::AttachmentKind;
-    let host = object.id.into();
-    let live_attachment = || {
-        crate::game::filter::phased_in_attachment_of_kinds(
-            state,
-            object,
-            &[AttachmentKind::Aura, AttachmentKind::Equipment],
-        )
-        .any(|attachment| {
-            attachment.zone == Zone::Battlefield && attachment.attached_to == Some(host)
-        })
-    };
-    let departed_attachment = || {
-        // The last move of this host bounds the old attachment evidence to
-        // its current incarnation. Selection still belongs to targeting.
-        state
-            .zone_changes_this_turn
-            .iter()
-            .rev()
-            .take_while(|record| record.object_id != object.id)
-            .any(|record| {
-                record.attached_to == Some(host)
-                    && matches!(
-                        battlefield_departure_source_context_from_record(record),
-                        BattlefieldDepartureSourceContext::Present(_)
-                    )
-            })
-    };
-    let source = if object.is_phased_in() && (live_attachment() || departed_attachment()) {
+    let source = if object.is_phased_in() {
         super::effects::token_copy::capture_departed_copy_source(state, object)
             .map(std::sync::Arc::new)
     } else {
@@ -3476,7 +3448,7 @@ fn capture_departure_attachments(
 }
 
 /// CR 608.2h + CR 730.2a: serial component delivery splits the permanent
-/// before allocating its child group. Capture an attachment donor while
+/// before allocating its child group. Capture the copy donor while
 /// the exact battlefield incarnation still has its merge's copiable values.
 pub(super) fn observe_serial_merged_departure(
     state: &GameState,

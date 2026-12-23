@@ -2793,7 +2793,7 @@ pub struct ZoneChangeRecord {
     pub trigger_source_context: Option<TriggerSourceContext>,
     /// CR 608.2h + CR 707.8a: the copy observation of this departing incarnation.
     /// An absent observation identifies a pre-observation save. An observation
-    /// with no source says the live departure supplied no attachment copy donor.
+    /// with no source says the departing object was phased out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,

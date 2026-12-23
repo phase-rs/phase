@@ -10,7 +10,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -55,6 +55,9 @@ fn settle_choosing_bearer(runner: &mut GameRunner, bearer: Option<ObjectId>) -> 
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: true }
             }
+            WaitingFor::PhyrexianPayment { shards, .. } => GameAction::SubmitPhyrexianChoices {
+                choices: vec![ShardChoice::PayMana; shards.len()],
+            },
             WaitingFor::ChooseRingBearer { candidates, .. } => GameAction::ChooseRingBearer {
                 target: candidates
                     .iter()
@@ -295,6 +298,150 @@ fn tergrid_still_finds_the_sacrificed_card_in_the_graveyard() {
     let bears = &runner.state().objects[&bears];
     assert_eq!(bears.zone, Zone::Battlefield);
     assert_eq!(bears.controller, P0);
+}
+
+/// Passes priority until the stack is empty, whoever holds it.
+fn pass_until_stack_empty(runner: &mut GameRunner) {
+    while !runner.state().stack.is_empty() {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "the stack resolves without a prompt: {:?}",
+            runner.state().waiting_for
+        );
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+/// CR 707.8a + CR 608.2h: Ratadrabik's token copies the Etali that died as it
+/// last existed on the battlefield, so it is a double-faced token that can transform.
+#[test]
+fn ratadrabik_copies_a_destroyed_double_faced_creature_that_transforms() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Ratadrabik of Urborg", Zone::Battlefield, db);
+    let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Battlefield, db);
+    for _ in 0..10 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(murder).target_object(etali).commit();
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&etali].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Etali, Primal Conqueror");
+    assert_eq!(tokens.len(), 1, "Etali's death made one token");
+    let card_ref = runner.state().objects[&etali].printed_ref.clone();
+    assert!(card_ref.is_some());
+    assert_eq!(runner.state().objects[&tokens[0]].printed_ref, card_ref);
+
+    activate(&mut runner, tokens[0]);
+    settle(&mut runner);
+    let token = &runner.state().objects[&tokens[0]];
+    assert_eq!(token.name, "Etali, Primal Sickness");
+    assert!(token.transformed);
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
+}
+
+/// CR 707.8a + CR 608.2h: the token copies the countered Kessig Prowler as it
+/// last existed on the stack, so it is a double-faced token that can transform.
+#[test]
+fn welcome_to_mini_apolis_copies_a_countered_double_faced_spell_that_transforms() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Welcome to Mini-apolis", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    let prowler = scenario.add_real_card(P1, "Kessig Prowler", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    runner.cast(prowler).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(counterspell).target_object(prowler).commit();
+    pass_until_stack_empty(&mut runner);
+    assert_eq!(runner.state().objects[&prowler].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Kessig Prowler");
+    assert_eq!(tokens.len(), 1, "the cast made one token");
+
+    runner.act(GameAction::PassPriority).unwrap();
+    activate(&mut runner, tokens[0]);
+    pass_until_stack_empty(&mut runner);
+    let token = &runner.state().objects[&tokens[0]];
+    assert_eq!(token.name, "Sinuous Predator");
+    assert!(token.transformed);
+    assert_eq!(token.controller, P0);
+}
+
+/// CR 707.8a: a token copy of a double-faced permanent with its back face up
+/// enters with its back face up, also when it copies the Conqueror as it last
+/// existed on the battlefield.
+#[test]
+fn furnace_blessed_conquerors_copy_of_itself_enters_transformed_after_it_dies() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guardian = scenario.add_real_card(P0, "Sun-Blessed Guardian", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    }
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    activate(&mut runner, guardian);
+    settle(&mut runner);
+    assert_eq!(
+        runner.state().objects[&guardian].name,
+        "Furnace-Blessed Conqueror"
+    );
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(guardian, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("the Conqueror can attack");
+    assert_eq!(runner.state().stack.len(), 1, "the attack trigger");
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(murder).target_object(guardian).commit();
+    pass_until_stack_empty(&mut runner);
+
+    assert_eq!(runner.state().objects[&guardian].zone, Zone::Graveyard);
+    let tokens = tokens_named(&runner, "Furnace-Blessed Conqueror");
+    assert_eq!(tokens.len(), 1, "the attack trigger made one token");
+    let token = &runner.state().objects[&tokens[0]];
+    assert!(token.transformed);
+    assert_eq!(
+        token.back_face.as_ref().map(|face| face.name.as_str()),
+        Some("Sun-Blessed Guardian")
+    );
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// Shiko and Narset, Unified under `staffs` Twinning Staffs: P0 casts Opt, then
