@@ -602,8 +602,9 @@ fn copies_without_a_retarget_pause_or_a_following_instruction_are_unchanged() {
 }
 
 /// Fin Fang Foom under `staffs` Twinning Staffs; P0 casts Shatter at P1's Ornithopter.
-/// Returns the copies of Shatter and Fin Fang Foom's +1/+1 counters.
-fn fin_fang_foom_shatter(staffs: usize) -> (usize, u32) {
+/// Returns the copies of Shatter, Fin Fang Foom's +1/+1 counters at each copy's
+/// target choice, and its +1/+1 counters once the stack is empty.
+fn fin_fang_foom_shatter(staffs: usize) -> (usize, Vec<u32>, u32) {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -624,20 +625,42 @@ fn fin_fang_foom_shatter(staffs: usize) -> (usize, u32) {
     let mut runner = scenario.build();
 
     runner.cast(shatter).target_object(thopter).commit();
-    let settled = settle(&mut runner);
-    let counters = runner.state().objects[&foom]
-        .counters(Reader::Outside)
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0);
-    (copies_of(&settled.events, shatter), counters)
+    let counters = |runner: &GameRunner| {
+        runner.state().objects[&foom]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    let mut at_prompts = Vec::new();
+    let mut events = Vec::new();
+    for _ in 0..128 {
+        let state = runner.state();
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => {
+                return (copies_of(&events, shatter), at_prompts, counters(&runner));
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::CopyRetarget { .. } => {
+                at_prompts.push(counters(&runner));
+                GameAction::KeepAllCopyTargets
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        events.extend(runner.act(action).expect("legal action").events);
+    }
+    panic!("the stack did not empty");
 }
 
 #[test]
 fn fin_fang_foom_puts_its_counters_once_after_every_staff_copy() {
     // CR 614.5 + CR 616.1: each Staff replaces the trigger's one copy event once;
     // CR 707.10: the copies are not cast; CR 608.2c: the counters follow the copy once.
-    assert_eq!(fin_fang_foom_shatter(0), (1, 2));
-    assert_eq!(fin_fang_foom_shatter(1), (2, 2));
-    assert_eq!(fin_fang_foom_shatter(2), (3, 2));
+    for staffs in 0..3 {
+        let (copies, at_prompts, counters) = fin_fang_foom_shatter(staffs);
+        assert_eq!(copies, staffs + 1);
+        assert_eq!(at_prompts.len(), copies, "each copy chose its targets");
+        assert!(at_prompts.iter().all(|&count| count == 0), "{at_prompts:?}");
+        assert_eq!(counters, 2);
+    }
 }
