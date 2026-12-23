@@ -82,7 +82,7 @@ fn a_spell_may_pay_its_symbols_with_life_and_its_x_with_mana() {
             });
             cast(&mut r, spell, payment_mode);
             // Mind Twist targets a player: choose one so the cast reaches the X choice.
-            if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+            if name == "Mind Twist" {
                 r.act(GameAction::ChooseTarget {
                     target: Some(engine::types::ability::TargetRef::Player(P1)),
                 })
@@ -616,12 +616,10 @@ fn sources_that_cost_life_share_one_life_total() {
         };
         cast(&mut r, spell, CastPaymentMode::Manual);
         // Mind Twist targets a player: choose one so the cast reaches the X choice.
-        if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
-            r.act(GameAction::ChooseTarget {
-                target: Some(engine::types::ability::TargetRef::Player(P1)),
-            })
-            .expect("the target is chosen");
-        }
+        r.act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Player(P1)),
+        })
+        .expect("the target is chosen");
         assert_eq!(highest_x(&r), highest, "at {life} life");
     }
 }

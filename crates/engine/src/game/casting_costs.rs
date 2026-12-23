@@ -24764,7 +24764,8 @@ fn counted_max_x_value(
         player,
         permanents.chain(hand).collect(),
         pool + delve_capacity + exile_reduction_capacity,
-        // CR 601.2g: only a manual payment can spend life that a mana ability gains.
+        // The X estimate budgets life for mana symbols after tapping and caps it at
+        // pre-tap life in automatic modes.
         if pending.is_some_and(|pending| {
             super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
         }) {

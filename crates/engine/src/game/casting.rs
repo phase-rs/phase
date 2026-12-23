@@ -34869,7 +34869,8 @@ pub(super) fn can_pay_suspend_mana(
 /// CR 118.3 + CR 601.2f: whether the automatic payer can pay the mana of `pending`, a spell
 /// or activation still announcing X, with X chosen as `x`. A probe that stops at a
 /// replacement choice (CR 616.1) says nothing about the amount, so it doesn't count.
-/// CR 119.4: only a manual payment can spend life that a mana ability gains while it's paid.
+/// The probe budgets life for mana symbols after tapping and caps it at pre-tap life in
+/// automatic modes.
 pub(super) fn announced_x_mana_is_payable(
     state: &GameState,
     player: PlayerId,
