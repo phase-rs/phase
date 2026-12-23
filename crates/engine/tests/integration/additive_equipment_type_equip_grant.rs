@@ -1346,8 +1346,23 @@ fn cast_puresteel_paladin(runner: &mut GameRunner, paladin: ObjectId) {
     assert_eq!(runner.state().objects[&paladin].zone, Zone::Battlefield);
 }
 
+/// Whether `source`'s ability at `index` costs {0}.
+fn costs_nothing(runner: &GameRunner, source: ObjectId, index: usize) -> bool {
+    activated_ability_definitions(runner.state(), source)
+        .iter()
+        .any(|(i, ability)| {
+            *i == index
+                && matches!(
+                    &ability.cost,
+                    Some(AbilityCost::Mana {
+                        cost: ManaCost::Cost { shards, generic: 0 },
+                    }) if shards.is_empty()
+                )
+        })
+}
+
 /// `source`'s granted Puresteel Paladin equip {0}: its one equip costing
-/// nothing, next to its own equip {2}.
+/// nothing, next to its own equip.
 fn puresteel_equip(runner: &GameRunner, source: ObjectId) -> usize {
     let equips = equip_indices(runner, source);
     assert_eq!(
@@ -1357,7 +1372,7 @@ fn puresteel_equip(runner: &GameRunner, source: ObjectId) -> usize {
     );
     let free: Vec<usize> = equips
         .into_iter()
-        .filter(|index| generic_cost(runner, source, *index) == 0)
+        .filter(|index| costs_nothing(runner, source, *index))
         .collect();
     assert_eq!(free.len(), 1, "one equip {{0}}");
     free[0]
@@ -1908,7 +1923,7 @@ fn old_replay_refuses_a_granted_mana_ability_on_a_pile_over_sturdy_shield() {
     );
     runner.cast(counterpart).target_object(shield).resolve();
     runner.advance_until_stack_empty();
-    let copies = p0_tokens_named(&runner, "Gemrazer");
+    let copies = tokens_with_subtype(&runner, P0, "Beast");
     assert_eq!(copies.len(), 1, "Cackling Counterpart made one copy");
     cast_cryptolith_rite(&mut runner, rite);
     advance_to_own_next_precombat_main(&mut runner);
