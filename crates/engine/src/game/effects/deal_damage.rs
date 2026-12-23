@@ -3537,7 +3537,7 @@ fn run_damage_batch_phases(
     }
     open_damage_replacements(
         state,
-        ability.context.direct_damage_result,
+        ability.context.direct_damage_result.clone(),
         held,
         redirect.as_ref().map(|_| DamageIntercept::Collect),
     );
@@ -5997,6 +5997,7 @@ fn empty_legacy_damage_result_reader(
                 excess: None,
                 recipient: AwaitedDamageRecipient::None,
                 fight_fought_creature: None,
+                exact_recipients: _,
             })
         ))
     .then_some(pending.chain.as_ref())
@@ -6160,7 +6161,7 @@ pub(crate) fn hold_riders_for_awaited_portion(
     replacement::with_damage_batch(state, &ability, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             parked.held,
             redirect.as_ref().map(|_| DamageIntercept::Collect),
         );
@@ -6441,7 +6442,7 @@ fn inspect_damage_decision<T>(
     replacement::with_damage_batch(state, &ability, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             Vec::new(),
             Some(DamageIntercept::Collect),
         );
@@ -6860,6 +6861,7 @@ fn stashed_tail(
             state,
             ability,
             owned_prefix.as_deref().unwrap_or(dealt_before_pause),
+            super::exact_recipient_accumulator(&tail),
         );
         tail.set_direct_damage_result(Some(awaiting), owner);
     }
@@ -10821,6 +10823,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                     amount: 0,
                     excess: None,
                     recipient: AwaitedDamageRecipient::None,
+                    exact_recipients: None,
                     fight_fought_creature: None,
                 }),
                 batch_owner,
