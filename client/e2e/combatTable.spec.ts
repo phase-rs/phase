@@ -628,12 +628,14 @@ test("full_card: lines are see-through over the whole name of an attacked battle
     return cards.flatMap(({ id, names }) => {
       const card = document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
       const image = Array.from(card.querySelectorAll("img")).find((img) => img.src.includes("cards.scryfall.io"));
-      const bounds = card.getBoundingClientRect();
+      // The image, not its card: the card reaches a little below it.
+      const face = image ?? card;
+      const bounds = face.getBoundingClientRect();
       const { a, b } = new DOMMatrixReadOnly(getComputedStyle(card).transform);
       const angle = Math.atan2(b, a);
       const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-      const zoom = bounds.width / (card.offsetWidth * Math.abs(cos) + card.offsetHeight * Math.abs(sin));
-      const [width, height] = [card.offsetWidth * zoom, card.offsetHeight * zoom];
+      const zoom = bounds.width / (face.offsetWidth * Math.abs(cos) + face.offsetHeight * Math.abs(sin));
+      const [width, height] = [face.offsetWidth * zoom, face.offsetHeight * zoom];
       const [x, y] = [bounds.left + bounds.width / 2, bounds.top + bounds.height / 2];
       return names.map(([x0, y0, x1, y1]) => {
         const spots = [0, 0.25, 0.5, 0.75, 1].flatMap((u) => [0, 0.25, 0.5, 0.75, 1].map((v) => {
