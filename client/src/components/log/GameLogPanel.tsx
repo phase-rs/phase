@@ -243,7 +243,7 @@ export function GameLogPanel() {
       const object = useGameStore.getState().gameState?.objects[objectId];
       // An entry about a face-down card names nothing, so it opens the object itself.
       const target = !object || !cardName || isOpenlyNamed(object, cardName) ? objectId : cardName;
-      inspectObjectSticky(target, 0, "cursor", cardName || undefined, undefined, undefined, pointerType);
+      inspectObjectSticky(target, cardName || undefined, "cursor", cardName || undefined, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );

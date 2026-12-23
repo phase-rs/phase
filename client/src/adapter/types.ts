@@ -2171,7 +2171,7 @@ export interface GameObject {
   has_mana_ability?: boolean;
   mana_ability_index?: number;
   is_suspected?: boolean;
-  case_state?: { is_solved: boolean; solve_condition: unknown } | null;
+  case_state?: { is_solved: boolean; solve_condition?: unknown } | null;
   chosen_attributes?: ChosenAttribute[];
   class_level?: number;
   devotion?: number;
@@ -2751,10 +2751,9 @@ export type KickerFamily =
 export type ChoiceQuestion =
   | {
       type: "PayKeywordCost";
-      cost: ManaCost;
       family:
-        | { type: "Once"; keyword: "Buyback" | "Offspring" }
-        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+        | { type: "Once"; cost: { type: "Buyback" | "Offspring"; cost: ManaCost } | { type: "Bargain" } }
+        | { type: "Repeatable"; cost: ManaCost; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
     }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry

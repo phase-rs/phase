@@ -10502,6 +10502,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         replacement_definitions,
         static_definitions,
         prepare_face,
+        solve_condition,
     } = values;
     let mut acc = Axes::NONE;
     for keyword in keywords {
@@ -10530,6 +10531,9 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
     }
     if let Some(face) = prepare_face {
         acc = acc.or(scan_back_face_data(face, mode));
+    }
+    if let Some(condition) = solve_condition {
+        acc = acc.or(scan_solve_condition(condition, mode));
     }
     acc
 }
@@ -10901,6 +10905,7 @@ fn scan_token_spec(spec: &TokenSpec, mode: ScanMode) -> Axes<'_> {
         attach_to: _,
         blocking_attacker: _,
         blocking_attacker_incarnation: _,
+        copied_face: _,
         blocking_choice: _,
     } = spec;
     let TokenCharacteristics {
@@ -18756,6 +18761,7 @@ mod comparator_query_tests {
             static_definitions: std::sync::Arc::new(vec![]),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
             name_origin: CopiedNameOrigin::Source,
         }
     }
@@ -20249,6 +20255,7 @@ mod comparator_query_tests {
                 attach_to: TokenHostRequest::NotRequested,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                copied_face: None,
                 blocking_choice: Default::default(),
             }
         };

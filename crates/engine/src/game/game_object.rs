@@ -392,11 +392,12 @@ pub enum PhaseOutCause {
     Indirectly,
 }
 
-/// CR 719.3b: Tracks the solve state of a Case enchantment.
+/// CR 719.3a + CR 719.3b: a permanent's designation and its own "To solve" condition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaseState {
     pub is_solved: bool,
-    pub solve_condition: SolveCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<Arc<SolveCondition>>,
 }
 
 /// CR 709.5: where a Room object's door assignment comes from as it enters.
@@ -1955,7 +1956,7 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub assigns_no_combat_damage: bool,
 
-    /// CR 719.3b: Case enchantment solve state. Present only on Case permanents.
+    /// CR 719.3b: a permanent retains its solved designation even if it stops being a Case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
 
@@ -1980,6 +1981,9 @@ pub struct GameObject {
     /// object's own stored `back_face` while a copy effect applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_prepare_face: Option<Arc<BackFaceData>>,
+    /// CR 707.2a: ability data from the winning Layer-1 copy, cleared when it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_solve_condition: Option<Arc<SolveCondition>>,
 
     /// CR 707.9b: where the LAST Layer-1 copy naming of this object came
     /// from this pass — `None` when no copy effect named it. An `Exception`
@@ -2393,6 +2397,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         room_unlocks: _,
         copied_room_halves: _,
         copied_prepare_face: _,
+        copied_solve_condition: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
         layer1_copy_effect: _,
@@ -3709,7 +3714,7 @@ impl GameObject {
                 harnessed: self.harnessed,
                 saddled_by: self.saddled_by.clone(),
                 convoked_creatures: self.convoked_creatures.clone(),
-                case_state: self.case_state.clone(),
+                case_state: crate::game::printed_cards::effective_case_state(self),
                 class_level: self.class_level,
                 trigger_entries: self.trigger_definitions.iter_all().cloned().collect(),
                 timestamp: self.timestamp,
@@ -4078,6 +4083,7 @@ impl GameObject {
             room_unlocks: None,
             copied_room_halves: None,
             copied_prepare_face: None,
+            copied_solve_condition: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
             layer1_copy_effect: None,
@@ -4647,6 +4653,7 @@ impl GameObject {
         self.granted_abilities_from = None;
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
+        self.copied_solve_condition = None;
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
@@ -4791,6 +4798,13 @@ impl GameObject {
     /// by `apply_zone_exit_cleanup` in zones.rs.
     pub fn reset_for_battlefield_exit(&mut self) {
         self.base_controller = Some(self.owner);
+        // CR 719.3b: keep the designation through copy changes, not through battlefield exit.
+        if let Some(case) = &mut self.case_state {
+            case.is_solved = false;
+            if case.solve_condition.is_none() {
+                self.case_state = None;
+            }
+        }
         // CR 400.7: Marked damage belongs to the departing battlefield object and
         // is not carried by the new object in its destination zone.
         self.damage_marked = 0;
