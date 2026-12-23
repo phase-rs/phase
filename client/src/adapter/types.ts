@@ -2749,7 +2749,13 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
-  | { type: "PayKeywordCost"; keyword: "Buyback" | "Offspring"; cost: ManaCost }
+  | {
+      type: "PayKeywordCost";
+      cost: ManaCost;
+      family:
+        | { type: "Once"; keyword: "Buyback" | "Offspring" }
+        | { type: "Repeatable"; keyword: "Squad" | "Replicate"; declared: number; next_total: number };
+    }
   | { type: "PayKicker"; cost: ManaCost; family: KickerFamily }
   | LifeEntry | DiscardEntry
   | { type: "ShuffleLibrary"; library: PlayerRef }
@@ -3413,6 +3419,7 @@ export type WaitingFor =
   | { type: "MeldPairChoice"; data: { player: PlayerId; choices: MeldSelection[] } }
   | { type: "MeldAttackTargetChoice"; data: { player: PlayerId; context: MeldSelection; valid_targets: AttackTarget[] } }
   | { type: "EntryAttackTargetChoice"; data: { player: PlayerId; object_id: ObjectId; valid_targets: AttackTarget[]; purpose?: AttackTargetChoicePurpose } }
+  | { type: "EntryBlockingAttackerChoice"; data: { player: PlayerId; object_id: ObjectId; valid_attackers: ObjectId[] } }
   | { type: "ActivationCostOneOfChoice"; data: { player: PlayerId; costs: SerializedAbilityCost[]; pending_cast: PendingCast } }
   | {
       type: "MulliganDecision";

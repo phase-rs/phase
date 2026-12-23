@@ -611,6 +611,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A replacement consult's scratch, installed and restored within one call, so `None`
         // between actions.
         replacement_destructions: _,
+        // A staged batch run's scratch, installed and restored within one call, so `None`
+        // between actions.
+        detached_staged_entry: _,
         // Per-member shuffle captures are popped before returning from delivery.
         staged_library_shuffle_captures: _,
         deferred_entry_events,
@@ -5617,6 +5620,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::MeldPairChoice { .. }
             | WaitingFor::MeldAttackTargetChoice { .. }
             | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
             | WaitingFor::MulliganDecision { .. }
             | WaitingFor::OpeningHandBottomCards { .. }
             | WaitingFor::ManaPayment { .. }

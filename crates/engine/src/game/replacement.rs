@@ -66,7 +66,7 @@ use crate::types::proposed_event::{
     AppliedReplacementKey, BoundSearchFoundCandidate, BoundSearchFoundDisposition,
     BoundSearchFoundGrant, CopyTokenSpec, CounterCause, CounterMoveStage, CounterPlacement,
     DrawEventStage, EnterWithGrant, EnterWithGrants, EtbTapState, ProposedEvent, ReplacementId,
-    SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenSpec,
+    SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
@@ -7228,6 +7228,175 @@ fn resolve_token_append_count(
     .unwrap_or_default()
 }
 
+/// CR 614.1a: whether a token appender's resolved total uses the canonical
+/// proportional form (each admitted batch gets its own share).
+fn token_append_is_proportional(
+    additional: &crate::types::ability::AdditionalTokenSpec,
+    total: u32,
+    admitted_counts: &[Option<u32>],
+) -> bool {
+    let admitted_total: u64 = admitted_counts
+        .iter()
+        .flatten()
+        .map(|&count| u64::from(count))
+        .sum();
+    // The canonical proportional form resolves to exactly admitted_total unless
+    // u32 -> i32 saturation clamped event_amount; guard that too so Σ shares
+    // always equals the resolved total.
+    additional.is_proportional() && u64::from(total) == admitted_total
+}
+
+/// CR 509.4 + CR 614.1a + CR 616.1f: the blocking request one token an
+/// appending replacement adds inherits from the event's admitted batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppendedTokenBlocking {
+    /// No admitted batch enters blocking: the added token is unspecified.
+    Unspecified,
+    /// Every admitted batch pins the same attacker: inherit that pin (a later
+    /// stale pin enters, never blocks — CR 509.4a).
+    Named(ObjectIncarnationRef),
+    /// Admitted batches disagree, or one already leaves the attacker to its
+    /// controller: the added token's controller chooses on entry (CR 509.4).
+    ControllerChooses,
+}
+
+/// The blocking state of one admitted batch view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdmittedBlocking {
+    pin: Option<ObjectIncarnationRef>,
+    choice: TokenBlockingChoice,
+}
+
+impl AdmittedBlocking {
+    fn of_view(view: &ProposedEvent) -> Self {
+        let ProposedEvent::CreateToken { spec, copy, .. } = view else {
+            unreachable!("a token batch view is a CreateToken event");
+        };
+        Self::of_spec(spec, copy.as_deref())
+    }
+
+    fn of_spec(spec: &TokenSpec, copy: Option<&CopyTokenSpec>) -> Self {
+        let chooses = spec.blocking_choice == TokenBlockingChoice::ControllerChooses
+            || copy
+                .is_some_and(|copy| copy.blocking_choice == TokenBlockingChoice::ControllerChooses);
+        if chooses {
+            return Self {
+                pin: None,
+                choice: TokenBlockingChoice::ControllerChooses,
+            };
+        }
+        Self {
+            pin: spec
+                .blocking_attacker_ref()
+                .or_else(|| copy.and_then(|copy| copy.blocking_attacker)),
+            choice: TokenBlockingChoice::Pinned,
+        }
+    }
+
+    fn into_request(self) -> AppendedTokenBlocking {
+        match self.choice {
+            TokenBlockingChoice::ControllerChooses => AppendedTokenBlocking::ControllerChooses,
+            TokenBlockingChoice::Pinned => match self.pin {
+                Some(pin) => AppendedTokenBlocking::Named(pin),
+                None => AppendedTokenBlocking::Unspecified,
+            },
+        }
+    }
+}
+
+impl AppendedTokenBlocking {
+    /// The one typed constructor for an appended token's blocking request.
+    /// `proportional_origin` is the admitted list position of the batch whose
+    /// share is being appended under a proportional appender; `None` is the
+    /// fixed/capped/multiplied rule applied once over every admitted view.
+    fn for_appended_token(
+        admitted: &[AdmittedBlocking],
+        proportional_origin: Option<usize>,
+    ) -> Self {
+        if let Some(origin) = proportional_origin {
+            return admitted
+                .get(origin)
+                .copied()
+                .map_or(Self::Unspecified, AdmittedBlocking::into_request);
+        }
+        let Some(first) = admitted.first().copied() else {
+            return Self::Unspecified;
+        };
+        if first.choice == TokenBlockingChoice::Pinned {
+            if let Some(pin) = first.pin {
+                let unanimous = admitted.iter().all(|view| {
+                    view.choice == TokenBlockingChoice::Pinned && view.pin == Some(pin)
+                });
+                if unanimous {
+                    return Self::Named(pin);
+                }
+            }
+        }
+        let any_choice = admitted
+            .iter()
+            .any(|view| view.choice == TokenBlockingChoice::ControllerChooses);
+        let any_pin = admitted.iter().any(|view| view.pin.is_some());
+        if any_choice || any_pin {
+            Self::ControllerChooses
+        } else {
+            Self::Unspecified
+        }
+    }
+
+    /// CR 509.4: write this request onto an appended token's spec through the
+    /// one disjoint setter contract.
+    fn apply_to(self, spec: &mut TokenSpec) {
+        match self {
+            Self::Unspecified => spec.set_blocking_intent(TokenBlockingChoice::Pinned, None),
+            Self::Named(pin) => spec.set_blocking_intent(TokenBlockingChoice::Pinned, Some(pin)),
+            Self::ControllerChooses => {
+                spec.set_blocking_intent(TokenBlockingChoice::ControllerChooses, None)
+            }
+        }
+    }
+}
+
+/// CR 614.1a + CR 614.6 + CR 509.4: split a token-appending replacement's
+/// resolved total across the admitted batch views of one owner. Only the
+/// canonical proportional form (`EventContextAmount`, Chatterfang/Bilbo) is
+/// split: each admitted batch gets its own count `c_i`, so each appended batch
+/// inherits its originating batch's creating-instruction riders
+/// (`blocking_attacker`, `tapped`, `enters_attacking`). Every other count
+/// (fixed, wrapped, multiplied or capped) gives the whole total to the first
+/// admitted view, preserving the previous placement. Returns one entry per
+/// input view: `Some(share)` for an admitted view (including `Some(0)` so the
+/// applier does not re-resolve the quantity per view), `None` for a
+/// non-admitted view.
+///
+/// With Halving Season applied after Chatterfang, the two 1-Squirrel batches
+/// halve to one Squirrel, on the second batch. When Halving Season applies first,
+/// Chatterfang considers only the surviving batches: a batch halved to zero is
+/// not admitted. Totals are the same as for an unsplit append.
+fn distribute_token_append_count(
+    additional: &crate::types::ability::AdditionalTokenSpec,
+    total: u32,
+    admitted_counts: &[Option<u32>],
+) -> Vec<Option<u32>> {
+    let admitted: Vec<(usize, u32)> = admitted_counts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, count)| count.map(|count| (index, count)))
+        .collect();
+    let proportional = token_append_is_proportional(additional, total, admitted_counts);
+    let mut shares = vec![None; admitted_counts.len()];
+    for (position, &(index, count)) in admitted.iter().enumerate() {
+        let share = if proportional {
+            count
+        } else if position == 0 {
+            total
+        } else {
+            0
+        };
+        shares[index] = Some(share);
+    }
+    shares
+}
+
 fn create_token_applier(
     event: ProposedEvent,
     rid: ReplacementId,
@@ -7240,6 +7409,7 @@ fn create_token_applier(
 struct CompoundTokenAdjustment {
     append_count: Option<u32>,
     reduced_count: Option<u32>,
+    appended_blocking: Option<AppendedTokenBlocking>,
 }
 
 fn apply_create_token_replacement(
@@ -7311,6 +7481,17 @@ fn apply_create_token_replacement(
         applied,
     } = event
     {
+        // CR 509.4 + CR 614.1a + CR 616.1f: freeze the blocking request an
+        // appended token inherits from the admitted event as the appender
+        // sees it (the event's own single view on the whole-event path; the
+        // compound path passes the same constructor's decision down).
+        let whole_event_appended_blocking = (additional_spec.is_some() || ensure_specs.is_some())
+            .then(|| {
+                AppendedTokenBlocking::for_appended_token(
+                    &[AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref())],
+                    None,
+                )
+            });
         // CR 111.2 + CR 614.1a: Apply controller redirect (Crafty Cutpurse).
         // CR 111.2: "The token enters the battlefield under that player's
         // control" — the default the replacement is overriding.
@@ -7391,8 +7572,15 @@ fn apply_create_token_replacement(
                 // CR 608.2k) travels verbatim — no re-resolution. Mirrors
                 // the `sacrifice_at` rider rule in
                 // `keep_creating_instruction_entry`.
-                if spec.blocking_attacker.is_some() {
-                    substitute_spec.set_blocking_attacker_ref(spec.blocking_attacker_ref());
+                match spec.blocking_choice {
+                    TokenBlockingChoice::ControllerChooses => {
+                        substitute_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+                    }
+                    TokenBlockingChoice::Pinned => {
+                        if let Some(pin) = spec.blocking_attacker_ref() {
+                            substitute_spec.set_blocking_attacker_ref(Some(pin));
+                        }
+                    }
                 }
                 match copy.as_deref() {
                     Some(batch_copy) => {
@@ -7430,6 +7618,11 @@ fn apply_create_token_replacement(
                 .unwrap_or_else(|| {
                     resolve_token_append_count(state, rid, source_controller, &payload.count, count)
                 });
+            let appended_blocking = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.appended_blocking)
+                .or(whole_event_appended_blocking)
+                .unwrap_or(AppendedTokenBlocking::Unspecified);
             let mut extra = Box::new(payload.spec);
             // Fill in the replacement source's runtime identity. The parser
             // stores placeholder ObjectId(0) / PlayerId(0) since these cannot
@@ -7459,15 +7652,12 @@ fn apply_create_token_replacement(
                     |batch_copy| batch_copy.attack_request.for_added_token(),
                 );
             }
-            // CR 614.6 + the Chatterfang ruling ("... applies to both
-            // the original tokens and the Squirrels"): the appended
-            // batch is part of the one modified event, so it inherits
-            // the creating instruction's blocking rider (CR 509.4)
-            // alongside tapped. Pinned-incarnation id travels verbatim
-            // (CR 400.7 + CR 608.2k) — no re-resolution.
-            if spec.blocking_attacker.is_some() {
-                extra.set_blocking_attacker_ref(spec.blocking_attacker_ref());
-            }
+            // CR 614.6 + CR 509.4 + CR 616.1f: the appended batch is part of
+            // the one modified event, so the event-level constructor decides
+            // whether it inherits the unanimous pin or leaves the attacker to
+            // its controller as it enters. Pinned-incarnation ids travel
+            // verbatim (CR 400.7 + CR 608.2k) — no re-resolution.
+            appended_blocking.apply_to(extra.as_mut());
             if append_count > 0 {
                 push_appended_token_batch(
                     &mut appended,
@@ -7498,6 +7688,11 @@ fn apply_create_token_replacement(
                 .get(&rid.source)
                 .map(|o| o.controller)
                 .unwrap_or(owner);
+            let appended_blocking = compound_adjustment
+                .as_ref()
+                .and_then(|adjustment| adjustment.appended_blocking)
+                .or(whole_event_appended_blocking)
+                .unwrap_or(AppendedTokenBlocking::Unspecified);
             for mut extra in specs {
                 if token_specs_share_subtype(&extra, &spec) {
                     continue;
@@ -7507,6 +7702,9 @@ fn apply_create_token_replacement(
                 // CR 614.1c + CR 614.6: as for an added batch above — its own
                 // entry state, carrying the creating instruction's `tapped`.
                 extra.tapped |= spec.tapped;
+                // CR 614.6 + CR 509.4: each added token carries the blocking
+                // instruction of the batch this replacement expands.
+                appended_blocking.apply_to(&mut extra);
                 push_appended_token_batch(
                     &mut appended,
                     &applied,
@@ -7603,6 +7801,7 @@ fn create_entry_copy_spec_for_replacement(
     };
     Some(CopyTokenSpec {
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(values),
         display,
         extra_keywords: Vec::new(),
@@ -12133,6 +12332,18 @@ pub(crate) fn has_ambiguous_legacy_escape_entry(state: &GameState) -> bool {
         })
 }
 
+/// CR 614.1c-d + CR 614.12 + CR 110.1: evaluate `condition` as the replaced
+/// `event` would happen. A battlefield entry that is part of a simultaneous
+/// multi-permanent entry is checked against the battlefield as it was before
+/// that entry: a card entering in the same event is not yet a permanent
+/// (CR 110.1), so "enters tapped unless you control a Forest or an Island" or
+/// "if you control five or more untapped lands, this creature enters with …"
+/// never counts a co-arriving card, whatever order the batch delivers its
+/// members in. The active pre-entry snapshot (captured before the first member
+/// enters, see `engine_replacement::pre_entry_snapshot_for_entry`) is the one
+/// authority for what entered together; its rules view also drops the
+/// co-entrants' static effects. Conditions that do not read the battlefield, and
+/// every non-entry event, read the live state.
 fn evaluate_replacement_condition(
     condition: &ReplacementCondition,
     controller: PlayerId,
@@ -12141,28 +12352,71 @@ fn evaluate_replacement_condition(
     affected_object_id: Option<ObjectId>,
     event: &ProposedEvent,
 ) -> bool {
+    let pre_choice_life = match event {
+        ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Battlefield,
+            ..
+        } => state.pre_choice_player_life_for_entry(*object_id),
+        _ => None,
+    };
+    let pre_entry_view = matches!(
+        event,
+        ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            ..
+        }
+    )
+    .then(|| state.active_pre_entry_battlefield_snapshot())
+    .flatten()
+    .filter(|_| crate::game::engine_replacement::replacement_condition_reads_battlefield(condition))
+    .and_then(|snapshot| {
+        crate::game::pre_entry_view::PreEntrySnapshotView::of_snapshot(state, snapshot)
+    });
+    evaluate_replacement_condition_on(
+        condition,
+        controller,
+        source_id,
+        pre_entry_view.as_ref().map_or(state, |view| view.board()),
+        affected_object_id,
+        event,
+        pre_choice_life,
+    )
+}
+
+fn evaluate_replacement_condition_on(
+    condition: &ReplacementCondition,
+    controller: PlayerId,
+    source_id: ObjectId,
+    state: &GameState,
+    affected_object_id: Option<ObjectId>,
+    event: &ProposedEvent,
+    pre_choice_life: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
+) -> bool {
     match condition {
         ReplacementCondition::Not { condition } => {
             // Preserve the bare legacy enters-tapped fallback without letting
             // an unsupported predicate authorize a negated replacement.
             condition.first_unrecognized().is_none()
-                && !evaluate_replacement_condition(
+                && !evaluate_replacement_condition_on(
                     condition,
                     controller,
                     source_id,
                     state,
                     affected_object_id,
                     event,
+                    pre_choice_life,
                 )
         }
         ReplacementCondition::And { conditions } => conditions.iter().all(|condition| {
-            evaluate_replacement_condition(
+            evaluate_replacement_condition_on(
                 condition,
                 controller,
                 source_id,
                 state,
                 affected_object_id,
                 event,
+                pre_choice_life,
             )
         }),
         // CR 702.37b: true iff the in-flight PAID turn-face-up published this
@@ -12215,12 +12469,15 @@ fn evaluate_replacement_condition(
             });
             !controls_any
         }
-        // CR 614.1d + CR 810.9a: Bond lands — "unless a player has N or less
+        // CR 614.1d + CR 810.9a + CR 104.3a: "unless a player has N or less
         // life". Each player's life reads the team total in a team format, so
-        // the OR over players is "any team total <= N".
+        // the OR over players is "any team total <= N". Skip players who have
+        // left the game: off-2HG `shared_life_members` returns empty for them,
+        // so their life would otherwise read as 0.
         ReplacementCondition::UnlessPlayerLifeAtMost { amount } => {
-            let any_player_low = state.players.iter().any(|p| {
-                crate::game::players::team_life_total(state, p.id) <= u32_to_i32_saturating(*amount)
+            let any_player_low = state.players.iter().filter(|p| !p.is_eliminated).any(|p| {
+                crate::game::players::team_life_total_with_override(state, p.id, pre_choice_life)
+                    <= u32_to_i32_saturating(*amount)
             });
             !any_player_low
         }
@@ -12301,8 +12558,9 @@ fn evaluate_replacement_condition(
             }
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller.
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12362,8 +12620,9 @@ fn evaluate_replacement_condition(
             // CR 608.2c: resolve with the scoped-player context so `ScopedPlayer`
             // filters bind to the entering/affected object's controller (Land
             // Equilibrium's LHS "an opponent who controls at least as many lands").
-            let ctx =
+            let mut ctx =
                 replacement_condition_quantity_ctx(state, source_id, affected_object_id, event);
+            ctx.pre_choice_life = pre_choice_life;
             let lhs_val = crate::game::quantity::resolve_quantity_with_ctx(
                 state,
                 lhs,
@@ -12377,7 +12636,13 @@ fn evaluate_replacement_condition(
         // CR 604.2 + CR 611.3a: a printed "while <state>" read live by the static
         // condition authority (Jared Carthalion, True Heir; Outfitted Jouster).
         ReplacementCondition::OnlyIfStatic { condition } => {
-            super::layers::evaluate_condition(state, condition, controller, source_id)
+            super::layers::evaluate_condition_with_context(
+                state,
+                condition,
+                controller,
+                source_id,
+                super::layers::ConditionContext::NONE.with_pre_choice_life(pre_choice_life),
+            )
         }
         ReplacementCondition::HasMaxSpeed => super::speed::has_max_speed(state, controller),
         // CR 702.138b–c: check whether the entering permanent escaped.
@@ -18806,6 +19071,12 @@ fn same_token_kind<'a>(
 /// each batch it matches (Parallel Lives doubles each batch, Ojer Taq triples
 /// only the creature batches).
 ///
+/// A token-appending replacement's total is resolved once over every admitted
+/// batch, then dispatched on the typed count: the canonical proportional form
+/// (`EventContextAmount`, Chatterfang/Bilbo) is split per admitted batch so
+/// each appended batch inherits its originating batch's creating-instruction
+/// riders; any other count gives the whole total to the first admitted batch.
+///
 /// Applicability is settled for every batch before anything is applied, so an
 /// earlier batch's application cannot change which later batches it reaches.
 /// `rid` is marked on every batch of `owner` (admitted or not) before it
@@ -18850,16 +19121,59 @@ fn apply_replacement_to_token_batches(
         return Ok(ProposedEvent::from_token_batch_views(views)
             .expect("a compound token event's views reassemble"));
     }
-    // CR 614.5 + CR 616.1f: the chosen appender acts once on the owner's
-    // current admitted batches. Its output stays in the same pending event.
-    let mut append_count = token_append_definition(state, rid).map(|(definition, controller)| {
-        let admitted_count = views
+    // CR 614.1a + CR 614.5 + CR 614.6: resolve the appender's total once over
+    // every admitted batch of this owner (the "that many" of the single event),
+    // then dispatch on the typed count: the proportional form gives each
+    // admitted batch its own share so each appended batch inherits its
+    // originating batch's creating-instruction riders; every other count gives
+    // the whole total to the first admitted batch as before.
+    let mut append_blocking: Vec<Option<AppendedTokenBlocking>> = vec![None; views.len()];
+    let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
+        let admitted_counts: Vec<Option<u32>> = views
             .iter()
             .zip(&admits)
-            .filter(|(_, admitted)| **admitted)
-            .filter_map(|(view, _)| view.create_token_count())
+            .map(|(view, admitted)| admitted.then(|| view.create_token_count().unwrap_or(0)))
+            .collect();
+        let admitted_total = admitted_counts
+            .iter()
+            .flatten()
+            .copied()
             .fold(0u32, u32::saturating_add);
-        resolve_token_append_count(state, rid, controller, &definition.count, admitted_count)
+        let total =
+            resolve_token_append_count(state, rid, controller, &definition.count, admitted_total);
+        let proportional = token_append_is_proportional(definition, total, &admitted_counts);
+        // CR 509.4 + CR 614.6: freeze the appended token's blocking request
+        // from the admitted (nonzero) batch views at the moment this appender
+        // applies. `for_appended_token` is the single typed authority.
+        let admitted_blocking: Vec<(usize, AdmittedBlocking)> = views
+            .iter()
+            .zip(&admits)
+            .enumerate()
+            .filter(|(_, (view, admitted))| {
+                **admitted && view.create_token_count().unwrap_or(0) > 0
+            })
+            .map(|(index, (view, _))| (index, AdmittedBlocking::of_view(view)))
+            .collect();
+        let requests: Vec<AdmittedBlocking> = admitted_blocking
+            .iter()
+            .map(|(_, blocking)| *blocking)
+            .collect();
+        if proportional {
+            for (slot, &(view_index, _)) in admitted_blocking.iter().enumerate() {
+                append_blocking[view_index] = Some(AppendedTokenBlocking::for_appended_token(
+                    &requests,
+                    Some(slot),
+                ));
+            }
+        } else {
+            let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
+            for (index, admitted) in admits.iter().enumerate() {
+                if *admitted {
+                    append_blocking[index] = Some(whole);
+                }
+            }
+        }
+        distribute_token_append_count(definition, total, &admitted_counts)
     });
     let reduced_counts = stored_replacement_definition(state, rid)
         .filter(|def| def.quantity_modification == Some(QuantityModification::Half))
@@ -18871,13 +19185,17 @@ fn apply_replacement_to_token_batches(
             continue;
         }
         let reduced_count = reduced_counts.as_ref().and_then(|counts| counts[index]);
+        let append_count = append_counts
+            .as_ref()
+            .and_then(|counts| counts.get(index).copied().flatten());
+        let appended_blocking = append_blocking.get(index).copied().flatten();
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
                 append_count,
                 reduced_count,
+                appended_blocking,
             },
         );
-        append_count = append_count.map(|_| 0);
         match apply_single_replacement(
             state,
             view,
@@ -18991,6 +19309,7 @@ trait SubstituteEntryTarget {
     fn set_enters_attacking(&mut self, enters_attacking: bool);
     fn set_attack_request(&mut self, request: TokenAttackRequest);
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
 }
 
@@ -19012,6 +19331,13 @@ impl SubstituteEntryTarget for TokenSpec {
     }
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
         self.set_blocking_attacker_ref(Some(attacker));
+    }
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+            self.blocking_attacker_incarnation = None;
+        }
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -19036,7 +19362,13 @@ impl SubstituteEntryTarget for CopyTokenSpec {
         self.attack_request = request;
     }
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef) {
-        self.blocking_attacker = Some(attacker);
+        self.set_blocking_attacker_ref(Some(attacker));
+    }
+    fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+        }
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -19055,8 +19387,15 @@ fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEn
     if !orig.attack_request.is_unspecified() {
         sub.set_attack_request(orig.attack_request.clone());
     }
-    if let Some(attacker) = orig.blocking_attacker_ref() {
-        sub.set_blocking_attacker(attacker);
+    match orig.blocking_choice {
+        TokenBlockingChoice::ControllerChooses => {
+            sub.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        }
+        TokenBlockingChoice::Pinned => {
+            if let Some(attacker) = orig.blocking_attacker_ref() {
+                sub.set_blocking_attacker(attacker);
+            }
+        }
     }
     if orig.sacrifice_at.is_some() {
         sub.set_sacrifice_at(orig.sacrifice_at.clone());
@@ -19116,7 +19455,7 @@ fn substitute_token_batch(
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
-            spec.set_blocking_attacker_ref(copy.blocking_attacker);
+            spec.set_blocking_intent(copy.blocking_choice, copy.blocking_attacker);
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -19788,6 +20127,17 @@ fn copy_token_entry_counters(
         })
 }
 
+/// CR 509.4: the attacker a copy batch is put onto the battlefield blocking,
+/// pinned as id + incarnation (CR 400.7).
+fn copy_blocking_attacker(copy: Option<&CopyTokenSpec>) -> Option<ObjectIncarnationRef> {
+    copy.and_then(|copy| copy.blocking_attacker)
+}
+
+/// CR 509.4: the copy payload's blocking choice; absent normalizes to Pinned.
+fn copy_blocking_choice(copy: Option<&CopyTokenSpec>) -> TokenBlockingChoice {
+    copy.map_or(TokenBlockingChoice::Pinned, |copy| copy.blocking_choice)
+}
+
 fn token_batch_outcomes_equal(
     state: &GameState,
     left: &[crate::types::proposed_event::TokenBatch],
@@ -19807,6 +20157,19 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enter_with_counters != other.spec.enter_with_counters
                 || !copy_token_entry_counters(batch.copy.as_deref())
                     .eq(copy_token_entry_counters(other.copy.as_deref()))
+                // CR 616.1 + CR 509.4: who blocks whom decides combat, so two
+                // replacement orders that leave the same token kinds blocking
+                // different attackers are different outcomes and the affected
+                // player must choose the order. `same_token_kind` compares
+                // copiable values only, so the pinned blocking attacker (id +
+                // incarnation, CR 400.7) is compared here on the probe spec
+                // and on a copy batch's payload alike.
+                || batch.spec.blocking_attacker_ref() != other.spec.blocking_attacker_ref()
+                || batch.spec.blocking_choice != other.spec.blocking_choice
+                || copy_blocking_attacker(batch.copy.as_deref())
+                    != copy_blocking_attacker(other.copy.as_deref())
+                || copy_blocking_choice(batch.copy.as_deref())
+                    != copy_blocking_choice(other.copy.as_deref())
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
@@ -26385,6 +26748,7 @@ mod tests {
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &walker,
             )),
@@ -32060,6 +32424,7 @@ mod tests {
             let spec = TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: "Soldier".to_string(),
                     power: Some(1),
@@ -34241,6 +34606,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Test Token".to_string(),
                 power: Some(1),
@@ -39669,6 +40035,7 @@ mod tests {
         let squirrel_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Squirrel".to_string(),
                 power: Some(1),
@@ -39703,6 +40070,7 @@ mod tests {
         let plant_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Plant".to_string(),
                 power: Some(0),
@@ -39781,6 +40149,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -39875,6 +40244,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: creature.then_some(1),
@@ -40108,6 +40478,7 @@ mod tests {
         let food_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Food".to_string(),
                 power: None,
@@ -40528,6 +40899,7 @@ mod tests {
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -40715,6 +41087,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: (core == CoreType::Creature).then_some(1),
@@ -40974,6 +41347,7 @@ mod tests {
         let soldier_spec = TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Soldier".to_string(),
                 power: Some(1),
@@ -41521,6 +41895,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -41645,6 +42020,7 @@ mod tests {
             TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: TokenCharacteristics {
                     display_name: name.to_string(),
                     power: None,
@@ -41832,6 +42208,7 @@ mod tests {
             spec: Box::new(TokenSpec {
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
                 characteristics: crate::types::proposed_event::TokenCharacteristics {
                     display_name: "Token".to_string(),
                     power: None,
@@ -44598,6 +44975,107 @@ mod tests {
             hand_before,
             "no leg is paid before the whole choice is refused"
         );
+    }
+
+    fn append_spec_with_count(
+        count: crate::types::ability::QuantityExpr,
+    ) -> crate::types::ability::AdditionalTokenSpec {
+        crate::types::ability::AdditionalTokenSpec {
+            spec: compound_test_token_spec("Squirrel", CoreType::Creature, ObjectId(0)),
+            count,
+        }
+    }
+
+    fn proportional_append_spec() -> crate::types::ability::AdditionalTokenSpec {
+        use crate::types::ability::AdditionalTokenSpec;
+        append_spec_with_count(AdditionalTokenSpec::proportional_count())
+    }
+
+    fn assert_append_shares(
+        additional: &crate::types::ability::AdditionalTokenSpec,
+        total: u32,
+        admitted_counts: &[Option<u32>],
+        expected: &[Option<u32>],
+    ) {
+        let shares = super::distribute_token_append_count(additional, total, admitted_counts);
+        assert_eq!(shares.as_slice(), expected);
+        assert_eq!(
+            shares.iter().flatten().copied().sum::<u32>(),
+            total,
+            "shares must sum to the resolved total"
+        );
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: the canonical proportional appender
+    /// gives each admitted batch its own count, skipping non-admitted views, and
+    /// the shares always sum to the resolved total.
+    #[test]
+    fn distribute_token_append_count_proportional_shares_follow_admitted_counts() {
+        let proportional = proportional_append_spec();
+        assert_append_shares(&proportional, 4, &[Some(1), Some(3)], &[Some(1), Some(3)]);
+        assert_append_shares(
+            &proportional,
+            4,
+            &[Some(1), None, Some(3)],
+            &[Some(1), None, Some(3)],
+        );
+        assert_append_shares(&proportional, 3, &[Some(3)], &[Some(3)]);
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 616.1f: every other typed count (fixed, wrapped
+    /// or the saturation fallback where total != admitted_total) keeps the whole
+    /// resolved total on the first admitted view, including the divisibility
+    /// case Fixed(1) over [0, 1] where S == 1.
+    #[test]
+    fn distribute_token_append_count_non_proportional_keeps_total_on_first_admitted() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        let proportional = proportional_append_spec();
+        assert_append_shares(&fixed_one, 1, &[Some(0), Some(1)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 1, &[Some(1), Some(3)], &[Some(1), Some(0)]);
+        assert_append_shares(&fixed_one, 3, &[Some(3)], &[Some(3)]);
+        assert_append_shares(&multiplied, 6, &[Some(1), Some(2)], &[Some(6), Some(0)]);
+        // Saturation guard: i32 clamping makes total < admitted_total.
+        assert_append_shares(&proportional, 2, &[Some(1), Some(2)], &[Some(2), Some(0)]);
+        assert_append_shares(
+            &fixed_one,
+            1,
+            &[None, Some(1), Some(2)],
+            &[None, Some(1), Some(0)],
+        );
+    }
+
+    /// CR 614.1a + CR 614.6: a resolved total of zero gives every admitted view
+    /// `Some(0)` (so the applier never re-resolves per view) and leaves
+    /// non-admitted views `None`, for both typed forms.
+    #[test]
+    fn distribute_token_append_count_zero_total_keeps_admitted_zero_shares() {
+        use crate::types::ability::QuantityExpr;
+        let fixed_one = append_spec_with_count(QuantityExpr::Fixed { value: 1 });
+        let proportional = proportional_append_spec();
+        let expected: Vec<Option<u32>> = vec![Some(0), None, Some(0)];
+        for additional in [&proportional, &fixed_one] {
+            assert_append_shares(additional, 0, &[Some(1), None, Some(2)], &expected);
+        }
+    }
+
+    /// CR 614.1a + CR 616.1f: typed dispatch — only the canonical
+    /// `EventContextAmount` form is proportional; `Fixed(1)` and a wrapper such
+    /// as `Multiply` are not.
+    #[test]
+    fn additional_token_spec_is_proportional_only_for_canonical_event_context_amount() {
+        use crate::types::ability::QuantityExpr;
+        assert!(proportional_append_spec().is_proportional());
+        assert!(!append_spec_with_count(QuantityExpr::Fixed { value: 1 }).is_proportional());
+        let multiplied = append_spec_with_count(QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(crate::types::ability::AdditionalTokenSpec::proportional_count()),
+        });
+        assert!(!multiplied.is_proportional());
     }
 }
 

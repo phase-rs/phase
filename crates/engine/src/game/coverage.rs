@@ -17787,7 +17787,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -18531,7 +18531,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -19896,6 +19896,7 @@ mod tests {
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -25036,7 +25037,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -25117,7 +25118,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 

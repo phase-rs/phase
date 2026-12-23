@@ -79,6 +79,9 @@ import { audioManager } from "../audio/AudioManager.ts";
 import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
+import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
+import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
+import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
 import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
@@ -1940,6 +1943,11 @@ function GamePageContent({
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
+  const connectionLost = isReconnecting || opponentDisconnected || pauseReason !== null;
+  useEffect(() => {
+    if (connectionLost) clearTargetsIllegalCues();
+  }, [connectionLost]);
+  useEffect(() => () => clearTargetsIllegalCues(), []);
   const connectionLostLink = connectionLostExitLink(connectionLostExit);
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
@@ -2770,6 +2778,8 @@ function GamePageContent({
           <AnimationOverlay containerRef={containerRef} />
           {/* Committed triggered-ability tags on their battlefield sources */}
           <TriggerTagLayer />
+          <TargetsIllegalNoticeLayer />
+          <TargetsIllegalAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
@@ -5662,6 +5672,9 @@ function MeldChoiceModal() {
     );
   }
 
+  // CR 508.4 + CR 508.7: attack-entry target choices keep the dialog.
+  // `EntryBlockingAttackerChoice` (CR 509.4) is intentionally absent here —
+  // the player picks the attacker on the board via TargetingOverlay.
   if (
     waitingFor?.type === "MeldAttackTargetChoice" ||
     waitingFor?.type === "EntryAttackTargetChoice"

@@ -2741,6 +2741,32 @@ pub struct SessionManager {
     /// Disabled (no-op writes) unless the transport wires a real one in
     /// (`phase-server` does this once at startup, from `PHASE_LOG_DIR`).
     pub game_log: Arc<GameFileCache>,
+    /// The last game to end on a single-user instance; see [`EndedGame`].
+    ended_game: Option<EndedGame>,
+}
+
+/// A finished local game's final state, kept after its session retires so its
+/// host can still export the game they are looking at (issue #9079). A shared
+/// instance never exports authoritative state, so it keeps none.
+#[derive(Clone)]
+pub struct EndedGame {
+    /// Seat zero's token. It names one game lifetime, so a later game that
+    /// reuses the code neither serves this state nor is served by it.
+    host_token: String,
+    state: Arc<GameState>,
+}
+
+impl EndedGame {
+    /// The record `session` leaves behind, `None` on a shared instance.
+    pub fn of(session: &GameSession) -> Option<Self> {
+        match session.hosting {
+            HostingMode::Shared => None,
+            HostingMode::SingleUser => Some(Self {
+                host_token: session.player_tokens.first()?.clone(),
+                state: Arc::new(session.state.clone()),
+            }),
+        }
+    }
 }
 
 impl SessionManager {
@@ -2752,6 +2778,7 @@ impl SessionManager {
             hosting: HostingMode::Shared,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
     }
 
@@ -2765,7 +2792,21 @@ impl SessionManager {
             hosting: HostingMode::SingleUser,
             token_to_game: HashMap::new(),
             game_log: Arc::default(),
+            ended_game: None,
         }
+    }
+
+    /// Keeps `ended` for export in place of any earlier ended game.
+    pub fn retain_ended_game(&mut self, ended: EndedGame) {
+        self.ended_game = Some(ended);
+    }
+
+    /// The final state of the retained ended game `player_token` hosted.
+    pub fn ended_game_state(&self, player_token: &str) -> Option<Arc<GameState>> {
+        self.ended_game
+            .as_ref()
+            .filter(|ended| !player_token.is_empty() && ended.host_token == player_token)
+            .map(|ended| Arc::clone(&ended.state))
     }
 
     /// Clone this game's lock handle out of the registry. The only way to
@@ -7049,6 +7090,30 @@ mod tests {
     /// it directly is exactly what `SessionManager::restore_session` does.
     fn single_user_game() -> (SessionManager, String, String, String) {
         padded_game(HostingMode::SingleUser)
+    }
+
+    /// Issue #9079: only the ended game's own host token reads its state, only
+    /// the latest ended game is kept, and a shared instance leaves no record.
+    #[test]
+    fn an_ended_game_is_kept_for_its_local_host_only() {
+        let (mut mgr, code, host, guest) = single_user_game();
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let ended = EndedGame::of(&mgr.try_session(&code).unwrap()).unwrap();
+        let turn = mgr.try_session(&code).unwrap().state.turn_number;
+        mgr.retain_ended_game(ended);
+        assert!(mgr.remove_game(&code));
+        assert_eq!(mgr.ended_game_state(&host).unwrap().turn_number, turn);
+        assert!(mgr.ended_game_state(&guest).is_none());
+        assert!(mgr.ended_game_state("").is_none());
+
+        let (later, later_code, later_host, _) = single_user_game();
+        mgr.retain_ended_game(EndedGame::of(&later.try_session(&later_code).unwrap()).unwrap());
+        assert!(mgr.ended_game_state(&later_host).is_some());
+        assert!(mgr.ended_game_state(&host).is_none());
+
+        let (shared, shared_code, _, _) = padded_game(HostingMode::Shared);
+        assert!(EndedGame::of(&shared.try_session(&shared_code).unwrap()).is_none());
     }
 
     fn priority_token(mgr: &SessionManager, code: &str, token0: &str, token1: &str) -> String {
