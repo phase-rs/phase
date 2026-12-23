@@ -55,6 +55,10 @@ const WATCHER: PlayerId = PlayerId(u8::MAX);
 
 const HIDDEN: &str = "Hidden Card";
 
+/// The key under which a saved game lists the cards that left with their owner from a hand or
+/// library.
+const DEPARTED_CARD_LIST: &str = "departed_hidden_cards";
+
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("the integration card fixture is committed")
 }
@@ -829,6 +833,46 @@ fn a_restored_save_keeps_who_knew_a_leavers_card() {
         },
         dragon,
     );
+}
+
+/// A save from before the engine kept this list still loads. Nothing in it marks the leaver's
+/// card, which then reads as any other face-up card in exile.
+#[test]
+fn a_save_without_the_departed_card_list_still_loads() {
+    let (Departure { state, .. }, dragon) = peeked_at_and_conceded();
+    let mut save =
+        serde_json::to_value(PersistedGameState::capture(state)).expect("the game saves");
+    let removed = save["state"]
+        .as_object_mut()
+        .expect("the save holds the state as an object")
+        .remove(DEPARTED_CARD_LIST);
+    assert!(
+        removed.is_some_and(|list| list.as_array().is_some_and(|list| list.len() == 1)),
+        "reach: the save marks Shivan Dragon"
+    );
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .expect("the older save parses")
+        .into_game_state()
+        .expect("the older save restores");
+    assert_eq!(viewed_name(&restored, P2, dragon), "Shivan Dragon");
+}
+
+/// The list of departed cards tells the projection what to hide. No viewer receives it.
+#[test]
+fn no_viewer_is_sent_the_departed_card_list() {
+    let (Departure { state, .. }, _) = peeked_at_and_conceded();
+    let authoritative = serde_json::to_value(&state).expect("the state serializes");
+    assert!(
+        authoritative.get(DEPARTED_CARD_LIST).is_some(),
+        "reach: the engine keeps the list"
+    );
+    for viewer in [P0, P1, P2, WATCHER] {
+        assert!(
+            !state_json(&state, viewer).contains(DEPARTED_CARD_LIST),
+            "{viewer:?} is sent the list"
+        );
+    }
+    assert!(!unseated_json(&state).contains(DEPARTED_CARD_LIST));
 }
 
 /// Malevolent Rumble: "Reveal the top four cards of your library. You may put a permanent card
