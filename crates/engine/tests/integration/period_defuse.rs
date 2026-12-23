@@ -629,13 +629,17 @@ fn zp1_the_zero_place_holds_the_bolt_answer_and_settles_below_the_food_trigger()
     assert_eq!(zero_place_shorten(&window, P1), Some((SHORTEN_0, stop)));
     let zero = zero_place(&window, P1).expect("a zero place");
     assert_eq!((&zero.shorten, zero.stop), (&SHORTEN_0, stop));
-    let answer = (zero.answers.iter())
-        .find(|answer| match answer.actions.as_slice() {
-            [GameAction::CastSpell { object_id, .. }, pick] => {
-                *object_id == bolt && target_of(pick) == Some(SAMWISE)
-            }
-            _ => false,
-        })
+    let answer = zero
+        .first_answer(
+            &mut DefuseBudget::new(256),
+            |_, c| c,
+            |answer, _| match answer.actions.as_slice() {
+                [GameAction::CastSpell { object_id, .. }, pick] => {
+                    *object_id == bolt && target_of(pick) == Some(SAMWISE)
+                }
+                _ => false,
+            },
+        )
         .expect("Bolt on Samwise Gamgee");
     assert_eq!(answer.entries.len(), 1);
     let bolt_resolved = Loop::Familiar.settle(answer.end.clone(), |state| {

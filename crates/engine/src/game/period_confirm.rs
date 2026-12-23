@@ -7399,7 +7399,7 @@ impl DefuseBudget {
         self.spent
     }
 
-    fn spend(&mut self) -> bool {
+    pub(crate) fn spend(&mut self) -> bool {
         let left = self.spent < self.trials;
         self.spent += usize::from(left);
         left

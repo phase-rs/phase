@@ -1908,12 +1908,12 @@ pub fn period_performability(
 }
 
 /// CR 732.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
-/// the answers the seat can play there, and who performs the proposed sequence after them.
+/// the seat that answers there, and who performs the proposed sequence after its answer.
 #[derive(Debug, Clone)]
 pub struct ZeroPlace {
     pub shorten: GameAction,
     pub place: GameState,
-    pub answers: Vec<ZeroPlaceAnswer>,
+    pub seat: PlayerId,
     pub stop: ZeroPlaceStop,
 }
 
@@ -2002,69 +2002,113 @@ pub fn zero_place_shorten(
     }
 }
 
-/// CR 732.2b + CR 732.2c: `seat`'s zero place at `window` with every answer it can play there: a
-/// priority action other than the pass and a mana ability, then each issued option at each of
-/// `seat`'s prompts that follow, up to `seat`'s next priority (CR 117.3c).
+/// CR 732.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
+/// it reaches; [`ZeroPlace::first_answer`] searches its answers.
 pub fn zero_place(window: &GameState, seat: PlayerId) -> Option<ZeroPlace> {
     let (shorten, stop) = zero_place_shorten(window, seat)?;
     let place = shortened_priority_state(window, seat, &shorten)?;
-    let _probe = crate::game::engine::SimulationProbeGuard::enter();
-    let mut answers = Vec::new();
-    for first in validated_candidate_actions(&place)
-        .into_iter()
-        .map(|candidate| candidate.action)
-        .filter(|action| {
-            *action != GameAction::PassPriority && !activates_mana_ability(&place, action)
-        })
-    {
-        let mut next = place.clone();
-        if crate::game::engine::apply_as_current_for_simulation(&mut next, first.clone()).is_ok() {
-            extend_answer(&place, next, seat, vec![first], &mut answers);
-        }
-    }
     Some(ZeroPlace {
         shorten,
         place,
-        answers,
+        seat,
         stop,
     })
 }
 
-/// Extends the answer `actions` reached `state` with, through each of `seat`'s issued options but
-/// a cancel, until `seat` holds priority; a path reaching another seat's decision is no answer.
-fn extend_answer(
-    place: &GameState,
-    state: GameState,
-    seat: PlayerId,
-    actions: Vec<GameAction>,
-    answers: &mut Vec<ZeroPlaceAnswer>,
-) {
-    if state.waiting_for == (WaitingFor::Priority { player: seat }) {
-        let entries = (state.stack.iter())
-            .map(|entry| entry.id)
-            .filter(|id| !place.stack.iter().any(|entry| entry.id == *id))
-            .collect();
-        answers.push(ZeroPlaceAnswer {
-            actions,
-            end: state,
-            entries,
-        });
-        return;
-    }
-    if actions.len() > ANSWER_PROMPT_LIMIT || state.waiting_for.acting_player() != Some(seat) {
-        return;
-    }
-    for option in validated_candidate_actions(&state)
-        .into_iter()
-        .map(|candidate| candidate.action)
-        .filter(|action| *action != GameAction::CancelCast)
-    {
-        let mut next = state.clone();
-        if crate::game::engine::apply_as_current_for_simulation(&mut next, option.clone()).is_ok() {
-            let mut longer = actions.clone();
-            longer.push(option);
-            extend_answer(place, next, seat, longer, answers);
+/// Admits the options of a state the zero-place search expands.
+type AnswerAdmit<'a> = dyn FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction> + 'a;
+/// Accepts an answer the zero-place search reaches, spending from the search's budget.
+type AnswerProof<'a> = dyn FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool + 'a;
+
+impl ZeroPlace {
+    /// CR 732.2b + CR 732.2c: the first answer at the place, searched depth first, that `proven`
+    /// accepts: a priority action other than the pass and a mana ability, then each option at each
+    /// of the seat's prompts that follow, up to the seat's next priority (CR 117.3c); `admit`
+    /// filters the options of every state expanded, the place included.
+    /// Each state expanded and each option applied spends one trial of `budget`, which `proven`
+    /// shares; once a trial is refused the search ends with `None`.
+    pub fn first_answer(
+        &self,
+        budget: &mut DefuseBudget,
+        mut admit: impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
+        mut proven: impl FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool,
+    ) -> Option<ZeroPlaceAnswer> {
+        let _probe = crate::game::engine::SimulationProbeGuard::enter();
+        match self.search(
+            self.place.clone(),
+            Vec::new(),
+            budget,
+            &mut admit,
+            &mut proven,
+        ) {
+            std::ops::ControlFlow::Break(found) => found,
+            std::ops::ControlFlow::Continue(()) => None,
         }
+    }
+
+    /// Searches on from `state`, which the answer `actions` reached; `Break(None)` once the budget
+    /// refuses a trial. A path reaching another seat's decision is no answer.
+    fn search(
+        &self,
+        state: GameState,
+        actions: Vec<GameAction>,
+        budget: &mut DefuseBudget,
+        admit: &mut AnswerAdmit<'_>,
+        proven: &mut AnswerProof<'_>,
+    ) -> std::ops::ControlFlow<Option<ZeroPlaceAnswer>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let at_place = actions.is_empty();
+        if !at_place {
+            if state.waiting_for == (WaitingFor::Priority { player: self.seat }) {
+                let entries = (state.stack.iter())
+                    .map(|entry| entry.id)
+                    .filter(|id| !self.place.stack.iter().any(|entry| entry.id == *id))
+                    .collect();
+                let answer = ZeroPlaceAnswer {
+                    actions,
+                    end: state,
+                    entries,
+                };
+                return if proven(&answer, budget) {
+                    Break(Some(answer))
+                } else {
+                    Continue(())
+                };
+            }
+            if actions.len() > ANSWER_PROMPT_LIMIT
+                || state.waiting_for.acting_player() != Some(self.seat)
+            {
+                return Continue(());
+            }
+        }
+        if !budget.spend() {
+            return Break(None);
+        }
+        let options: Vec<CandidateAction> = validated_candidate_actions(&state)
+            .into_iter()
+            .filter(|candidate| {
+                if at_place {
+                    candidate.action != GameAction::PassPriority
+                        && !activates_mana_ability(&state, &candidate.action)
+                } else {
+                    candidate.action != GameAction::CancelCast
+                }
+            })
+            .collect();
+        for option in admit(&state, options).into_iter().map(|c| c.action) {
+            if !budget.spend() {
+                return Break(None);
+            }
+            let mut next = state.clone();
+            if crate::game::engine::apply_as_current_for_simulation(&mut next, option.clone())
+                .is_ok()
+            {
+                let mut longer = actions.clone();
+                longer.push(option);
+                self.search(next, longer, budget, admit, proven)?;
+            }
+        }
+        Continue(())
     }
 }
 
