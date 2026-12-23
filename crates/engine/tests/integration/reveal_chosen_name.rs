@@ -174,6 +174,55 @@ fn denied_empty_hand() {
     denied(&[], false);
 }
 
+// CR 400.7 + CR 701.20b: a creature card just returned to hand is read as it
+// is in the revealed hand, not from the permanent it was.
+#[test]
+fn blood_oath_counts_a_creature_just_returned_to_hand() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(
+        P0,
+        [vec![mana(ManaType::Blue)], vec![mana(ManaType::Red); 4]].concat(),
+    );
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let forest = scenario.add_real_card(P1, "Forest", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    let oath = scenario.add_real_card(P0, "Blood Oath", Zone::Hand, db);
+    let mut runner = start(scenario);
+    runner.cast(unsummon).target_object(bears).resolve();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    runner.cast(oath).target_player(P1).commit();
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: ChoiceType::CardType { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let events = runner
+        .act(GameAction::ChooseOption {
+            choice: "Creature".into(),
+        })
+        .unwrap()
+        .events;
+    let shown = disclosures(&events);
+    let [(P1, hand)] = shown.as_slice() else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(hand.len(), 2);
+    assert!(hand.contains(&bears) && hand.contains(&forest));
+    settled(&runner);
+    assert_eq!(runner.life(P1), 17);
+}
+
 struct Combat {
     runner: GameRunner,
     source: ObjectId,

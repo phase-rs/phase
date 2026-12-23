@@ -141,28 +141,29 @@ use crate::types::ability::{
     AbilityTag, AggregateFunction, AttachCardinality, AttachSelection, AttackSubject,
     BounceSelection, CardPlayMode, CardTypeSetSource, CastFromZoneDriver, CastMechanism,
     CastPermissionConstraint, CastingPermission, ChoiceType, ChooseFromZoneConstraint,
-    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFlipResult, CoinFlipRun, CombatDamageScope,
-    CombatHistoryScope, Comparator, ConjureCard, ConjureSource, ContinuousEffectOnset,
-    ContinuousModification, ControlWindow, ControllerRef, CopyChooseScope, CopyRetargetPermission,
-    CopyScale, DamageModification, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
-    DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration, EachDamageRecipient,
-    Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp, GameRestriction,
-    GuardReading, GuessSubject, InstructionJoin, IntensityScope, IterationKindBinding,
-    KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode, LingeringCastBudget,
-    ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec, NameStickerSet,
-    NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OriginConstraint,
-    PerPlayerScope, PerpetualModification, PlayFromExileProvenance, PlayPermissionInvalidation,
-    PlayerChoiceDistinctness, PlayerFilter, PlayerRelation, PlayerScope, PreventionAmount,
-    PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition, ReplacementDefinition,
-    ResolutionCastWindow, RestrictionExpiry, RestrictionPlayerScope, RevealUntilDisposition,
-    RoundingMode, SharedQuality, SharedQualityRelation, SiblingCondition, SkipScope,
-    SpellStackToGraveyardReplacement, SpellbookSelection, StaticCondition, StaticDefinition,
-    StepSkipTarget, SubAbilityLink, TapStateChange, TargetFilter, TargetReadOrigin,
-    TargetSelectionMode, ThisWayCause, TokenAttackDestination, TrackedAnaphorSource,
-    TriggerCondition, TriggerDefinition, TurnGate, TypeFilter, TypedFilter, UnlessPayModifier,
-    UnloweredGuard, UntilCondition, VoteSubject, WheneverEventExpiry, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
+    ChooseOneOfKind, Chooser, ChosenGroupId, CoinFace, CoinFlipCall, CoinFlipResult, CoinFlipRun,
+    CombatDamageScope, CombatHistoryScope, Comparator, ConjureCard, ConjureSource,
+    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef, CopyChooseScope,
+    CopyRetargetPermission, CopyScale, DamageModification, DamageSource, DelayedTriggerCondition,
+    DelayedTriggerLifetime, DelayedTriggerPlayerBinding, DieResultBranch, DigRestOrder, Duration,
+    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, ExtraPhaseRecipient, FilterProp,
+    GameRestriction, GuardReading, GuessSubject, InstructionJoin, IntensityScope,
+    IterationKindBinding, KeeperConstraint, KeeperCounterMark, LibraryPosition, LibraryShuffleMode,
+    LingeringCastBudget, ManaProduction, ManaSpendPermission, ManaTargetRole, MultiTargetSpec,
+    NameStickerSet, NumberDistinctness, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
+    OriginConstraint, PerPlayerScope, PerpetualModification, PlayFromExileProvenance,
+    PlayPermissionInvalidation, PlayerChoiceDistinctness, PlayerFilter, PlayerRelation,
+    PlayerScope, PreventionAmount, PreventionScope, ProhibitedActivity, PropertyAggregate, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatForTiming, ReplacementCondition,
+    ReplacementDefinition, ReplacementRecipient, ResolutionCastWindow, RestrictionExpiry,
+    RestrictionPlayerScope, RevealUntilDisposition, RoundingMode, SharedQuality,
+    SharedQualityRelation, SiblingCondition, SkipScope, SpellStackToGraveyardReplacement,
+    SpellbookSelection, StaticCondition, StaticDefinition, StepSkipTarget, SubAbilityLink,
+    TapStateChange, TargetFilter, TargetReadOrigin, TargetSelectionMode, ThisWayCause,
+    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnGate,
+    TypeFilter, TypedFilter, UnlessPayModifier, UnloweredGuard, UntilCondition, VoteSubject,
+    WheneverEventExpiry, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole,
+    ZoneOwner,
 };
 use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // Imported on its own line rather than folded into the block above: that block
@@ -5328,9 +5329,8 @@ pub(crate) fn delayed_sweep_is_unbound_anaphor(inner: &AbilityDefinition) -> boo
 ///
 /// CR 608.2c: the subject is the one place the rider's recipient is named, but
 /// this detector always emits `target: Any`; the clause loop's
-/// [`bind_die_exile_rider_antecedent`] rebinds it from the same subject (the
-/// anaphor "a creature/permanent dealt damage this way" after a mass-damage
-/// clause names the set that clause published, Anger of the Gods).
+/// [`bind_die_exile_rider_antecedent`] rebinds it from the same subject:
+/// "a creature/permanent dealt damage this way" names actual damage recipients.
 fn try_parse_die_exile_rider(lower: &str, kind: AbilityKind) -> Option<AbilityDefinition> {
     use crate::types::ability::ReplacementDefinition;
     use crate::types::replacements::ReplacementEvent;
@@ -5439,7 +5439,7 @@ fn try_parse_die_exile_rider(lower: &str, kind: AbilityKind) -> Option<AbilityDe
         kind,
         Effect::AddTargetReplacement {
             replacement: Box::new(repl),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         },
     ))
 }
@@ -5609,7 +5609,7 @@ pub(crate) fn try_parse_leave_battlefield_exile_replacement(lower: &str) -> Opti
         replacement: Box::new(
             leave_battlefield_exile_replacement().expiry(RestrictionExpiry::UntilHostLeavesPlay),
         ),
-        target,
+        target: target.into(),
     })
 }
 
@@ -5655,7 +5655,7 @@ fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -5726,7 +5726,7 @@ fn try_parse_cant_become_untapped_target_rider(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::Any,
+        target: TargetFilter::Any.into(),
     })
 }
 
@@ -5794,7 +5794,7 @@ fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::TriggeringPlayer,
+        target: TargetFilter::TriggeringPlayer.into(),
     })
 }
 
@@ -5924,7 +5924,7 @@ fn try_parse_global_damage_modification_replacement(text: &str) -> Option<Effect
     }
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -5971,7 +5971,7 @@ fn try_parse_global_life_floor_replacement(text: &str, lower: &str) -> Option<Ef
     }
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6101,7 +6101,7 @@ fn parse_enter_from_zone_redirect_replacement(norm_lower: &str) -> Option<Effect
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6318,7 +6318,7 @@ fn try_parse_token_controller_redirect(lower: &str) -> Option<Effect> {
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -6356,7 +6356,7 @@ fn try_parse_next_time_source_damage_replacement(lower: &str) -> Option<Effect> 
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::TriggeringSource,
+        target: TargetFilter::TriggeringSource.into(),
     })
 }
 
@@ -9640,13 +9640,14 @@ fn try_parse_unless_player_have_deal_damage(
     Some(clause)
 }
 
+/// CR 201.5 + CR 700.7: "has <source> deal" where <source> is the ability's own
+/// source, by name ("~", Combustion Man) or as "this creature" (Barbarian Bully).
+fn parse_unless_damage_self_source(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this creature "), tag("~ ")))).parse(input)
+}
+
 fn parse_unless_player_have_deal_damage_cost(after_unless: &str) -> Option<AbilityCost> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("this creature "),
-        tag::<_, _, OracleError<'_>>("~ "),
-    ))
-    .parse(after_unless)
-    .ok()?;
+    let (rest, _) = parse_unless_damage_self_source(after_unless).ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>("deal ").parse(rest).ok()?;
     let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
     parse_deal_damage_to_them_tail(tail)?;
@@ -18816,10 +18817,12 @@ fn try_parse_skip_next_turn(tp: TextPair) -> Option<ParsedEffectClause> {
     // multiplier is supplied by the outer `Effect::FlipCoins` loop (one
     // invocation per heads), so normalize the count to 1.
     let trailing = after_turn_lower.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
-    let is_heads_tail =
-        tag::<_, _, OracleError<'_>>("where x is the number of coins that came up heads")
-            .parse(trailing)
-            .is_ok();
+    let is_heads_tail = preceded(
+        tag("where x is the number of "),
+        verify(parse_coin_face_reference, |face| *face == CoinFace::Heads),
+    )
+    .parse(trailing)
+    .is_ok();
     let count = if matches!(
         count,
         QuantityExpr::Ref {
@@ -21550,7 +21553,7 @@ fn try_parse_enter_tapped_set_this_turn(tp: TextPair<'_>, card_name: &str) -> Op
     def.expiry = Some(RestrictionExpiry::EndOfTurn);
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -35784,7 +35787,7 @@ fn effect_slot_filters(effect: &Effect) -> impl Iterator<Item = &TargetFilter> {
         Effect::ChooseObjectsIntoTrackedSet { filter, .. } => Some(filter),
         // The die-exile rider ("If that creature would die this turn, exile it
         // instead") binds the creature through `ParentTargetSlot`.
-        Effect::AddTargetReplacement { target, .. } => Some(target),
+        Effect::AddTargetReplacement { target, .. } => target.filter(),
         _ => None,
     };
     effect
@@ -36323,17 +36326,17 @@ fn lift_untargeted_declared_slot_destroy(
     (lifted, None)
 }
 
-/// CR 608.2c: the effect of the nearest preceding clause that is not a
-/// continuation — the damage instruction a separate-sentence rider ("... dealt
-/// damage this way ...") attaches to. The single authority for "which clause does
-/// a rider attach to", shared by the regen rider guard and the die-exile
-/// binding ([`bind_die_exile_rider_antecedent`]).
-fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
+/// CR 608.2c: a separate-sentence damage rider attaches to the preceding
+/// instruction, not to a continuation (such as the instruction's X definition).
+fn preceding_damage_clause(clauses: &[ClauseIr]) -> Option<&ClauseIr> {
     clauses
         .iter()
         .rev()
         .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
-        .map(|clause| &clause.parsed.effect)
+}
+
+fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
+    preceding_damage_clause(clauses).map(|clause| &clause.parsed.effect)
 }
 
 /// CR 614.1a + CR 601.2c + CR 608.2c: bind a die-exile rider ("If that creature
@@ -36345,12 +36348,9 @@ fn preceding_damage_effect(clauses: &[ClauseIr]) -> Option<&Effect> {
 /// registry ([`resolve_declared_slot_anaphor`]); the rider then targets
 /// `TargetFilter::ParentTargetSlot { index }`.
 ///
-/// CR 608.2c: the anaphor "a creature / a permanent dealt damage this way" after
-/// a mass-damage clause (`DamageAll`, which declares no slot) names the set that
-/// clause published, so the rider is bound to `TrackedSet{TrackedSetId(0)}` before
-/// the no-declared-slot early returns below would leave it on `Any` (Anger of the
-/// Gods). A single-target damage clause keeps `Any` (its declared target is the
-/// recipient).
+/// CR 608.2c + CR 614.9: "a creature / a permanent dealt damage this way"
+/// reads the actual deliveries of the preceding damage instruction. Keep the
+/// existing lowering for compound damage chains (several damage nodes).
 ///
 /// Unchanged (`Any`) when the preceding clause announces no target, its last
 /// declared slot is the antecedent, or it holds the chain's only declared slot
@@ -36367,18 +36367,50 @@ fn bind_die_exile_rider_antecedent(
     let subject = tag::<_, _, OracleError<'_>>("if ")
         .parse(rider_lower)
         .map_or(rider_lower, |(rest, _)| rest);
-    if parse_dealt_damage_this_way_subject(subject).is_ok()
-        && matches!(
-            preceding_damage_effect(clauses),
-            Some(Effect::DamageAll { .. })
-        )
-    {
-        if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
-            *target = TargetFilter::TrackedSet {
-                id: TrackedSetId(0),
-            };
+    if parse_dealt_damage_this_way_subject(subject).is_ok() {
+        if let Some(producer) = preceding_damage_clause(clauses) {
+            let exact = matches!(
+                producer.disposition,
+                ClauseDisposition::Emit {
+                    followup: None,
+                    intrinsic: None
+                }
+            ) && matches!(
+                producer.parsed.effect,
+                Effect::DealDamage { .. } | Effect::DamageAll { .. }
+            ) && producer.parsed.sub_ability.is_none()
+                && producer.parsed.distribute.is_none()
+                && producer.parsed.multi_target.is_none()
+                && producer.multi_target.is_none()
+                // An "instead" branch can put the rider behind the direct child
+                // of the base damage instruction, where no receipt is allocated.
+                && !clauses.iter().any(|clause| {
+                    clause
+                        .condition
+                        .iter()
+                        .chain(&clause.parsed.condition)
+                        .any(AbilityCondition::is_instead_override)
+                        || matches!(
+                            clause.disposition,
+                            ClauseDisposition::ReplaceMeaning {
+                                kind: ReplaceMeaningKind::Instead { .. }
+                            }
+                        )
+                });
+            if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
+                if exact {
+                    *target = ReplacementRecipient::PriorDamageRecipients;
+                    return rider;
+                }
+                if matches!(producer.parsed.effect, Effect::DamageAll { .. }) {
+                    *target = TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    }
+                    .into();
+                    return rider;
+                }
+            }
         }
-        return rider;
     }
     let Some((_, earlier)) = clauses.split_last() else {
         return rider;
@@ -36399,7 +36431,7 @@ fn bind_die_exile_rider_antecedent(
         Some((slot, _)) => {
             if previous_clause_slots.last().and_then(|entry| entry.index) != Some(slot) {
                 if let Effect::AddTargetReplacement { target, .. } = &mut *rider.effect {
-                    *target = TargetFilter::ParentTargetSlot { index: slot };
+                    *target = TargetFilter::ParentTargetSlot { index: slot }.into();
                 }
             }
             rider
@@ -54622,6 +54654,37 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
     })
 }
 
+fn parse_coin_face_reference(input: &str) -> OracleResult<'_, CoinFace> {
+    preceded(
+        (
+            alt((
+                tag_no_case("it "),
+                recognize((
+                    alt((tag_no_case("coins"), tag_no_case("coin"))),
+                    space1,
+                    opt(tag_no_case("that ")),
+                )),
+            )),
+            alt((
+                tag_no_case("comes"),
+                tag_no_case("come"),
+                tag_no_case("came"),
+            )),
+            space1,
+            tag_no_case("up"),
+            space1,
+        ),
+        terminated(
+            alt((
+                value(CoinFace::Heads, tag_no_case("heads")),
+                value(CoinFace::Tails, tag_no_case("tails")),
+            )),
+            not(satisfy(|c: char| c.is_alphanumeric())),
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 705.2: Strip a trailing per-head quantifier when a preceding `FlipCoins`
 /// instruction already supplies the per-head iteration. The chain consolidator
 /// installs the stripped instruction as `FlipCoins::win_effect`, so retaining a
@@ -54631,15 +54694,7 @@ fn parse_coin_heads_quantifier(input: &str) -> OracleResult<'_, ()> {
         (),
         (
             tag::<_, _, OracleError<'_>>(" for each "),
-            alt((tag("coins"), tag("coin"))),
-            space1,
-            tag("that"),
-            space1,
-            alt((tag("comes"), tag("come"), tag("came"))),
-            space1,
-            tag("up"),
-            space1,
-            tag("heads"),
+            verify(parse_coin_face_reference, |face| *face == CoinFace::Heads),
             opt(tag(".")),
         ),
     )
@@ -55076,6 +55131,68 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
     ) && body.multi_target.is_none()
         && body.sub_ability.is_none()
         && !is_ownership_candidate(GuardReading::State, body)
+}
+
+struct LeadingRevealGuard {
+    gate: AbilityCondition,
+    body: String,
+    named_hand: bool,
+}
+
+/// A recognized outcome check whose producer is not proven.
+struct UnboundRevealGuard;
+
+/// CR 608.2c + CR 701.20a: bind a leading "if … is revealed this way" to the
+/// reveal that produced it.
+// Out of line to keep these values off the recursive parser's stack frame.
+#[inline(never)]
+fn leading_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    hand_or_search: bool,
+) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
+    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let guard = conditions::single_reveal_guard(text, |description| {
+        if let Some(gate) = conditions::named_reveal_condition(description) {
+            Some(gate)
+        } else if hand_or_search {
+            None
+        } else if adjacent {
+            conditions::adjacent_reveal_condition(description)
+        } else {
+            // A look followed by "reveal that card" reads the ledger.
+            // Recognize object-only guards here solely to refuse them below.
+            conditions::revealed_card_type_condition(description)
+                .or_else(|| conditions::single_reveal_object_condition(description))
+        }
+    });
+    let Some((gate, body)) = guard else {
+        return Ok(None);
+    };
+    let (bound, named_hand) = match &gate {
+        AbilityCondition::QuantityCheck {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+            ..
+        } if crate::types::ability::is_card_with_literal_name(filter) => {
+            (placed_library_reveal(clauses), false)
+        }
+        AbilityCondition::QuantityCheck { .. } => (named_hand_reveal(clauses), true),
+        _ if hand_or_search => return Ok(None),
+        AbilityCondition::RevealedHasCardType { .. } => (true, false),
+        _ => (adjacent, false),
+    };
+    if bound {
+        Ok(Some(LeadingRevealGuard {
+            gate,
+            body,
+            named_hand,
+        }))
+    } else {
+        Err(UnboundRevealGuard)
+    }
 }
 
 /// CR 608.2c + CR 608.2d + CR 117.2e: the name and disclosure must be
@@ -56267,27 +56384,52 @@ fn parse_effect_chain_ir_body(
             );
             continue;
         }
-        let previous_is_multi_coin_flip = builder
-            .clauses()
-            .iter()
+        // CR 705.2: bind a face-reading clause to the immediately preceding flip,
+        // before consolidation loses the wording. A coordinated subject with a
+        // targeted member puts that same flip under its TargetOnly announcement.
+        let previous_flip = builder
+            .clauses_mut()
+            .iter_mut()
             .rev()
             .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
-            .is_some_and(|clause| {
-                // CR 705.1: only a multi-flip `Exactly` run owns a per-heads quantifier;
-                // a single flip and an until-loss run keep their pre-merge `false`.
-                matches!(
-                    &clause.parsed.effect,
+            .and_then(|clause| {
+                let effect = match &mut clause.parsed.effect {
+                    Effect::TargetOnly { .. } => {
+                        clause.parsed.sub_ability.as_deref_mut()?.effect.as_mut()
+                    }
+                    effect => effect,
+                };
+                match effect {
                     Effect::FlipCoins {
-                        flips: flips @ CoinFlipRun::Exactly { .. },
+                        flips,
+                        win_effect: None,
+                        lose_effect: None,
                         ..
-                    } if !flips.is_single_flip()
-                )
+                    } => Some(flips),
+                    _ => None,
+                }
             });
-        let normalized_text = if previous_is_multi_coin_flip {
-            strip_trailing_coin_heads_quantifier(normalized_text).unwrap_or(normalized_text)
-        } else {
-            normalized_text
-        };
+        let mut heads_instruction = None;
+        if let Some(flips) = previous_flip {
+            let is_single = flips.is_single_flip();
+            if let CoinFlipRun::Exactly { call, .. } = flips {
+                // Only multi-flips consume the quantifier as an iteration; the
+                // face-only classification itself also applies to single flips.
+                if !is_single {
+                    heads_instruction = strip_trailing_coin_heads_quantifier(normalized_text);
+                }
+                if heads_instruction.is_some()
+                    || nom_primitives::scan_at_word_boundaries(
+                        normalized_text,
+                        parse_coin_face_reference,
+                    )
+                    .is_some()
+                {
+                    *call = CoinFlipCall::FaceOnly;
+                }
+            }
+        }
+        let normalized_text = heads_instruction.unwrap_or(normalized_text);
         let has_bare_recipient_counter_gate =
             crate::parser::oracle_nom::condition::is_leading_if_bare_recipient_counter_condition(
                 normalized_text,
@@ -57872,50 +58014,15 @@ fn parse_effect_chain_ir_body(
             builder.clauses().last().map(|c| &c.parsed.effect),
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
-        let (condition, text, named_hand_guard) = if condition.is_none() {
-            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
-            let guard = conditions::single_reveal_guard(&text, |description| {
-                if let Some(gate) = conditions::named_reveal_condition(description) {
-                    Some(gate)
-                } else if hand_or_search {
-                    None
-                } else if adjacent {
-                    conditions::adjacent_reveal_condition(description)
-                } else {
-                    // A look followed by "reveal that card" reads the ledger.
-                    // Recognize object-only guards here solely to refuse them below.
-                    conditions::revealed_card_type_condition(description)
-                        .or_else(|| conditions::single_reveal_object_condition(description))
+        let mut named_hand_guard = false;
+        let (condition, text) = if condition.is_none() {
+            match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
+                Ok(None) => (None, text),
+                Ok(Some(guard)) => {
+                    named_hand_guard = guard.named_hand;
+                    (Some(guard.gate), guard.body)
                 }
-            });
-            match guard {
-                Some((gate @ AbilityCondition::QuantityCheck { .. }, body)) => {
-                    let literal = matches!(&gate, AbilityCondition::QuantityCheck {
-                        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, .. } }, ..
-                    } if crate::types::ability::is_card_with_literal_name(filter));
-                    let bound = if literal {
-                        placed_library_reveal(builder.clauses())
-                    } else {
-                        named_hand_reveal(builder.clauses())
-                    };
-                    if !bound {
-                        unimplemented_clause(
-                            &mut builder,
-                            "reveal_outcome_unbound",
-                            normalized_text,
-                            chunk.boundary_after,
-                        );
-                        continue;
-                    }
-                    (Some(gate), body, !literal)
-                }
-                _ if hand_or_search => (None, text, false),
-                Some((gate, body))
-                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
-                {
-                    (Some(gate), body, false)
-                }
-                Some(_) => {
+                Err(UnboundRevealGuard) => {
                     unimplemented_clause(
                         &mut builder,
                         "reveal_outcome_unbound",
@@ -57924,10 +58031,9 @@ fn parse_effect_chain_ir_body(
                     );
                     continue;
                 }
-                None => (None, text, false),
             }
         } else {
-            (condition, text, false)
+            (condition, text)
         };
         // CR 602.2a + CR 608.2c + CR 400.7: an activated ability's opening "If
         // <this object> is <zone>, …" gates its resolution on the source
@@ -64936,7 +65042,8 @@ fn parse_deal_damage_to_them_tail(input: &str) -> Option<()> {
 /// CR 118.12a: "unless [that object's|its] controller has [~] deal N damage to
 /// them" (Blazing Salvo, Lava Blister, Molten Influence) or "unless that player
 /// has [~] deal N damage to them" (Skullscorch) — the payer may take the
-/// damage instead of the primary effect.
+/// damage instead of the primary effect. The amount may also be the source's own
+/// characteristic: "has ~ deal damage to them equal to his power" (Combustion Man).
 fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost, TargetFilter)> {
     let (rest, payer) = alt((
         value(
@@ -64964,13 +65071,32 @@ fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost
     ))
     .parse(after_unless)
     .ok()?;
-    let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
-        .parse(rest)
-        .ok()?;
-    // `take_until` leaves the matched delimiter on the input (" deal N ...").
-    let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
-    let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
-    parse_deal_damage_to_them_tail(tail)?;
+    // CR 118.12a + CR 608.2h: the amount may be the source's own characteristic,
+    // read when the damage is dealt. Accepted only when the named damage source is
+    // the ability's source (Combustion Man).
+    let characteristic = all_consuming(terminated(
+        preceded(
+            (
+                parse_unless_damage_self_source,
+                tag("deal damage to them equal to "),
+            ),
+            nom_quantity::parse_self_characteristic_ref,
+        ),
+        opt(tag(".")),
+    ))
+    .parse(rest);
+    let amount = if let Ok((_, qty)) = characteristic {
+        QuantityExpr::Ref { qty }
+    } else {
+        let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
+            .parse(rest)
+            .ok()?;
+        // `take_until` leaves the matched delimiter on the input (" deal N ...").
+        let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
+        let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
+        parse_deal_damage_to_them_tail(tail)?;
+        amount
+    };
     Some((
         AbilityCost::EffectCost {
             effect: Box::new(Effect::DealDamage {
