@@ -109,6 +109,9 @@ struct Site {
 /// [`the_seat_pin_census_ignores_a_trailing_comment_mention`] — synthetic input, both directions
 /// — is the only thing that measures the rule.
 fn sites_in_source(src: &str, needle: &str, file: &str) -> Vec<Site> {
+    if !src.contains(needle) {
+        return Vec::new();
+    }
     let scoped = cfg_test_scoped_lines(src);
     let mut out = Vec::new();
     for (n, line) in src.lines().enumerate() {

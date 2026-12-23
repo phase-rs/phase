@@ -99,6 +99,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{Delimiter, LineColumn, TokenStream, TokenTree};
 use syn::parse::Parser as _;
 
 use super::source_census::code;
@@ -133,36 +134,13 @@ struct Hit {
     text: String,
 }
 
-/// CR-neutral source classification: which lines of `src` sit inside a
-/// test-only `cfg` scope (`#[cfg(test)]`, or any predicate [`is_test_cfg_attr`] positively
-/// identifies as test-only)?
-///
-/// THE CORRECTED RULE (the shipped `.combofb-cfgscope.sh` gets this wrong with a
-/// bare `/^mod /`, which reports every hit inside a `#[cfg(test)] pub mod tests
-/// {` as PRODUCTION):
-///
-/// * `#[cfg(test)]` immediately followed by an OPTIONAL VISIBILITY PREFIX and
-///   then `mod ` (`mod` / `pub mod` / `pub(crate) mod` / `pub(super) mod`) opens
-///   a module spanning to that `mod` line's own closing brace, at the `mod`'s
-///   indentation.
-/// * `#[cfg(test)]` followed by anything else scopes ONLY its own item.
-///
-/// The naive "nearest preceding attribute" rule is measured wrong and yields
-/// false TEST verdicts, so it is deliberately not used.
-///
-/// WHICH ATTRIBUTES OPEN A TEST SCOPE is decided by [`is_test_cfg_attr`], which parses the
-/// attribute line with `syn` rather than hand-splitting text or searching for a substring.
-/// A substring rule cannot tell `#[cfg(feature = "test-support")]` from
-/// `#[cfg(not(feature = "test-support"))]`, and a hand-rolled splitter misparses comments and
-/// escaped or raw string literals (e.g. `#[cfg(all(not(test) /*, test, */))]`). Both guard
-/// PRODUCTION code; scoping either as test would let a production writer or authority call
-/// under it drop out of every census that shares this classifier.
-fn is_test_cfg_attr(line: &str) -> bool {
-    // Fast pre-check so non-`cfg` lines skip lexing; every `#[cfg(..)]` contains `"cfg"`.
-    if !line.contains("cfg") {
-        return false;
-    }
-    let Ok(attrs) = syn::Attribute::parse_outer.parse_str(line) else {
+/// Whether `attrs`, the tokens of one or more outer attributes, hold a `#[cfg(..)]` that only a
+/// test build satisfies. Parsed with `syn`, never by splitting text: a substring rule cannot tell
+/// `#[cfg(feature = "test-support")]` from `#[cfg(not(feature = "test-support"))]`, and both can
+/// guard PRODUCTION code, where scoping it as test would drop a production writer or authority
+/// call out of every census that shares this classifier.
+fn holds_test_cfg(attrs: TokenStream) -> bool {
+    let Ok(attrs) = syn::Attribute::parse_outer.parse2(attrs) else {
         return false;
     };
     attrs.iter().any(|attr| {
@@ -253,45 +231,128 @@ fn meta_holds_only_in_test_builds(meta: &syn::Meta) -> syn::Result<bool> {
     }
 }
 
+/// CR-neutral source classification: which lines of `src` belong to a node a test-only `cfg`
+/// attribute ([`holds_test_cfg`]) removes from a production build?
+///
+/// A `cfg` attribute applies to the ONE node it is written on, so its scope is that node's own
+/// tokens. The source is therefore read as token trees and the node bounded on them
+/// ([`node_end`]): comments are no tokens, a string is one token, and a body is one group, so
+/// where the node ends does not depend on its visibility, its keyword, trailing comments, line
+/// breaks or indentation.
+///
+/// Every doubt resolves to PRODUCTION, the half a new site must not be missing from: a predicate
+/// not positively test-only, a node whose end is found early, and a line a test node shares with
+/// other code. A file that does not lex panics rather than scoring anything.
 pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
     let lines: Vec<&str> = src.lines().collect();
     let mut scoped = vec![false; lines.len()];
-    let mut i = 0usize;
-    while i < lines.len() {
-        if !is_test_cfg_attr(lines[i]) || i + 1 >= lines.len() {
-            i += 1;
-            continue;
-        }
-        let next = lines[i + 1];
-        let indent = next.len() - next.trim_start().len();
-        let closing = format!("{}}}", " ".repeat(indent));
-        let body = next.trim_start();
-        let after_vis = body
-            .strip_prefix("pub(crate) ")
-            .or_else(|| body.strip_prefix("pub(super) "))
-            .or_else(|| body.strip_prefix("pub "))
-            .unwrap_or(body);
-        // A module DEFINITION (with `{`) opens a scope; a module DECLARATION (`mod tests;`)
-        // does not. A `use` statement with braces is a single item, not a scope.
-        let opens_module = after_vis.starts_with("mod ") && next.trim_end().ends_with('{');
-        let is_use = after_vis.starts_with("use ");
-        // A test-cfg item that opens a brace spans to its own closing
-        // brace; one that does not (a `use`, a `const`, a module declaration) is a single line.
-        if opens_module || (next.trim_end().ends_with('{') && !is_use) {
-            let mut j = i + 2;
-            while j < lines.len() && lines[j].trim_end() != closing {
-                j += 1;
-            }
-            for s in scoped.iter_mut().take((j + 1).min(lines.len())).skip(i) {
-                *s = true;
-            }
-            i = j + 1;
-            continue;
-        }
-        scoped[i + 1] = true;
-        i += 1
+    // Every `#[cfg(..)]` contains `cfg`, so a source without it is not lexed.
+    if src.contains("cfg") {
+        let tokens: TokenStream = src
+            .parse()
+            .unwrap_or_else(|e| panic!("the census source does not lex: {e}"));
+        scope_test_nodes(tokens, &lines, &mut scoped);
     }
     scoped
+}
+
+/// Marks in `scoped` the lines of every test-only node among `stream`'s trees and the groups
+/// nested in them.
+fn scope_test_nodes(stream: TokenStream, lines: &[&str], scoped: &mut [bool]) {
+    let trees: Vec<TokenTree> = stream.into_iter().collect();
+    let mut at = 0;
+    while at < trees.len() {
+        // The run of outer attributes that all apply to the node after them.
+        let mut node = at;
+        while is_punct(trees.get(node), '#')
+            && matches!(trees.get(node + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
+        {
+            node += 2;
+        }
+        if node > at && holds_test_cfg(trees[at..node].iter().cloned().collect()) {
+            let end = node_end(&trees, node);
+            mark_lines(
+                trees[at].span().start(),
+                trees[end].span().end(),
+                lines,
+                scoped,
+            );
+            at = end + 1;
+            continue;
+        }
+        if let Some(TokenTree::Group(group)) = trees.get(node) {
+            scope_test_nodes(group.stream(), lines, scoped);
+        }
+        at = node + 1;
+    }
+}
+
+fn is_punct(tree: Option<&TokenTree>, expected: char) -> bool {
+    matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == expected)
+}
+
+/// The index of the last of `trees` belonging to the node that starts at `start`, after its
+/// attributes. No node outruns the group it is written in, so that group's end is the last resort.
+fn node_end(trees: &[TokenTree], start: usize) -> usize {
+    let last = trees.len() - 1;
+    let ident = |at: usize| match trees.get(at) {
+        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
+        _ => None,
+    };
+    let is_brace = |at: usize| matches!(trees.get(at), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace);
+    let semicolon = |from: usize| (from..=last).find(|&at| is_punct(trees.get(at), ';'));
+    // A visibility is `pub` and an optional parenthesized restriction.
+    let mut head = start.min(last);
+    if ident(head).as_deref() == Some("pub") {
+        head += 1;
+        if matches!(trees.get(head), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+        {
+            head += 1;
+        }
+    }
+    let introduces_fn = |at: usize| {
+        matches!(
+            ident(at).as_deref(),
+            Some("fn" | "unsafe" | "async" | "extern")
+        )
+    };
+    let end = match ident(head).as_deref() {
+        // Braces inside these belong to a use tree or an initializer; only `;` ends them.
+        Some("use" | "static" | "type" | "let") => semicolon(head),
+        Some("const") if !introduces_fn(head + 1) => semicolon(head),
+        // An item with a body ends at it; the same item declared without one ends at its `;`.
+        Some(
+            "fn" | "const" | "unsafe" | "async" | "extern" | "struct" | "enum" | "union" | "trait"
+            | "impl" | "mod" | "macro_rules",
+        ) => (head..=last).find(|&at| is_brace(at) || is_punct(trees.get(at), ';')),
+        // A statement, field, variant or match arm ends at its separator, or at a block the next
+        // tree does not continue.
+        _ => (head..=last).find(|&at| {
+            is_punct(trees.get(at), ';')
+                || is_punct(trees.get(at), ',')
+                || (is_brace(at)
+                    && ident(at + 1).as_deref() != Some("else")
+                    && ![';', ',', '.', '?', '=', '|']
+                        .iter()
+                        .any(|&next| is_punct(trees.get(at + 1), next)))
+        }),
+    };
+    end.unwrap_or(last)
+}
+
+/// Marks the lines from `start` to `end`, leaving a first or last line that other code shares in
+/// production.
+fn mark_lines(start: LineColumn, end: LineColumn, lines: &[&str], scoped: &mut [bool]) {
+    let alone = |line: usize| {
+        let text = lines[line - 1];
+        let before = line != start.line || text.chars().take(start.column).all(char::is_whitespace);
+        let after: String = text.chars().skip(end.column).collect();
+        let after = after.trim_start();
+        before && (line != end.line || after.is_empty() || after.starts_with("//"))
+    };
+    for line in start.line..=end.line {
+        scoped[line - 1] = scoped[line - 1] || alone(line);
+    }
 }
 
 /// Classify every `needle` hit in `src`, skipping COMMENT lines.
@@ -319,6 +380,10 @@ pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
 /// fail-CLOSED (a `//` preceded by a `"` on the same line is left in the code half, so a URL in
 /// a string literal cannot hide a real writer behind it).
 fn classify(src: &str, needle: &str, file: &str) -> Vec<Hit> {
+    // Most walked files hold no hit, and those need no scoping.
+    if !src.contains(needle) {
+        return Vec::new();
+    }
     let scoped = cfg_test_scoped_lines(src);
     src.lines()
         .enumerate()
@@ -749,16 +814,17 @@ fn the_cfg_scope_classifier_scopes_only_positively_test_only_predicates() {
         ("#[cfg(feature = \"latest\")]", false),
         ("#[cfg(debug_assertions)]", false),
         ("#[cfg(any())]", false),
-        ("#[cfg(any(test, feature = \"test-support\")]", false),
         ("#[cfg(all(test, not(a, b)))]", false),
         ("#[cfg(all[test])]", false),
         ("#[cfg[test]]", false),
         ("#[cfg(test)] fn same_line() {}", false),
+        ("#[cfg(test)]\n#[allow(dead_code)]", true),
         ("#[cfg_attr(test, derive(Debug))]", false),
     ] {
+        let src = format!("{attr}\nfn probe() {{\n    needle();\n}}\n");
         assert_eq!(
-            is_test_cfg_attr(attr),
-            test_only,
+            in_test(&src, "needle()"),
+            vec![test_only],
             "`{attr}` must score {}",
             if test_only { "test" } else { "production" }
         );
@@ -807,68 +873,129 @@ fn the_cfg_scope_classifier_scopes_only_positively_test_only_predicates() {
     );
 }
 
-/// REGRESSION: a test-only import with a trailing comment must not scope the
-/// following function as test-only. The import is a single item (even when
-/// multiline with braces), and the attribute applies only to it.
-#[test]
-fn test_only_import_with_trailing_comment_does_not_scope_following_function() {
-    let bare = anchor();
-    let src = format!(
-        "#[cfg(test)] // Test imports\n\
-         use some_module::{{\n\
-         \x20   A,\n\
-         \x20   B,\n\
-         }};\n\
-         \n\
-         fn production_caller() {{\n\
-         \x20   let _ = validate_pins(schema, template, 1, state);\n\
-         }}\n"
-    );
-    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
+/// Whether each `needle` hit in `src` scores test, in line order.
+fn in_test(src: &str, needle: &str) -> Vec<bool> {
+    classify(src, needle, "synthetic.rs")
         .iter()
-        .map(|h| h.in_test)
-        .collect();
-    assert_eq!(
-        pins_hits,
-        vec![false],
-        "a production `validate_pins` call after a test-only import with trailing comment must \
-         reach the production filter, not be hidden by scope overrun"
-    );
-    // Also verify the import itself is scoped as test
-    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
-        .iter()
-        .map(|h| h.in_test)
-        .collect();
-    // The anchor appears nowhere in this source, so this should be empty
-    assert_eq!(offer_hits, Vec::<bool>::new());
+        .map(|hit| hit.in_test)
+        .collect()
 }
 
-/// REGRESSION: a commented test guard above an out-of-line `mod tests;` declaration
-/// must not scope the following function as test-only. The declaration is a single item.
+/// A TEST-ONLY `cfg` SCOPES EXACTLY THE NODE IT IS WRITTEN ON, whatever that node's kind,
+/// visibility, layout or comments.
+///
+/// Each row is one attributed node carrying `probe()` inside it wherever its grammar allows one.
+/// The production node after it always calls `validate_pins(`, which the census's production
+/// filter must see: a scope that overruns the node hides that call, and one that stops short
+/// scores the node's own `probe()` as production.
 #[test]
-fn commented_test_guard_above_mod_declaration_does_not_scope_following_function() {
+fn a_test_only_cfg_scopes_its_own_node_and_nothing_after_it() {
+    // (node, how many `probe()` lines it carries)
+    let items = [
+        // Imports: every visibility, grouped, with the brace on the header line.
+        ("use some_module::{\n    A,\n    B,\n};", 0),
+        ("pub use some_module::{\n    A,\n};", 0),
+        ("pub(crate) use some_module::{\n    A,\n};", 0),
+        ("pub(super) use some_module::{\n    A,\n};", 0),
+        ("pub(self) use some_module::{\n    A,\n};", 0),
+        ("pub(in crate::game) use some_module::{\n    A,\n};", 0),
+        ("use some_module::A;", 0),
+        // Modules: declared, and defined with a trailing header comment.
+        ("mod tests;", 0),
+        ("pub(self) mod tests; // out of line", 0),
+        ("mod tests {\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("mod tests { // fixtures\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("pub(in crate::game) mod tests { /* fixtures */\n    fn t() {\n        probe();\n    }\n}", 1),
+        // Functions: a multi-line signature, a brace in a string and in a comment, a qualifier.
+        ("fn helper(\n    state: &State,\n) -> T {\n    probe();\n}", 1),
+        ("fn helper() {\n    let brace = \"}\";\n    // }\n    probe();\n}", 1),
+        ("pub(crate) const fn helper() {\n    probe();\n}", 1),
+        ("pub unsafe extern \"C\" fn helper() {\n    probe();\n}", 1),
+        // Items whose initializer or body holds a brace.
+        ("const TABLE: Table = Table {\n    at: probe(),\n};", 1),
+        ("static TABLE: Table = {\n    probe()\n};", 1),
+        ("struct Unit;", 0),
+        ("struct Fixture<A, B> {\n    a: A,\n}", 0),
+        ("impl<A, B> Fixture<A, B> {\n    fn t() {\n        probe();\n    }\n}", 1),
+        ("macro_rules! fixture {\n    () => { probe() };\n}", 1),
+    ];
+    for attr in [
+        "#[cfg(test)]",
+        "#[cfg(test)] // Test support",
+        "#[cfg(any(test, feature = \"test-support\"))]\n#[allow(dead_code)]\n/// Documented.",
+    ] {
+        for (node, probes) in items {
+            let src =
+                format!("{attr}\n{node}\n\nfn production() {{\n    validate_pins(schema);\n}}\n");
+            assert_eq!(
+                in_test(&src, "probe()"),
+                vec![true; probes],
+                "inside:\n{src}"
+            );
+            assert_eq!(
+                in_test(&src, "validate_pins("),
+                vec![false],
+                "after:\n{src}"
+            );
+        }
+    }
+
+    // Nodes inside a body: statements, fields, variants and arms end at their own separator.
+    for (node, probes) in [
+        (
+            "let set = if a {\n    probe()\n} else {\n    probe()\n};",
+            2,
+        ),
+        ("{\n    probe();\n}", 1),
+        ("result.record(probe());", 1),
+        ("if a {\n    probe();\n} else {\n    probe();\n}", 2),
+        ("cascade: Some(probe()),", 1),
+        ("Offer { seat } => {\n    probe();\n}", 1),
+    ] {
+        let src = format!("fn f() {{\n#[cfg(test)]\n{node}\nvalidate_pins(schema);\n}}\n");
+        assert_eq!(
+            in_test(&src, "probe()"),
+            vec![true; probes],
+            "inside:\n{src}"
+        );
+        assert_eq!(
+            in_test(&src, "validate_pins("),
+            vec![false],
+            "after:\n{src}"
+        );
+    }
+
+    // The last node of a group ends with the group.
+    let src =
+        "enum E {\n    A,\n    #[cfg(test)]\n    Probe\n}\nfn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "Probe"), vec![true]);
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+
+    // A line the test node shares with production code stays in production.
+    let src = "#[cfg(test)]\nmod tests {\n} fn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+
+    // An attribute only quoted in a comment is none, so neither line it precedes is scoped.
+    let src = "// #[cfg(test)]\nmod tests {\n    fn t() { probe() }\n}\nfn p() { validate_pins(schema); }\n";
+    assert_eq!(in_test(src, "probe()"), vec![false]);
+    assert_eq!(in_test(src, "validate_pins("), vec![false]);
+}
+
+/// The offer anchor keeps the same boundary: a match inside a test module with a commented header
+/// scores test, and one in the next unguarded item scores production.
+#[test]
+fn an_offer_read_in_a_commented_test_module_scores_test_and_the_next_item_production() {
     let bare = anchor();
     let src = format!(
-        "// #[cfg(test)]\n\
-         mod tests;\n\
-         \n\
-         fn production_caller() {{\n\
-         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+        "#[cfg(test)]\n\
+         mod tests {{ // fixtures\n\
+         \x20   fn t(w: &WaitingFor) -> bool {{\n\
+         \x20       matches!(w, {bare} .. }})\n\
+         \x20   }}\n\
+         }}\n\
+         fn production(w: &WaitingFor) -> bool {{\n\
+         \x20   matches!(w, {bare} .. }})\n\
          }}\n"
     );
-    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
-        .iter()
-        .map(|h| h.in_test)
-        .collect();
-    assert_eq!(
-        pins_hits,
-        vec![false],
-        "a production `validate_pins` call after a commented test guard and `mod tests;` \
-         must reach the production filter"
-    );
-    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
-        .iter()
-        .map(|h| h.in_test)
-        .collect();
-    assert_eq!(offer_hits, Vec::<bool>::new());
+    assert_eq!(in_test(&src, &bare), vec![true, false]);
 }
