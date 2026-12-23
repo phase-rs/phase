@@ -5522,9 +5522,10 @@ pub(crate) fn off_battlefield_card_zones() -> Vec<Zone> {
 /// cards you own that aren't on the battlefield have flash."). Resolves the
 /// leading type phrase and attaches:
 ///
-/// - `ControllerRef::You`, which the cast evaluator reads as the casting player;
 /// - `FilterProp::Owned`, because the printed subject is cards you *own*: a card
-///   another player owns gets nothing, even when you may cast it;
+///   another player owns gets nothing, even when you may cast it, and your card
+///   has the keyword whoever casts it, so no `controller` is set (the cast
+///   evaluator reads that field as the casting player);
 /// - `FilterProp::InAnyZone` over [`off_battlefield_card_zones`].
 ///
 /// Used only by [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern 2.
@@ -5561,7 +5562,6 @@ pub(crate) fn parse_owned_off_battlefield_subject_filter(subject: &str) -> Optio
     // `parse_spells_have_keyword`'s Pattern 2 exactly.
     match base_filter {
         TargetFilter::Typed(mut typed) => {
-            typed = typed.controller(ControllerRef::You);
             typed.properties.push(FilterProp::Owned {
                 controller: ControllerRef::You,
             });

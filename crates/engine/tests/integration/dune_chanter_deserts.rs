@@ -23,12 +23,14 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{ActionResult, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use std::collections::BTreeSet;
 
 use crate::support::shared_card_db;
 
@@ -204,24 +206,13 @@ fn pass_until_priority_in(runner: &mut GameRunner, player: PlayerId, phase: Phas
     });
 }
 
-fn cast_from_current_zone(
-    runner: &mut GameRunner,
-    id: ObjectId,
-) -> Result<ActionResult, EngineError> {
-    let card_id = runner.state().objects[&id].card_id;
-    runner.act(GameAction::CastSpell {
-        object_id: id,
-        card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    })
-}
-
+/// Announces `id` from its current zone and expects the refusal `message`.
 #[track_caller]
-fn assert_not_allowed(result: Result<ActionResult, EngineError>, message: &str) {
-    match result {
+fn assert_cast_not_allowed(runner: &mut GameRunner, id: ObjectId, message: &str) {
+    match runner.cast(id).try_resolve() {
         Err(EngineError::ActionNotAllowed(actual)) => assert_eq!(actual, message),
-        other => panic!("expected ActionNotAllowed({message:?}), got {other:?}"),
+        Err(other) => panic!("expected ActionNotAllowed({message:?}), got {other:?}"),
+        Ok(_) => panic!("expected ActionNotAllowed({message:?}), but the cast was accepted"),
     }
 }
 
@@ -259,9 +250,10 @@ fn attack_to_yuma_prompt(runner: &mut GameRunner, yuma: ObjectId) {
     });
 }
 
-/// Accepts Yuma's sacrifice, gives up `land`, and resolves every trigger.
+/// Accepts Yuma's sacrifice, which must offer exactly `land` and `other_land`,
+/// gives up `land`, and resolves every trigger.
 #[track_caller]
-fn sacrifice_to_yuma(runner: &mut GameRunner, land: ObjectId) {
+fn sacrifice_to_yuma(runner: &mut GameRunner, land: ObjectId, other_land: ObjectId) {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accepting the sacrifice must be legal");
@@ -271,7 +263,11 @@ fn sacrifice_to_yuma(runner: &mut GameRunner, land: ObjectId) {
             runner.state().waiting_for
         );
     };
-    assert!(cards.contains(&land), "the land must be offered: {cards:?}");
+    assert_eq!(
+        cards.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([land, other_land]),
+        "exactly the lands P0 controls are offered"
+    );
     runner
         .act(GameAction::SelectCards { cards: vec![land] })
         .expect("sacrificing the chosen land must be legal");
@@ -400,6 +396,7 @@ fn lands_stop_being_deserts_when_dune_chanter_dies() {
         Zone::Battlefield,
         Zone::Graveyard,
         Zone::Hand,
+        Zone::Exile,
         Zone::Library,
     ]
     .map(|zone| (zone, scenario.add_real_card(P0, "Forest", zone, db())));
@@ -508,7 +505,7 @@ fn a_stolen_land_is_a_desert_by_control_then_by_ownership() {
         add_yuma(&mut scenario, P1);
         let forest = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
         // A second land, so P0 chooses which one to sacrifice.
-        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+        let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
         let annex = scenario.add_real_card(P0, "Annex", Zone::Hand, db());
         let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
         if owner_has_chanter {
@@ -533,7 +530,7 @@ fn a_stolen_land_is_a_desert_by_control_then_by_ownership() {
         assert_subtypes(&runner, forest, DESERT_FOREST, "controlled by P0");
 
         attack_to_yuma_prompt(&mut runner, yuma);
-        sacrifice_to_yuma(&mut runner, forest);
+        sacrifice_to_yuma(&mut runner, forest, island);
 
         assert_zone(&runner, forest, Zone::Graveyard, "the sacrificed Forest");
         assert!(
@@ -576,8 +573,9 @@ fn a_milled_land_triggers_a_desert_card_watcher() {
     assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
 }
 
-/// CR 603.6c: "from anywhere" is not a leaves-the-battlefield trigger, so the
-/// card is read in the graveyard, where it is still a Desert card.
+/// A sacrificed Forest is a Desert before and after it moves, so it triggers the
+/// watcher. `a_stolen_land_is_a_desert_by_control_then_by_ownership` is the test
+/// that tells a graveyard read from a battlefield read.
 #[test]
 fn a_sacrificed_land_triggers_a_desert_card_watcher() {
     let board_with_yuma = || {
@@ -585,20 +583,20 @@ fn a_sacrificed_land_triggers_a_desert_card_watcher() {
         add_dune_chanter(&mut scenario, P0);
         let yuma = add_yuma(&mut scenario, P0);
         let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
-        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+        let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
         let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
         let mut runner = scenario.build();
         attack_to_yuma_prompt(&mut runner, yuma);
-        (runner, forest, bears)
+        (runner, forest, island, bears)
     };
 
-    let (mut runner, forest, bears) = board_with_yuma();
-    sacrifice_to_yuma(&mut runner, forest);
+    let (mut runner, forest, island, bears) = board_with_yuma();
+    sacrifice_to_yuma(&mut runner, forest, island);
     assert_zone(&runner, forest, Zone::Graveyard, "the sacrificed Forest");
     assert_zone(&runner, bears, Zone::Hand, "the card drawn for it");
     assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
 
-    let (mut runner, forest, bears) = board_with_yuma();
+    let (mut runner, forest, _, bears) = board_with_yuma();
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
         .expect("declining must be legal");
@@ -738,7 +736,20 @@ fn lands_you_control_tap_for_any_color() {
     let theirs = scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
     let mut runner = build_and_enter_main_phase(scenario);
 
-    let (_, tap_for_blue) = mana_offers(&runner, mine)
+    // The printed green ability and the granted one both offer green.
+    let offers = mana_offers(&runner, mine);
+    let colors: BTreeSet<ManaType> = offers.iter().map(|(mana_type, _)| *mana_type).collect();
+    assert_eq!(
+        colors,
+        BTreeSet::from([
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+        ])
+    );
+    let (_, tap_for_blue) = offers
         .into_iter()
         .find(|(mana_type, _)| *mana_type == ManaType::Blue)
         .expect("your Forest must offer blue mana");
@@ -815,18 +826,18 @@ fn teferi_gives_flash_to_your_card_on_top_of_your_library() {
 
     let (mut runner, bears, lands) = future_sight_board(true, P1);
     pass(&mut runner);
-    cast_from_current_zone(&mut runner, bears).expect("the library card has flash");
+    runner.cast(bears).commit();
     assert_zone(&runner, bears, Zone::Stack, "cast on P1's turn");
     assert!(lands.iter().all(|land| is_tapped(&runner, *land)));
 
     let (mut runner, bears, _) = future_sight_board(false, P1);
     pass(&mut runner);
-    assert_not_allowed(cast_from_current_zone(&mut runner, bears), NOT_YOUR_TURN);
+    assert_cast_not_allowed(&mut runner, bears, NOT_YOUR_TURN);
     assert_zone(&runner, bears, Zone::Library, "refused without Teferi");
 
     // Positive control: without Teferi the same board casts it at sorcery speed.
     let (mut runner, bears, _) = future_sight_board(false, P0);
-    cast_from_current_zone(&mut runner, bears).expect("castable in your own main phase");
+    runner.cast(bears).commit();
     assert_zone(&runner, bears, Zone::Stack, "cast on P0's turn");
 }
 
@@ -848,35 +859,134 @@ fn teferi_gives_no_flash_to_an_opponents_library_card() {
     let mut runner = build_with_active(scenario, P1);
 
     runner.advance_to_upkeep();
-    if matches!(
+    // P1 is the only legal target, so Xanathar's trigger raises no prompt.
+    assert_eq!(
         runner.state().waiting_for,
-        WaitingFor::TriggerTargetSelection { .. }
-    ) {
-        runner
-            .choose_first_legal_target()
-            .expect("P1 is the only opponent");
-    }
+        WaitingFor::Priority { player: P0 }
+    );
     pass_until_priority_in(&mut runner, P0, Phase::Upkeep);
     assert_eq!(runner.state().active_player, P0);
 
-    assert_not_allowed(
-        cast_from_current_zone(&mut runner, their_bears),
-        NOT_IN_MAIN_PHASE,
-    );
+    assert_cast_not_allowed(&mut runner, their_bears, NOT_IN_MAIN_PHASE);
     assert_zone(&runner, their_bears, Zone::Library, "refused in the upkeep");
 
     // Teferi does work in this upkeep, for P0's own card.
-    cast_from_current_zone(&mut runner, own_bears).expect("P0's own card has flash");
+    runner.cast(own_bears).commit();
     runner.advance_until_stack_empty();
     assert_zone(&runner, own_bears, Zone::Battlefield, "P0's own card");
 
     // Xanathar's permission is live: the same card is castable at sorcery speed.
     pass_until_priority_in(&mut runner, P0, Phase::PreCombatMain);
-    cast_from_current_zone(&mut runner, their_bears).expect("castable in the main phase");
+    runner.cast(their_bears).commit();
     assert_zone(&runner, their_bears, Zone::Stack, "cast in the main phase");
 }
 
-/// CR 109.5: the same for a card an opponent owns in exile (Thief of Sanity).
+/// CR 702.8a: the grant reaches a creature card you own in exile. Light Up the
+/// Stage lets you play it, and with Teferi you can cast it in the end step.
+#[test]
+fn teferi_gives_flash_to_your_exiled_card() {
+    let exiled_bears_board = |with_teferi: bool| {
+        let mut scenario = board();
+        scenario.at_phase(Phase::PostCombatMain);
+        if with_teferi {
+            add_teferi(&mut scenario);
+        }
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        }
+        let stage = scenario.add_real_card(P0, "Light Up the Stage", Zone::Hand, db());
+        add_mana(
+            &mut scenario,
+            P0,
+            &[ManaType::Red, ManaType::Colorless, ManaType::Colorless],
+        );
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db());
+        scenario.add_real_card(P0, "Island", Zone::Library, db());
+        let mut runner = scenario.build();
+        runner.cast(stage).resolve();
+        assert_zone(&runner, bears, Zone::Exile, "exiled by Light Up the Stage");
+        (runner, bears)
+    };
+
+    let (mut runner, bears) = exiled_bears_board(true);
+    pass_until_priority_in(&mut runner, P0, Phase::End);
+    runner.cast(bears).commit();
+    assert_zone(&runner, bears, Zone::Stack, "cast in the end step");
+
+    let (mut runner, bears) = exiled_bears_board(false);
+    pass_until_priority_in(&mut runner, P0, Phase::End);
+    assert_cast_not_allowed(&mut runner, bears, NOT_IN_MAIN_PHASE);
+    assert_zone(&runner, bears, Zone::Exile, "refused without Teferi");
+
+    // Without Teferi the same permission works at sorcery speed.
+    let (mut runner, bears) = exiled_bears_board(false);
+    runner.cast(bears).commit();
+    assert_zone(&runner, bears, Zone::Stack, "cast in the main phase");
+}
+
+/// CR 702.8a + CR 109.5: "you own" says whose card has flash, not who casts it.
+/// In Two-Headed Giant your teammate's Hostage Taker exiles your creature, and
+/// your teammate casts it in the end step. Teferi restricts only opponents.
+#[test]
+fn teferi_gives_flash_to_your_card_cast_by_your_teammate() {
+    // CR 805.5: a team has priority together, so P1 acts after P0 passes.
+    let give_p1_priority = |runner: &mut GameRunner| {
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        pass(runner);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+    };
+    let taken_bears_board = |with_teferi: bool| {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PostCombatMain);
+        if with_teferi {
+            add_teferi(&mut scenario);
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let taker = scenario.add_real_card(P1, "Hostage Taker", Zone::Hand, db());
+        add_mana(
+            &mut scenario,
+            P1,
+            &[
+                ManaType::Blue,
+                ManaType::Black,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+        );
+        for _ in 0..2 {
+            scenario.add_real_card(P1, "Forest", Zone::Battlefield, db());
+        }
+        let mut runner = scenario.build();
+        give_p1_priority(&mut runner);
+        runner.cast(taker).target_object(bears).resolve();
+        assert_zone(&runner, taker, Zone::Battlefield, "Hostage Taker");
+        assert_zone(&runner, bears, Zone::Exile, "taken by Hostage Taker");
+        assert_eq!(runner.state().objects[&bears].owner, P0);
+        (runner, bears)
+    };
+
+    let (mut runner, bears) = taken_bears_board(true);
+    pass_until_priority_in(&mut runner, P0, Phase::End);
+    give_p1_priority(&mut runner);
+    runner.cast(bears).commit();
+    assert_zone(&runner, bears, Zone::Stack, "cast by P1 in the end step");
+    assert_eq!(runner.state().objects[&bears].controller, P1);
+
+    let (mut runner, bears) = taken_bears_board(false);
+    pass_until_priority_in(&mut runner, P0, Phase::End);
+    give_p1_priority(&mut runner);
+    assert_cast_not_allowed(&mut runner, bears, NOT_IN_MAIN_PHASE);
+    assert_zone(&runner, bears, Zone::Exile, "refused without Teferi");
+}
+
+/// CR 109.5: a card an opponent owns in exile gets no flash, even when you may
+/// cast it from there (Thief of Sanity).
 #[test]
 fn teferi_gives_no_flash_to_an_opponents_exiled_card() {
     let mut scenario = board();
@@ -906,14 +1016,11 @@ fn teferi_gives_no_flash_to_an_opponents_exiled_card() {
     assert_zone(&runner, bears, Zone::Exile, "the chosen card");
     assert_eq!(runner.state().objects[&bears].owner, P1);
 
-    assert_not_allowed(
-        cast_from_current_zone(&mut runner, bears),
-        NOT_IN_MAIN_PHASE,
-    );
+    assert_cast_not_allowed(&mut runner, bears, NOT_IN_MAIN_PHASE);
     assert_zone(&runner, bears, Zone::Exile, "refused during combat");
 
     // The Thief's permission is live: the same card is castable at sorcery speed.
     pass_until_priority_in(&mut runner, P0, Phase::PostCombatMain);
-    cast_from_current_zone(&mut runner, bears).expect("castable in the main phase");
+    runner.cast(bears).commit();
     assert_zone(&runner, bears, Zone::Stack, "cast in the main phase");
 }

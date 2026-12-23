@@ -31071,7 +31071,7 @@ fn parse_dune_chanter_full_oracle_text_is_fully_supported() {
 }
 
 // The compound grammar is all-consuming and takes only a subtype addition. The
-// verbatim line is the positive control; the two altered lines are synthetic.
+// verbatim line is the positive control; the altered lines are synthetic.
 #[test]
 fn compound_owned_card_type_static_declines_other_predicates_and_subjects() {
     assert_dune_chanter_desert_static(
@@ -31088,6 +31088,13 @@ fn compound_owned_card_type_static_declines_other_predicates_and_subjects() {
     let without_zone_clause =
         "Lands you control and land cards you own are Deserts in addition to their other types.";
     assert_eq!(parse_static_line(without_zone_clause), None);
+
+    // Synthetic, nearest printed card Dune Chanter: a card type addition and an
+    // ability grant are not subtype additions.
+    let card_type = "Lands you control and land cards you own that aren't on the battlefield are artifacts in addition to their other types.";
+    assert_eq!(parse_static_line(card_type), None);
+    let ability = "Lands you control and land cards you own that aren't on the battlefield have \"{T}: Add {G}.\"";
+    assert_eq!(parse_static_line(ability), None);
 }
 
 // No-regression: a single-subject additive land-type line (no " and ") has
@@ -31114,7 +31121,7 @@ fn single_subject_additive_land_type_static_not_hijacked_by_compound_conjunct_br
 // own in every zone other than the battlefield, the library (#10242) included.
 // Runtime coverage: `tests/integration/dune_chanter_deserts.rs`.
 #[test]
-fn spells_have_keyword_pattern2_owned_off_battlefield_filter_shape_preserved() {
+fn teferi_flash_grant_covers_owned_cards_in_every_off_battlefield_zone() {
     use crate::types::zones::Zone;
 
     let def =
@@ -31123,7 +31130,8 @@ fn spells_have_keyword_pattern2_owned_off_battlefield_filter_shape_preserved() {
     match &def.affected {
         Some(TargetFilter::Typed(tf)) => {
             assert!(tf.type_filters.contains(&TypeFilter::Creature));
-            assert_eq!(tf.controller, Some(ControllerRef::You));
+            // CR 109.5: ownership scopes the grant, whoever casts the card.
+            assert_eq!(tf.controller, None);
             assert_eq!(
                 tf.properties,
                 vec![
