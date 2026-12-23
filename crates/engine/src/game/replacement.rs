@@ -8428,12 +8428,21 @@ impl DamageOffer<'_> {
         self.operation.redirect_capacity()
     }
 
-    // CR 614.5 + CR 614.9: offers group by dealer. Ignore the route to
-    // this recipient, but preserve different histories such as a prior double.
-    fn equivalent_hits(&self) -> bool {
+    // CR 614.5 + CR 614.9: offers group by dealer. Ignore a spent finite hop,
+    // which can't move a sibling portion either. Any other history still
+    // matters, such as a prior double or a redirect with more to move.
+    fn equivalent_hits(&self, state: &GameState) -> bool {
+        let spent_hop = |rid| {
+            stored_replacement_definition(state, rid).is_some_and(|def| {
+                def.is_consumed && DamageOperation::redirect_budget(def).is_some()
+            })
+        };
         let history = |m: DamageMember<'_>| {
             let mut applied = m.leg.applied.clone();
-            applied.retain(|key| !m.occurrence.via.contains(&key.as_replacement_id()));
+            applied.retain(|key| {
+                let rid = key.as_replacement_id();
+                !(m.occurrence.via.contains(&rid) && spent_hop(rid))
+            });
             applied
         };
         let first = self.members[0];
@@ -8463,7 +8472,7 @@ impl DamageOffer<'_> {
             .members
             .iter()
             .try_fold(capacity, |left, member| left.checked_sub(member.leg.amount));
-        if self.equivalent_hits() || remaining.is_some() {
+        if self.equivalent_hits(state) || remaining.is_some() {
             let mut left = capacity;
             let shares = self
                 .members
@@ -8864,7 +8873,7 @@ pub(crate) fn damage_decision(
             let mut seat = offers.iter().filter(|o| o.player == *player);
             let first = seat.next().expect("occupied seat");
             let contested = redirects.contains_key(&first.operation.rid);
-            contested && first.equivalent_hits() && seat.next().is_none()
+            contested && first.equivalent_hits(state) && seat.next().is_none()
         })
         .ok_or_else(invalid_damage_operation)?;
     // CR 616.1: a consult can outlive its shared shield or concern a
@@ -8876,7 +8885,7 @@ pub(crate) fn damage_decision(
         offer.player == player
             && (shared_hop
                 || (offer.members.len() > 1
-                    && (offer.capacity().is_none() || !offer.equivalent_hits()))
+                    && (offer.capacity().is_none() || !offer.equivalent_hits(state)))
                 || offer.contested_prevention(state, &offers).is_some()
                 || offer
                     .operation
@@ -23318,6 +23327,14 @@ pub(crate) fn replace_combat_damage_batch(
     run_combat_damage_pass(state, events, pass, resume, None).0
 }
 
+/// The offers a probe of one dealer can depend on. Only the seat whose
+/// choice is waiting can share its shield, but any seat can share a hop.
+#[derive(Clone, Copy)]
+struct ParkedOffers<'s, 'a> {
+    waiting: &'s [DamageOffer<'a>],
+    other_seats: &'s [DamageOffer<'a>],
+}
+
 /// CR 616.1 + CR 616.2: a provisional threshold or a forced static
 /// amount waiting for a redirect has no independent ordering question.
 /// The joint decision still ranks any material group in APNAP order.
@@ -23344,7 +23361,7 @@ fn run_combat_damage_pass(
     events: &mut Vec<GameEvent>,
     pass: &mut CombatDamageReplacementPass,
     resume: Option<CombatDamageReplacementResume>,
-    parked: Option<&[DamageOffer<'_>]>,
+    parked: Option<ParkedOffers<'_, '_>>,
 ) -> (CombatDamageReplacementOutcome, bool) {
     let mut linked = false;
     pass.collect_redirects(state);
@@ -23682,12 +23699,17 @@ fn run_combat_damage_pass(
                 .expect("every collected combat order has its original source and occurrence");
             // CR 101.4c + CR 616.2: inspect both directions before even
             // a forced operation or replay can erase the dependency.
-            if let Some(parked) = parked.filter(|_| !linked) {
+            if let Some(ParkedOffers {
+                waiting: parked,
+                other_seats,
+            }) = parked.filter(|_| !linked)
+            {
                 let live =
                     damage_offers(state, &orders.legs).expect("live combat replacement tiers");
                 // CR 614.9 + CR 615.7: an isolated dealer can spend the
                 // parked dealer's capacity without ever pausing in the probe.
-                let hops = contested_redirects(state, live.iter().chain(parked));
+                // CR 616.2: any seat's parked hit can share a hop with this one.
+                let hops = contested_redirects(state, live.iter().chain(parked).chain(other_seats));
                 linked = live.iter().any(|offer| {
                     offer.shared_capacity(parked).is_some() || offer.feeds_prevention(state, parked)
                 }) || parked
@@ -24055,16 +24077,20 @@ fn combat_group_starts(
     let parked = orders
         .as_ref()
         .and_then(|orders| damage_offers(state, &orders.legs).ok())
-        .map(|mut offers| {
-            offers.retain(|offer| order.get(waiting_rank) == Some(&offer.player));
+        .map(|offers| {
             offers
+                .into_iter()
+                .partition::<Vec<_>, _>(|offer| order.get(waiting_rank) == Some(&offer.player))
         });
     let (outcome, linked) = run_combat_damage_pass(
         &mut probe,
         &mut Vec::new(),
         &mut pass,
         None,
-        parked.as_deref(),
+        parked.as_ref().map(|(waiting, other_seats)| ParkedOffers {
+            waiting,
+            other_seats,
+        }),
     );
     if linked {
         return true;

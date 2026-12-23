@@ -34,7 +34,8 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, ReplacementCandidateSummary, ReplacementChoiceKind, WaitingFor,
+    CastPaymentMode, CastingVariant, DistributionScope, ReplacementCandidateSummary,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -6245,42 +6246,23 @@ fn check_shared_en_kor_redirect(board: LancersCombat) {
         choose(&mut runner, &mut events, |candidate| {
             redirects(candidate, nomads, rats)
         });
-        let mut asked = false;
-        while let WaitingFor::ReplacementChoice {
-            player, candidates, ..
-        } = &runner.state().waiting_for
-        {
-            assert_eq!(*player, P1);
-            let offered = |dealer| {
-                candidates
-                    .iter()
-                    .any(|candidate| redirects(candidate, lancers, dealer))
+        // The covering shield's points may still be listed beside the two hits.
+        for dealer in [direct, rats] {
+            let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for
+            else {
+                panic!(
+                    "rats first {rats_first}: Lancers' controller picks the hit its redirect takes"
+                );
             };
-            if offered(direct) && offered(rats) {
-                asked = true;
-                let taken = if take_rats { rats } else { direct };
-                choose(&mut runner, &mut events, |candidate| {
-                    redirects(candidate, lancers, taken)
-                });
-            } else {
-                // Whatever is left to pick is a point of the covering shield.
-                assert!(
-                    candidates.iter().all(|candidate| candidate
-                        .description
-                        .starts_with("Prevent damage with Hold at Bay")),
-                    "rats first {rats_first}, take rats {take_rats}: {candidates:?}"
-                );
-                answer(
-                    &mut runner,
-                    GameAction::ChooseReplacement { index: 0 },
-                    &mut events,
-                );
-            }
+            assert!(candidates
+                .iter()
+                .any(|candidate| redirects(candidate, lancers, dealer)));
         }
-        assert!(
-            asked,
-            "rats first {rats_first}: Lancers' controller picks the hit its redirect takes"
-        );
+        let taken = if take_rats { rats } else { direct };
+        choose(&mut runner, &mut events, |candidate| {
+            redirects(candidate, lancers, taken)
+        });
+        // Nothing left to decide: the shield covers the rest without another prompt.
         assert_at_rest(&runner);
         assert_eq!(zone(&runner, nomads), Zone::Battlefield);
         let (prevented, marked) = match board {
@@ -6400,6 +6382,234 @@ fn shared_en_kor_redirect_waits_for_opponents_harms_way() {
     assert_eq!(zone(&runner, lancers), Zone::Battlefield);
     assert_eq!(damage(&runner, lancers), 2);
     assert_eq!(zone(&runner, guard), Zone::Graveyard);
+}
+
+/// CR 101.4d + CR 616.2: an unrelated shield waiting for the other seat doesn't hide that the
+/// Rats' point can still reach Lancers, in any attacker order.
+#[test]
+fn shared_en_kor_redirect_waits_past_an_unrelated_shield() {
+    for rats_last in [true, false] {
+        let mut s = scenario();
+        let lancers = s
+            .add_creature(P0, "Lancers en-Kor", 3, 3)
+            .with_subtypes(vec!["Kor", "Soldier"])
+            .from_oracle_text_with_keywords(&["Trample"], &format!("Trample\n{EN_KOR}"))
+            .id();
+        let guard = s
+            .add_creature_from_oracle(
+                P0,
+                "Palace Guard",
+                1,
+                4,
+                "This creature can block any number of creatures.",
+            )
+            .with_subtypes(vec!["Human", "Soldier"])
+            .id();
+        let [attacking_bear, blocking_bear] = [P0, P1].map(|player| {
+            s.add_creature(player, "Grizzly Bears", 2, 2)
+                .with_subtypes(vec!["Bear"])
+                .id()
+        });
+        let rats = s
+            .add_creature(P0, "Typhoid Rats", 1, 1)
+            .with_subtypes(vec!["Rat"])
+            .from_oracle_text_with_keywords(
+                &["Deathtouch"],
+                "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+            )
+            .id();
+        let wall = s
+            .add_creature_from_oracle(
+                P1,
+                "Wall of Stone",
+                0,
+                8,
+                "Defender (This creature can't attack.)",
+            )
+            .with_subtypes(vec!["Wall"])
+            .id();
+        let hold = s
+            .add_spell_to_hand_from_oracle(
+                P1,
+                "Hold at Bay",
+                true,
+                "Prevent the next 7 damage that would be dealt to any target this turn.",
+            )
+            .id();
+        let way = s.add_spell_to_hand_from_oracle(P1, "Harm's Way", true,
+            "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.").id();
+        let mut runner = s.build();
+        let attackers = if rats_last {
+            [lancers, attacking_bear, rats]
+        } else {
+            [lancers, rats, attacking_bear]
+        };
+        runner.pass_both_players();
+        runner
+            .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P1))))
+            .unwrap();
+        runner.pass_both_players();
+        runner
+            .declare_blockers(&[(blocking_bear, lancers), (wall, attacking_bear)])
+            .unwrap();
+        runner.activate(lancers, 0).target_object(guard).resolve();
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(hold).target_object(wall).resolve();
+        runner.act(GameAction::PassPriority).unwrap();
+        let mut events = cast(&mut runner, way, vec![object_target(lancers)]);
+        answer(
+            &mut runner,
+            GameAction::ChooseDamageSource { source: rats },
+            &mut events,
+        );
+        events.extend(runner.combat_damage().events().to_vec());
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { attacker_id, .. } if attacker_id == lancers
+        ) {
+            answer(
+                &mut runner,
+                GameAction::AssignCombatDamage {
+                    mode: Default::default(),
+                    assignments: vec![(blocking_bear, 3)],
+                    trample_damage: 0,
+                    controller_damage: 0,
+                },
+                &mut events,
+            );
+        }
+        // P1 may order Harm's Way against the Wall's shield before P0 has two hits to compare.
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ) {
+            choose(&mut runner, &mut events, |candidate| {
+                !candidate
+                    .description
+                    .starts_with("Prevent damage with Hold at Bay")
+            });
+        }
+        assert_damage_chooser(&runner, P0);
+        choose(&mut runner, &mut events, |candidate| {
+            candidate.damage.as_ref().is_some_and(|damage| {
+                damage
+                    .rows
+                    .iter()
+                    .any(|row| row.source == Some(rats) && row.recipient == object_target(lancers))
+            })
+        });
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ) {
+            choose(&mut runner, &mut events, |_| true);
+        }
+        assert_at_rest(&runner);
+        assert_eq!(zone(&runner, lancers), Zone::Battlefield);
+        assert_eq!(damage(&runner, lancers), 2);
+        assert_eq!(zone(&runner, guard), Zone::Graveyard);
+        assert_eq!(damage(&runner, wall), 0);
+    }
+}
+
+/// CR 510.1c + CR 614.5 + CR 614.9: both points at Shaman en-Kor come from one attacker, but the
+/// point that its second ability already moved can't come back. No prevention shield is involved.
+#[test]
+fn shaman_en_kor_chooses_between_portions_with_different_redirect_histories() {
+    for (shaman_first, take_moved) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = scenario();
+        let [attacker, bears] = [P0, P1].map(|player| {
+            s.add_creature(player, "Grizzly Bears", 2, 2)
+                .with_subtypes(vec!["Bear"])
+                .id()
+        });
+        let shaman = s
+            .add_creature_from_oracle(P1, "Shaman en-Kor", 1, 2, &format!("{EN_KOR}\n{{1}}{{W}}: The next time a source of your choice would deal damage to target creature this turn, that damage is dealt to this creature instead."))
+            .with_subtypes(vec!["Kor", "Cleric", "Shaman"])
+            .id();
+        let plains = [(); 2].map(|()| s.add_basic_land(P1, ManaColor::White));
+        let mut runner = s.build();
+        runner.pass_both_players();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .unwrap();
+        runner.pass_both_players();
+        runner
+            .declare_blockers(&[(shaman, attacker), (bears, attacker)])
+            .unwrap();
+        runner.act(GameAction::PassPriority).unwrap();
+        for land in plains {
+            runner.activate(land, 0).resolve();
+        }
+        runner.activate(shaman, 1).target_object(bears).resolve();
+        let mut events = Vec::new();
+        answer(
+            &mut runner,
+            GameAction::ChooseDamageSource { source: attacker },
+            &mut events,
+        );
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.activate(shaman, 0).target_object(bears).resolve();
+        assert_at_rest(&runner);
+        events.extend(runner.combat_damage().events().to_vec());
+        let mut assignments = vec![(shaman, 1), (bears, 1)];
+        if !shaman_first {
+            assignments.reverse();
+        }
+        answer(
+            &mut runner,
+            GameAction::AssignCombatDamage {
+                mode: Default::default(),
+                assignments,
+                trample_damage: 0,
+                controller_damage: 0,
+            },
+            &mut events,
+        );
+        let WaitingFor::DistributeAmong {
+            player: P1,
+            total: 1,
+            scope: DistributionScope::DamageReplacement { rows, .. },
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "shaman first {shaman_first}: expected P1 to pick a point, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.source == Some(attacker)
+            && row.recipient == object_target(shaman)
+            && row.incoming == 1));
+        assert_eq!(rows.iter().filter(|row| row.via.is_empty()).count(), 1);
+        let distribution = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.recipient.clone(),
+                    u32::from(row.via.is_empty() != take_moved),
+                )
+            })
+            .collect();
+        answer(
+            &mut runner,
+            GameAction::DistributeAmong { distribution },
+            &mut events,
+        );
+        assert_at_rest(&runner);
+        assert_eq!(zone(&runner, bears), Zone::Battlefield);
+        if take_moved {
+            // The moved point goes to the Bears and stays there.
+            assert_eq!(zone(&runner, shaman), Zone::Battlefield);
+            assert_eq!(damage(&runner, shaman), 1);
+            assert_eq!(damage(&runner, bears), 1);
+        } else {
+            // The direct point goes to the Bears, and the other ability brings it back.
+            assert_eq!(zone(&runner, shaman), Zone::Graveyard);
+            assert_eq!(damage(&runner, bears), 0);
+        }
+    }
 }
 
 /// CR 510.1c + CR 614.9 + CR 615.7: both portions at Lancers have the same dealer.
