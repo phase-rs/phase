@@ -122,29 +122,6 @@ fn spell_mana_value(ctx: &PolicyContext<'_>) -> Option<u32> {
 /// Maximum mana value among instant-speed spells in the player's hand.
 /// Considers instants and creatures with Flash.
 fn instant_speed_mana_needed(state: &GameState, player: PlayerId) -> usize {
-    instant_speed_spells(state, player)
-        .map(|obj| obj.mana_cost.mana_value() as usize)
-        .max()
-        .unwrap_or(0)
-}
-
-/// CR 702.143a + CR 702.170a: Foretell and Plot can spend mana from hand
-/// even when the spell cannot be cast. Neither changes the instant-speed maximum.
-pub(super) fn hand_needs_open_mana(state: &GameState, player: PlayerId) -> bool {
-    use engine::game::keywords::object_has_effective_keyword_kind;
-    use engine::types::keywords::KeywordKind;
-    instant_speed_spells(state, player).next().is_some()
-        || state.players[player.0 as usize].hand.iter().any(|&id| {
-            [KeywordKind::Foretell, KeywordKind::Plot]
-                .into_iter()
-                .any(|kind| object_has_effective_keyword_kind(state, id, kind))
-        })
-}
-
-fn instant_speed_spells(
-    state: &GameState,
-    player: PlayerId,
-) -> impl Iterator<Item = &engine::game::game_object::GameObject> {
     state.players[player.0 as usize]
         .hand
         .iter()
@@ -153,6 +130,9 @@ fn instant_speed_spells(
             obj.card_types.core_types.contains(&CoreType::Instant)
                 || (obj.card_types.core_types.contains(&CoreType::Creature) && has_flash(obj))
         })
+        .map(|obj| obj.mana_cost.mana_value() as usize)
+        .max()
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

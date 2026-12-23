@@ -33,7 +33,7 @@
 //! unless-pay rider term instead.
 
 use engine::ai_support::CandidateAction;
-use engine::ai_support::{is_etb_self_trigger, SelfEntryTrigger};
+use engine::ai_support::{is_etb_self_trigger, PriorityOptions, SelfEntryTrigger};
 use engine::game::game_object::GameObject;
 use engine::game::mana_payment::{mana_type_to_demand_index, outer_cost_color_demand, ColorDemand};
 use engine::types::ability::{
@@ -50,7 +50,7 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use super::context::{LandKey, LandPreference, PolicyContext, PolicySweep};
+use super::context::{LandEntry, LandKey, LandPreference, PolicyContext, PolicySweep};
 use super::mulligan::modal_back_face;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use crate::ability_chain::collect_chain_effects;
@@ -129,9 +129,8 @@ impl TacticalPolicy for LandSequencingPolicy {
             delta,
             PolicyReason::new("land_sequencing_ranked")
                 .with_fact("enabled_now", key.enabled_now as i64)
-                .with_fact("open_mana", i64::from(key.open_mana))
                 .with_fact("tapped_left_behind", i64::from(key.tapped_left_behind.0))
-                .with_fact("untapped", i64::from(key.untapped))
+                .with_fact("untapped", i64::from(key.entry == LandEntry::Untapped))
                 .with_fact("color_fixes", color_fixes as i64),
         )
     }
@@ -466,12 +465,16 @@ fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
         return None;
     }
     let enabled = f.enabled_now.as_ref()?;
-    let untapped = f.entry == engine::types::zones::EtbTapState::Untapped;
+    use engine::types::zones::EtbTapState;
+    let entry = match f.entry {
+        EtbTapState::Tapped => LandEntry::Tapped,
+        EtbTapState::Untapped => LandEntry::Untapped,
+        EtbTapState::Unspecified => return None,
+    };
     Some(LandKey {
         enabled_now: enabled.len(),
-        open_mana: untapped && !enabled.is_empty(),
         tapped_left_behind: std::cmp::Reverse(f.tapped_left_behind?),
-        untapped,
+        entry,
     })
 }
 
@@ -494,6 +497,16 @@ pub(super) fn land_preference(
         })
         .collect::<Option<Vec<_>>>()?;
     let best = keys.iter().map(|&(_, key)| key).max()?;
+    if best.entry == LandEntry::Tapped {
+        for ((_, key), slot) in keys.iter().zip(&analysis.lands) {
+            if key.entry == LandEntry::Untapped
+                && (analysis.root_options != PriorityOptions::LandsManaOrPass
+                    || slot.as_ref()?.priority_options != Some(PriorityOptions::LandsManaOrPass))
+            {
+                return None;
+            }
+        }
+    }
     Some(LandPreference { keys, best })
 }
 
@@ -567,9 +580,8 @@ mod tests {
                         reason.facts,
                         [
                             ("enabled_now", key.enabled_now as i64),
-                            ("open_mana", key.open_mana.into()),
                             ("tapped_left_behind", key.tapped_left_behind.0.into()),
-                            ("untapped", key.untapped.into()),
+                            ("untapped", (key.entry == LandEntry::Untapped).into()),
                             ("color_fixes", colors as i64)
                         ]
                     );

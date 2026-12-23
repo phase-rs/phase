@@ -1,8 +1,9 @@
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
 use engine::ai_support::{
-    analyze_land_plays, candidate_actions, CandidateAction, LandAnalysis, LandAnalysisLimits,
-    LandAnalysisWork, LandPlayFacts, LandSideEffects, SelfEntryTrigger,
+    analyze_land_plays, analyze_land_plays_with_work, candidate_actions, CandidateAction,
+    LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts, LandSideEffects,
+    PriorityOptions, SelfEntryTrigger,
 };
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -649,6 +650,7 @@ fn review_domain_pending() {
         fact(&a, ids[1]).self_entry_trigger,
         SelfEntryTrigger::Absent
     );
+    assert_eq!(sewers.priority_options, None);
     assert_eq!(sewers.enabled_now, None);
     assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
 }
@@ -688,6 +690,8 @@ fn review_filter_work() {
             entry_simulations: 2,
             cast_probes: 3,
             cast_checks: 9,
+            timing_checks: 1,
+            priority_queries: 3,
             outlook_queries: 2,
             ..Default::default()
         }
@@ -752,6 +756,176 @@ fn review_prohibited_modal_back() {
     prohibited_hand(4, "Tangled Florahedron", "Tangled Vale");
 }
 
+fn assert_timing_refusal(state: &GameState) {
+    let lands = issued(state);
+    assert_eq!(lands.len(), 2);
+    let mut work = LandAnalysisWork::default();
+    assert!(
+        analyze_land_plays_with_work(state, P0, &lands, LIMITS, Deadline::none(), &mut work)
+            .is_none()
+    );
+    assert!(work.timing_checks > 0);
+    assert_eq!(work.entry_simulations, 0);
+    assert_eq!(work.priority_queries, 0);
+}
+
+#[test]
+fn timing_checks_every_spell_face_before_entry() {
+    for name in [
+        "Counterspell",
+        "Ambush Viper",
+        "Hypnotic Sprite",
+        "Discovery",
+        "Flamescroll Celebrant",
+    ] {
+        let (r, _) = position(&["Island"; 2], &["Island", "Dimir Guildgate", name]);
+        assert_timing_refusal(r.state());
+    }
+    let (r, _) = position(
+        &["Teferi, Mage of Zhalfir", "Island"],
+        &["Island", "Dimir Guildgate", "Air Elemental"],
+    );
+    assert_timing_refusal(r.state());
+    for name in ["Air Elemental", "Horn of Valhalla"] {
+        let (r, _) = position(&["Island"], &["Island", "Dimir Guildgate", name]);
+        let analysis = analyze(r.state());
+        assert_eq!(analysis.work.entry_simulations, 2);
+        assert_eq!(
+            analysis.work.timing_checks,
+            if name == "Air Elemental" { 1 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn timing_only_includes_the_actors_own_commanders() {
+    let db = shared_card_db().unwrap();
+    for owner in [P0, P1] {
+        let mut scenario =
+            GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for land in ["Island", "Dimir Guildgate"] {
+            scenario.add_real_card(P0, land, Zone::Hand, db);
+        }
+        let id = scenario.add_real_card(owner, "Teferi, Mage of Zhalfir", Zone::Command, db);
+        let mut runner = scenario.build();
+        // CR 903.8: only the owner can cast this commander from the command zone.
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .is_commander = true;
+        if owner == P0 {
+            assert_timing_refusal(runner.state());
+        } else {
+            assert_eq!(analyze(runner.state()).work.entry_simulations, 2);
+        }
+    }
+}
+
+#[test]
+fn priority_options_follow_issued_actions_at_each_mana_threshold() {
+    use PriorityOptions::{LandsManaOrPass, OtherAction};
+    for (board, basic, gate, spell) in [
+        (&[][..], "Island", "Dimir Guildgate", "Ancestral Vision"),
+        (&["Island"], "Island", "Dimir Guildgate", "Augury Raven"),
+        (
+            &["Forest"],
+            "Forest",
+            "Simic Guildgate",
+            "Beastbond Outcaster",
+        ),
+        (
+            &["Island", "Island", "Island", "Jayemdae Tome"],
+            "Island",
+            "Dimir Guildgate",
+            "Platinum Angel",
+        ),
+        (&[], "Swamp", "Dimir Guildgate", "Barren Moor"),
+    ] {
+        let (mut runner, ids) = position(board, &[basic, gate, spell]);
+        let analysis = analyze(runner.state());
+        assert_eq!(analysis.root_options, LandsManaOrPass, "{spell}");
+        assert_eq!(
+            fact(&analysis, ids[0]).priority_options,
+            Some(OtherAction),
+            "{spell}"
+        );
+        assert_eq!(
+            fact(&analysis, ids[1]).priority_options,
+            Some(LandsManaOrPass),
+            "{spell}"
+        );
+        play(&mut runner, ids[0]);
+        assert!(
+            runner.state().stack.is_empty()
+                && matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                )
+        );
+        assert!(
+            candidate_actions(runner.state())
+                .iter()
+                .any(|c| match c.action {
+                    GameAction::ActivateAbility { source_id, .. } =>
+                        if spell == "Platinum Angel" {
+                            runner.state().objects[&source_id].name == "Jayemdae Tome"
+                        } else {
+                            source_id == ids[2]
+                        },
+                    GameAction::Foretell { object_id, .. } => object_id == ids[2],
+                    _ => false,
+                }),
+            "{spell}"
+        );
+    }
+    for (name, basic, gate, n) in [
+        ("Kavu Titan", "Forest", "Simic Guildgate", 4),
+        ("Mulldrifter", "Island", "Dimir Guildgate", 4),
+        ("Ponder", "Island", "Dimir Guildgate", 2),
+    ] {
+        let (r, ids) = position(&vec![basic; n], &[basic, gate, name]);
+        let analysis = analyze(r.state());
+        assert_eq!(analysis.castable_at_root, [ids[2]]);
+        assert_eq!(analysis.root_options, OtherAction);
+        assert!(candidate_actions(r.state())
+            .iter()
+            .any(|c| matches!(c.action, GameAction::CastSpell{object_id,..} if object_id==ids[2])));
+    }
+}
+
+#[test]
+fn untapped_play_can_unlock_an_activation_on_either_land() {
+    use PriorityOptions::{LandsManaOrPass, OtherAction};
+    for (untapped, tapped, source) in [
+        ("Spire Garden", "Rain-Slicked Copse", 1),
+        ("Command Beacon", "Clifftop Retreat", 0),
+    ] {
+        let (mut runner, ids) = position(&["Swamp"], &[untapped, tapped, "Cultivate"]);
+        let analysis = analyze(runner.state());
+        assert_eq!(analysis.root_options, LandsManaOrPass);
+        assert_eq!(fact(&analysis, ids[0]).priority_options, Some(OtherAction));
+        assert_eq!(
+            fact(&analysis, ids[1]).priority_options,
+            Some(LandsManaOrPass)
+        );
+        play(&mut runner, ids[0]);
+        assert!(
+            runner.state().stack.is_empty()
+                && matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                )
+        );
+        assert!(candidate_actions(runner.state()).iter().any(|c|
+            matches!(c.action, GameAction::ActivateAbility {source_id,..} if source_id == ids[source])
+                && !engine::ai_support::activates_mana_ability(runner.state(), &c.action)
+        ));
+    }
+}
+
 #[test]
 fn e6_new_casts() {
     for target in [true, false] {
@@ -764,16 +938,31 @@ fn e6_new_casts() {
         if target {
             s.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
         }
-        s.add_real_card(P0, "Mountain", Zone::Hand, db);
+        let mountain = s.add_real_card(P0, "Mountain", Zone::Hand, db);
         let ruins = s.add_real_card(P0, "Foreboding Ruins", Zone::Hand, db);
         let spell = s.add_real_card(P0, "Bedevil", Zone::Hand, db);
-        let a = analyze(s.build().state());
+        let mut runner = s.build();
+        assert_timing_refusal(runner.state());
+        play(&mut runner, ruins);
+        assert!(
+            matches!(&runner.state().waiting_for,WaitingFor::RevealChoice{player:P0,cards,..} if cards.contains(&mountain))
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![mountain],
+            })
+            .unwrap();
+        assert!(
+            runner.state().stack.is_empty()
+                && matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                )
+        );
         assert_eq!(
-            fact(&a, ruins)
-                .enabled_now
-                .as_ref()
-                .unwrap()
-                .contains(&spell),
+            candidate_actions(runner.state()).iter().any(
+                |c| matches!(c.action,GameAction::CastSpell{object_id,..} if object_id==spell)
+            ),
             target
         );
     }
@@ -972,6 +1161,8 @@ fn e9_limits_and_work() {
             continuation_submissions: 1,
             cast_probes: 3,
             cast_checks: 13,
+            timing_checks: 1,
+            priority_queries: 3,
             outlook_queries: 3
         }
     );

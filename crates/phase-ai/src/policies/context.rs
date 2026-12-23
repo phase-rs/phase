@@ -41,13 +41,18 @@ thread_local! {
     pub(crate) static LAND_ANALYSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LandEntry {
+    Tapped,
+    Untapped,
+}
+
 /// Derived ordering is the policy priority, from most to least significant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LandKey {
     pub(crate) enabled_now: usize,
-    pub(crate) open_mana: bool,
     pub(crate) tapped_left_behind: std::cmp::Reverse<u8>,
-    pub(crate) untapped: bool,
+    pub(crate) entry: LandEntry,
 }
 
 pub(crate) struct LandPreference {
@@ -80,8 +85,15 @@ impl<'a> PolicySweep<'a> {
     /// when admitted. Only the canonical chooser redirects lower land draws.
     /// The score-only worker selector uses ordinary softmax and ranked_receipt.
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
-    /// Mana for attack taxes, activated abilities, cycling and non-hand casts
-    /// is outside this forecast.
+    /// Require a complete, clean forecast for two to four issued hand lands,
+    /// at most one castable source and no instant-speed face in hand or among
+    /// own commanders. A tapped winner over an untapped alternative also needs
+    /// only land, mana or pass offers at root and after every untapped play.
+    ///
+    /// This misses mana uses offered only later in the turn cycle, including
+    /// abilities or non-hand casts awaiting a step or target (combat ninjutsu,
+    /// flashback instants), effect payments, attack or block costs, and cards
+    /// or mana that arrive later.
     pub(crate) fn admit_land_preference(
         &mut self,
         ai_player: PlayerId,
@@ -107,21 +119,15 @@ impl<'a> PolicySweep<'a> {
             .take(usize::from(LIMITS.max_lands) + 1)
             .cloned()
             .collect::<Vec<_>>();
-        if lands.len() < 2
-            || lands.len() > usize::from(LIMITS.max_lands)
-            || super::mana_efficiency::hand_needs_open_mana(self.state, ai_player)
-        {
+        if lands.len() < 2 || lands.len() > usize::from(LIMITS.max_lands) {
             return;
         }
         #[cfg(test)]
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            // Extra mana may pay for a second spell or a larger X.
-            match analysis.castable_at_root.as_slice() {
-                [] => {}
-                [source] if !self.state.objects[source].mana_cost.has_x() => {}
-                _ => return,
+            if analysis.castable_at_root.len() > 1 {
+                return;
             }
             self.land_preference = super::land_sequencing::land_preference(&lands, &analysis);
         }

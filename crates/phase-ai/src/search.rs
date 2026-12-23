@@ -29390,7 +29390,7 @@ one on the bottom of your library.";
 mod land_root_tests {
     use super::*;
     use crate::config::{create_config_for_players, AiDifficulty, Platform};
-    use crate::policies::context::{LandKey, LAND_ANALYSES};
+    use crate::policies::context::{LandEntry, LandKey, LAND_ANALYSES};
     use engine::game::scenario::{GameScenario, P0};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::format::FormatConfig;
@@ -29505,6 +29505,7 @@ mod land_root_tests {
         ));
     }
 
+    /// Pins the worker score vector and selector. WASM receipt assembly is separate.
     #[test]
     fn parallel_worker_scores_rank_lands_but_sample_ordinary_softmax() {
         let (s, ids, _) = setup(
@@ -29611,7 +29612,7 @@ mod land_root_tests {
             below_max |= matches!(action, GameAction::PlayLand { .. })
                 && lands.iter().any(|(_, v)| v > score);
         }
-        if name == "gateway" {
+        if lands[0].1 != lands[1].1 {
             assert!(below_max, "{scores:?}");
         }
     }
@@ -29650,14 +29651,140 @@ mod land_root_tests {
         sweep.assert_land_verdicts(&services.context, config, ids, keys, name);
     }
 
+    // CR 702.139a: carry the result of an eligible pregame reveal into the priority fixture.
+    fn declare_jegantha(state: &mut GameState, db: &engine::database::CardDatabase) {
+        use engine::game::{
+            companion::check_companion_reveal, deck_loading::DeckEntry, scenario::GameRunner,
+        };
+        use engine::types::game_state::{CompanionDeclaration, PlayerDeckPool};
+        let entry = |name, count| {
+            DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count)
+        };
+        let mut pregame = GameState::new(state.format_config.clone(), 4, 42);
+        pregame.deck_pools = vec![PlayerDeckPool {
+            player: P0,
+            current_main: vec![entry("Island", 59), entry("Dimir Guildgate", 1)].into(),
+            current_sideboard: vec![entry("Jegantha, the Wellspring", 1)].into(),
+            ..Default::default()
+        }];
+        pregame.waiting_for = check_companion_reveal(&pregame, P0).unwrap();
+        let WaitingFor::CompanionReveal {
+            player: P0,
+            eligible_companions,
+        } = &pregame.waiting_for
+        else {
+            panic!("missing companion offer")
+        };
+        assert_eq!(eligible_companions.len(), 1);
+        let choice = CompanionDeclaration::Reveal(eligible_companions[0].clone());
+        let mut runner = GameRunner::from_state(pregame);
+        runner.act(GameAction::DeclareCompanion { choice }).unwrap();
+        state.players[0].companion = Some(runner.state().players[0].companion.clone().unwrap());
+    }
+
+    fn check_free_turn(
+        name: &str,
+        board: &[&str],
+        lands: &[&str],
+        spells: &[&str],
+        keys: &[LandKey],
+    ) {
+        for reverse in [false, true] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            for p in (0..4).map(PlayerId) {
+                scenario.with_life(p, 40);
+                for _ in 0..6 {
+                    scenario.add_real_card(p, "Wastes", Zone::Library, db());
+                }
+            }
+            for card in board {
+                scenario.add_real_card(P0, card, Zone::Battlefield, db());
+            }
+            let mut hand = lands.iter().chain(spells).collect::<Vec<_>>();
+            if reverse {
+                hand.reverse();
+            }
+            let mut ids = hand
+                .into_iter()
+                .map(|n| scenario.add_real_card(P0, n, Zone::Hand, db()))
+                .collect::<Vec<_>>();
+            if reverse {
+                ids.reverse();
+            }
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            if name == "companion" {
+                declare_jegantha(state, db());
+                for &id in &ids {
+                    let mut fork = engine::game::scenario::GameRunner::from_state(state.clone());
+                    let play = engine::ai_support::candidate_actions(state).into_iter()
+                        .find(|c| matches!(c.action, GameAction::PlayLand { object_id, .. } if object_id == id)).unwrap();
+                    fork.act(play.action).unwrap();
+                    assert!(
+                        fork.state().stack.is_empty()
+                            && matches!(
+                                fork.state().waiting_for,
+                                WaitingFor::Priority { player: P0 }
+                            )
+                    );
+                    assert_eq!(
+                        engine::ai_support::candidate_actions(fork.state())
+                            .iter()
+                            .any(|c| c.action == GameAction::CompanionToHand),
+                        id == ids[0]
+                    );
+                }
+            }
+            check_sweep(state, &hard(), &ids[..lands.len()], keys, 1, name);
+        }
+    }
+    macro_rules! free_turn_rows {
+        ($($test:ident: $name:literal, $board:expr, $lands:expr, $spells:expr, $keys:expr;)*) => {
+            $(#[test] fn $test() {
+                check_free_turn($name, $board, $lands, $spells, $keys);
+            })*
+        }
+    }
+
+    free_turn_rows! {
+        free_turn_titan: "titan", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Kavu Titan"], &[];
+        free_turn_titan_control: "titan_control", &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_roost: "roost", &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Roost of Drakes"], &[];
+        free_turn_roost_control: "roost_control", &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_rock: "rock", &["Forest"], &["Forest", "Simic Guildgate"], &["Sol Ring", "Cultivate"], &[];
+        free_turn_rock_control: "rock_control", &["Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel", "Cultivate"], &[LEFT, T];
+        free_turn_cantrip: "cantrip", &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Ponder"], &[];
+        free_turn_cantrip_control: "cantrip_control", &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_horn: "horn", &["Plains", "Plains", "Plains"], &["Plains", "Azorius Guildgate"], &["Horn of Valhalla"], &[];
+        free_turn_horn_control: "horn_control", &["Plains", "Plains", "Plains"], &["Plains", "Azorius Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_sprite: "sprite", &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Hypnotic Sprite"], &[];
+        free_turn_sprite_control: "sprite_control", &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_granted: "granted", &["Island", "Teferi, Mage of Zhalfir"], &["Island", "Dimir Guildgate"], &["Air Elemental"], &[];
+        free_turn_granted_control: "granted_control", &["Island", "Teferi, Mage of Zhalfir"], &["Island", "Dimir Guildgate"], &["Tidings"], &[LEFT, T];
+        free_turn_companion: "companion", &["Island", "Island"], &["Island", "Dimir Guildgate"], &[], &[];
+        free_turn_companion_control: "companion_control", &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_suspend: "suspend", &[], &["Island", "Dimir Guildgate"], &["Ancestral Vision"], &[];
+        free_turn_suspend_control: "suspend_control", &[], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_evoke: "evoke", &["Island", "Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Mulldrifter"], &[];
+        free_turn_evoke_control: "evoke_control", &["Island", "Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_tome: "tome", &["Island", "Island", "Island", "Jayemdae Tome"], &["Island", "Dimir Guildgate"], &[], &[];
+        free_turn_tome_control: "tome_control", &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_plot_only: "plot_only", &["Forest"], &["Forest", "Simic Guildgate"], &["Beastbond Outcaster"], &[];
+        free_turn_plot_only_control: "plot_only_control", &["Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_foretell_control: "foretell_control", &["Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], &[LEFT, T];
+        free_turn_foretell_short: "foretell_short", &[], &["Island", "Dimir Guildgate"], &["Augury Raven"], &[LEFT, T];
+        free_turn_plot_short: "plot_short", &[], &["Forest", "Simic Guildgate"], &["Beastbond Outcaster"], &[LEFT, T];
+        free_turn_slickshot_short: "slickshot_short", &[], &["Mountain", "Dimir Guildgate"], &["Slickshot Show-Off"], &[LEFT, T];
+    }
+
     const T: LandKey = LandKey {
         enabled_now: 0,
-        open_mana: false,
         tapped_left_behind: std::cmp::Reverse(0),
-        untapped: false,
+        entry: LandEntry::Tapped,
     };
     const U: LandKey = LandKey {
-        untapped: true,
+        entry: LandEntry::Untapped,
         ..T
     };
     const LEFT: LandKey = LandKey {
@@ -29665,12 +29792,11 @@ mod land_root_tests {
         ..U
     };
     const T_LEFT: LandKey = LandKey {
-        untapped: false,
+        entry: LandEntry::Tapped,
         ..LEFT
     };
     const ENABLE: LandKey = LandKey {
         enabled_now: 1,
-        open_mana: true,
         ..U
     };
     const ENABLE_LEFT: LandKey = LandKey {
@@ -29682,7 +29808,7 @@ mod land_root_tests {
     fn admitted_keys_charges_fences_and_gated_membership() {
         #[rustfmt::skip]
         let rows: &[SweepRow] = &[
-            ("r1",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"],&[LEFT,T]),
+            ("r1",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"],&[]),
             ("r1b",&["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate", "Night's Whisper"],&[ENABLE_LEFT,T]),
             ("r2",&[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"],&[]),
             ("r2b",&[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent", "Ponder"],&[]),
@@ -29693,7 +29819,7 @@ mod land_root_tests {
             ("r5b",&[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth", "Ponder"],&[ENABLE_LEFT,T]),
             ("r6",&[], &["Forest", "Mosswort Bridge"], &["Cultivate"],&[]),
             ("r6b",&[], &["Forest", "Mosswort Bridge"], &["Cultivate", "Llanowar Elves"],&[]),
-            ("r7",&["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"],&[LEFT,T]),
+            ("r7",&["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"],&[]),
             ("r7b",&["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate", "Arcane Signet"],&[ENABLE_LEFT,T]),
             ("r8",&[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek"],&[]),
             ("r8b",&[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek", "Sol Ring"],&[]),
@@ -29714,7 +29840,7 @@ mod land_root_tests {
             ("r21",&["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"],&[U,ENABLE]),
             ("r22",&["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"],&[]),
             ("r23",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,ENABLE_LEFT]),
-            ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[T,LEFT]),
+            ("r23b",&["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"],&[]),
             ("r24",&["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"],&[U,ENABLE,ENABLE_LEFT]),
             ("r25",&["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"],&[LEFT,U]),
             ("r26",&["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"],&[]),
@@ -29748,7 +29874,7 @@ mod land_root_tests {
             ("two_castable",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"],&[]),
             ("x_cost",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"],&[]),
             ("foretell",&["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"],&[]),
-            ("plot",&["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"],&[]),
+            ("plot",&["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"],&[ENABLE_LEFT,T]),
             ("bolt",&["Island"], &["Mountain","Forest"], &["Lightning Bolt","Rampant Growth"],&[]),
             ("shock",&["Swamp"], &["Blood Crypt","Plains"], &["Duress"],&[]),
             ("third_turn",&[], &["Starting Town","Mistvault Bridge"], &[],&[]),
@@ -29763,7 +29889,7 @@ mod land_root_tests {
             ("ankh",&["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[],&[]),
             ("five",&[], &["Forest";5], &[],&[]),
             ("lava",&["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"],&[ENABLE,ENABLE]),
-            ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[LEFT,T]),
+            ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[]),
             ("bolt_shortcut",&["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"],&[]),
         ];
         for &(name, board, lands, spells, keys) in rows {
@@ -29852,23 +29978,14 @@ mod land_root_tests {
             }
             let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, seats)
                 .into_measurement(42);
-            let skipped = matches!(
-                name,
-                "r16"
-                    | "r16b"
-                    | "r26"
-                    | "r26b"
-                    | "bolt"
-                    | "bolt_shortcut"
-                    | "foretell"
-                    | "plot"
-                    | "five"
-                    | "counterspell"
-                    | "pact"
-                    | "flash"
-            );
+            let skipped = name == "five";
             if matches!(name, "gateway" | "bolt" | "targetless" | "suppressed") {
-                assert_ordinary_chooser(s, &config, &ids, name);
+                // Keep both draws reachable even across the lethal score gap.
+                let mut sampling = config.clone();
+                if name == "bolt" {
+                    sampling.temperature = 10_000.0;
+                }
+                assert_ordinary_chooser(s, &sampling, &ids, name);
             }
             check_sweep(s, &config, &ids, keys, usize::from(!skipped), name);
         }

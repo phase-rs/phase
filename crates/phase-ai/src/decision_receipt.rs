@@ -179,7 +179,11 @@ pub(crate) fn chooser_receipt(
         return receipt;
     }
     let rows = &mut receipt.candidates;
-    let drawn = rows[sampled].probability.unwrap_or_default() * 100.0;
+    let Some(drawn) = rows[sampled].probability.map(|p| p * 100.0) else {
+        receipt.selection_explanation =
+            "Softmax weights were degenerate. Final land probabilities are unavailable.".into();
+        return receipt;
+    };
     for index in 0..rows.len() {
         let target = crate::search::preferred_land_index(scored, index, land_selection);
         if target != index {
@@ -190,16 +194,17 @@ pub(crate) fn chooser_receipt(
             }
         }
     }
-    let committed = rows[selected].probability.unwrap_or_default() * 100.0;
+    if sampled == selected && !matches!(scored[sampled].0, GameAction::PlayLand { .. }) {
+        receipt
+            .selection_explanation
+            .push_str(" Lower-scored land draws are redistributed to a highest-scored land.");
+        return receipt;
+    }
+    let committed = rows[selected].probability.expect("normalized distribution") * 100.0;
     receipt.selection_explanation = if sampled != selected {
         format!("Softmax sampled land rank {} ({drawn:.1}%) and redirected it to the highest-scored land at rank {} ({committed:.1}% final probability).",rows[sampled].rank.unwrap(),rows[selected].rank.unwrap())
-    } else if matches!(scored[sampled].0, GameAction::PlayLand { .. }) {
-        format!("Softmax sampled a highest-scored land ({drawn:.1}%) and selected it directly ({committed:.1}% final probability).")
     } else {
-        format!(
-            "Softmax selected rank {} ({committed:.1}%) at temperature {temperature:.2}.",
-            rows[selected].rank.unwrap()
-        )
+        format!("Softmax sampled a highest-scored land ({drawn:.1}%) and selected it directly ({committed:.1}% final probability).")
     };
     receipt
 }
@@ -369,9 +374,30 @@ mod tests {
                 2 => assert!(
                     text.contains("redirected") && text.contains("20.0%") && text.contains("50.0%")
                 ),
-                3 => assert!(text.contains("Softmax selected") && text.contains("20.0%")),
+                3 => {
+                    assert!(text.starts_with(&ordinary.selection_explanation));
+                    assert!(text.contains("redistributed"));
+                }
                 _ => assert!(text.contains("directly") && text.contains("30.0%")),
             }
+        }
+        for sampled in 0..scored.len() {
+            let selected = if sampled == 2 { 0 } else { sampled };
+            let receipt = chooser_receipt(
+                &contract,
+                &scored,
+                sampled,
+                selected,
+                crate::search::LandSelection::PreferHighest,
+                0.0,
+                scored[selected].0.clone(),
+            );
+            assert!(receipt
+                .candidates
+                .iter()
+                .all(|row| row.probability.is_none()));
+            assert!(receipt.selection_explanation.contains("degenerate"));
+            assert!(!receipt.selection_explanation.contains('%'));
         }
     }
 

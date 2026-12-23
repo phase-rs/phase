@@ -62,7 +62,7 @@ macro_rules! rows {
 }
 
 rows! {
-    r1: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"], Fix, &["Rain-Slicked Copse"];
+    r1: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate"], NotRanked, &[];
     r1b: &["Swamp"], &["Spire Garden", "Rain-Slicked Copse"], &["Cultivate", "Night's Whisper"], Fix, &["Spire Garden"];
     r2: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent"], NotRanked, &[];
     r2b: &[], &["Island", "Temple of Enlightenment"], &["Gossip's Talent", "Ponder"], NotRanked, &[];
@@ -73,7 +73,7 @@ rows! {
     r5b: &[], &["Island", "Oran-Rief, the Vastwood"], &["Rampant Growth", "Ponder"], Fix, &["Island"];
     r6: &[], &["Forest", "Mosswort Bridge"], &["Cultivate"], NotRanked, &[];
     r6b: &[], &["Forest", "Mosswort Bridge"], &["Cultivate", "Llanowar Elves"], NotRanked, &[];
-    r7: &["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"], Fix, &["Clifftop Retreat"];
+    r7: &["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate"], NotRanked, &[];
     r7b: &["Swamp"], &["Command Beacon", "Clifftop Retreat"], &["Cultivate", "Arcane Signet"], Control, &["Command Beacon"];
     r8: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek"], NotRanked, &[];
     r8b: &[], &["Animal Sanctuary", "Temple of Plenty"], &["Farseek", "Sol Ring"], NotRanked, &[];
@@ -94,7 +94,7 @@ rows! {
     r21: &["Forest", "Plains"], &["Evolving Wilds", "Forest"], &["M'Baku, Jabari Chieftain"], Control, &["Forest"];
     r22: &["Forest", "Forest", "Island"], &["Zanarkand, Ancient Metropolis", "Temple of Enlightenment"], &["Adanto Vanguard"], NotRanked, &[];
     r23: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Control, &["Cascade Bluffs"];
-    r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], Fix, &["Seachrome Coast"];
+    r23b: &["Plains", "Plains", "Island"], &["Seachrome Coast", "Cascade Bluffs"], &["Skyclave Apparition"], NotRanked, &[];
     r24: &["Mountain", "Mountain"], &["Treasure Vault", "Foreboding Ruins", "Swamp"], &["Read the Bones"], Fix, &["Foreboding Ruins"];
     r25: &["Mountain", "Mountain", "Mountain"], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], Fix, &["Foreboding Ruins"];
     r26: &["Swamp", "Mountain"], &["Mountain", "Foreboding Ruins"], &["Bedevil"], NotRanked, &[];
@@ -128,7 +128,7 @@ rows! {
     two_castable: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra","Rampant Growth"], NotRanked, &[];
     x_cost: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Stonecoil Serpent"], NotRanked, &[];
     foretell: &["Island"], &["Island","Dimir Guildgate"], &["Augury Raven"], NotRanked, &[];
-    plot: &["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"], NotRanked, &[];
+    plot: &["Mountain"], &["Mountain","Dimir Guildgate"], &["Slickshot Show-Off"], Control, &["Mountain"];
     bolt: &["Island"], &["Mountain","Forest"], &["Lightning Bolt","Rampant Growth"], NotRanked, &[];
     shock: &["Swamp"], &["Blood Crypt","Plains"], &["Duress"], NotRanked, &[];
     third_turn: &[], &["Starting Town","Mistvault Bridge"], &[], NotRanked, &[];
@@ -143,8 +143,66 @@ rows! {
     ankh: &["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[], NotRanked, &[];
     five: &[], &["Forest";5], &[], NotRanked, &[];
     lava: &["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"], Control, &[];
-    cobra: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"], Fix, &["Oran-Rief, the Vastwood"];
+    cobra: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"], NotRanked, &[];
+    titan: &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Kavu Titan"], NotRanked, &[];
+    titan_control: &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], Fix, &["Simic Guildgate"];
+    roost: &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Roost of Drakes"], NotRanked, &[];
+    roost_control: &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    rock: &["Forest"], &["Forest", "Simic Guildgate"], &["Sol Ring", "Cultivate"], NotRanked, &[];
+    rock_control: &["Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel", "Cultivate"], Fix, &["Simic Guildgate"];
+    cantrip: &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Ponder"], NotRanked, &[];
+    cantrip_control: &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    horn: &["Plains", "Plains", "Plains"], &["Plains", "Azorius Guildgate"], &["Horn of Valhalla"], NotRanked, &[];
+    horn_control: &["Plains", "Plains", "Plains"], &["Plains", "Azorius Guildgate"], &["Platinum Angel"], Fix, &["Azorius Guildgate"];
+    sprite: &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Hypnotic Sprite"], NotRanked, &[];
+    sprite_control: &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    granted: &["Island", "Teferi, Mage of Zhalfir"], &["Island", "Dimir Guildgate"], &["Air Elemental"], NotRanked, &[];
+    granted_control: &["Island", "Teferi, Mage of Zhalfir"], &["Island", "Dimir Guildgate"], &["Tidings"], Fix, &["Dimir Guildgate"];
+    companion: &["Island", "Island"], &["Island", "Dimir Guildgate"], &[], NotRanked, &[];
+    companion_control: &["Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    suspend: &[], &["Island", "Dimir Guildgate"], &["Ancestral Vision"], NotRanked, &[];
+    suspend_control: &[], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    evoke: &["Island", "Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Mulldrifter"], NotRanked, &[];
+    evoke_control: &["Island", "Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    tome: &["Island", "Island", "Island", "Jayemdae Tome"], &["Island", "Dimir Guildgate"], &[], NotRanked, &[];
+    tome_control: &["Island", "Island", "Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    plot_only: &["Forest"], &["Forest", "Simic Guildgate"], &["Beastbond Outcaster"], NotRanked, &[];
+    plot_only_control: &["Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], Fix, &["Simic Guildgate"];
+    foretell_control: &["Island"], &["Island", "Dimir Guildgate"], &["Platinum Angel"], Fix, &["Dimir Guildgate"];
+    foretell_short: &[], &["Island", "Dimir Guildgate"], &["Augury Raven"], Fix, &["Dimir Guildgate"];
+    plot_short: &[], &["Forest", "Simic Guildgate"], &["Beastbond Outcaster"], Fix, &["Simic Guildgate"];
+    slickshot_short: &[], &["Mountain", "Dimir Guildgate"], &["Slickshot Show-Off"], Fix, &["Dimir Guildgate"];
     bolt_shortcut: &["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"], NotRanked, &[];
+}
+
+// CR 702.139a: carry the result of an eligible pregame reveal into the priority fixture.
+fn declare_jegantha(state: &mut GameState, db: &engine::database::CardDatabase) {
+    use engine::game::{
+        companion::check_companion_reveal, deck_loading::DeckEntry, scenario::GameRunner,
+    };
+    use engine::types::game_state::{CompanionDeclaration, PlayerDeckPool};
+    let entry =
+        |name, count| DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count);
+    let mut pregame = GameState::new(state.format_config.clone(), 4, 42);
+    pregame.deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_main: vec![entry("Island", 59), entry("Dimir Guildgate", 1)].into(),
+        current_sideboard: vec![entry("Jegantha, the Wellspring", 1)].into(),
+        ..Default::default()
+    }];
+    pregame.waiting_for = check_companion_reveal(&pregame, P0).unwrap();
+    let WaitingFor::CompanionReveal {
+        player: P0,
+        eligible_companions,
+    } = &pregame.waiting_for
+    else {
+        panic!("missing companion offer")
+    };
+    assert_eq!(eligible_companions.len(), 1);
+    let choice = CompanionDeclaration::Reveal(eligible_companions[0].clone());
+    let mut runner = GameRunner::from_state(pregame);
+    runner.act(GameAction::DeclareCompanion { choice }).unwrap();
+    state.players[0].companion = Some(runner.state().players[0].companion.clone().unwrap());
 }
 
 fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
@@ -214,6 +272,9 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
     }
     let spells = ids.split_off(row.lands.len());
     let mut r = s.build();
+    if row.name == "companion" {
+        declare_jegantha(r.state_mut(), db);
+    }
     if row.name == "s17" {
         // Set up a pre-existing shock land without a new as-enters payment.
         engine::game::zones::move_to_zone(r.state_mut(), board[0], Zone::Battlefield, &mut vec![]);
@@ -301,6 +362,9 @@ fn run(row: &Row, report: bool) {
         for seed in 0..64 {
             let mut rng = SmallRng::seed_from_u64(seed);
             let choice = choose_action(&s, P0, &config, &mut rng).unwrap();
+            if row.name == "bolt_shortcut" {
+                assert!(cast(&choice) && issued.contains(&choice), "{choice:?}");
+            }
             let selected = land(&choice);
             let inferior = selected.is_some_and(|id| {
                 !row.best.is_empty() && !row.best.contains(&s.objects[&id].name.as_str())
@@ -419,6 +483,7 @@ fn run(row: &Row, report: bool) {
             assert!(!max_is_inferior, "{} inferior maximum {scores:?}", row.name);
             assert_eq!(inferior, 0, "{} {scores:?}", row.name);
             assert_eq!(below_max, 0, "{} {scores:?}", row.name);
+            assert!(lands > 0, "{}", row.name);
             if row.label == Fix {
                 assert!(lands >= 16, "{} {lands}", row.name);
             }
