@@ -1460,6 +1460,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             results,
             keep_count,
+            ..
         } => {
             // CR 705.1 + CR 614.1a: Krark's Thumb keep choice. `keep_count` is
             // always 1 for the only consumer today, so each candidate keeps a
@@ -1534,6 +1535,7 @@ pub fn candidate_actions_broad_with_probe(
                 selectable_cards,
                 sizes,
                 constraint.as_ref(),
+                crate::game::effects::choose_from_zone::TotalManaValueReading::OffStackCard,
             )
         }
         // CR 401.2 + CR 401.4 + CR 608.2c: the submission is a full
@@ -1795,6 +1797,9 @@ pub fn candidate_actions_broad_with_probe(
                     cards,
                     sizes,
                     constraint.as_ref(),
+                    crate::game::effects::choose_from_zone::choose_from_zone_total_mv_reading(
+                        state,
+                    ),
                 )
             }
         }
@@ -6038,20 +6043,38 @@ fn constrained_select_card_candidates(
     cards: &[ObjectId],
     sizes: impl IntoIterator<Item = usize>,
     constraint: Option<&ChooseFromZoneConstraint>,
+    mv_reading: crate::game::effects::choose_from_zone::TotalManaValueReading,
 ) -> Vec<CandidateAction> {
     let Some(constraint) = constraint else {
         return bounded_select_card_candidates(player, cards, sizes);
     };
-    let is_legal = |selection: &Vec<ObjectId>| {
-        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
-            state,
-            selection,
-            Some(constraint),
-        )
-    };
-    let mut legal_by_size: Vec<_> = sizes
+    let sizes: Vec<usize> = sizes
         .into_iter()
         .filter(|&size| size <= cards.len())
+        .collect();
+    let max_pool_len = sizes
+        .iter()
+        .copied()
+        .map(|size| {
+            if size == 0 {
+                0
+            } else if size > SELECTION_POOL_CAP {
+                size
+            } else {
+                cards.len().min(SELECTION_POOL_CAP)
+            }
+        })
+        .reduce(Ord::max)
+        .unwrap_or(0);
+    let prepared = crate::game::effects::choose_from_zone::PreparedChooseFromZoneConstraint::new(
+        state,
+        &cards[..max_pool_len],
+        constraint,
+        mv_reading,
+    );
+    let is_legal = |selection: &Vec<ObjectId>| prepared.satisfies(state, selection);
+    let mut legal_by_size: Vec<_> = sizes
+        .into_iter()
         .map(|size| {
             let pool_len = if size > SELECTION_POOL_CAP {
                 size
@@ -12759,5 +12782,317 @@ mod tests {
             };
             assert_eq!(cards.len(), 15);
         }
+    }
+
+    /// CR 202.3d + CR 709.3a + CR 715.2b: `constrained_select_card_candidates`
+    /// precomputes `resolution_spell_face_mana_values` once per pool card (`O(n)`,
+    /// `0` reads for a `0`-only prompt) rather than exponentially (`O(n * 2^n)`),
+    /// matching live `selection_satisfies_constraint_with_mv_reading` on every
+    /// subset including split and Adventure cards.
+    #[test]
+    fn constrained_select_card_candidates_scales_linearly_on_eight_card_uldaros_board() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::effects::choose_from_zone::{
+            selection_satisfies_constraint_with_mv_reading, TotalManaValueReading,
+        };
+        use crate::game::game_object::BackFaceData;
+        use crate::game::zones::create_object;
+        use crate::types::ability::Comparator;
+        use crate::types::card::LayoutKind;
+        use crate::types::card_type::CoreType;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(99);
+        let add_card = |state: &mut GameState,
+                        cid: u64,
+                        name: &str,
+                        core_types: Vec<CoreType>,
+                        mana_cost: ManaCost,
+                        back_face: Option<BackFaceData>| {
+            let id = create_object(
+                state,
+                CardId(cid),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Exile,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = core_types.clone();
+            obj.base_card_types.core_types = core_types;
+            obj.mana_cost = mana_cost;
+            obj.back_face = back_face;
+            id
+        };
+
+        // Exact 8-card high-MV Uldaros board (all 8 nonland card types):
+        let colossus = add_card(
+            &mut state,
+            1,
+            "Colossus of Akros",
+            vec![CoreType::Artifact, CoreType::Creature],
+            ManaCost::generic(8),
+            None,
+        );
+        let invasion_of_fiora = add_card(
+            &mut state,
+            2,
+            "Invasion of Fiora",
+            vec![CoreType::Battle],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 4,
+            },
+            Some(BackFaceData {
+                name: "Marchesa, Resolute Monarch".to_string(),
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Human".to_string(), "Noble".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Transform),
+                ..Default::default()
+            }),
+        );
+        let ghalta = add_card(
+            &mut state,
+            3,
+            "Ghalta, Primal Hunger",
+            vec![CoreType::Creature],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 10,
+            },
+            None,
+        );
+        let one_with_multiverse = add_card(
+            &mut state,
+            4,
+            "One with the Multiverse",
+            vec![CoreType::Enchantment],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 6,
+            },
+            None,
+        );
+        let magma_opus = add_card(
+            &mut state,
+            5,
+            "Magma Opus",
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Red],
+                generic: 6,
+            },
+            None,
+        );
+        let all_is_dust = add_card(
+            &mut state,
+            6,
+            "All Is Dust",
+            vec![CoreType::Kindred, CoreType::Sorcery],
+            ManaCost::generic(7),
+            None,
+        );
+        let ugin = add_card(
+            &mut state,
+            7,
+            "Ugin, the Spirit Dragon",
+            vec![CoreType::Planeswalker],
+            ManaCost::generic(8),
+            None,
+        );
+        let enter_the_infinite = add_card(
+            &mut state,
+            8,
+            "Enter the Infinite",
+            vec![CoreType::Sorcery],
+            ManaCost::Cost {
+                shards: vec![
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                ],
+                generic: 8,
+            },
+            None,
+        );
+        let board = [
+            colossus,
+            invasion_of_fiora,
+            ghalta,
+            one_with_multiverse,
+            magma_opus,
+            all_is_dust,
+            ugin,
+            enter_the_infinite,
+        ];
+        let constraint = ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        };
+
+        // 1. A 0-only size prompt performs 0 face MV reads.
+        reset_resolution_cast_projection_measurements();
+        let zero_only = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board,
+            [0usize],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            0,
+            "0-only prompt must perform 0 prospective spell-face MV reads"
+        );
+        assert_eq!(zero_only.len(), 1);
+
+        // 2. 4-card subset performs exactly 4 face MV reads.
+        reset_resolution_cast_projection_measurements();
+        let _ = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board[..4],
+            0..=4,
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            4,
+            "4-card pool must perform exactly 4 prospective spell-face MV reads"
+        );
+
+        // 3. Full 8-card Uldaros board performs exactly 8 reads (reverts to 1,024 if uncached)
+        //    and returns ONLY `[]` and `[invasion_of_fiora]`.
+        reset_resolution_cast_projection_measurements();
+        let candidates = constrained_select_card_candidates(
+            &state,
+            PlayerId(0),
+            &board,
+            0..=board.len(),
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        );
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            8,
+            "8-card pool must perform exactly 8 prospective spell-face MV reads (O(n))"
+        );
+        let selected_sets: Vec<Vec<ObjectId>> = candidates
+            .into_iter()
+            .map(|c| match c.action {
+                GameAction::SelectCards { cards } => cards,
+                other => panic!("expected SelectCards, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(selected_sets, vec![vec![], vec![invasion_of_fiora]]);
+
+        // 4. Exact parity with live `selection_satisfies_constraint_with_mv_reading`
+        //    on a mixed board with Fire // Ice (Split) and Beanstalk Giant // Fertile Footsteps (Adventure).
+        let fire_ice = add_card(
+            &mut state,
+            9,
+            "Fire",
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+            Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 1,
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            }),
+        );
+        let beanstalk = add_card(
+            &mut state,
+            10,
+            "Beanstalk Giant",
+            vec![CoreType::Creature],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 6,
+            },
+            Some(BackFaceData {
+                name: "Fertile Footsteps".to_string(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Green],
+                    generic: 2,
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Sorcery],
+                    subtypes: vec!["Adventure".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Adventure),
+                ..Default::default()
+            }),
+        );
+        let mixed = [fire_ice, beanstalk, invasion_of_fiora];
+        reset_resolution_cast_projection_measurements();
+        let mixed_sets: std::collections::HashSet<Vec<ObjectId>> =
+            constrained_select_card_candidates(
+                &state,
+                PlayerId(0),
+                &mixed,
+                0..=mixed.len(),
+                Some(&constraint),
+                TotalManaValueReading::CastSpellFace,
+            )
+            .into_iter()
+            .map(|c| match c.action {
+                GameAction::SelectCards { cards } => cards,
+                other => panic!("expected SelectCards, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            3
+        );
+        let mut live_sets = std::collections::HashSet::new();
+        for size in 0..=mixed.len() {
+            for combo in LazyCombinations::new(&mixed, size) {
+                if selection_satisfies_constraint_with_mv_reading(
+                    &state,
+                    &combo,
+                    Some(&constraint),
+                    TotalManaValueReading::CastSpellFace,
+                ) {
+                    live_sets.insert(combo);
+                }
+            }
+        }
+        assert_eq!(mixed_sets, live_sets);
+        assert!(
+            mixed_sets.contains(&vec![fire_ice, beanstalk]),
+            "reach-guard: Fire/Ice (2) + Fertile Footsteps (3) = 5 <= 6 must be legal"
+        );
+        // 5. Direct live submission validator still increments prospective_spell_face_mv_reads.
+        reset_resolution_cast_projection_measurements();
+        assert!(selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[fire_ice, beanstalk],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+        assert_eq!(
+            resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
+            2
+        );
     }
 }

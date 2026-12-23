@@ -5070,13 +5070,22 @@ pub(crate) fn deterministic_choice_with_deadline(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let kept: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
+        let ideal: Vec<_> = if *up_to && scored.first().is_some_and(|(_, v)| *v < 0.1) {
             // Up-to selection with no valuable cards — take nothing
             Vec::new()
         } else {
             scored.iter().take(*keep_count).map(|(id, _)| *id).collect()
         };
-        return Some(GameAction::SelectCards { cards: kept });
+        // The enumeration behind the contract is capped, so the ideal pick can
+        // be unissued (a dig over a pool wider than the cap); answer from the
+        // domain with the most valuable issued selection. The empty set is
+        // issued for every "up to" dig, so the take-nothing rule above holds.
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::MostValuable,
+        ));
     }
 
     // CR 401.2 + CR 401.4: the submission is a full ARRANGEMENT of the
@@ -5157,12 +5166,21 @@ pub(crate) fn deterministic_choice_with_deadline(
             .map(|&id| (id, intrinsic_value(state, id)))
             .collect();
         // CR 701.25a: the action is the ordered keep-on-top set; cards left out
-        // are milled. Keep the higher-value half on top (best drawn first) and
-        // let the worse half fall into the graveyard.
+        // are milled. Aim to keep the higher-value half on top (best drawn
+        // first) and let the worse half fall into the graveyard.
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         let keep_count = scored.len() / 2;
-        let top_cards: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
-        return Some(GameAction::SelectCards { cards: top_cards });
+        let ideal: Vec<_> = scored.iter().take(keep_count).map(|(id, _)| *id).collect();
+        // The engine issues a sample of the "any number" domain (none, each
+        // single card, all), so from four or more cards the half is unissued:
+        // a synthesized pair was refused by the contract and the AI controller
+        // halted on `SurveilChoice`. Answer from the issued domain.
+        return Some(issued_selection_for(
+            state,
+            actions,
+            &ideal,
+            UnissuedIdeal::Nearest,
+        ));
     }
 
     if let WaitingFor::ArrangePlanarDeckTopChoice {
@@ -6025,6 +6043,87 @@ fn is_plan_payoff_name(features: &DeckFeatures, name: &str) -> bool {
             .payoff_names
             .iter()
             .any(|n| n == name)
+}
+
+/// How [`issued_selection_for`] ranks the issued selections when the
+/// heuristic's ideal set was not issued.
+#[derive(Clone, Copy)]
+enum UnissuedIdeal {
+    /// The selection with the fewest cards added to or dropped from the ideal
+    /// set, ties going to the higher total value. Right for a keep-on-top split
+    /// (surveil), where every looked-at card is either kept or milled and the
+    /// ideal half is a deliberate trade-off rather than a list of wanted cards.
+    Nearest,
+    /// The selection with the highest total value, like the constrained dig
+    /// branch. Right for a dig, where each kept card is a gain: an ideal pick
+    /// that includes a card past the capped enumeration must fall back to the
+    /// best offered cards, never to the empty set merely because it is one
+    /// card away (Vivien's Arkbow at X = 13, best creature last).
+    MostValuable,
+}
+
+/// Rank the AI contract's issued selections for a "keep some of these cards"
+/// prompt, aiming for the heuristic's `ideal` set.
+///
+/// `AiDecisionContract::contains_action` is set membership over a capped
+/// enumeration, so a selection synthesized from the prompt payload can be legal
+/// and still unissued, which `choose_action` reports as "no action" and the AI
+/// controller treats as a stuck seat (#6942, #6973). Ranking the issued
+/// selections makes membership hold by construction: the ideal set wins when it
+/// was issued; otherwise `fallback` ranks the issued selections, with full ties
+/// going to the enumerator's order. Each selection's ranking key is computed
+/// once. The kept cards are returned best first, which is the top-of-library
+/// order for keep-on-top prompts; set membership ignores order.
+///
+/// A caller that passes no issued selection (a heuristic probe without a
+/// domain) gets the ideal set itself; every submission is still bound by the
+/// contract gate in `choose_action`.
+fn issued_selection_for(
+    state: &GameState,
+    actions: &[GameAction],
+    ideal: &[ObjectId],
+    fallback: UnissuedIdeal,
+) -> GameAction {
+    let total_value = |selection: &[ObjectId]| {
+        selection
+            .iter()
+            .map(|&id| intrinsic_value(state, id))
+            .sum::<f64>()
+    };
+    let is_ideal = |selection: &[ObjectId]| {
+        selection.len() == ideal.len() && selection.iter().all(|id| ideal.contains(id))
+    };
+    let chosen: &[ObjectId] = if issued_selections(actions).any(|s| is_ideal(s)) {
+        ideal
+    } else {
+        // `min_by` keeps the first of equal elements, so full ties stay in the
+        // enumerator's order. Keys are computed once per selection, not per
+        // comparison.
+        let keyed = issued_selections(actions).map(|selection| {
+            let distance = match fallback {
+                UnissuedIdeal::Nearest => {
+                    selection.iter().filter(|id| !ideal.contains(id)).count()
+                        + ideal.iter().filter(|id| !selection.contains(id)).count()
+                }
+                UnissuedIdeal::MostValuable => 0,
+            };
+            (selection, distance, total_value(selection))
+        });
+        keyed
+            .min_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal))
+            })
+            .map_or(ideal, |(selection, _, _)| selection.as_slice())
+    };
+    let mut kept: Vec<_> = chosen
+        .iter()
+        .map(|&id| (id, intrinsic_value(state, id)))
+        .collect();
+    kept.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    GameAction::SelectCards {
+        cards: kept.into_iter().map(|(id, _)| id).collect(),
+    }
 }
 
 /// The card selections the engine issued for the current prompt.
@@ -18302,6 +18401,243 @@ mod tests {
         assert_eq!(runner.state().library_of(holder).back(), Some(&expensive));
     }
 
+    /// CR 701.25a allows any split of the looked-at cards. This test checks that
+    /// the AI answers Dream Eater's surveil with a selection in its decision
+    /// contract. The keep-the-better-half heuristic used to build a pair, which
+    /// the issued domain (none, one, or all of the cards) does not contain;
+    /// `choose_action` then returned `None` and the AI controller halted with
+    /// `ai-controller-stuck:SurveilChoice` — the reported turn-35 soft-lock
+    /// (Mirko, Obsessive Theorist returned Dream Eater, whose ETB surveils 4).
+    /// Dream Eater is built from its printed Oracle text and cast for real.
+    #[test]
+    fn surveil_four_is_answered_from_the_engine_issued_domain() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const DREAM_EATER: &str = "Flash\nFlying\nWhen this creature enters, surveil 4. When you do, you may return target nonland permanent an opponent controls to its owner's hand.";
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Library top-first: two lands, then two large creatures. The two most
+        // valuable cards are issued one at a time, never as a pair. The library
+        // cards' rules text is irrelevant; only their printed types, costs and
+        // sizes are.
+        let dreadnought = scenario
+            .add_creature_to_library_top(player, "Phyrexian Dreadnought", 12, 12)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        scenario
+            .add_creature_to_library_top(player, "Craw Wurm", 6, 4)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            });
+        scenario.add_land_to_library_top(player, "Forest");
+        scenario.add_land_to_library_top(player, "Island");
+        let dream_eater = scenario
+            .add_creature_to_hand(player, "Dream Eater", 4, 3)
+            .with_subtypes(vec!["Nightmare", "Sphinx"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 4,
+            })
+            .from_oracle_text_with_keywords(&["Flash", "Flying", "Surveil"], DREAM_EATER)
+            .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Blue; 6]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(dream_eater).commit();
+        // Resolve the creature spell, then its enters trigger.
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("priority passes resolve Dream Eater and its trigger");
+        }
+        let state = runner.state();
+        let WaitingFor::SurveilChoice {
+            player: chooser,
+            cards,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "Dream Eater's trigger must reach a surveil prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(cards.len(), 4, "premise: four cards are looked at");
+        let looked_at = cards.clone();
+
+        let contract = test_contract(state);
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer a surveil it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued surveil answer must resolve");
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::SurveilChoice { .. }),
+            "the surveil prompt must be answered"
+        );
+        assert_eq!(
+            runner.state().library_of(player).front(),
+            Some(&dreadnought),
+            "the most valuable looked-at card stays on top"
+        );
+        assert!(
+            looked_at
+                .iter()
+                .filter(|&&id| id != dreadnought)
+                .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
+            "the other three looked-at cards are put into the graveyard"
+        );
+    }
+
+    /// Vivien's Arkbow at X = 13 may put any one of thirteen eligible creatures
+    /// onto the battlefield. The AI contract offers only the first twelve as
+    /// single-card picks (`SELECTION_POOL_CAP`). With the best creature last, the
+    /// AI's ideal pick is unissued. Answering with the issued selection nearest to
+    /// it picked "take nothing" (one card away, where every offered creature is
+    /// two away), so the AI declined a free creature; synthesizing the ideal
+    /// pick was refused by the contract and stalled the seat. The AI must put
+    /// the most valuable offered creature onto the battlefield. Arkbow is built
+    /// from its printed Oracle text and activated for real.
+    #[test]
+    fn arkbow_wider_than_the_offered_pool_puts_an_offered_creature_onto_the_battlefield() {
+        use engine::types::mana::{ManaCostShard, ManaType, ManaUnit};
+
+        const ARKBOW: &str = "{X}, {T}, Discard a card: Look at the top X cards of your library. You may put a creature card with mana value X or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let green = |generic| ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic,
+        };
+        // Library top-first: Grizzly Bears x5, Hill Giant, Grizzly Bears x6,
+        // then Colossal Dreadmaw thirteenth, past the offered pool. Built
+        // bottom-up because each card goes on top. The library cards' rules
+        // text is irrelevant; only their printed types, costs and sizes are.
+        let dreadmaw = scenario
+            .add_creature_to_library_top(player, "Colossal Dreadmaw", 6, 6)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 4,
+            })
+            .id();
+        let mut offered = Vec::new();
+        for position in (0..12).rev() {
+            let id = if position == 5 {
+                scenario
+                    .add_creature_to_library_top(player, "Hill Giant", 3, 3)
+                    .with_mana_cost(ManaCost::Cost {
+                        shards: vec![ManaCostShard::Red],
+                        generic: 3,
+                    })
+                    .id()
+            } else {
+                scenario
+                    .add_creature_to_library_top(player, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(green(1))
+                    .id()
+            };
+            offered.push(id);
+        }
+        offered.reverse();
+        let hill_giant = offered[5];
+        let discard = scenario.add_land_to_hand(player, "Forest").id();
+        let arkbow = scenario
+            .add_artifact_from_oracle(player, "Vivien's Arkbow", ARKBOW)
+            .as_legendary()
+            .with_mana_cost(green(1))
+            .id();
+        scenario.with_mana_pool(
+            player,
+            [ManaType::Green; 13]
+                .into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner
+            .activate(arkbow, 0)
+            .x(13)
+            .pay_with(&[discard])
+            .resolve();
+
+        let state = runner.state();
+        let WaitingFor::DigChoice {
+            player: chooser,
+            selectable_cards,
+            keep_count,
+            up_to,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "Arkbow's activation must reach a dig prompt, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        assert_eq!(
+            (*keep_count, *up_to),
+            (1, true),
+            "premise: \"you may put a creature card\" keeps up to one"
+        );
+        assert_eq!(
+            selectable_cards.len(),
+            13,
+            "premise: all thirteen looked-at creatures are eligible"
+        );
+        let contract = test_contract(state);
+        assert!(
+            !contract.contains_action(
+                state,
+                &GameAction::SelectCards {
+                    cards: vec![dreadmaw]
+                }
+            ),
+            "premise: the thirteenth creature is past the offered pool"
+        );
+
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let action = choose_action(state, player, &config, &mut SmallRng::seed_from_u64(42))
+            .expect("the AI must answer the dig it owes, never decline it");
+        assert!(
+            contract.contains_action(state, &action),
+            "the answer must be inside the engine-issued domain: {action:?}"
+        );
+        runner
+            .act(action)
+            .expect("the issued dig answer must resolve");
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "the dig must finish resolving, got {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state.battlefield.contains(&hill_giant),
+            "the most valuable offered creature enters the battlefield"
+        );
+        assert!(
+            offered
+                .iter()
+                .filter(|&&id| id != hill_giant)
+                .all(|id| !state.battlefield.contains(id)),
+            "only one creature is put onto the battlefield"
+        );
+    }
+
     /// Build a mandatory `EffectZoneChoice { Sacrifice }` over an artifact land
     /// and a 1/1 MV-2 creature. Returns `(state, land, creature)`.
     fn forced_sacrifice_state() -> (GameState, ObjectId, ObjectId) {
@@ -20710,6 +21046,17 @@ mod tests {
         (0..count).map(|_| vanilla_in_hand(state, player)).collect()
     }
 
+    /// Turn pool cards into 6/6 creatures so they outrank the vanilla rest of
+    /// the pool, which a value-ranking heuristic would otherwise tie on.
+    fn make_prize_creatures(state: &mut GameState, prizes: &[ObjectId]) {
+        for prize in prizes {
+            let object = state.objects.get_mut(prize).expect("prize is in pool");
+            object.card_types.core_types.push(CoreType::Creature);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
+        }
+    }
+
     /// A minimal resolved ability to hang a `pending_effect` off.
     fn stub_pending_effect(source: ObjectId, controller: PlayerId) -> Box<ResolvedAbility> {
         Box::new(ResolvedAbility::new(
@@ -20820,9 +21167,62 @@ mod tests {
                 explore_completion: None,
             }
         });
+        // Sibling of the wide surveil row below: an "up to" dig whose candidate
+        // sizes overflow the engine's 64-selection cap, with its best cards past
+        // the issued prefix, so the AI's own top-`keep_count` pick is unissued.
+        push("DigChoice::up_to_wider_than_cap", &|state| {
+            let pool = hand_pool(state, PlayerId(0), 10);
+            make_prize_creatures(state, &pool[7..]);
+            WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
+                player: PlayerId(0),
+                library_owner: PlayerId(0),
+                cards: pool.clone(),
+                keep_count: 3,
+                public_keep_count: Some(3),
+                up_to: true,
+                selectable_cards: pool,
+                kept_destination: None,
+                rest_destination: None,
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Preserve,
+                source_id: None,
+                enter_tapped: false,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
+                constraint: None,
+                explore_completion: None,
+            }
+        });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
             player: PlayerId(0),
             cards: hand_pool(state, PlayerId(0), 2),
+        });
+        // The row above cannot discriminate: keeping the better half of two
+        // cards is a single card, which the enumerator issues. From four cards
+        // the better half is a pair, and the engine issues only none, one or all
+        // for an "any number" keep-on-top set, so a synthesized pair is refused
+        // by the contract — the reported turn-35 soft-lock (Dream Eater's
+        // "surveil 4" answered by an AI seat). The prize cards sit last so a
+        // stable sort of a tied pool cannot land on an issued prefix by accident.
+        // The cards are in the library: the reducer refuses to keep a card on
+        // top that is not there, so a hand pool would be dropped by the legality
+        // gate before the heuristic ran and the row would pass vacuously.
+        push("SurveilChoice::keeps_part_of_four", &|state| {
+            let cards: Vec<_> = (0..4)
+                .map(|_| {
+                    let id = CardId(state.next_object_id);
+                    create_object(state, id, PlayerId(0), "Card".to_string(), Zone::Library)
+                })
+                .collect();
+            make_prize_creatures(state, &cards[2..]);
+            WaitingFor::SurveilChoice {
+                player: PlayerId(0),
+                cards,
+            }
         });
         push("RevealChoice", &|state| WaitingFor::RevealChoice {
             player: PlayerId(0),
