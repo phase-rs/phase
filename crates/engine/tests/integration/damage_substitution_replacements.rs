@@ -6001,19 +6001,7 @@ fn redirect_into_guard_hold_at_bay_covers_combat_without_a_prompt() {
     assert_eq!(zone(&runner, guard), Zone::Battlefield);
     assert_eq!(zone(&runner, nomads), Zone::Battlefield);
     assert_eq!(damage(&runner, guard), 0);
-    let prevented: u32 = outcome
-        .events()
-        .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamagePrevented { target, amount, .. }
-                if *target == object_target(guard) =>
-            {
-                Some(*amount)
-            }
-            _ => None,
-        })
-        .sum();
-    assert_eq!(prevented, 5);
+    assert_eq!(guard_prevented(outcome.events(), guard), 5);
     let [shield] = runner.state().objects[&guard]
         .replacement_definitions
         .as_slice()
@@ -6072,26 +6060,63 @@ fn redirect_into_guard_mending_hands_offers_all_three_dealers() {
 
 const EN_KOR: &str = "{0}: The next 1 damage that would be dealt to this creature this turn is dealt to target creature you control instead.";
 
-/// CR 509.2 + CR 614.9: the Rats' point reaches Lancers en-Kor through Nomads en-Kor, and
-/// Lancers' own redirect then points at the shielded Guard.
-fn lancers_behind_a_covering_shield(
-    rats_before_bear: bool,
+#[derive(Clone, Copy, Debug)]
+enum LancersCombat {
+    TwoBearsOnGuard,
+    MalignusOnLancers,
+    GuardUnblocked,
+    ShieldElsewhere,
+    SplitGiant,
+}
+
+/// CR 509.2 + CR 614.9: Nomads redirects to Lancers, then Lancers to the Guard.
+fn lancers_combat(
+    board: LancersCombat,
+    nomads_first: bool,
 ) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId, ObjectId) {
     let mut scenario = scenario();
-    let [first, second, third] = [(); 3].map(|()| {
+    let bear = |scenario: &mut GameScenario| {
         scenario
             .add_creature(P0, "Grizzly Bears", 2, 2)
             .with_subtypes(vec!["Bear"])
             .id()
-    });
-    let rats = scenario
-        .add_creature(P0, "Typhoid Rats", 1, 1)
-        .with_subtypes(vec!["Rat"])
-        .from_oracle_text_with_keywords(
-            &["Deathtouch"],
-            "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
-        )
-        .id();
+    };
+    let (guard_hits, direct) = match board {
+        LancersCombat::TwoBearsOnGuard => (
+            vec![bear(&mut scenario), bear(&mut scenario)],
+            bear(&mut scenario),
+        ),
+        LancersCombat::MalignusOnLancers => {
+            scenario.with_life(P1, 4);
+            let malignus = scenario
+                .add_creature_from_oracle(P0, "Malignus", 0, 0, "Malignus's power and toughness are each equal to half the highest life total among your opponents, rounded up.\nDamage that would be dealt by this creature can't be prevented.")
+                .with_subtypes(vec!["Elemental", "Spirit"])
+                .id();
+            (vec![bear(&mut scenario)], malignus)
+        }
+        LancersCombat::GuardUnblocked | LancersCombat::ShieldElsewhere => {
+            (vec![], bear(&mut scenario))
+        }
+        LancersCombat::SplitGiant => (
+            vec![bear(&mut scenario)],
+            scenario
+                .add_creature(P0, "Hill Giant", 3, 3)
+                .with_subtypes(vec!["Giant"])
+                .id(),
+        ),
+    };
+    let via_nomads = if matches!(board, LancersCombat::SplitGiant) {
+        direct
+    } else {
+        scenario
+            .add_creature(P0, "Typhoid Rats", 1, 1)
+            .with_subtypes(vec!["Rat"])
+            .from_oracle_text_with_keywords(
+                &["Deathtouch"],
+                "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+            )
+            .id()
+    };
     let guard = scenario
         .add_creature_from_oracle(
             P1,
@@ -6119,33 +6144,64 @@ fn lancers_behind_a_covering_shield(
             "Prevent the next 7 damage that would be dealt to any target this turn.",
         )
         .id();
-    let mut runner = scenario.build();
-    let attackers = if rats_before_bear {
-        [first, second, rats, third]
+    let shielded = if matches!(board, LancersCombat::ShieldElsewhere) {
+        scenario
+            .add_creature(P1, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id()
     } else {
-        [first, second, third, rats]
+        guard
     };
+    let mut runner = scenario.build();
+    let mut blockers: Vec<_> = guard_hits.iter().map(|&id| (guard, id)).collect();
+    let mut pair = [(lancers, direct), (nomads, via_nomads)];
+    if nomads_first {
+        pair.reverse();
+    }
+    blockers.extend(pair);
+    let [(_, first), (_, last)] = pair;
+    let mut attackers = guard_hits;
+    if matches!(board, LancersCombat::MalignusOnLancers) {
+        attackers.insert(0, first);
+    } else {
+        attackers.push(first);
+    }
+    if first != last {
+        attackers.push(last);
+    }
     runner.pass_both_players();
     runner
-        .declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P1))))
+        .declare_attackers(
+            &attackers
+                .into_iter()
+                .map(|id| (id, AttackTarget::Player(P1)))
+                .collect::<Vec<_>>(),
+        )
         .unwrap();
     runner.pass_both_players();
-    runner
-        .declare_blockers(&[
-            (guard, first),
-            (guard, second),
-            (lancers, third),
-            (nomads, rats),
-        ])
-        .unwrap();
+    runner.declare_blockers(&blockers).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
-    runner.cast(spell).target_object(guard).resolve();
+    runner.cast(spell).target_object(shielded).resolve();
     runner.act(GameAction::PassPriority).unwrap();
     runner.activate(nomads, 0).target_object(lancers).resolve();
     runner.act(GameAction::PassPriority).unwrap();
     runner.activate(lancers, 0).target_object(guard).resolve();
     assert_at_rest(&runner);
-    (runner, guard, lancers, nomads, third, rats)
+    (runner, guard, lancers, nomads, direct, via_nomads)
+}
+
+fn guard_prevented(events: &[GameEvent], guard: ObjectId) -> u32 {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { target, amount, .. }
+                if *target == object_target(guard) =>
+            {
+                Some(*amount)
+            }
+            _ => None,
+        })
+        .sum()
 }
 
 /// CR 614.9 + CR 615.7 + CR 616.1: Hold at Bay covers all five points either way, but only one
@@ -6153,11 +6209,28 @@ fn lancers_behind_a_covering_shield(
 /// controller chooses which, in either attacker order.
 #[test]
 fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
-    for (rats_before_bear, take_rats) in
-        [(false, true), (false, false), (true, true), (true, false)]
-    {
-        let (mut runner, guard, lancers, nomads, third, rats) =
-            lancers_behind_a_covering_shield(rats_before_bear);
+    check_shared_en_kor_redirect(LancersCombat::TwoBearsOnGuard);
+}
+
+/// CR 615.12: Malignus can use the redirect without spending the shield.
+#[test]
+fn shared_en_kor_redirect_includes_unpreventable_damage() {
+    check_shared_en_kor_redirect(LancersCombat::MalignusOnLancers);
+}
+
+#[test]
+fn shared_en_kor_redirect_without_direct_damage_to_the_guard() {
+    check_shared_en_kor_redirect(LancersCombat::GuardUnblocked);
+}
+
+#[test]
+fn shared_en_kor_redirect_to_an_unshielded_guard() {
+    check_shared_en_kor_redirect(LancersCombat::ShieldElsewhere);
+}
+
+fn check_shared_en_kor_redirect(board: LancersCombat) {
+    for (rats_first, take_rats) in [(false, true), (false, false), (true, true), (true, false)] {
+        let (mut runner, guard, lancers, nomads, direct, rats) = lancers_combat(board, rats_first);
         let mut events = runner.combat_damage().events().to_vec();
         assert_damage_chooser(&runner, P1);
         let redirects = |candidate: &ReplacementCandidateSummary, host: ObjectId, dealer| {
@@ -6168,7 +6241,7 @@ fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
                     .any(|row| row.recipient == object_target(host) && row.source == Some(dealer))
             })
         };
-        // Nomads en-Kor first: the Rats' point now waits at Lancers beside the Bear's two.
+        // Nomads en-Kor first: the Rats' point now waits at Lancers beside the other attacker's two.
         choose(&mut runner, &mut events, |candidate| {
             redirects(candidate, nomads, rats)
         });
@@ -6183,9 +6256,9 @@ fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
                     .iter()
                     .any(|candidate| redirects(candidate, lancers, dealer))
             };
-            if offered(third) && offered(rats) {
+            if offered(direct) && offered(rats) {
                 asked = true;
-                let taken = if take_rats { rats } else { third };
+                let taken = if take_rats { rats } else { direct };
                 choose(&mut runner, &mut events, |candidate| {
                     redirects(candidate, lancers, taken)
                 });
@@ -6195,7 +6268,7 @@ fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
                     candidates.iter().all(|candidate| candidate
                         .description
                         .starts_with("Prevent damage with Hold at Bay")),
-                    "rats first {rats_before_bear}, take rats {take_rats}: {candidates:?}"
+                    "rats first {rats_first}, take rats {take_rats}: {candidates:?}"
                 );
                 answer(
                     &mut runner,
@@ -6206,34 +6279,176 @@ fn shared_en_kor_redirect_behind_a_covering_shield_asks_which_hit_it_takes() {
         }
         assert!(
             asked,
-            "rats first {rats_before_bear}: Lancers' controller picks the hit its redirect takes"
+            "rats first {rats_first}: Lancers' controller picks the hit its redirect takes"
         );
         assert_at_rest(&runner);
-        assert_eq!(zone(&runner, guard), Zone::Battlefield);
-        assert_eq!(damage(&runner, guard), 0);
-        let prevented: u32 = events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::DamagePrevented { target, amount, .. }
-                    if *target == object_target(guard) =>
-                {
-                    Some(*amount)
-                }
-                _ => None,
-            })
-            .sum();
-        assert_eq!(
-            prevented, 5,
-            "rats first {rats_before_bear}, take rats {take_rats}"
-        );
+        assert_eq!(zone(&runner, nomads), Zone::Battlefield);
+        let (prevented, marked) = match board {
+            LancersCombat::TwoBearsOnGuard => (5, 0),
+            LancersCombat::MalignusOnLancers => (2 + u32::from(take_rats), u32::from(!take_rats)),
+            LancersCombat::GuardUnblocked => (1, 0),
+            LancersCombat::ShieldElsewhere => (0, 1),
+            LancersCombat::SplitGiant => unreachable!(),
+        };
+        assert_eq!(guard_prevented(&events, guard), prevented);
+        if matches!(board, LancersCombat::ShieldElsewhere) && take_rats {
+            assert_eq!(zone(&runner, guard), Zone::Graveyard);
+        } else {
+            assert_eq!(zone(&runner, guard), Zone::Battlefield);
+            assert_eq!(damage(&runner, guard), marked);
+        }
         if take_rats {
-            // The Bear's two points stay on Lancers; the deathtouch point never reaches it.
+            // Both direct points stay on Lancers; the deathtouch point never reaches it.
             assert_eq!(zone(&runner, lancers), Zone::Battlefield);
             assert_eq!(damage(&runner, lancers), 2);
         } else {
-            // CR 702.2b: one Bear point is redirected instead, and the Rats' point lands.
+            // CR 702.2b: one direct point is redirected instead, and the Rats' point lands.
             assert_eq!(zone(&runner, lancers), Zone::Graveyard);
         }
+    }
+}
+
+/// CR 101.4d + CR 616.2: the defender can introduce a second dealer
+/// before the attacker has a choice of hits at Lancers.
+#[test]
+fn shared_en_kor_redirect_waits_for_opponents_harms_way() {
+    let mut s = scenario();
+    let lancers = s
+        .add_creature(P0, "Lancers en-Kor", 3, 3)
+        .with_subtypes(vec!["Kor", "Soldier"])
+        .from_oracle_text_with_keywords(&["Trample"], &format!("Trample\n{EN_KOR}"))
+        .id();
+    let guard = s
+        .add_creature_from_oracle(
+            P0,
+            "Palace Guard",
+            1,
+            4,
+            "This creature can block any number of creatures.",
+        )
+        .with_subtypes(vec!["Human", "Soldier"])
+        .id();
+    let rats = s
+        .add_creature(P0, "Typhoid Rats", 1, 1)
+        .with_subtypes(vec!["Rat"])
+        .from_oracle_text_with_keywords(
+            &["Deathtouch"],
+            "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+        )
+        .id();
+    let bear = s
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let hold = s
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Hold at Bay",
+            true,
+            "Prevent the next 7 damage that would be dealt to any target this turn.",
+        )
+        .id();
+    let way = s.add_spell_to_hand_from_oracle(P1, "Harm's Way", true,
+        "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.").id();
+    let mut runner = s.build();
+    runner.pass_both_players();
+    runner
+        .declare_attackers(&[lancers, rats].map(|id| (id, AttackTarget::Player(P1))))
+        .unwrap();
+    runner.pass_both_players();
+    runner.declare_blockers(&[(bear, lancers)]).unwrap();
+    runner.activate(lancers, 0).target_object(guard).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(hold).target_player(P1).resolve();
+    runner.act(GameAction::PassPriority).unwrap();
+    let mut events = cast(&mut runner, way, vec![object_target(lancers)]);
+    answer(
+        &mut runner,
+        GameAction::ChooseDamageSource { source: rats },
+        &mut events,
+    );
+    runner.combat_damage();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::AssignCombatDamage { attacker_id, .. } if attacker_id == lancers)
+    );
+    answer(
+        &mut runner,
+        GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(bear, 3)],
+            trample_damage: 0,
+            controller_damage: 0,
+        },
+        &mut events,
+    );
+    assert_damage_chooser(&runner, P1);
+    choose(&mut runner, &mut events, |candidate| {
+        !candidate
+            .description
+            .starts_with("Prevent damage with Hold at Bay")
+    });
+    assert_damage_chooser(&runner, P0);
+    choose(&mut runner, &mut events, |candidate| {
+        candidate.damage.as_ref().is_some_and(|damage| {
+            damage
+                .rows
+                .iter()
+                .any(|row| row.source == Some(rats) && row.recipient == object_target(lancers))
+        })
+    });
+    assert_at_rest(&runner);
+    assert_eq!(zone(&runner, lancers), Zone::Battlefield);
+    assert_eq!(damage(&runner, lancers), 2);
+    assert_eq!(zone(&runner, guard), Zone::Graveyard);
+}
+
+/// CR 510.1c + CR 614.9 + CR 615.7: both portions at Lancers have the same dealer.
+#[test]
+fn shared_en_kor_redirect_same_dealer_needs_no_choice() {
+    for nomads_first in [false, true] {
+        let (mut runner, guard, lancers, nomads, giant, _) =
+            lancers_combat(LancersCombat::SplitGiant, nomads_first);
+        let mut events = runner.combat_damage().events().to_vec();
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::AssignCombatDamage {
+            player: P0, attacker_id, total_damage: 3, ..
+        } if attacker_id == giant)
+        );
+        let mut assignments = vec![(lancers, 2), (nomads, 1)];
+        if nomads_first {
+            assignments.reverse();
+        }
+        answer(
+            &mut runner,
+            GameAction::AssignCombatDamage {
+                mode: engine::types::game_state::CombatDamageAssignmentMode::Normal,
+                assignments,
+                trample_damage: 0,
+                controller_damage: 0,
+            },
+            &mut events,
+        );
+        assert_at_rest(&runner);
+        assert_eq!(zone(&runner, lancers), Zone::Battlefield);
+        assert_eq!(damage(&runner, lancers), 2);
+        assert_eq!(zone(&runner, nomads), Zone::Battlefield);
+        assert_eq!(damage(&runner, nomads), 0);
+        assert_eq!(zone(&runner, guard), Zone::Battlefield);
+        assert_eq!(damage(&runner, guard), 0);
+        assert_eq!(guard_prevented(&events, guard), 3);
+        let [shield] = runner.state().objects[&guard]
+            .replacement_definitions
+            .as_slice()
+        else {
+            panic!("expected one Hold at Bay shield on Palace Guard");
+        };
+        assert!(!shield.is_consumed);
+        assert_eq!(
+            shield.shield_kind,
+            ShieldKind::Prevention {
+                amount: PreventionAmount::Next(4)
+            }
+        );
     }
 }
 
