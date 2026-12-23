@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
@@ -205,6 +206,30 @@ describe("ActionButton", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
     press("Tap Again: Block with None", 1);
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [] } });
+  });
+
+  it.each([
+    {
+      name: "Attack with None", prompt: attackerPrompt, phase: "DeclareAttackers" as const, active: 0,
+      declaration: { type: "DeclareAttackers", data: { attacks: [] } },
+    },
+    {
+      name: "Block with None", prompt: blockerPrompt, phase: "DeclareBlockers" as const, active: 1,
+      declaration: { type: "DeclareBlockers", data: { assignments: [] } },
+    },
+  ])("three quick clicks on $name declare none, and a fourth does nothing more", async ({ name, prompt, phase, active, declaration }) => {
+    const waitingFor = prompt();
+    useGameStore.setState({ gameState: { ...createGameState(waitingFor), phase, active_player: active }, waitingFor });
+    render(<ActionButton />);
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name });
+    for (const run of ["[MouseLeft][MouseLeft][MouseLeft]", "[MouseLeft][MouseLeft][MouseLeft][MouseLeft]"]) {
+      vi.mocked(dispatchAction).mockClear();
+      // One call is one run of fast clicks (`detail` counts up); the next call starts a new run.
+      await user.pointer([{ target: button }, run]);
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(declaration);
+      expect(button).toHaveAccessibleName(name);
+    }
   });
 
   it("drops keyboard presses on Attack with None while its confirmation is still fading in", () => {

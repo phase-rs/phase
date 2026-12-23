@@ -478,6 +478,15 @@
       "coreVisuals": "Kartenrückseite und Manasymbole",
       "nativeEngine": "Native Engine"
     },
+    "nativeEngineFailures": {
+      "download": "Der Download wurde nicht abgeschlossen. Prüfe deine Verbindung und bereite dann erneut vor.",
+      "manifest": "Für diese Version wurde kein Server gefunden oder die Versionsangaben konnten nicht gelesen werden.",
+      "verification": "Die Serverdateien konnten nicht verifiziert werden und wurden nicht verwendet.",
+      "storage": "Die Dateien konnten nicht gespeichert werden. Prüfe freien Speicherplatz und Berechtigungen.",
+      "spawn": "Der lokale Server konnte nicht gestartet werden.",
+      "health": "Der lokale Server hat nicht geantwortet oder eine andere Version läuft noch. Starte die App neu und bereite dann erneut vor.",
+      "other": "Die native Engine konnte nicht vorbereitet werden."
+    },
     "capabilityStates": {
       "ready": "Bereit",
       "not-ready": "Nicht bereit",
