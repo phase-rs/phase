@@ -17116,6 +17116,7 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
                 .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: 10, actor: P0,
             instruction_lead: _,
+            battlefield_incarnation: _,
         } if *object_id == card))
                 .count(),
             usize::from(should_suspend)

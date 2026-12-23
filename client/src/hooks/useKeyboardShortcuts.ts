@@ -125,9 +125,9 @@ export function useKeyboardShortcuts({
 
   useEffect(() => {
     // `e.code`s of presses an open dialog took: Space/Enter by the ability
-    // chooser, Escape by the scheme viewer and the help sheet (both recorded in
-    // capture), and by Flex Layout edit mode (recorded in handler after it exits
-    // edit mode). The player may still be holding the key when the dialog
+    // chooser, Escape by the scheme viewer, the help sheet and FocusScope dialogs
+    // (all recorded in capture), and by Flex Layout edit mode (recorded in
+    // handler after it exits edit mode). The player may still be holding the key when the dialog
     // closes, so the key's auto-repeats must not fall through to the game
     // shortcuts. Cleared only by that key's keyup or by window blur.
     const suppressedKeys = new Set<string>();
@@ -435,6 +435,7 @@ export function useKeyboardShortcuts({
     // Capture held activation keys before native button activation.
     const captureHeldKeyHandler = (e: KeyboardEvent) => {
       const ui = useUiStore.getState();
+      const target = e.target instanceof Element ? e.target : null;
       // The scheme viewer is read-only and its shell closes on Escape. While it
       // is visible it owns Escape, so closing it never also cancels a pending
       // cast or target pick behind it (the target picker is click-through, so
@@ -442,15 +443,18 @@ export function useKeyboardShortcuts({
       // way: its own window listener closes it, and it can be pressed from the
       // search box, which `handler` ignores. Decided in the capture phase:
       // those window listeners may run first and close the dialog. A peeked
-      // viewer owns nothing.
+      // viewer owns nothing. A FocusScope dialog (Settings, Troubleshooting) takes
+      // Escape in React and stops it before the window bubble, so its press is
+      // remembered here: its repeats outlive the dialog.
       if (
         e.key === "Escape"
-        && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked) || ui.helpSheetOpen)
+        && ((ui.schemesDialogOpen && !ui.schemesDialogPeeked)
+          || ui.helpSheetOpen
+          || (target !== null && isInFocusScope(target)))
       ) {
         suppressedKeys.add(e.code || e.key);
       }
       const heldCode = e.code || e.key;
-      const target = e.target instanceof Element ? e.target : null;
       if (!e.repeat && isActivationKey(e.key)) {
         heldPresses.set(heldCode, {
           origin: target,

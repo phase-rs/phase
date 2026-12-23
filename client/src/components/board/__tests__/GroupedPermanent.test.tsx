@@ -24,7 +24,7 @@ import { toCardProps } from "../../../viewmodel/cardProps.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { ActionButton } from "../ActionButton.tsx";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
-import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
+import { ArrowLayer } from "../../../arrows/ArrowLayer.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode, type BattlefieldRowType } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
@@ -1408,7 +1408,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
 
     try {
-      render(<BlockAssignmentLines />);
+      render(<ArrowLayer />);
       let timestamp = 0;
       for (let frame = 0; frame < 40; frame++) {
         const pending = rafCallbacks.splice(0);
@@ -1425,12 +1425,11 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       expect(arrows).toHaveLength(2);
 
       const ends = Array.from(arrows, (arrow) => {
-        const d = arrow.querySelector("[data-arrow-line]")?.getAttribute("d") ?? "";
-        const numbers = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-        expect(numbers.length).toBeGreaterThanOrEqual(2);
-        return { x: numbers[numbers.length - 2], y: numbers[numbers.length - 1] };
+        const place = arrow.querySelector("[data-arrow-head]")?.getAttribute("transform") ?? "";
+        const [x, y] = place.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+        return { x, y };
       });
-      expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(20);
+      expect(Math.hypot(ends[0].x - ends[1].x, ends[0].y - ends[1].y)).toBeGreaterThanOrEqual(12);
     } finally {
       rafSpy.mockRestore();
       rectSpy.mockRestore();

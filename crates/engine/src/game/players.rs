@@ -883,10 +883,21 @@ pub fn teammates(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
 /// shared-side key, so a Horde seat never collapses into the survivor pool.
 /// CR 810.9d is the confirming example: a per-team extremum (Repay in Kind)
 /// reads each team's total once, not each member.
-pub(crate) fn aggregate_over_teams<I>(
+#[cfg(test)]
+fn aggregate_over_teams<I>(state: &GameState, players: I, aggregate: AggregateFunction) -> i32
+where
+    I: IntoIterator<Item = PlayerId>,
+{
+    aggregate_over_teams_with_override(state, players, aggregate, None)
+}
+
+/// CR 810.9a + CR 810.9d + CR 614.12: team-deduped life fold using an optional
+/// pre-choice life override during simultaneous battlefield entry conditions.
+pub(crate) fn aggregate_over_teams_with_override<I>(
     state: &GameState,
     players: I,
     aggregate: AggregateFunction,
+    life_override: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
 ) -> i32
 where
     I: IntoIterator<Item = PlayerId>,
@@ -894,7 +905,8 @@ where
     let mut seen = std::collections::BTreeSet::new();
     let team_sums = players.into_iter().filter_map(|pid| {
         let key = super::topology::shared_life_dedup_key(state, pid);
-        seen.insert(key).then(|| team_life_sum(state, pid))
+        seen.insert(key)
+            .then(|| team_life_sum_with_override(state, pid, life_override))
     });
     let exact = match aggregate {
         AggregateFunction::Max => super::extremum::greatest(team_sums).unwrap_or(0),
@@ -909,7 +921,37 @@ where
 /// team can overflow it. Outside a shared-life format it is the player's own
 /// life, and a player who has left the game reads 0, as `team_life_total` does.
 pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
-    life_fields_total(state, &super::topology::shared_life_members(state, player))
+    team_life_sum_with_override(state, player, None)
+}
+
+/// CR 810.4 + CR 810.9a + CR 614.12: exact team shared life total, reading each
+/// living team member's life from `life_override` when present (pre-choice life
+/// totals for simultaneous entry conditions).
+pub(crate) fn team_life_sum_with_override(
+    state: &GameState,
+    player: PlayerId,
+    life_override: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
+) -> i64 {
+    let members = super::topology::shared_life_members(state, player);
+    let Some(overrides) = life_override else {
+        return life_fields_total(state, &members);
+    };
+    members
+        .iter()
+        .filter_map(|pid| {
+            overrides
+                .iter()
+                .find(|entry| entry.player == *pid)
+                .map(|entry| i64::from(entry.life))
+                .or_else(|| {
+                    state
+                        .players
+                        .iter()
+                        .find(|p| p.id == *pid)
+                        .map(|p| i64::from(p.life))
+                })
+        })
+        .sum()
 }
 
 /// CR 810.4 + CR 810.9a: A player's team's shared life total. In non-team
@@ -926,7 +968,21 @@ pub(crate) fn team_life_sum(state: &GameState, player: PlayerId) -> i64 {
 /// saturation keeps the sign, so the CR 810.8c / CR 704.5a "0 or less" check
 /// answers as the exact total does.
 pub fn team_life_total(state: &GameState, player: PlayerId) -> i32 {
-    super::arithmetic::i64_to_i32_saturating(team_life_sum(state, player))
+    team_life_total_with_override(state, player, None)
+}
+
+/// CR 810.4 + CR 810.9a + CR 614.12: `team_life_total` with an optional
+/// pre-choice life override for simultaneous battlefield entry conditions.
+pub(crate) fn team_life_total_with_override(
+    state: &GameState,
+    player: PlayerId,
+    life_override: Option<&[crate::types::game_state::PreChoicePlayerLife]>,
+) -> i32 {
+    super::arithmetic::i64_to_i32_saturating(team_life_sum_with_override(
+        state,
+        player,
+        life_override,
+    ))
 }
 
 /// CR 119.3 + CR 810.9a: event-time readback after a settled life change.

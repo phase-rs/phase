@@ -943,6 +943,14 @@ impl CastOrigin {
             zone_owner: obj.owner,
         }
     }
+
+    /// CR 707.12: A copy of a card is created in the original's zone and cast
+    /// from there. When synthesized physically in `Zone::Exile`, `copied_from_zone`
+    /// records the logical cast origin (zone + zone owner); all non-copy objects
+    /// fall back to their current `(zone, owner)`.
+    pub fn effective(obj: &GameObject) -> Self {
+        obj.copied_from_zone.unwrap_or_else(|| Self::of(obj))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2645,8 +2653,9 @@ impl GameObject {
     /// stamping a real `Printed` occurrence ref for the new slot.
     ///
     /// This is the single authority for "this object gains a trigger that is
-    /// part of what it *is*" (CR 111.3 token abilities, CR 707.9a copiable
-    /// values, synthesized printed riders). It exists so callers never push a
+    /// part of what it *is*" (CR 111.3 token abilities, synthesized printed
+    /// riders). One that a copy effect adds (CR 707.9a) goes through
+    /// [`Self::push_copy_exception_trigger`]. It exists so callers never push a
     /// bare `TriggerDefinition` into the live list: that conversion stamps
     /// `TriggerDefinitionOccurrenceRef::Unmaterialized`, which
     /// [`Self::validate_trigger_definitions`] rejects from an observable state
@@ -2658,23 +2667,15 @@ impl GameObject {
     /// `Granted`/`ExpandedGrant` producer key instead.
     pub fn push_printed_trigger(&mut self, definition: TriggerDefinition) {
         let base_set = self.trigger_base_set_instance;
-        let printed_index = {
-            let base = Arc::make_mut(&mut self.base_trigger_definitions);
-            let index = base.len();
-            base.push(definition.clone());
-            index
-        };
-        if !self.base_trigger_printed_origins.is_empty() {
-            self.base_trigger_printed_origins
-                .push(
-                    self.base_printed_ref
-                        .clone()
-                        .map(|printed_ref| TriggerPrintedOrigin {
-                            printed_ref,
-                            printed_occurrence: printed_index,
-                        }),
-                );
-        }
+        let printed_index = self.push_base_trigger(definition.clone(), |object, printed_index| {
+            object
+                .base_printed_ref
+                .clone()
+                .map(|printed_ref| TriggerPrintedOrigin {
+                    printed_ref,
+                    printed_occurrence: printed_index,
+                })
+        });
         self.trigger_definitions.push(TriggerEntry::new(
             TriggerDefinitionOccurrenceRef::Printed {
                 base_set,
@@ -2682,6 +2683,51 @@ impl GameObject {
             },
             definition,
         ));
+    }
+
+    /// CR 707.9a: appends one trigger that a copy effect adds to the copy
+    /// ("except it has ..."). It is one of the copy's copiable values, but no
+    /// card's printed slot, so its origin is `None`.
+    ///
+    /// A copy of a card without triggers has no origin list, and the added trigger
+    /// would count as the first one printed on that card. The list is therefore
+    /// written out.
+    pub(crate) fn push_copy_exception_trigger(&mut self, definition: TriggerDefinition) {
+        let origins = crate::game::printed_cards::base_trigger_printed_origins(self);
+        self.push_printed_trigger(definition);
+        if self.base_printed_ref.is_some() || !self.base_trigger_printed_origins.is_empty() {
+            self.base_trigger_printed_origins = origins.iter().cloned().chain([None]).collect();
+        }
+    }
+
+    /// Appends one trigger that is not a printed slot of any card, such as the
+    /// one CR 702.152a gives a permanent whose blitz cost was paid, and rebuilds
+    /// the live list from the base triggers.
+    ///
+    /// An explicit origin list gets `None` for it: an invented "this card,
+    /// trigger number n" could name another trigger that the card really prints.
+    /// An object without such a list still derives an origin for every slot,
+    /// this one included.
+    pub(crate) fn push_synthesized_trigger(&mut self, definition: TriggerDefinition) {
+        self.push_base_trigger(definition, |_, _| None);
+        self.materialize_base_trigger_definitions();
+    }
+
+    /// Appends one base trigger and returns its slot. `origin` is asked only when
+    /// this object carries an origin list; an empty list stays empty, because it
+    /// means that every origin is derived.
+    fn push_base_trigger(
+        &mut self,
+        definition: TriggerDefinition,
+        origin: impl FnOnce(&Self, usize) -> Option<TriggerPrintedOrigin>,
+    ) -> usize {
+        let printed_index = self.base_trigger_definitions.len();
+        Arc::make_mut(&mut self.base_trigger_definitions).push(definition);
+        if !self.base_trigger_printed_origins.is_empty() {
+            let origin = origin(self, printed_index);
+            self.base_trigger_printed_origins.push(origin);
+        }
+        printed_index
     }
 
     /// Refreshes the live entry for a printed slot that already exists in
@@ -2827,6 +2873,72 @@ impl GameObject {
         Ok(())
     }
 
+    /// CR 708.2a + CR 315.5b: turning a permanent or a conspiracy face down
+    /// clears its underlying trigger text. Empties the base triggers, their
+    /// origins and the live list. Another effect can still grant a trigger to
+    /// the face-down object; the next layer pass adds it to the live list.
+    ///
+    /// This is not a new base set, so no generation is allocated: an empty set
+    /// has no slot to tell apart, and turning the object face up installs one.
+    pub(crate) fn clear_trigger_base_definitions(&mut self) {
+        self.base_trigger_definitions = Arc::new(Vec::new());
+        self.base_trigger_printed_origins.clear();
+        self.trigger_definitions = Definitions::default();
+    }
+
+    /// Keeps the base triggers that satisfy `keep`, each with its own origin,
+    /// and gives the live entries of the kept ones their new slot number.
+    ///
+    /// The base set stays the same generation. Live entries that are not slots
+    /// of this set (granted or copied ones) are left alone.
+    pub(crate) fn retain_trigger_base_definitions(
+        &mut self,
+        keep: impl Fn(&TriggerDefinition) -> bool,
+    ) {
+        if self.base_trigger_definitions.iter().all(&keep) {
+            return;
+        }
+        // Indexed by old slot: its new slot, or `None` for a dropped trigger.
+        let mut kept = 0;
+        let new_slots: Vec<Option<usize>> = self
+            .base_trigger_definitions
+            .iter()
+            .map(|definition| {
+                keep(definition).then(|| {
+                    kept += 1;
+                    kept - 1
+                })
+            })
+            .collect();
+
+        let mut slots = new_slots.iter();
+        Arc::make_mut(&mut self.base_trigger_definitions)
+            .retain(|_| slots.next().is_some_and(Option::is_some));
+        // An empty origin list means that every origin is derived; it stays empty.
+        let mut slots = new_slots.iter();
+        self.base_trigger_printed_origins
+            .retain(|_| slots.next().is_some_and(Option::is_some));
+
+        let current_set = self.trigger_base_set_instance;
+        self.trigger_definitions = self
+            .trigger_definitions
+            .iter_all()
+            .cloned()
+            .filter_map(|mut entry| {
+                if let TriggerDefinitionOccurrenceRef::Printed {
+                    base_set,
+                    printed_index,
+                } = &mut entry.occurrence
+                {
+                    if *base_set == current_set {
+                        *printed_index = new_slots.get(*printed_index).copied().flatten()?;
+                    }
+                }
+                Some(entry)
+            })
+            .collect();
+    }
+
     /// Returns the exact source-side identity for a currently materialized
     /// trigger entry.
     pub fn trigger_definition_ref(
@@ -2886,11 +2998,40 @@ impl GameObject {
         Ok(())
     }
 
+    /// CR 708.2a: older saves hold face-down permanents whose triggers were
+    /// cleared but whose printed origins were not. Clears those origins.
+    ///
+    /// Only for the shape that turning one permanent face down left behind: no
+    /// base trigger, and exactly the origins that its real face, stored in
+    /// `back_face`, also has. With no base trigger there is nothing left for an
+    /// origin to name, and turning the permanent face up reads the stored face.
+    ///
+    /// Any other mismatch is left for [`Self::validate_trigger_definitions`] to
+    /// refuse. A stored face with origins, but not one per trigger, can't be
+    /// turned face up, and a merged permanent also has copy values that can hold
+    /// a wrong origin.
+    fn clear_leftover_face_down_trigger_origins(&mut self) {
+        let Some(real_face) = &self.back_face else {
+            return;
+        };
+        if self.zone == Zone::Battlefield
+            && self.face_down
+            && self.merged_components.is_empty()
+            && self.component_face_down.is_none()
+            && self.base_trigger_definitions.is_empty()
+            && real_face.trigger_definitions.len() == real_face.trigger_printed_origins.len()
+            && self.base_trigger_printed_origins == real_face.trigger_printed_origins
+        {
+            self.base_trigger_printed_origins.clear();
+        }
+    }
+
     /// Promotes a legacy payload-only live list only when its persisted base
     /// slots prove the exact ordered printed mapping. Copied and granted
     /// runtime payloads are rejected rather than guessed from equal definition
     /// bytes.
     pub fn migrate_legacy_trigger_definitions(&mut self) -> Result<(), &'static str> {
+        self.clear_leftover_face_down_trigger_origins();
         let mut entries = self.trigger_definitions.iter_all().cloned().collect();
         materialize_legacy_printed_trigger_entries(
             &mut entries,
@@ -6373,6 +6514,196 @@ mod tests {
                 printed_index: 0,
             }
         );
+    }
+
+    fn card_origin(printed_occurrence: usize) -> TriggerPrintedOrigin {
+        TriggerPrintedOrigin {
+            printed_ref: PrintedCardRef {
+                oracle_id: "card".to_string(),
+                face_name: "Card".to_string(),
+            },
+            printed_occurrence,
+        }
+    }
+
+    /// Three base triggers (Phase, Attacks, ChangesZone), live, with `origins`.
+    fn object_with_three_triggers(origins: Vec<Option<TriggerPrintedOrigin>>) -> GameObject {
+        let mut object = trigger_test_object();
+        object
+            .install_copiable_trigger_base_definitions(
+                Arc::new(vec![
+                    TriggerDefinition::new(TriggerMode::Phase),
+                    TriggerDefinition::new(TriggerMode::Attacks),
+                    TriggerDefinition::new(TriggerMode::ChangesZone),
+                ]),
+                Arc::new(origins),
+            )
+            .expect("the origins align");
+        object
+    }
+
+    fn granted_entry() -> TriggerEntry {
+        TriggerEntry::new(
+            TriggerDefinitionOccurrenceRef::Granted {
+                grant_instance: TriggerGrantInstanceRef(7),
+            },
+            TriggerDefinition::new(TriggerMode::Phase),
+        )
+    }
+
+    #[test]
+    fn clearing_base_triggers_empties_all_three_lists_in_the_same_base_set() {
+        let mut object = object_with_three_triggers(vec![Some(card_origin(0)), None, None]);
+        let base_set = object.trigger_base_set_instance;
+        let next = object.next_trigger_base_set_instance;
+
+        object.clear_trigger_base_definitions();
+
+        assert!(object.base_trigger_definitions.is_empty());
+        assert!(object.base_trigger_printed_origins.is_empty());
+        assert!(object.trigger_definitions.is_empty());
+        assert_eq!(object.trigger_base_set_instance, base_set);
+        assert_eq!(object.next_trigger_base_set_instance, next);
+    }
+
+    #[test]
+    fn retained_base_triggers_keep_their_own_origins() {
+        let mut object =
+            object_with_three_triggers(vec![Some(card_origin(0)), Some(card_origin(1)), None]);
+
+        object.retain_trigger_base_definitions(|trigger| trigger.mode != TriggerMode::Phase);
+
+        assert_eq!(
+            object.base_trigger_printed_origins,
+            [Some(card_origin(1)), None]
+        );
+        assert_eq!(object.validate_trigger_definitions(), Ok(()));
+    }
+
+    #[test]
+    fn retaining_base_triggers_does_not_start_an_origin_list() {
+        let mut object = object_with_three_triggers(Vec::new());
+
+        object.retain_trigger_base_definitions(|trigger| trigger.mode != TriggerMode::Attacks);
+
+        assert_eq!(object.base_trigger_definitions.len(), 2);
+        assert!(object.base_trigger_printed_origins.is_empty());
+        assert_eq!(object.validate_trigger_definitions(), Ok(()));
+    }
+
+    #[test]
+    fn retained_base_triggers_renumber_only_their_own_live_slots() {
+        let mut object = object_with_three_triggers(vec![None, None, None]);
+        let base_set = object.trigger_base_set_instance;
+        let next = object.next_trigger_base_set_instance;
+        // A granted trigger with the same definition as the dropped one, between
+        // the printed slots, and a slot of another base set.
+        let other_set = TriggerEntry::new(
+            TriggerDefinitionOccurrenceRef::Printed {
+                base_set: TriggerBaseSetInstanceRef(next),
+                printed_index: 1,
+            },
+            TriggerDefinition::new(TriggerMode::Attacks),
+        );
+        let mut live: Vec<_> = object.trigger_definitions.iter_all().cloned().collect();
+        live.insert(1, granted_entry());
+        live.push(other_set.clone());
+        object.trigger_definitions = live.into();
+
+        object.retain_trigger_base_definitions(|trigger| trigger.mode != TriggerMode::Phase);
+
+        let printed = |printed_index, mode| {
+            TriggerEntry::new(
+                TriggerDefinitionOccurrenceRef::Printed {
+                    base_set,
+                    printed_index,
+                },
+                TriggerDefinition::new(mode),
+            )
+        };
+        assert_eq!(
+            object.trigger_definitions.as_slice(),
+            [
+                granted_entry(),
+                printed(0, TriggerMode::Attacks),
+                printed(1, TriggerMode::ChangesZone),
+                other_set,
+            ]
+        );
+        assert_eq!(object.trigger_base_set_instance, base_set);
+        assert_eq!(object.next_trigger_base_set_instance, next);
+        assert_eq!(
+            object.validate_trigger_definitions(),
+            Err("printed trigger refers to a noncurrent base set"),
+            "the filter does not make a foreign slot look current"
+        );
+    }
+
+    /// The leftover origins of a permanent that was turned face down are
+    /// cleared at load, and only then: the object is built by hand so that each
+    /// condition can fail alone, which no single real board shows.
+    #[test]
+    fn leftover_face_down_origins_are_cleared_only_when_every_condition_holds() {
+        let stuck = || {
+            let mut object = trigger_test_object();
+            object.face_down = true;
+            let origins = vec![Some(card_origin(0)), Some(card_origin(1))];
+            object.base_trigger_printed_origins = origins.clone();
+            object.back_face = Some(BackFaceData {
+                trigger_definitions: vec![
+                    TriggerDefinition::new(TriggerMode::Phase),
+                    TriggerDefinition::new(TriggerMode::Attacks),
+                ]
+                .into(),
+                trigger_printed_origins: origins,
+                ..Default::default()
+            });
+            object
+        };
+
+        let mut cleared = stuck();
+        assert_eq!(cleared.migrate_legacy_trigger_definitions(), Ok(()));
+        assert!(cleared.base_trigger_printed_origins.is_empty());
+        assert_eq!(cleared.back_face, stuck().back_face);
+        assert_eq!(
+            cleared.trigger_base_set_instance,
+            TriggerBaseSetInstanceRef::INITIAL
+        );
+
+        /// Breaks one condition of the repair.
+        type Breaker = fn(&mut GameObject);
+        let breakers: [(&str, Breaker); 8] = [
+            ("not on the battlefield", |object| object.zone = Zone::Exile),
+            ("face up", |object| object.face_down = false),
+            ("merged", |object| {
+                object.merged_components = vec![ObjectId(2)];
+            }),
+            ("its own component is face down in a pile", |object| {
+                object.component_face_down = Some(true);
+            }),
+            ("has a base trigger", |object| {
+                object.base_trigger_definitions =
+                    Arc::new(vec![TriggerDefinition::new(TriggerMode::Phase)]);
+            }),
+            ("no stored face", |object| object.back_face = None),
+            ("stored face with uneven lists", |object| {
+                let face = object.back_face.as_mut().unwrap();
+                face.trigger_definitions = vec![TriggerDefinition::new(TriggerMode::Phase)].into();
+            }),
+            ("stored face with other origins", |object| {
+                let face = object.back_face.as_mut().unwrap();
+                face.trigger_printed_origins.reverse();
+            }),
+        ];
+        for (what, break_condition) in breakers {
+            let mut object = stuck();
+            break_condition(&mut object);
+            assert_eq!(
+                object.migrate_legacy_trigger_definitions(),
+                Err("copiable trigger origins do not align with the active base set"),
+                "{what}"
+            );
+        }
     }
 
     #[test]

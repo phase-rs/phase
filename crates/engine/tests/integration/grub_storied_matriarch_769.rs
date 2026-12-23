@@ -9885,6 +9885,71 @@ fn untap_designation_change_triggers_celestus_exactly_once() {
     }
 }
 
+#[test]
+fn public_log_day_night_prints_the_new_designation_once() {
+    use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+
+    // CR 731.1: the designation belongs to the game, not the activating player.
+    for (old, new, label) in [
+        (DayNight::Day, DayNight::Night, "night"),
+        (DayNight::Night, DayNight::Day, "day"),
+    ] {
+        let (mut runner, celestus) = board(Phase::PreCombatMain, |s, db| {
+            assert_oracle(db, CELESTUS, CELESTUS_ORACLE);
+            s.add_real_card(P0, CELESTUS, Zone::Battlefield, db)
+        });
+        runner.state_mut().day_night = Some(old);
+        fund(&mut runner, ManaType::Colorless, 3);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: celestus,
+                ability_index: CELESTUS_DAY_NIGHT_ABILITY,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate The Celestus");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("active player passes");
+        let changed = runner
+            .act(GameAction::PassPriority)
+            .expect("settle the designation");
+
+        assert_eq!(runner.state().day_night, Some(new));
+        assert_eq!(changed.events.iter().filter(|event| matches!(
+            event, GameEvent::DayNightChanged { previous: Some(previous), .. } if *previous == old
+        )).count(), 1);
+        let rows: Vec<_> = changed
+            .log_entries
+            .iter()
+            .filter(|row| {
+                row.category == LogCategory::State
+                    && row.presentation.importance == LogImportance::Context
+            })
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("expected one day/night row, got {rows:?}");
+        };
+        assert_eq!(
+            row.segments,
+            [
+                LogSegment::Text("It becomes ".into()),
+                LogSegment::Text(label.into()),
+            ]
+        );
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+
+        each_player_passes(&mut runner, 2);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline Celestus's draw");
+        assert_settled(&runner);
+    }
+}
+
 /// CR 731.1a + CR 603.2c: Celestus's own activation emits one change and one
 /// trigger; accepting "You may draw a card. If you do, discard a card" completes both choices.
 #[test]

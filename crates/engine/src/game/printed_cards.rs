@@ -5960,6 +5960,7 @@ mod tests {
             (
                 crate::types::ability::CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: Default::default(),
                 },
                 "flips_win",
                 "flips_lose",
@@ -6027,7 +6028,7 @@ mod tests {
         )));
         let add_target_repl = Effect::AddTargetReplacement {
             replacement: Box::new(atr_replacement),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         };
         walk_effect(&add_target_repl, &mut names);
 
