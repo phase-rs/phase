@@ -268,8 +268,33 @@ export function slimHandTiltOverhang(rotation: number): { x: number; y: number }
  *  stays on it. */
 const HOLD_PATCH_ABOVE_PX = 4;
 
-/** How far apart the search for a card's painted edge looks first. */
+/** How far apart the search for a card's painted edge looks first: a hit test takes about 0.1 ms in a
+ *  full game, and a card has three rows of up to its width. Only the tip of a tilted neighbour, or of a
+ *  badge on it, can cover less of a row than this. A corner tilted by `a` covers `d * (tan a + cot a)`
+ *  of the row `d` px inside its tip, at least 2 px for every one: 3 px or less only within 1.5 px of
+ *  the tip. Another card's hold patch can taper anywhere: with one out, every pixel is looked at. */
 const HOLD_PATCH_STEP_PX = 4;
+
+/** A row this close to where a neighbour begins or ends is searched pixel by pixel. */
+const HOLD_PATCH_TIP_PX = 2;
+/** Its corners are round (`hand-fan-radius`), so the painted tip lies inside its box, by at most this
+ *  share of the card's width for a tilt of up to 25 degrees. */
+const HOLD_PATCH_TIP_ROUNDING = 0.02;
+
+/** Whether something may cover only a sliver of the row at `y`, by where the other cards of the fan
+ *  and their badges begin and end, tilt included. */
+function sliverTest(card: HTMLElement, reach: number): (y: number) => boolean {
+  if (document.querySelector("[data-hand-hold-patch]")) return () => true;
+  const near = HOLD_PATCH_TIP_PX + reach * HOLD_PATCH_TIP_ROUNDING;
+  const tips = Array.from(document.querySelectorAll("[data-hand-card], [data-zone-fan-card], [data-companion-fan-card]"))
+    .filter((other) => other !== card)
+    .flatMap((other) => [other.querySelector("[data-card-carry]") ?? other, ...other.querySelectorAll("[data-fan-badge]")])
+    .flatMap((part) => {
+      const { top, bottom } = part.getBoundingClientRect();
+      return [top, bottom];
+    });
+  return (y) => tips.some((tip) => Math.abs(tip - y) <= near);
+}
 
 /** The run of `card` that the page shows on one row, around `start`, in layer
  *  coordinates; null when another element is on top there. */
@@ -279,18 +304,20 @@ function paintedRun(
   start: number,
   y: number,
   reach: number,
+  mayBeSliver: (y: number) => boolean,
 ): [number, number] | null {
   const paints = (at: number) => card.contains(document.elementFromPoint(originX + at, y));
   if (!paints(start)) return null;
-  // Steps too short to skip anything a player can press, then halving inside the
-  // last one. A hit test per pixel held up the first frame of the lift.
+  // Short steps, then halving inside the last one: a hit test for every pixel of
+  // every row held up the first frame of the lift.
+  const step = mayBeSliver(y) ? 1 : HOLD_PATCH_STEP_PX;
   const edge = (direction: 1 | -1) => {
     const end = Math.ceil(reach) + 1;
     let shown = 0;
-    let beyond = Math.min(end, HOLD_PATCH_STEP_PX);
+    let beyond = Math.min(end, step);
     while (beyond < end && paints(start + direction * beyond)) {
       shown = beyond;
-      beyond = Math.min(end, beyond + HOLD_PATCH_STEP_PX);
+      beyond = Math.min(end, beyond + step);
     }
     while (beyond - shown > 1) {
       const middle = (shown + beyond) >> 1;
@@ -312,18 +339,19 @@ function paintedShape(
   reach: number,
   stripCenter: number,
 ) {
-  const upper = paintedRun(card, originX, x, upperY, reach);
+  const mayBeSliver = sliverTest(card, reach);
+  const upper = paintedRun(card, originX, x, upperY, reach, mayBeSliver);
   if (!upper) return null;
   // Near a tilted edge the pointer's column can leave the card lower down.
-  const lower = paintedRun(card, originX, x, lowerY, reach)
-    ?? paintedRun(card, originX, stripCenter, lowerY, reach)
-    ?? paintedRun(card, originX, (upper[0] + upper[1]) / 2, lowerY, reach)
+  const lower = paintedRun(card, originX, x, lowerY, reach, mayBeSliver)
+    ?? paintedRun(card, originX, stripCenter, lowerY, reach, mayBeSliver)
+    ?? paintedRun(card, originX, (upper[0] + upper[1]) / 2, lowerY, reach, mayBeSliver)
     ?? upper;
   // Above the next card's top edge the full face can be visible. That
   // upper run cannot define the shared edge below it. Project the edge
   // seen halfway down and at the bar back up to the pointer row.
   if (lowerY > upperY && upper[1] > lower[1]) {
-    const middle = paintedRun(card, originX, (lower[0] + lower[1]) / 2, (upperY + lowerY) / 2, reach);
+    const middle = paintedRun(card, originX, (lower[0] + lower[1]) / 2, (upperY + lowerY) / 2, reach, mayBeSliver);
     if (middle) upper[1] = Math.min(upper[1], 2 * middle[1] - lower[1]);
   }
   return { upper, lower, upperY, lowerY };

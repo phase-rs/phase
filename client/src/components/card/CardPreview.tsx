@@ -1043,7 +1043,8 @@ function CardPreviewInner({
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
   const previousHandSourceRef = useRef<number | null>(null);
-  const previousHandLeftRef = useRef(0);
+  const previousHandCenterRef = useRef(0);
+  const mouseLedRef = useRef(false);
   const previewX = useMotionValue(0);
   const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
   const transformOrigin = touchHoldCard
@@ -1126,27 +1127,33 @@ function CardPreviewInner({
       && handOrigin.objectId !== previousHandSourceRef.current;
 
     const switchesCard = handSourceChanged && previousHandSourceRef.current != null;
+    const handPreviewCenter = handPreviewLeft + previewWidth / 2;
     if (mouseZoomSpeed != null) {
-      // A place that shifts under a zoom on its way (a resize) counts as a new one too.
+      // A middle that shifts under a zoom on its way (a resize, or art that turns out sideways
+      // at the edge of the screen) counts as a new place too.
       const underWay = previousHandSourceRef.current != null
-        && previousHandLeftRef.current !== handPreviewLeft
+        && previousHandCenterRef.current !== handPreviewCenter
         && (glideFromRef.current !== null || previewX.isAnimating());
       if (switchesCard || underWay) {
         // From card to card the open zoom glides on from where it is painted. Its
         // place changes at once and the transform takes up the difference, so
-        // only the transform moves.
+        // only the transform moves. From its middle: a sideways face is wider.
         glideFromRef.current = {
-          x: previewX.get() + previousHandLeftRef.current - handPreviewLeft,
+          x: previewX.get() + previousHandCenterRef.current - handPreviewCenter,
           velocity: glideFromRef.current?.velocity ?? previewX.getVelocity(),
         };
       }
-      previewControls.set({ left: handPreviewLeft });
+      // A finger's hold moves `left` over time, and setting it would not end that.
+      if (!mouseLedRef.current) previewControls.stop();
+      mouseLedRef.current = true;
       previousHandSourceRef.current = handOrigin?.objectId ?? null;
-      previousHandLeftRef.current = handPreviewLeft;
-      // Motion puts a zoom at rest back on its place in the next frame's update:
-      // hold the start again behind it, before that frame is drawn.
+      previousHandCenterRef.current = handPreviewCenter;
+      // Motion puts a zoom at rest back on its place in the next frame's update, a
+      // finger's hold on its old `left` too: hold the start again behind it, before
+      // that frame is drawn.
       const from = glideFromRef.current;
       const hold = () => {
+        previewControls.set({ left: handPreviewLeft });
         if (from) previewX.jump(from.x);
       };
       hold();
@@ -1171,6 +1178,7 @@ function CardPreviewInner({
       };
     }
 
+    mouseLedRef.current = false;
     if (switchesCard && handOrigin != null && movePreview) {
       // A scrubbed card becomes the preview itself: reset the one persistent
       // layer to the new source card's exact fan geometry, then grow it into
@@ -1191,7 +1199,7 @@ function CardPreviewInner({
       ? handOrigin.objectId
       : null;
     glideFromRef.current = null;
-    previousHandLeftRef.current = touchHoldCard ? touchHoldRestLeft : handPreviewLeft;
+    previousHandCenterRef.current = (touchHoldCard ? touchHoldRestLeft : handPreviewLeft) + previewWidth / 2;
     void previewControls.start(
       previewRestingPose(
         touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
@@ -1212,6 +1220,7 @@ function CardPreviewInner({
     mouseZoomSpeed,
     movePreview,
     previewControls,
+    previewWidth,
     previewX,
     shouldReduceMotion,
     touchHoldCard,
