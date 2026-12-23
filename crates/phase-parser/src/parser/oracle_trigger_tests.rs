@@ -3104,6 +3104,29 @@ fn kjeldoran_home_guard_body_is_a_counter_then_a_deserter() {
     assert_eq!(owner, &TargetFilter::Controller);
 }
 
+#[test]
+fn clockwork_beast_body_removes_one_counter_from_itself() {
+    let trigger = parse_trigger_line(
+        "At end of combat, if this creature attacked or blocked this combat, remove a +1/+0 counter from it.",
+        "Clockwork Beast",
+    );
+    let removal = trigger.execute.as_deref().expect("removal instruction");
+    assert_eq!(removal.condition, None);
+    assert_eq!(
+        *removal.effect,
+        Effect::RemoveCounter {
+            counter_type: Some(CounterType::PowerToughness {
+                power: 1,
+                toughness: 0,
+            }),
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+            scope: crate::types::ability::CounterRemovalScope::Single,
+        }
+    );
+    assert!(removal.sub_ability.is_none());
+}
+
 /// CR 608.2c: "Then if" is checked after the counter is put on, so it gates the
 /// sacrifice and the draw and stays out of the trigger condition.
 #[test]
