@@ -4196,8 +4196,9 @@ fn bargain_election(state: &GameState, d: &Declaration<'_>) -> bool {
     }
 }
 
-/// CR 702.166a + CR 702.166c: authenticate the printed instance and its
-/// entire synthesized cost before asking the producer about feasibility.
+/// CR 702.166a + CR 702.166c: authenticate the printed instance before
+/// asking the producer about feasibility. The keyed queue comparison has
+/// already pinned the whole offered cost to the synthesized one.
 pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Option<()> {
     let (d, offered) = keyed_declaration(
         state,
@@ -4210,7 +4211,6 @@ pub(super) fn bargain_declaration(state: &GameState, visible: &[Keyword]) -> Opt
     let face = printed_declaration_face(state, &d)?;
     if head.origin_ordinal != 0
         || head.grant_source.is_some()
-        || *d.cost != crate::database::synthesis::bargain_additional_cost()
         || !declaration_obligations_clear(state, p)
         || super::casting::has_granted_spell_keyword(state, d.player, p.object_id, |k| {
             matches!(k, Keyword::Bargain)
