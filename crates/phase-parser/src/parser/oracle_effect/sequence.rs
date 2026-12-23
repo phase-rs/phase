@@ -20204,7 +20204,11 @@ mod tests {
     /// joins "they each get" or a pump with a rider by "and"; the nearest are the separate
     /// sentences of Synchronized Strike ("They each get +2/+2 until end of turn.") and
     /// Rhystic Shield ("They get an additional +0/+2 until end of turn unless any player
-    /// pays {2}.").
+    /// pays {2}."). Nor does a printed card join the plain "they get +1/+1", "they get
+    /// two poison counters" or "they get an emblem" by "and": the first is worded as in
+    /// Savage Offensive's own sentence ("they get +1/+1 until end of turn"), the second
+    /// as in That Which Was Compleated ("If you do, they get two poison counters."), and
+    /// the emblem string is invented.
     #[test]
     fn bare_and_clause_starts_on_they_anaphoric_continuous_subject() {
         assert!(starts_bare_and_clause(
