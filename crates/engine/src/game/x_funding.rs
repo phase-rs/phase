@@ -59,6 +59,11 @@ pub(super) enum LifeUse {
 struct Funds {
     life: i64,
     mana: u32,
+    /// Life that may be spent on mana symbols. For an automatic payment this is
+    /// capped at the life the player had before tapping: a life gained by a tapped
+    /// mana ability pays the rest of the cost but not a symbol, so the gain can't
+    /// fund both a symbol and itself.
+    life_for_symbols: i64,
 }
 
 /// One way to use a source.
@@ -86,16 +91,17 @@ impl XFunding {
         gained: GainedLife,
         life_use: LifeUse,
     ) -> Self {
-        let life = super::players::team_life_sum(state, player);
+        let starting_life = super::players::team_life_sum(state, player);
         let life_can_run_out = life_use == LifeUse::PaysCost
             || sources
                 .iter()
                 .map(|source| most_life_paid(state, player, source))
                 .sum::<i64>()
-                > life;
+                > starting_life;
         let mut start = Funds {
-            life,
+            life: starting_life,
             mana: other_mana,
+            life_for_symbols: starting_life,
         };
         let mut choices: Vec<Vec<SourceUse>> = Vec::new();
         // The board after the gains counted so far, so two sources that use up the same
@@ -103,7 +109,7 @@ impl XFunding {
         let mut board = Cow::Borrowed(state);
         for source in &sources {
             let uses = if life_can_run_out && source_changes_life(state, source) {
-                source_uses(state, player, source, &mut board, gained)
+                source_uses(state, player, source, &mut board)
             } else {
                 Vec::new()
             };
@@ -133,9 +139,16 @@ impl XFunding {
             next.extend(funds.iter().flat_map(|had| {
                 uses.iter()
                     .filter(|used| used.life_paid == 0 || used.life_paid <= had.life)
-                    .map(|used| Funds {
-                        life: had.life.saturating_add(used.life_change),
-                        mana: had.mana.saturating_add(used.mana),
+                    .map(|used| {
+                        let new_life = had.life.saturating_add(used.life_change);
+                        Funds {
+                            life: new_life,
+                            mana: had.mana.saturating_add(used.mana),
+                            life_for_symbols: match gained {
+                                GainedLife::Spendable => new_life,
+                                GainedLife::TooLate => starting_life.min(new_life),
+                            },
+                        }
                     })
             }));
             funds = unbeaten(next);
@@ -148,8 +161,10 @@ impl XFunding {
     pub(super) fn covers(&self, other_life: i64, least_mana: impl Fn(u32) -> Option<u32>) -> bool {
         self.funds.iter().any(|funds| {
             (other_life == 0 || other_life <= funds.life)
-                && least_mana(symbols_paid_by(funds.life.saturating_sub(other_life)))
-                    .is_some_and(|mana| mana <= funds.mana)
+                && least_mana(symbols_paid_by(
+                    funds.life_for_symbols.saturating_sub(other_life),
+                ))
+                .is_some_and(|mana| mana <= funds.mana)
         })
     }
 
@@ -160,7 +175,7 @@ impl XFunding {
             most.max(
                 funds
                     .mana
-                    .saturating_sub(least_mana(symbols_paid_by(funds.life))),
+                    .saturating_sub(least_mana(symbols_paid_by(funds.life_for_symbols))),
             )
         })
     }
@@ -271,7 +286,6 @@ fn source_uses(
     player: PlayerId,
     source: &ManaSourceYield,
     board: &mut Cow<'_, GameState>,
-    gained: GainedLife,
 ) -> Vec<SourceUse> {
     let mut largest_gain: Option<(i64, GameState)> = None;
     let mut uses: Vec<SourceUse> = Vec::with_capacity(source.abilities.len() + 1);
@@ -295,10 +309,7 @@ fn source_uses(
         uses.push(SourceUse {
             mana,
             life_paid,
-            life_change: match gained {
-                GainedLife::Spendable => life_change,
-                GainedLife::TooLate => life_change.min(0),
-            },
+            life_change,
         });
     }
     if source.tap_payment > 0 {
