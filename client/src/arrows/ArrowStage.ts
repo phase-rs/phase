@@ -236,7 +236,10 @@ export class ArrowStage {
 
   private readonly wake = (): void => {
     this.stillFrames = 0;
-    this.stopWatching ??= watchBoardMotion({ wake: this.wake, wakeAnimated: this.wake, wakeSettled: this.wake });
+    if (!this.stopWatching) {
+      this.stopWatching = watchBoardMotion({ wake: this.wake, wakeAnimated: this.wake, wakeSettled: this.wake });
+      this.seats?.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-seat-held"] });
+    }
     if (this.frame === 0) this.frame = requestAnimationFrame(this.tick);
   };
 
@@ -244,6 +247,9 @@ export class ArrowStage {
    *  change size without anything else happening, and `tick` asks for a report each frame. */
   private readonly sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => this.catchUp());
   private readonly sized = new Set<Element>();
+  /** A seat's still picture can come away after this frame's `tick`: its cards then show
+   *  elsewhere at once, and nothing need have changed size. */
+  private readonly seats = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => this.catchUp());
 
   private watchSizes(): void {
     const wanted = new Set<Element>([document.documentElement, document.body]);
@@ -266,6 +272,7 @@ export class ArrowStage {
   private sleep(): void {
     this.sizes?.disconnect();
     this.sized.clear();
+    this.seats?.disconnect();
     this.stopWatching?.();
     this.stopWatching = null;
   }

@@ -654,6 +654,25 @@ describe("ArrowLayer", () => {
     seat.remove();
   });
 
+  it("is on its card before the next frame when the still picture comes away", async () => {
+    const { giant } = twoAttackers();
+    show(game({ [HILL_GIANT]: ON_JACE }));
+    settle();
+    const seat = document.createElement("div");
+    seat.setAttribute("data-seat-held", "");
+    giant.replaceWith(seat);
+    seat.append(giant);
+    boxes.set(giant, new DOMRect(1000, 700, 160, 120));
+    moved();
+    settle();
+    expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(false);
+    seat.removeAttribute("data-seat-held");
+    await act(async () => {});
+    expect(inside(start("100->o50"), boxes.get(giant)!)).toBe(true);
+    settle();
+    seat.remove();
+  });
+
   it("doesn't follow a creature that left combat to where it went", () => {
     twoAttackers();
     const bears = place("objectId", 20, 250, 200);
