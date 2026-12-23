@@ -1131,7 +1131,8 @@ fn is_equip_slot(definition: &AbilityDefinition) -> bool {
 ///
 /// This is wider than the duplicate's cause, which only fails safe: a token
 /// whose equip came from the token catalog, a last-known copy of a printed
-/// Equipment, and a merged permanent over one also count.
+/// Equipment, a merged permanent over one, and a copy of a printed
+/// non-Equipment that can attach itself (Stasis Cell) also count.
 fn may_hold_token_equip(
     display_source: DisplaySource,
     printed_ref: Option<&PrintedCardRef>,
