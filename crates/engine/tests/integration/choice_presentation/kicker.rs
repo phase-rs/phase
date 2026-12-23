@@ -933,12 +933,14 @@ pub(super) fn queued_and_printed(
         } else if let Some(price) = offspring_price {
             super::offspring::presented(&r, id, price);
             Some(queue_key(&r, id, origin, 0))
+        } else if matches!(origin, Origin::Squad | Origin::Replicate) {
+            Some(super::repeatable::admitted(&r, id, origin, 0))
         } else {
             Some(queued(&r, id, origin, 0))
         };
         answer(&mut r, i);
         if i == 0 && matches!(origin, Origin::Squad | Origin::Replicate) {
-            assert_eq!(Some(queued(&r, id, origin, 1)), key);
+            assert_eq!(Some(super::repeatable::admitted(&r, id, origin, 1)), key);
             answer(&mut r, 1);
         }
         payment(&mut r, &[fodder]);
@@ -2251,11 +2253,17 @@ fn forage_kicker_baseline() {
 fn legacy_repeat() {
     let (s, id) = board("Arco-Flagellant", "CCCCCCB");
     let r = start(s, id);
-    let key = queued(&r, id, Origin::Squad, 0);
+    let key = super::repeatable::admitted(&r, id, Origin::Squad, 0);
     let mut loaded = restore(checkpoint(r.state()));
-    assert_eq!(queued(&loaded, id, Origin::Squad, 0), key);
+    assert_eq!(
+        super::repeatable::admitted(&loaded, id, Origin::Squad, 0),
+        key
+    );
     answer(&mut loaded, 0);
-    assert_eq!(queued(&loaded, id, Origin::Squad, 1), key);
+    assert_eq!(
+        super::repeatable::admitted(&loaded, id, Origin::Squad, 1),
+        key
+    );
     answer(&mut loaded, 1);
     finished(&loaded, id, &[], 5);
 }
