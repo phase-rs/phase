@@ -46475,6 +46475,152 @@ fn static_gaeas_liege_full_oracle_dispatch() {
     );
 }
 
+// SHAPE: CR 303.4m + CR 113.10: all the grants on the enchanted permanent
+// belong to its one continuous effect, separate from the Aura's other text.
+#[test]
+fn enchanted_inline_animation_grants() {
+    use crate::types::card_type::SubtypeSet;
+    use crate::types::replacements::ReplacementEvent;
+    use ContinuousModification as Modification;
+
+    let parse = |name, text| {
+        crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &["Enchant".into()],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        )
+    };
+    enum Rider {
+        None,
+        Dies,
+        Destroy,
+    }
+    for (name, text, (power, toughness), color, subtype, grants, rider) in [
+        (
+            "Awaken the Ancient",
+            "Enchant Mountain\nEnchanted Mountain is a 7/7 red Giant creature with haste. It's still a land.",
+            (7, 7), Some(ManaColor::Red), "Giant", vec![Keyword::Haste], Rider::None,
+        ),
+        (
+            "Crackling Emergence",
+            "Enchant land you control\nEnchanted land is a 3/3 red Spirit creature with haste. It's still a land.\nIf enchanted land would be destroyed, instead sacrifice this Aura and that land gains indestructible until end of turn.",
+            (3, 3), Some(ManaColor::Red), "Spirit", vec![Keyword::Haste], Rider::Destroy,
+        ),
+        (
+            "Crusher Zendikon",
+            "Enchant land\nEnchanted land is a 4/2 red Beast creature with trample. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (4, 2), Some(ManaColor::Red), "Beast", vec![Keyword::Trample], Rider::Dies,
+        ),
+        (
+            "Guardian Zendikon",
+            "Enchant land\nEnchanted land is a 2/6 white Wall creature with defender. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (2, 6), Some(ManaColor::White), "Wall", vec![Keyword::Defender], Rider::Dies,
+        ),
+        (
+            "Harmonious Emergence",
+            "Enchant land you control\nEnchanted land is a 4/5 green Spirit creature with vigilance and haste. It's still a land.\nIf enchanted land would be destroyed, instead sacrifice this Aura and that land gains indestructible until end of turn.",
+            (4, 5), Some(ManaColor::Green), "Spirit", vec![Keyword::Vigilance, Keyword::Haste], Rider::Destroy,
+        ),
+        (
+            "Nissa's Zendikon",
+            "Enchant land\nEnchanted land is a 4/4 Elemental creature with reach and haste. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (4, 4), None, "Elemental", vec![Keyword::Reach, Keyword::Haste], Rider::Dies,
+        ),
+        (
+            "Wind Zendikon",
+            "Enchant land\nEnchanted land is a 2/2 blue Elemental creature with flying. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (2, 2), Some(ManaColor::Blue), "Elemental", vec![Keyword::Flying], Rider::Dies,
+        ),
+        (
+            "Corrupted Zendikon",
+            "Enchant land\nEnchanted land is a 3/3 black Ooze creature. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (3, 3), Some(ManaColor::Black), "Ooze", vec![], Rider::Dies,
+        ),
+    ] {
+        let parsed = parse(name, text);
+        let [animation] = parsed.statics.as_slice() else {
+            panic!("{name}: expected one animation, got {parsed:?}");
+        };
+        // CR 702.5a: only the Enchant restriction carries "you control".
+        let subject = match rider {
+            Rider::None => TypedFilter::new(TypeFilter::Subtype("Mountain".into())),
+            Rider::Dies | Rider::Destroy => TypedFilter::new(TypeFilter::Land),
+        };
+        let enchant = match rider {
+            Rider::Destroy => subject.clone().controller(ControllerRef::You),
+            Rider::None | Rider::Dies => subject.clone(),
+        };
+        assert_eq!(parsed.extracted_keywords, [Keyword::Enchant(TargetFilter::Typed(enchant))], "{name}");
+        assert_eq!(animation.mode, StaticMode::Continuous, "{name}");
+        assert_eq!(animation.affected, Some(TargetFilter::Typed(subject.properties(vec![FilterProp::EnchantedBy]))), "{name}");
+
+        // CR 205.1b: "still a land" retains all types and subtypes.
+        let mut expected = vec![
+            Modification::AddType { core_type: CoreType::Creature },
+            Modification::AddType { core_type: CoreType::Land },
+        ];
+        // CR 105.3 + CR 613.4b: set only stated colors and set both base stats.
+        if let Some(color) = color {
+            expected.push(Modification::SetColor { colors: vec![color] });
+        }
+        expected.push(Modification::SetPower { value: power });
+        expected.push(Modification::SetToughness { value: toughness });
+        expected.extend(grants.into_iter().map(|keyword| Modification::AddKeyword { keyword }));
+        expected.push(Modification::AddSubtype { subtype: subtype.into() });
+        assert_eq!(animation.modifications, expected, "{name}");
+
+        // CR 700.4 + CR 614.1a: death triggers and destruction replacements
+        // must remain separate from the continuous effect.
+        assert_eq!(parsed.triggers.len(), usize::from(matches!(rider, Rider::Dies)), "{name}");
+        assert_eq!(parsed.replacements.len(), usize::from(matches!(rider, Rider::Destroy)), "{name}");
+        match rider {
+            Rider::None => {}
+            Rider::Dies => {
+                let trigger = &parsed.triggers[0];
+                assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+                assert_eq!(trigger.valid_card, Some(TargetFilter::AttachedTo));
+                assert_eq!(trigger.origin, Some(Zone::Battlefield));
+                assert_eq!(trigger.destination, Some(Zone::Graveyard));
+            }
+            Rider::Destroy => {
+                let replacement = &parsed.replacements[0];
+                assert_eq!(replacement.event, ReplacementEvent::Destroy);
+                assert_eq!(replacement.valid_card, Some(TargetFilter::AttachedTo));
+            }
+        }
+    }
+
+    // CR 205.1a + CR 113.10: the trailing base-P/T form can replace
+    // types and abilities, with the new subtype and keyword surviving.
+    let mutation = parse(
+        "Darksteel Mutation",
+        "Enchant creature\nEnchanted creature is an Insect artifact creature with base power and toughness 0/1 and has indestructible, and it loses all other abilities, card types, and creature types.",
+    );
+    assert_eq!(mutation.statics.len(), 1);
+    assert_eq!(
+        mutation.statics[0].modifications,
+        [
+            Modification::SetCardTypes {
+                core_types: vec![CoreType::Artifact, CoreType::Creature]
+            },
+            Modification::SetPower { value: 0 },
+            Modification::SetToughness { value: 1 },
+            Modification::RemoveAllAbilities,
+            Modification::RemoveAllSubtypes {
+                set: SubtypeSet::Creature
+            },
+            Modification::AddKeyword {
+                keyword: Keyword::Indestructible
+            },
+            Modification::AddSubtype {
+                subtype: "Insect".into()
+            },
+        ]
+    );
+}
+
 // CR 205.1a + CR 205.1b: a type-replacing Aura with a retention clause keeps
 // the retained card type (Corrupted Zendikon: "It's still a land.") in both
 // the standalone-sentence and relative-clause spellings.
