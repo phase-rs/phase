@@ -28148,19 +28148,21 @@ mod state_transport_derived_tests {
     }
 
     /// The names of `cards` in what a spectator is sent on joining now, and in the update that
-    /// carries `events`.
+    /// carries the `events` and `log` of the last action.
     fn names_sent_to_a_spectator(
         session: &GameSession,
         key: &server_core::FullSessionKey,
         events: &[GameEvent],
+        log: &[GameLogEntry],
         cards: &[&str],
     ) -> Vec<String> {
+        assert!(!log.is_empty(), "reach: the action has log entries");
         let joined = build_spectator_game_started_message(session).unwrap();
         let update = build_spectator_state_update_message(
             key,
             &session.state,
             events,
-            &[],
+            log,
             session.state_revision,
         )
         .unwrap();
@@ -28216,13 +28218,14 @@ mod state_transport_derived_tests {
             &session,
             &table.key,
             &result.1,
+            &result.3,
             &["Shivan Dragon", "Serra Angel"],
         );
         assert!(leaks.is_empty(), "{leaks:#?}");
     }
 
     /// CR 800.4a: a hero who concedes takes their hand out of the game. The spectator does not
-    /// get to read it on the way, neither in the state nor in the events.
+    /// get to read it on the way, neither in the state nor in the events or the log.
     #[tokio::test]
     async fn an_archenemy_spectator_is_not_sent_the_hand_of_a_hero_who_concedes() {
         let table = archenemy_table().await;
@@ -28248,7 +28251,8 @@ mod state_transport_derived_tests {
         );
         assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
 
-        let leaks = names_sent_to_a_spectator(&session, &table.key, &result.1, &["Serra Angel"]);
+        let leaks =
+            names_sent_to_a_spectator(&session, &table.key, &result.1, &result.3, &["Serra Angel"]);
         assert!(leaks.is_empty(), "{leaks:#?}");
     }
 

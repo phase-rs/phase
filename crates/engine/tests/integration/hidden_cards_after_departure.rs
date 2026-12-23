@@ -202,9 +202,19 @@ impl Departure {
         );
     }
 
-    /// `viewers` read the card in the state and, where the engine reports that it left, are told
-    /// so by name.
+    /// `viewers` read the card in the state and are told by name that it left.
     fn assert_still_named(&self, id: ObjectId, viewers: &[PlayerId]) {
+        let name = &self.state.objects[&id].name;
+        assert!(
+            reports_departure(&self.events, id, name),
+            "reach: the engine reports that {name} left"
+        );
+        self.assert_named_as_reported(id, viewers);
+    }
+
+    /// `viewers` read the card in the state, and are told by name that it left if the engine
+    /// reports that at all.
+    fn assert_named_as_reported(&self, id: ObjectId, viewers: &[PlayerId]) {
         let name = &self.state.objects[&id].name;
         for &viewer in viewers {
             assert_eq!(
@@ -607,10 +617,13 @@ fn assert_only_public_cards_are_named(
         if zone == Zone::Exile {
             assert_eq!(departure.state.objects[&id].name, name);
             assert_eq!(departure.state.objects[&id].zone, Zone::Exile);
+            // This card was in exile already. Whether the engine reports a move for it is not
+            // settled here, only that everybody is told the same as the engine reports.
+            departure.assert_named_as_reported(id, &everybody);
         } else {
             departure.assert_left(P1, id, name, zone);
+            departure.assert_still_named(id, &everybody);
         }
-        departure.assert_still_named(id, &everybody);
         assert_eq!(unseated.objects[&id].name, name);
     }
 
@@ -1236,12 +1249,35 @@ fn assert_put_into_its_graveyard_for_all_to_see(state: GameState, card: ObjectId
 
 #[test]
 fn a_leavers_card_is_a_card_back_while_it_is_offered_as_a_target() {
-    let (state, [dragon, angel]) = leavers_cards_as_targets();
+    let (mut state, [dragon, angel]) = leavers_cards_as_targets();
+    bind_interaction_authority(
+        &mut state,
+        InteractionSessionId("leavers-card-as-target".to_string()),
+    )
+    .expect("the session binds");
     let mut leaks = Vec::new();
     for viewer in [P0, P2, WATCHER] {
+        let copy = filter_state_for_viewer(&state, viewer);
+        // The choices are sent beside the state, not in it.
+        let interaction = derive_viewer_interaction(&state, &copy, viewer);
+        assert_eq!(
+            !interaction.opportunities.is_empty(),
+            viewer == P0,
+            "reach: P0 alone is offered the target choice"
+        );
+        let copy_json = serde_json::to_string(&copy).expect("the state serializes");
+        let interaction_json =
+            serde_json::to_string(&interaction).expect("the interaction serializes");
         for card in [dragon, angel] {
-            if viewed_name(&state, viewer, card) != HIDDEN {
-                leaks.push(format!("{viewer:?} reads {}", state.objects[&card].name));
+            let name = &state.objects[&card].name;
+            if copy.objects[&card].name != HIDDEN {
+                leaks.push(format!("{viewer:?} reads {name} on the card"));
+            }
+            if copy_json.contains(name.as_str()) {
+                leaks.push(format!("{viewer:?} reads {name} in the state"));
+            }
+            if interaction_json.contains(name.as_str()) {
+                leaks.push(format!("{viewer:?} reads {name} in the interaction"));
             }
         }
     }
