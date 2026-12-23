@@ -48313,7 +48313,7 @@ mod dandan_read_sweep_tests {
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )
         };

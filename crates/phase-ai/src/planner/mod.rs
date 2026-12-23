@@ -6919,7 +6919,7 @@ pub(crate) mod tests {
                 replacement: Box::new(
                     ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             };
             state
         };
