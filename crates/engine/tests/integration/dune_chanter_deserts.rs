@@ -23,6 +23,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{ActionResult, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -84,6 +85,18 @@ fn add_dune_chanter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
         .id()
 }
 
+fn add_dune_chanter_to_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Dune Chanter", 2, 3)
+        .with_subtypes(vec!["Plant", "Druid"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .from_oracle_text_with_keywords(&["Mill", "Reach"], DUNE_CHANTER)
+        .id()
+}
+
 fn add_teferi(scenario: &mut GameScenario) -> ObjectId {
     scenario
         .add_creature(P0, "Teferi, Mage of Zhalfir", 3, 4)
@@ -126,6 +139,15 @@ fn add_mana(scenario: &mut GameScenario, player: PlayerId, colors: &[ManaType]) 
 fn assert_subtypes(runner: &GameRunner, id: ObjectId, expected: &[&str], what: &str) {
     assert_eq!(
         runner.state().objects[&id].card_types.subtypes,
+        expected,
+        "{what}"
+    );
+}
+
+#[track_caller]
+fn assert_core_types(runner: &GameRunner, id: ObjectId, expected: &[CoreType], what: &str) {
+    assert_eq!(
+        runner.state().objects[&id].card_types.core_types,
         expected,
         "{what}"
     );
@@ -233,6 +255,17 @@ fn activate_mill(runner: &mut GameRunner, chanter: ObjectId) {
         .position(|ability| ability.kind == AbilityKind::Activated)
         .expect("Dune Chanter has an activated ability");
     runner.activate(chanter, index).resolve();
+}
+
+#[track_caller]
+fn play_land(runner: &mut GameRunner, land: ObjectId) {
+    let card_id = runner.state().objects[&land].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .expect("playing the land must be legal");
 }
 
 /// Attacks P1 with `yuma` alone and stops at Yuma's "you may sacrifice a land".
@@ -466,15 +499,7 @@ fn deserts_follow_dune_chanters_controller() {
 fn a_graveyard_land_becomes_a_desert_when_dune_chanter_enters() {
     let mut scenario = board();
     let forest = scenario.add_real_card(P0, "Forest", Zone::Graveyard, db());
-    let chanter = scenario
-        .add_creature_to_hand(P0, "Dune Chanter", 2, 3)
-        .with_subtypes(vec!["Plant", "Druid"])
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Green],
-            generic: 2,
-        })
-        .from_oracle_text_with_keywords(&["Mill", "Reach"], DUNE_CHANTER)
-        .id();
+    let chanter = add_dune_chanter_to_hand(&mut scenario);
     add_mana(
         &mut scenario,
         P0,
@@ -546,6 +571,354 @@ fn a_stolen_land_is_a_desert_by_control_then_by_ownership() {
         assert_subtypes(&runner, forest, subtypes, "in P1's graveyard");
         assert_eq!(token_controllers(&runner, "Plant Warrior"), tokens);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Order against other effects that change land types
+// ---------------------------------------------------------------------------
+
+/// CR 613.8a + CR 613.8b: Ashaya changes which permanents are lands, so Dune
+/// Chanter's effect depends on Ashaya's and applies after it in either entry
+/// order. Ashaya reads only the creature card type, which Desert never changes.
+#[test]
+fn creatures_ashaya_makes_lands_are_deserts_in_either_entry_order() {
+    for chanter_first in [true, false] {
+        let mut scenario = board();
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let newer = if chanter_first {
+            add_dune_chanter(&mut scenario, P0);
+            scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Hand, db())
+        } else {
+            scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db());
+            add_dune_chanter_to_hand(&mut scenario)
+        };
+        add_mana(&mut scenario, P0, &[ManaType::Green; 5]);
+        let mut runner = scenario.build();
+
+        runner.cast(newer).resolve();
+
+        assert_zone(&runner, newer, Zone::Battlefield, "the newer permanent");
+        assert_subtypes(
+            &runner,
+            bears,
+            &["Bear", "Forest", "Desert"],
+            &format!("Dune Chanter first: {chanter_first}"),
+        );
+    }
+}
+
+/// CR 305.7 + CR 613.7: Jinx's newer "becomes the basic land type" replaces every
+/// land type, Desert included. The land stays a land, so there is no dependency.
+#[test]
+fn a_later_basic_land_type_setter_removes_desert() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let jinx = scenario.add_real_card(P0, "Jinx", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Colorless]);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(jinx)
+        .target_object(forest)
+        .choose_option("Island")
+        .resolve();
+
+    assert_subtypes(&runner, forest, &["Island"], "the jinxed Forest");
+    assert_subtypes(&runner, other, DESERT_FOREST, "your other Forest");
+}
+
+/// CR 305.7 + CR 613.8a: Jinx on Urborg, Tomb of Yawgmoth removes the ability
+/// that makes each land a Swamp. That changes the existence of Urborg's effect,
+/// so Urborg's effect waits for Jinx's although it is older, and never applies.
+#[test]
+fn a_basic_land_type_setter_on_urborg_ends_its_effect() {
+    let mut scenario = board();
+    let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let jinx = scenario.add_real_card(P0, "Jinx", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Blue, ManaType::Colorless]);
+    let mut runner = scenario.build();
+
+    let committed = runner
+        .cast(jinx)
+        .target_object(urborg)
+        .choose_option("Island")
+        .commit();
+    assert_eq!(
+        committed.state().objects[&forest].card_types.subtypes,
+        ["Forest", "Swamp"],
+        "Urborg's effect is live while Jinx is on the stack"
+    );
+    committed.resolve();
+
+    assert_subtypes(&runner, urborg, &["Island"], "the jinxed Urborg");
+    assert_subtypes(&runner, forest, FOREST, "the other land");
+}
+
+/// CR 613.8a + CR 205.1: Life and Limb makes each Saproling a land, so Dune
+/// Chanter's effect waits for it in either entry order. Life and Limb reads the
+/// Forest and Saproling subtypes, which Desert never changes, so the two are no
+/// dependency loop.
+#[test]
+fn saprolings_life_and_limb_makes_lands_are_deserts_in_either_entry_order() {
+    for chanter_first in [true, false] {
+        let mut scenario = board();
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        let sprout = scenario.add_real_card(P0, "Sprout", Zone::Hand, db());
+        let newer = if chanter_first {
+            add_dune_chanter(&mut scenario, P0);
+            scenario.add_real_card(P0, "Life and Limb", Zone::Hand, db())
+        } else {
+            scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
+            add_dune_chanter_to_hand(&mut scenario)
+        };
+        add_mana(&mut scenario, P0, &[ManaType::Green; 5]);
+        let mut runner = scenario.build();
+
+        runner.cast(sprout).resolve();
+        let saprolings: Vec<ObjectId> = runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| runner.state().objects[id].is_token)
+            .collect();
+        let [saproling] = saprolings[..] else {
+            panic!("Sprout creates one token, got {saprolings:?}");
+        };
+        runner.cast(newer).resolve();
+
+        let order = format!("Dune Chanter first: {chanter_first}");
+        assert_zone(&runner, newer, Zone::Battlefield, &order);
+        assert_subtypes(
+            &runner,
+            saproling,
+            &["Saproling", "Forest", "Desert"],
+            &order,
+        );
+        assert_subtypes(&runner, forest, &["Forest", "Saproling", "Desert"], &order);
+    }
+}
+
+/// CR 613.8a + CR 205.1a: Imprisoned in the Moon replaces a creature's card types
+/// with land, so Dune Chanter's effect waits for it in either entry order.
+#[test]
+fn a_creature_imprisoned_in_the_moon_is_a_desert_in_either_entry_order() {
+    for chanter_first in [true, false] {
+        let mut scenario = board();
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let imprisoned = scenario.add_real_card(P0, "Imprisoned in the Moon", Zone::Hand, db());
+        let chanter = if chanter_first {
+            add_dune_chanter(&mut scenario, P0)
+        } else {
+            add_dune_chanter_to_hand(&mut scenario)
+        };
+        let mut mana = vec![ManaType::Blue; 3];
+        mana.extend([ManaType::Green; 3]);
+        add_mana(&mut scenario, P0, &mana);
+        let mut runner = scenario.build();
+
+        runner.cast(imprisoned).target_object(bears).resolve();
+        if !chanter_first {
+            runner.cast(chanter).resolve();
+        }
+
+        let order = format!("Dune Chanter first: {chanter_first}");
+        assert_zone(&runner, chanter, Zone::Battlefield, &order);
+        assert_core_types(&runner, bears, &[CoreType::Land], &order);
+        assert_subtypes(&runner, bears, &["Desert"], &order);
+    }
+}
+
+/// CR 205.1b + CR 613.8a: "It's still a land" on an animated Treetop Village makes
+/// nothing a land that wasn't one, so Dune Chanter's effect doesn't wait for it
+/// and stays before Jinx's newer effect on another land.
+#[test]
+fn animating_a_land_does_not_restore_desert_on_a_jinxed_land() {
+    let mut scenario = board();
+    add_dune_chanter(&mut scenario, P0);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let village = scenario.add_real_card(P0, "Treetop Village", Zone::Battlefield, db());
+    let jinx = scenario.add_real_card(P0, "Jinx", Zone::Hand, db());
+    add_mana(
+        &mut scenario,
+        P0,
+        &[
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Green,
+            ManaType::Colorless,
+        ],
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .cast(jinx)
+        .target_object(forest)
+        .choose_option("Island")
+        .resolve();
+    runner.activate(village, 1).resolve();
+
+    assert_subtypes(&runner, forest, &["Island"], "the jinxed Forest");
+    assert_core_types(
+        &runner,
+        village,
+        &[CoreType::Land, CoreType::Creature],
+        "the animated Treetop Village",
+    );
+    assert_subtypes(&runner, village, &["Desert", "Ape"], "Treetop Village");
+}
+
+/// CR 305.7 + CR 613.8a: Blood Moon removes Urborg's ability, so Urborg's effect
+/// waits for Blood Moon's in either timestamp order and never applies.
+#[test]
+fn blood_moon_ends_urborg_in_either_timestamp_order() {
+    for urborg_first in [true, false] {
+        let mut scenario = board();
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        let (urborg_zone, moon_zone) = if urborg_first {
+            (Zone::Battlefield, Zone::Hand)
+        } else {
+            (Zone::Hand, Zone::Battlefield)
+        };
+        let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", urborg_zone, db());
+        let moon = scenario.add_real_card(P0, "Blood Moon", moon_zone, db());
+        add_mana(&mut scenario, P0, &[ManaType::Red; 3]);
+        let mut runner = scenario.build();
+
+        if urborg_first {
+            let committed = runner.cast(moon).commit();
+            assert_eq!(
+                committed.state().objects[&forest].card_types.subtypes,
+                ["Forest", "Swamp"],
+                "Urborg's effect is live while Blood Moon is on the stack"
+            );
+            committed.resolve();
+        } else {
+            play_land(&mut runner, urborg);
+        }
+
+        let order = format!("Urborg first: {urborg_first}");
+        assert_zone(&runner, urborg, Zone::Battlefield, &order);
+        assert_zone(&runner, moon, Zone::Battlefield, &order);
+        assert_subtypes(&runner, urborg, &["Mountain"], &order);
+        assert_subtypes(&runner, forest, FOREST, &order);
+    }
+}
+
+/// CR 613.8c: Ashaya makes Dune Chanter a nonbasic land, and only then does Blood
+/// Moon apply to it. From that point Dune Chanter's effect depends on Blood
+/// Moon's, which removes the ability that generates it (CR 305.7). Ashaya loses
+/// the ability that sets its power and toughness too; Glorious Anthem keeps it
+/// on the battlefield.
+#[test]
+fn blood_moon_ends_a_dune_chanter_ashaya_makes_a_land() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    let ashaya = scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let moon = scenario.add_real_card(P0, "Blood Moon", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Red; 3]);
+    let mut runner = scenario.build();
+
+    let committed = runner.cast(moon).commit();
+    assert_eq!(
+        committed.state().objects[&chanter].card_types.subtypes,
+        ["Plant", "Druid", "Forest", "Desert"],
+        "both effects are live while Blood Moon is on the stack"
+    );
+    committed.resolve();
+
+    assert_subtypes(
+        &runner,
+        chanter,
+        &["Plant", "Druid", "Mountain"],
+        "Dune Chanter",
+    );
+    assert_subtypes(&runner, ashaya, &["Elemental", "Mountain"], "Ashaya");
+    assert_subtypes(&runner, forest, FOREST, "the basic Forest");
+}
+
+/// CR 305.7 + CR 613.8a: Song of the Dryads on Dune Chanter sets its land type,
+/// so Dune Chanter's older effect waits for the Song's and never applies.
+#[test]
+fn song_of_the_dryads_on_dune_chanter_ends_its_effect() {
+    let mut scenario = board();
+    let chanter = add_dune_chanter(&mut scenario, P0);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Green; 3]);
+    let mut runner = scenario.build();
+
+    let committed = runner.cast(song).target_object(chanter).commit();
+    assert_eq!(
+        committed.state().objects[&forest].card_types.subtypes,
+        DESERT_FOREST,
+        "Dune Chanter's effect is live while the Song is on the stack"
+    );
+    committed.resolve();
+
+    assert_core_types(&runner, chanter, &[CoreType::Land], "Dune Chanter");
+    assert_subtypes(&runner, chanter, FOREST, "Dune Chanter");
+    assert_subtypes(&runner, forest, FOREST, "the other land");
+}
+
+/// CR 613.8a: dependencies between other printed effects that change types stay.
+/// Each row's first card reads what the second writes, and is the older one.
+#[test]
+fn an_older_effect_waits_for_the_newer_one_that_changes_what_it_applies_to() {
+    // Kormus Bell reads the Swamp subtype Urborg adds.
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Kormus Bell", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let urborg = scenario.add_real_card(P0, "Urborg, Tomb of Yawgmoth", Zone::Hand, db());
+    let mut runner = scenario.build();
+    play_land(&mut runner, urborg);
+    assert_subtypes(&runner, forest, &["Forest", "Swamp"], "with Urborg");
+    assert_core_types(
+        &runner,
+        forest,
+        &[CoreType::Land, CoreType::Creature],
+        "Kormus Bell animates the new Swamp",
+    );
+
+    // Blood Moon reads the land card type Ashaya adds. Ashaya loses its abilities
+    // (CR 305.7); Glorious Anthem keeps its toughness above 0.
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Blood Moon", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let ashaya = scenario.add_real_card(P0, "Ashaya, Soul of the Wild", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Green; 5]);
+    let mut runner = scenario.build();
+    runner.cast(ashaya).resolve();
+    assert_core_types(
+        &runner,
+        bears,
+        &[CoreType::Creature, CoreType::Land],
+        "Ashaya makes Grizzly Bears a land",
+    );
+    assert_subtypes(&runner, bears, &["Bear", "Mountain"], "under Blood Moon");
+
+    // Life and Limb reads the Forest subtype Song of the Dryads sets. The Song
+    // reads only "permanent", which Life and Limb never changes.
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    add_mana(&mut scenario, P0, &[ManaType::Green; 3]);
+    let mut runner = scenario.build();
+    runner.cast(song).target_object(bears).resolve();
+    assert_core_types(
+        &runner,
+        bears,
+        &[CoreType::Land, CoreType::Creature],
+        "Life and Limb animates the new Forest",
+    );
+    assert_subtypes(&runner, bears, &["Forest", "Saproling"], "the new Forest");
 }
 
 // ---------------------------------------------------------------------------
