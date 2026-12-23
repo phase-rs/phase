@@ -401,6 +401,7 @@ fn install_copy_values(
             // CR 614.16: copy-entry exceptions are entering-with-counters
             // placements (replacement-driven entry modification).
             cause: CounterCause::ReplacementOrPrevention,
+            ability_tag: None,
         })
         .collect();
         for (index, addition) in additions.iter().cloned().enumerate() {
@@ -410,6 +411,7 @@ fn install_copy_values(
                 counter_type,
                 count,
                 cause,
+                ability_tag: _,
             } = addition
             else {
                 continue;
@@ -3100,7 +3102,7 @@ mod tests {
             ContinuousModification, ControllerRef, StaticDefinition, TypedFilter,
         };
         use crate::types::keywords::PartnerType;
-        use crate::types::statics::StaticMode;
+        use crate::types::statics::{RuleModExemptionAction, StaticMode};
 
         let mut state = GameState::new_two_player(42);
         let target = create_creature(&mut state, 1, PlayerId(0), "Target Bear", 2, 2);
@@ -3109,12 +3111,13 @@ mod tests {
         {
             let src = state.objects.get_mut(&source).unwrap();
             src.base_keywords = vec![Keyword::Partner(PartnerType::Generic)];
-            src.base_static_definitions = Arc::new(vec![StaticDefinition::new(
-                StaticMode::LegendRuleDoesntApply,
-            )
-            .affected(TargetFilter::Typed(
-                TypedFilter::default().controller(ControllerRef::You),
-            ))]);
+            src.base_static_definitions =
+                Arc::new(vec![StaticDefinition::new(StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                })
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                ))]);
         }
 
         let ability = ResolvedAbility::new(
@@ -3152,13 +3155,15 @@ mod tests {
         assert!(
             check_static_ability(
                 &state,
-                StaticMode::LegendRuleDoesntApply,
+                StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                },
                 &StaticCheckContext {
                     target_id: Some(source),
                     ..Default::default()
                 },
             ),
-            "LegendRuleDoesntApply static must be retained on the copy"
+            "legend-rule RuleModExemption static must be retained on the copy"
         );
     }
 

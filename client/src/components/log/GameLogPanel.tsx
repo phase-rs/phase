@@ -8,6 +8,7 @@ import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { isOpenlyNamed } from "../../viewmodel/cardProps.ts";
 import {
   filterLogByView,
   timelineRowSeq,
@@ -72,6 +73,7 @@ export function GameLogPanel() {
   const setLogPanelOpenByUser = useUiStore((s) => s.setLogPanelOpenByUser);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const hasGame = useGameStore((s) => s.gameState !== null);
   const isMobile = useIsMobile();
 
   const [view, setView] = useState<LogView>("timeline");
@@ -134,15 +136,20 @@ export function GameLogPanel() {
   // ride a backup onto a phone. Only a check at the point of consumption is
   // device-correct — and that matters MORE now the value is written
   // automatically on every user toggle.
-  const seededSessionRef = useRef<number | null>(null);
+  // The page takes clicks while a game is still loading, and the arriving game
+  // installs under a new generation. The panel was already seeded for that load
+  // (`null`), so the arrival must not overwrite a log the user opened meanwhile.
+  const seededSessionRef = useRef<number | null | undefined>(undefined);
   // Seed before the first paint. A passive effect let a menu click briefly open
   // the panel and then overwrite that user action with the prior session's
   // remembered choice.
   useLayoutEffect(() => {
-    if (seededSessionRef.current === gameSessionGeneration) return;
-    seededSessionRef.current = gameSessionGeneration;
+    const session = hasGame ? gameSessionGeneration : null;
+    const seededSession = seededSessionRef.current;
+    seededSessionRef.current = session;
+    if (seededSession === session || seededSession === null) return;
     setLogPanelOpen(!isMobile && logPanelLastChoice === "open");
-  }, [gameSessionGeneration, isMobile, logPanelLastChoice, setLogPanelOpen]);
+  }, [gameSessionGeneration, hasGame, isMobile, logPanelLastChoice, setLogPanelOpen]);
 
   useEffect(() => {
     if (isGameOver) setLogPanelOpen(true);
@@ -231,8 +238,12 @@ export function GameLogPanel() {
   }, []);
 
   const inspectLogCardSticky = useCallback(
-    (objectId: ObjectId, fallbackCardName: string, pointerType?: string) => {
-      inspectObjectSticky(objectId, 0, "cursor", fallbackCardName, undefined, undefined, pointerType);
+    (objectId: ObjectId, cardName: string, pointerType?: string) => {
+      // The entry names a card at one moment. If its object is hidden or another card by now, the name opens the card it names.
+      const object = useGameStore.getState().gameState?.objects[objectId];
+      // An entry about a face-down card names nothing, so it opens the object itself.
+      const target = !object || !cardName || isOpenlyNamed(object, cardName) ? objectId : cardName;
+      inspectObjectSticky(target, 0, "cursor", cardName || undefined, undefined, undefined, pointerType);
     },
     [inspectObjectSticky],
   );
@@ -277,7 +288,7 @@ export function GameLogPanel() {
           // A banner plus the top safe inset can push the fallback into the
           // log. Reserve its lane through scrolling. Keep header padding
           // unchanged because it measures the space available without the tab.
-          className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[--restore-end:calc(max(64px,3rem_+_2px)_+_48px_+_env(safe-area-inset-left,0px))] [body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[&>div:not([data-log-header])]:pl-[var(--restore-end)]! relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
+          className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[--restore-end:calc(max(64px,3rem_+_2px)_+_48px_+_env(safe-area-inset-left,0px))] [body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[&>div:not([data-log-header])]:pl-[var(--restore-end)]! relative flex h-[min(50dvh,28rem)] min-[640px]:max-lg:portrait:h-[min(30dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
           <div data-log-header="" className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))]">
             <h3 className="ml-[max(0px,var(--restore-end,0px)_-_12px)] max-lg:[body:has([data-un-launcher])_&]:ml-[max(0px,var(--restore-end,0px)_-_64px_-_env(safe-area-inset-left,0px))] shrink-[99] truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>

@@ -12804,6 +12804,7 @@ fn mint_copy(
         count: 1,
         copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(profile.clone()),
             display: crate::game::game_object::DisplayIdentity {
                 display_source: crate::game::game_object::DisplaySource::Token,
@@ -14042,6 +14043,7 @@ fn elide_middle_repetitions_keeps_the_ends_and_each_departure_between() {
     let step = |count| GameEvent::CardsDrawn {
         player_id: P0,
         count,
+        hand_slot: None,
     };
     let lost = |seat| GameEvent::PlayerLost {
         player_id: PlayerId(seat),

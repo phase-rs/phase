@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type Locator } from "@playwright/test";
+import { dblclickVisibleHandCard } from "./handCardClick.ts";
 import { expectReach44 } from "./hitTargetReach";
 import { openOnlineFixture } from "./onlineGameFixture";
 
@@ -36,7 +37,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false, zonePiles = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -68,10 +69,12 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     }
     return {
       ...defaults.players[0], id: seat, life: 40,
+      graveyard: zonePiles && seat === 0 ? [add(forest, seat, "Graveyard")] : [],
       library: Array.from({ length: 10 }, () => add(forest, seat, "Library")),
       hand: Array.from({ length: 6 }, () => add(forest, seat, "Hand")),
     };
   });
+  if (zonePiles) add(forest, 0, "Exile");
   return {
     ...defaults,
     format_config: { ...saved.format_config, max_players: seats },
@@ -79,6 +82,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     priority_passing_modes: { 0: "FullControl" },
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
+    exile: objects.filter((object) => object.zone === "Exile").map((object) => object.id),
     command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
   };
 }
@@ -107,11 +111,12 @@ function withFullStack(state: ReturnType<typeof boardState>) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, commandZone = "inline", fullStack = false, railOffset = null as { dx: number; dy: number } | null, preservePreferences = false, zonePiles = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, commandZone, railOffset, preservePreferences }) => {
+    if (preservePreferences && localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -126,12 +131,16 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, commandZone, railOffset, preservePreferences });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
+  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded, zonePiles);
+  await importBoardState(page, fullStack ? withFullStack(state) : state);
+}
+
+async function importBoardState(page: Page, state: ReturnType<typeof boardState>) {
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  const state = boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded);
-  await page.getByRole("textbox").fill(JSON.stringify(fullStack ? withFullStack(state) : state));
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -272,7 +281,9 @@ for (const [width, height, display = "full_card"] of [
           });
           // Touch tablets take the phase stops on the slim bar: each live stop (or the button that opens them) takes a finger.
           if (width >= 1024 && width <= 1366) {
-            await expectReach44(page.locator("[data-player-bar-layout]").getByRole("button", { name: /^Phase stop:|Open phase stop settings\.$/ }).filter({ visible: true }));
+            // The steps may sit in group tiles, or all behind one tile: each of those is a target of its own.
+            const bar = page.locator("[data-player-bar-layout]");
+            await expectReach44(bar.locator("button[data-phase], button[data-phase-group]").or(bar.getByRole("button", { name: /Open phase stop settings\.$/ })).filter({ visible: true }));
           }
           const layout = await geometry(page);
           if (log === "closed") closed = layout;
@@ -523,14 +534,20 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
-  // On the narrow rail the enlargement stops short of the battlefield, and at this size the
-  // two-row panel leaves little room above it, so the grip's 2x barely grows the rail.
-  await expect.poll(() => rail.evaluate((element) => {
+  // On the narrow rail the enlargement stops short of the battlefield, so the grip's 2x grows
+  // the rail only as far as the room above the panel allows.
+  const railScale = () => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // Never shrunk, and held well under the 2x the grip asked for.
-    return [a >= 1 && a < 1.2, e, f];
-  })).toEqual([true, 0, 0]);
+    return { a: Math.round(a * 1000) / 1000, e, f };
+  });
+  await expect.poll(railScale).toMatchObject({ e: 0, f: 0 });
+  // Never shrunk, and held under the 1.5x it reaches below the desktop layout, where the limit
+  // does not apply (checked at the end).
+  await expect.poll(async () => {
+    const { a } = await railScale();
+    return a >= 1 && a < 1.5 ? "held" : a;
+  }).toBe("held");
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
     const layout = await geometry(page);
@@ -659,10 +676,39 @@ test("moving the lands and support divider adds the row's room for the rail and 
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   };
-  const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
-  for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
+  // The row's room for the rail, on whichever side it was made.
+  const room = () => page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!;
+    return row.style.paddingLeft || row.style.paddingRight;
+  });
+  // The support column's share of the row, read apart from the room.
+  const supportShare = () => page.evaluate(() => {
+    const lands = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='lands-col']")!.getBoundingClientRect().width;
+    const support = document.querySelector("[data-testid='player-area-0'] [data-flex-zone='support-col']")!.getBoundingClientRect().width;
+    return support / (lands + support);
+  });
+  // With the rail in its corner the row's cards end above it, so nothing needs room. Bring the rail up level with the row,
+  // over the support cards as they sit with the divider far left. The room then goes on the row's left, away from the
+  // command dock at its right end. With the divider far right those support cards are at the row's far end and the lands
+  // at its start, both clear of the rail: the room must be given back.
+  await drag(200);
+  await expect.poll(supportShare, "divider at 200: split").toBeGreaterThan(0.5);
+  const firstSupport = (await page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]").first().boundingBox())!;
+  const row = (await page.locator("[data-rail-yield]:has([data-debug-label='Middle Row'])").boundingBox())!;
+  const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const from = (await panel.boundingBox())!;
+  // Where the panel must go for the rail's left edge to sit just inside the first support card.
+  const panelX = firstSupport.x + 20 + (from.x - rail.x) + from.width / 2;
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(panelX, row.y + row.height / 2 - from.height / 2 + 12, { steps: 12 });
+  await page.mouse.up();
+  for (const [x, padded] of [[200, true], [1360, false], [200, true]] as const) {
     await drag(x);
-    await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
+    // The split moves first: dragging right narrows the support column, dragging left widens it.
+    await expect.poll(supportShare, `divider at ${x}: split`)[x > 683 ? "toBeLessThan" : "toBeGreaterThan"](0.5);
+    await expect.poll(async () => (await room()) !== "", `divider at ${x}: room for the rail`).toBe(padded);
     await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
   }
 });
@@ -729,6 +775,32 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await badge.click();
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
 });
+
+// The slim-bar hand strip overlaps the bottom of the viewer's lowest row. That row draws main's badge above the card,
+// clear of the hand strip, so the strip never covers the control that expands the pile.
+for (const hasTouch of [false, true] as const) {
+  test.describe(`viewer's lowest land pile, ${hasTouch ? "touch" : "mouse"}`, () => {
+    test.use({ hasTouch });
+    for (const [width, height] of [[1024, 768], [1366, 768], [1920, 1080]] as const) {
+      test(`${width}x${height}: the land pile's count takes the tap and expands its group`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, 2, "art_crop", { piles: true });
+        const lands = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col']");
+        const badge = lands.getByRole("button", { name: /^Expand .* group$/ }).first();
+        await expect(badge).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => badge.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }), "the hand strip does not intercept the badge's centre").toBe(true);
+        const box = (await badge.boundingBox())!;
+        const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (hasTouch) await page.touchscreen.tap(centre.x, centre.y);
+        else await page.mouse.click(centre.x, centre.y);
+        await expect(lands.getByRole("button", { name: /^Collapse .* group$/ })).toBeVisible();
+      });
+    }
+  });
+}
 
 /** A touch at each offset from each card's centre reaches that card and no other. */
 async function expectOwnTaps(page: Page, cards: Locator, offsets: [number, number][]) {
@@ -1027,15 +1099,19 @@ for (const touch of [false, true]) test.describe(`commander home (${touch ? "tou
     checkHome(after, "with Undo", key);
     await expect.poll(() => commanderPartsClear(page), `${key} with Undo: every commander part on screen, in its outline, clear`).toEqual([]);
     // Undo floats over the board: it covers no card, on the board, in a command cell or in the hand.
-    // Points across Undo are read through every layer, so a turned hand card counts by its own shape.
+    // Points across Undo are read through every layer, so a turned hand card counts by its own shape. A resting hand
+    // card runs on down behind the bar's glass, blurred and out of play; Undo is a control of the bar, so a point
+    // on the bar's strip covers no card (the cards above the strip's top edge are the ones a player can use).
     await expect.poll(() => page.evaluate(() => {
       const undo = document.querySelector("[data-undo-button]")!.getBoundingClientRect();
+      const stripTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
       const covered = new Set<string>();
       for (let i = 0; i <= 12; i++) for (let j = 0; j <= 6; j++) {
         const x = undo.left + 1 + (undo.width - 2) * i / 12;
         const y = undo.top + 1 + (undo.height - 2) * j / 6;
         for (const hit of document.elementsFromPoint(x, y)) {
           const card = hit.closest("[data-permanent-card], [data-command-dock] [data-object-id], [data-hand-card]");
+          if (card?.hasAttribute("data-hand-card") && y >= stripTop) continue;
           if (card) covered.add(`${card.hasAttribute("data-hand-card") ? "hand" : "board"} card ${card.getAttribute("data-object-id")}`);
         }
       }
@@ -1214,6 +1290,15 @@ for (const [side, dx] of [["right", 4000], ["left", -4000]] as const)
     await expect.poll(reachable).toEqual({ found: true, onScreen: true, clearOfLog: true, takesPointer: true });
   });
 
+async function dragRail(page: Page, rail: Locator, dx: number, dy = 0) {
+  const box = (await rail.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + dx, at.y + dy, { steps: 12 });
+  await page.mouse.up();
+}
+
 test("with the log open, dragging the rail to either edge keeps the commander on screen and takes the pointer", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop");
@@ -1221,19 +1306,11 @@ test("with the log open, dragging the rail to either edge keeps the commander on
   await openLog(page);
   const rail = page.locator("[data-flex-zone='actionRail']");
   const commander = page.locator("[data-commander-home] [data-command-dock='player'] button[data-object-id]").first();
-  const drag = async (dx: number) => {
-    const box = (await rail.boundingBox())!;
-    const at = { x: box.x + box.width / 2, y: box.y + box.height - 6 };
-    await page.mouse.move(at.x, at.y);
-    await page.mouse.down();
-    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
-    await page.mouse.up();
-  };
   for (const dx of [1500, -3000]) {
     // Dragged in the layout editor, then looked at in play: while editing, the home takes no pointer.
     await page.keyboard.press("Control+Shift+L");
     await expect(page.locator('[data-flex-splitter="top"]')).toBeVisible();
-    await drag(dx);
+    await dragRail(page, rail, dx);
     await page.keyboard.press("Escape");
     await expect(page.locator('[data-flex-splitter="top"]')).toHaveCount(0);
     // A drop past the edge is saved at the edge: the saved offset is the one shown, not the raw drop.
@@ -1252,6 +1329,615 @@ test("with the log open, dragging the rail to either edge keeps the commander on
       const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
       return b.left >= 0 && b.right <= innerWidth && (!log || b.right <= log.left + 0.5 || b.left >= log.right - 0.5) && card.contains(top);
     }), `dragged by ${dx}`).toBe(true);
+  }
+});
+
+function bandProblems(board: Locator, railSide: "left" | "right" | "middle" | null = null,
+  { handCount = 6, checkRightmostControl = false } = {}) {
+  return board.evaluate((element, { railSide, handCount, checkRightmostControl }) => {
+    const bounds = element.getBoundingClientRect();
+    const rail = document.querySelector("[data-flex-zone='actionRail']")?.getBoundingClientRect();
+    const cards = Array.from(element.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]"));
+    const strip = element.querySelector("[data-player-bar-slot] [data-two-mains]");
+    const buttons = Array.from(element.querySelectorAll("[data-player-bar-slot] button:enabled")).filter((button) => {
+      const style = getComputedStyle(button);
+      return button.getClientRects().length > 0 && style.visibility === "visible" && style.pointerEvents !== "none";
+    });
+    const problems: string[] = [];
+    const inside = (node: Element, peeks = false) => {
+      const box = node.getBoundingClientRect();
+      const bottom = Math.min(bounds.bottom, innerHeight);
+      // The resting hand peeks below the column on purpose, so only its top edge must be on screen.
+      const fitsVertically = peeks
+        ? box.top >= Math.max(bounds.top, 0) - 0.5 && box.top < bottom
+        : box.top >= Math.max(bounds.top, 0) - 0.5 && box.bottom <= bottom + 0.5;
+      return box.width > 0 && box.height > 0 &&
+        box.left >= Math.max(bounds.left, 0) - 0.5 && box.right <= Math.min(bounds.right, innerWidth) + 0.5 &&
+        fitsVertically;
+    };
+    const bandBoxes = [...cards, ...(strip ? [strip] : [])].map((node) => node.getBoundingClientRect());
+    const bandWidth = Math.max(...bandBoxes.map((box) => box.right)) - Math.min(...bandBoxes.map((box) => box.left));
+    const takesPointer = (node: Element | undefined, peeks = false) => {
+      if (!node) return false;
+      const box = node.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = peeks ? box.top + 6 : box.top + box.height / 2;
+      // A saved rail can cover the probe when neither pocket fits. Containment still applies.
+      if (railSide === "middle" && rail && rail.left - bounds.left < bandWidth && bounds.right - rail.right < bandWidth &&
+          x >= rail.left && x <= rail.right && y >= rail.top && y <= rail.bottom) return true;
+      return node.contains(document.elementFromPoint(x, y));
+    };
+    if (railSide) {
+      if (rail) {
+        const distance = railSide === "left" ? rail.left - bounds.left : railSide === "right" ? bounds.right - rail.right :
+          (rail.left + rail.right - bounds.left - bounds.right) / 2;
+        if (Math.abs(distance) > 2) problems.push(`Rail ${distance}px from ${railSide}`);
+      } else {
+        problems.push("Rail missing");
+      }
+    }
+    if (cards.length !== handCount) problems.push(`Expected ${handCount} hand cards, found ${cards.length}`);
+    cards.forEach((card, index) => {
+      if (!inside(card, true)) problems.push(`Hand card ${index + 1} outside board or viewport`);
+    });
+    if (!strip || !inside(strip)) problems.push("Bar strip missing or outside board or viewport");
+    if (!takesPointer(cards[Math.floor(cards.length / 2)], true)) problems.push("Middle hand card misses the pointer");
+    if (!takesPointer(buttons[0])) problems.push("Bar button misses the pointer");
+    if (checkRightmostControl) {
+      const rightmost = buttons.reduce<Element | undefined>((right, button) =>
+        !right || button.getBoundingClientRect().right > right.getBoundingClientRect().right ? button : right, undefined);
+      // The Manual chip's box reaches a few px below the screen at rest (as on the earlier builds), so the
+      // limit that matters here is the sideways one, and the control's centre must be on screen.
+      const rightmostBox = rightmost?.getBoundingClientRect();
+      if (!rightmostBox || rightmostBox.left < Math.max(bounds.left, 0) - 0.5 ||
+          rightmostBox.right > Math.min(bounds.right, innerWidth) + 0.5 ||
+          rightmostBox.top + rightmostBox.height / 2 > Math.min(bounds.bottom, innerHeight)) {
+        problems.push("Rightmost bar control missing or outside board or viewport");
+      }
+      if (!takesPointer(rightmost)) problems.push("Rightmost bar control misses the pointer");
+    }
+    return problems;
+  }, { railSide, handCount, checkRightmostControl });
+}
+
+for (const [width, hasTouch] of [[1366, false], [1024, true]] as const) {
+  test.describe(`saved rail position at ${width}x768`, () => {
+    test.use({ viewport: { width, height: 768 }, hasTouch });
+
+    for (const side of ["left", "right", "middle"] as const) {
+      test(`with the log open, the hand and bar stay inside the board after reloading a rail dragged ${side}`, async ({ page }) => {
+        await loadBoard(page, 2, "art_crop", { preservePreferences: true });
+        await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+        await openLog(page);
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const board = page.locator("[data-game-board-column]");
+        const splitter = page.locator('[data-flex-splitter="top"]');
+        const log = page.getByRole("region", { name: "Game log panel", exact: true });
+        await page.keyboard.press("Control+Shift+L");
+        await expect(splitter).toBeVisible();
+        const column = (await board.boundingBox())!;
+        const dock = (await rail.boundingBox())!;
+        const toMiddle = Math.round(column.x + column.width / 2 - (dock.x + dock.width / 2));
+        await dragRail(page, rail, side === "left" ? -3000 : side === "right" ? 1500 : toMiddle);
+        await page.keyboard.press("Escape");
+        await expect(splitter).toHaveCount(0);
+
+        const savedOffset = () => page.evaluate(() => {
+          const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+            { state?: { flexLayout?: { widgets?: { actionRail?: { dx: number; dy: number } } } } } | null;
+          return saved?.state?.flexLayout?.widgets?.actionRail ?? null;
+        });
+        await expect.poll(savedOffset).not.toBeNull();
+        const offset = await savedOffset();
+
+        await page.reload();
+        await page.goto("/");
+        await importBoardState(page, boardState(2));
+        await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+        if (!(await log.isVisible())) await openLog(page);
+        await expect(log).toBeVisible();
+        expect(await savedOffset()).toEqual(offset);
+
+        await expect.poll(() => bandProblems(board, side)).toEqual([]);
+      });
+    }
+
+    if (width === 1366) {
+      test("with the log open, the band waits for the rail to drop before centring", async ({ page }) => {
+        await loadBoard(page, 2, "art_crop");
+        await openLog(page);
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const board = page.locator("[data-game-board-column]");
+        const strip = page.locator("[data-player-bar-slot] [data-two-mains]");
+        const fan = page.locator("[data-slim-player-hand]");
+        const painted = () => page.evaluate(() => ({
+          strip: document.querySelector("[data-player-bar-slot] [data-two-mains]")!.getBoundingClientRect().left,
+          fan: document.querySelector("[data-slim-player-hand]")!.getBoundingClientRect().left,
+        }));
+        await page.keyboard.press("Control+Shift+L");
+        await expect.poll(() => page.locator('[data-flex-splitter="top"]').isVisible()).toBe(true);
+        await expect(fan.locator("[data-hand-card]")).toHaveCount(6);
+        const shift = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--band-centre-shift"));
+        await expect.poll(shift).not.toBe("");
+        const column = (await board.boundingBox())!;
+        const dock = (await rail.boundingBox())!;
+        const dockedStrip = (await strip.boundingBox())!;
+        const at = { x: dock.x + dock.width / 2, y: dock.y + dock.height - 6 };
+        const dropX = at.x + column.x - dock.x;
+        const dropPocketCentre = column.x + (dock.width + column.width) / 2;
+        expect(dropPocketCentre - (dockedStrip.x + dockedStrip.width / 2), "right pocket at the drop").toBeGreaterThan(40);
+        const paintedLeft = () => rail.evaluate((element) => element.getBoundingClientRect().left);
+        const before = await painted();
+
+        await page.mouse.move(at.x, at.y);
+        await page.mouse.down();
+        // Cross the drag threshold vertically while the rail still overlaps the band's height.
+        await page.mouse.move(at.x, at.y - 8);
+        await expect.poll(() => rail.getAttribute("data-widget-dragging"), "the rail is marked dragging").not.toBeNull();
+        const heldShift = await shift();
+        let railLeft = await paintedLeft();
+        for (let step = 1; step <= 20; step++) {
+          await page.mouse.move(at.x + (dropX - at.x) * step / 20, at.y);
+          await expect.poll(paintedLeft, `rail moves on step ${step}`).toBeLessThan(railLeft);
+          railLeft = await paintedLeft();
+          expect(await shift(), `band shift on step ${step}`).toBe(heldShift);
+          const during = await painted();
+          expect(Math.abs(during.strip - before.strip), `painted strip on step ${step}`).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(during.fan - before.fan), `painted fan on step ${step}`).toBeLessThanOrEqual(0.5);
+        }
+        await page.mouse.up();
+
+        await expect.poll(() => rail.getAttribute("data-widget-dragging")).toBeNull();
+        await expect.poll(async () => Math.abs(await paintedLeft() - column.x)).toBeLessThanOrEqual(2);
+        // If the drag guard skips measuring after release, both painted positions stay at the docked centre.
+        await expect.poll(async () => {
+          const after = await painted();
+          return Math.min(after.strip - before.strip, after.fan - before.fan);
+        }).toBeGreaterThan(40);
+        const dropped = await painted();
+        await expect.poll(() => board.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const cards = Array.from(element.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]"));
+          const strip = element.querySelector("[data-player-bar-slot] [data-two-mains]")?.getBoundingClientRect();
+          const insideHorizontally = (box: DOMRect) =>
+            box.width > 0 && box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5;
+          return {
+            hand: cards.length === 6 && cards.every((card) => insideHorizontally(card.getBoundingClientRect())),
+            strip: !!strip && insideHorizontally(strip) && strip.height > 0 &&
+              strip.top >= bounds.top - 0.5 && strip.bottom <= bounds.bottom + 0.5,
+          };
+        })).toEqual({ hand: true, strip: true });
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const settled = await painted();
+        expect(Math.abs(settled.strip - dropped.strip)).toBeLessThanOrEqual(0.5);
+        expect(Math.abs(settled.fan - dropped.fan)).toBeLessThanOrEqual(0.5);
+      });
+    }
+  });
+}
+
+test.describe("live band fit at 1366x768", () => {
+  test.use({ viewport: { width: 1366, height: 768 }, hasTouch: false });
+
+  const boardColumn = (page: Page) => page.locator("[data-game-board-column]");
+  const railWidget = (page: Page) => page.locator("[data-flex-zone='actionRail']");
+  const pilesWidget = (page: Page) => page.locator("[data-flex-zone='playerPiles']");
+  const barSlot = (page: Page) => page.locator("[data-player-bar-slot]");
+  const handFan = (page: Page) => page.locator("[data-slim-player-hand]");
+  const splitter = (page: Page) => page.locator("[data-flex-splitter='top']");
+  const logPanel = (page: Page) => page.getByRole("region", { name: "Game log panel", exact: true });
+
+  async function editLayout(page: Page) {
+    // The shortcut is only heard once the board has mounted its hand.
+    await expect(page.locator("[data-slim-player-hand] [data-hand-card]")).toHaveCount(6);
+    await page.keyboard.press("Control+Shift+L");
+    await expect(splitter(page)).toBeVisible();
+  }
+
+  async function leaveEditor(page: Page) {
+    await page.keyboard.press("Escape");
+    await expect(splitter(page)).toHaveCount(0);
+  }
+
+  const savedWidgetOffset = (page: Page, key: "playerHud" | "actionRail" = "playerHud") => page.evaluate((key) => {
+    const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+      { state?: { flexLayout?: { widgets?: Record<string, { dx: number; dy: number }> } } } | null;
+    return saved?.state?.flexLayout?.widgets?.[key] ?? null;
+  }, key);
+
+  async function parkBarRight(page: Page) {
+    const hud = page.locator("[data-player-bar-slot] [data-flex-zone='playerHud']");
+    await expect(hud.locator("[data-two-mains]")).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const box = (await hud.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 1500, at.y, { steps: 12 });
+    await page.mouse.up();
+    await expect.poll(() => savedWidgetOffset(page)).not.toBeNull();
+    await expect.poll(async () => {
+      const column = (await boardColumn(page).boundingBox())!;
+      const bar = (await hud.boundingBox())!;
+      return Math.abs(column.x + column.width - bar.x - bar.width);
+    }, "bar parked flush with the right edge").toBeLessThanOrEqual(1);
+    const saved = (await savedWidgetOffset(page))!;
+    expect(saved.dx, "a positive rightward offset was saved").toBeGreaterThan(0);
+    return saved;
+  }
+
+  async function raiseRail(page: Page) {
+    const slot = (await barSlot(page).boundingBox())!;
+    const fan = (await handFan(page).boundingBox())!;
+    const rail = railWidget(page);
+    const box = (await rail.boundingBox())!;
+    const bandTop = Math.min(slot.y, fan.y);
+    await dragRail(page, rail, 0, bandTop - (box.y + box.height) - 48);
+  }
+
+  async function expectRailAboveBand(page: Page) {
+    await expect.poll(async () => {
+      const slot = (await barSlot(page).boundingBox())!;
+      const fan = (await handFan(page).boundingBox())!;
+      const rail = (await railWidget(page).boundingBox())!;
+      return Math.min(slot.y, fan.y) - rail.y - rail.height;
+    }, "rail clears the top of the band").toBeGreaterThan(0);
+  }
+
+  async function expectParkedBand(page: Page, saved: { dx: number; dy: number }, handCount = 6) {
+    await expect.poll(() => bandProblems(boardColumn(page), null, { handCount, checkRightmostControl: true })).toEqual([]);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
+  }
+
+  async function parkBarWithRailAbove(page: Page, options: { preservePreferences?: boolean; zonePiles?: boolean } = {}) {
+    await loadBoard(page, 2, "art_crop", options);
+    await openLog(page);
+    await editLayout(page);
+    const saved = await parkBarRight(page);
+    await raiseRail(page);
+    await leaveEditor(page);
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+    return saved;
+  }
+
+  async function dragFrom(page: Page, handle: Locator, dx: number) {
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    expect(await handle.evaluate((element, point) =>
+      element.contains(document.elementFromPoint(point.x, point.y)), at), "the drag starts on its handle").toBe(true);
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + dx, at.y, { steps: 12 });
+    await page.mouse.up();
+  }
+
+  test("skips bar measurements for board shake and corner cap writes but measures a piles scale change", async ({ page }) => {
+    await loadBoard(page, 2, "art_crop");
+    await openLog(page);
+    const hudSelector = "[data-player-bar-slot] [data-flex-zone='playerHud']";
+    await expect(page.locator(hudSelector).locator("[data-two-mains]")).toBeVisible();
+    await page.evaluate(async () => { await document.fonts.ready; });
+
+    const reads = await boardColumn(page).evaluate(async (element, hudSelector) => {
+      const column = element as HTMLElement;
+      const nextFrame = () => new Promise<number>(requestAnimationFrame);
+      const waitFrames = async (count: number) => {
+        for (let frame = 0; frame < count; frame += 1) await nextFrame();
+      };
+      const originalRect = Element.prototype.getBoundingClientRect;
+      let count = 0;
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        if (this.matches(hudSelector)) count += 1;
+        return originalRect.call(this);
+      };
+      const style = column.style;
+      const capProperty = "--corner-grow-cap";
+      const pilesProperty = "--player-piles-widget-scale";
+      const originalStyles = ["transform", capProperty, pilesProperty].map((property) => ({
+        property, value: style.getPropertyValue(property), priority: style.getPropertyPriority(property),
+      }));
+
+      try {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+        const cap = getComputedStyle(column).getPropertyValue(capProperty).trim();
+        // Resolve the column's --corner-scale calc() through zoom, using an out-of-flow probe.
+        const probe = document.createElement("div");
+        probe.style.position = "absolute";
+        probe.style.zoom = "var(--corner-scale, 1)";
+        column.append(probe);
+        const cornerScale = Number(getComputedStyle(probe).zoom);
+        probe.remove();
+        if (!(cornerScale > 0 && Number(cap || "99") >= cornerScale)) {
+          throw new Error("The fixture must start with the rail at its uncapped corner scale");
+        }
+        const sweepStart = Math.max(1, cornerScale, Number(cap));
+
+        // Clear both declarations before counting, so adding them starts from their absence.
+        style.removeProperty("transform");
+        style.removeProperty(capProperty);
+        await waitFrames(3);
+        const before = count;
+
+        // Add both on the first frame, then change their values frame by frame.
+        await nextFrame();
+        style.transform = "translate(0px, 0px)";
+        style.setProperty(capProperty, String(sweepStart));
+        await waitFrames(3);
+        const afterAdd = count;
+        for (let frame = 1; frame <= 30; frame += 1) {
+          await nextFrame();
+          style.transform = `translate(${frame % 7 - 3}px, ${(2 * frame) % 5 - 2}px)`;
+          style.setProperty(capProperty, String(sweepStart + frame / 100));
+        }
+        await waitFrames(3);
+        const afterSweep = count;
+
+        // Clear both again, as the board does when the shake and the cap end.
+        style.removeProperty("transform");
+        style.removeProperty(capProperty);
+        await waitFrames(3);
+        const afterClear = count;
+
+        style.setProperty(pilesProperty, "1.2");
+        await waitFrames(3);
+        return { before, afterAdd, afterSweep, afterClear, afterPilesScale: count };
+      } finally {
+        Element.prototype.getBoundingClientRect = originalRect;
+        for (const { property, value, priority } of originalStyles) style.setProperty(property, value, priority);
+      }
+    }, hudSelector);
+
+    expect(reads.afterAdd, "adding board shake and corner cap declarations").toBe(reads.before);
+    expect(reads.afterSweep, "board shake and corner cap writes").toBe(reads.before);
+    expect(reads.afterClear, "clearing board shake and corner cap declarations").toBe(reads.before);
+    expect(reads.afterPilesScale, "piles scale change").toBeGreaterThan(reads.afterClear);
+  });
+
+  test("refits a bar parked on the right when the rail moves above the band and Escape closes the editor", async ({ page }) => {
+    await loadBoard(page, 2, "art_crop");
+    await openLog(page);
+    await editLayout(page);
+    const saved = await parkBarRight(page);
+    // Exercise the fit at the end of the translate transition as well as the initial shift write.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const slot = barSlot(page);
+    const before = (await slot.boundingBox())!;
+    await raiseRail(page);
+    await leaveEditor(page);
+
+    await expectRailAboveBand(page);
+    await expect.poll(() => slot.evaluate((element, left) =>
+      element.getBoundingClientRect().left > left + 1 && element.getAnimations().length === 0, before.x),
+      "the bar's home moves right and settles").toBe(true);
+    await expect.poll(() => bandProblems(boardColumn(page))).toEqual([]);
+    const shownDx = await slot.locator("[data-flex-zone='playerHud']").evaluate((element) => {
+      const { transform } = getComputedStyle(element);
+      return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).e;
+    });
+    expect(shownDx).toBeLessThan(saved.dx);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
+  });
+
+  for (const ending of ["Escape", "closing and reopening the log", "resizing down and back"] as const) {
+    test(`fits the hand and bar after dragging the rail left and ${ending === "Escape" ? "pressing Escape" : ending}`, async ({ page }) => {
+      await loadBoard(page, 2, "art_crop");
+      await openLog(page);
+      await editLayout(page);
+      await dragRail(page, railWidget(page), -3000);
+      await leaveEditor(page);
+      const board = boardColumn(page);
+      await expect.poll(() => bandProblems(board, "left")).toEqual([]);
+
+      if (ending === "closing and reopening the log") {
+        await logPanel(page).getByRole("button", { name: "Close game log", exact: true }).click();
+        await expect(logPanel(page)).toBeHidden();
+        await expect.poll(() => bandProblems(board)).toEqual([]);
+        await openLog(page);
+        await expect.poll(() => bandProblems(board, "left")).toEqual([]);
+      }
+      if (ending === "resizing down and back") {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await expect.poll(() => bandProblems(board)).toEqual([]);
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await expect.poll(() => bandProblems(board, "left")).toEqual([]);
+      }
+    });
+  }
+
+  test("refits the parked bar when the piles scale up", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { zonePiles: true });
+    const piles = pilesWidget(page);
+    for (const zone of ["exile", "graveyard", "library"]) {
+      await expect(piles.locator(`[data-${zone}-pile]`)).toBeVisible();
+    }
+    const barHome = () => barSlot(page).locator("[data-flex-zone='playerHud']").evaluate((bar) => {
+      const transform = getComputedStyle(bar).transform;
+      const dx = new DOMMatrixReadOnly(transform === "none" ? undefined : transform).e;
+      return { left: bar.getBoundingClientRect().left - dx, dx };
+    });
+    await editLayout(page);
+    const before = await barHome();
+    const width = (await piles.boundingBox())!.width;
+    await dragFrom(page, piles.getByRole("slider", { name: "Resize", exact: true }), 45);
+    await leaveEditor(page);
+    await expect.poll(async () => (await piles.boundingBox())!.width).toBeGreaterThan(width * 1.2);
+    await expect.poll(async () => (await barHome()).left, "the bar's home moved right").toBeGreaterThan(before.left + 1);
+    await expectParkedBand(page, saved);
+    await expect.poll(async () => (await barHome()).dx, "the painted offset was fitted to the new home").toBeLessThan(before.dx - 1);
+  });
+
+  test("refits the parked bar as the log closes and reopens", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    await logPanel(page).getByRole("button", { name: "Close game log", exact: true }).click();
+    await expect(logPanel(page)).toBeHidden();
+    await expectParkedBand(page, saved);
+    await openLog(page);
+    await expectParkedBand(page, saved);
+  });
+
+  test("refits the parked bar as the viewport shrinks and grows", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expectParkedBand(page, saved);
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expectParkedBand(page, saved);
+  });
+
+  test("refits the parked bar after the piles are dropped on the right", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { zonePiles: true });
+    const piles = pilesWidget(page);
+    await editLayout(page);
+    const board = (await boardColumn(page).boundingBox())!;
+    const start = (await piles.boundingBox())!;
+    const centre = board.x + board.width / 2;
+    await dragFrom(page, piles.locator("[data-library-pile]"), centre + 120 - (start.x + start.width / 2));
+    await leaveEditor(page);
+    await expect.poll(async () => {
+      const box = (await piles.boundingBox())!;
+      return box.x + box.width / 2;
+    }, "the pile cluster crossed the board centre").toBeGreaterThan(centre);
+    await expectParkedBand(page, saved);
+  });
+
+  test("fits the parked bar and raised rail on reload with both offsets saved", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page, { preservePreferences: true });
+    const railOffset = await savedWidgetOffset(page, "actionRail");
+    expect(railOffset?.dy).toBeLessThan(0);
+
+    await page.reload();
+    await page.goto("/");
+    await importBoardState(page, boardState(2));
+    await expect(page.locator("[data-command-dock='player'] button[data-object-id]").first()).toBeVisible({ timeout: 30_000 });
+    await expect(logPanel(page)).toBeVisible();
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+    expect(await savedWidgetOffset(page, "actionRail")).toEqual(railOffset);
+  });
+
+  test("fits the parked bar when a Forest leaves the hand", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    const hand = handFan(page).locator("[data-hand-card]");
+    await dblclickVisibleHandCard(page, hand.nth(3));
+    await page.mouse.move(2, 2);
+    await expect(hand).toHaveCount(5);
+    await expectParkedBand(page, saved, 5);
+  });
+
+  test("fits the parked bar when the raised rail scales up", async ({ page }) => {
+    const saved = await parkBarWithRailAbove(page);
+    const rail = railWidget(page);
+    await editLayout(page);
+    const width = (await rail.boundingBox())!.width;
+    await dragFrom(page, rail.getByRole("slider", { name: "Resize", exact: true }), -60);
+    await leaveEditor(page);
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeGreaterThan(width);
+    await expectRailAboveBand(page);
+    await expectParkedBand(page, saved);
+  });
+
+  test("fits a bar parked on the right when the log opens", async ({ page }) => {
+    await loadBoard(page, 2, "art_crop");
+    await editLayout(page);
+    const saved = await parkBarRight(page);
+    await leaveEditor(page);
+    await openLog(page);
+
+    await expect.poll(() => bandProblems(boardColumn(page))).toEqual([]);
+    expect(await savedWidgetOffset(page)).toEqual(saved);
+  });
+});
+
+// The saved-rail 'middle' cases at 1366x768 have no room beside the rail, so bandProblems exempts
+// probes the rail covers. With a wide board the rail fits inside the column with the whole band
+// in the pocket between the piles and the rail: the band must take that pocket rather than stay at
+// its padded centre under the rail, and every hand card and bar button must take the pointer with
+// no exemption.
+test.describe("a rail inside the board with room beside it", () => {
+  for (const [width, height] of [[1920, 1080], [1600, 900]] as const) {
+    test.describe(`${width}x${height}`, () => {
+      test.use({ viewport: { width, height }, hasTouch: false });
+
+      test("keeps the band in the pocket beside the rail with nothing of it under the rail", async ({ page }) => {
+        await loadBoard(page, 2, "art_crop");
+        const board = page.locator("[data-game-board-column]");
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const splitter = page.locator("[data-flex-splitter='top']");
+        // The shortcut is only heard once the board has mounted its hand.
+        await expect(page.locator("[data-slim-player-hand] [data-hand-card]")).toHaveCount(6);
+        await page.keyboard.press("Control+Shift+L");
+        await expect(splitter).toBeVisible();
+
+        // Put the rail's left edge 120px right of where the band's right end would be if the band
+        // started at the pile cluster's right edge: pilesRight + bandWidth + 120.
+        const dx = await page.evaluate(() => {
+          const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+          const railBox = document.querySelector("[data-flex-zone='actionRail']")!.getBoundingClientRect();
+          const boxes = [
+            ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")),
+            ...Array.from(document.querySelectorAll("[data-player-bar-slot] [data-two-mains]")),
+          ].map((node) => node.getBoundingClientRect());
+          if (boxes.length === 0) throw new Error("The band has no painted boxes to measure");
+          const bandWidth = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+          const piles = document.querySelector("[data-flex-zone='playerPiles']")?.getBoundingClientRect();
+          const pilesRight = piles && piles.width > 0 ? piles.right : column.left;
+          // The centring needs the band's padded width (the hand's side padding and the strip's end padding
+          // come on top of the painted boxes) plus its minimum gap on each side, so leave 120px of slack.
+          const targetLeft = pilesRight + bandWidth + 120;
+          if (targetLeft + railBox.width > column.right) {
+            throw new Error(
+              `The ${innerWidth}x${innerHeight} board has no room for a rail inside the column beside the ` +
+              `band: the rail would end at ${targetLeft + railBox.width}px, past the column's right edge ${column.right}px`,
+            );
+          }
+          return targetLeft - railBox.left;
+        });
+        await dragRail(page, rail, dx);
+        await page.keyboard.press("Escape");
+        await expect(splitter).toHaveCount(0);
+
+        // No exemption: the rail is beside the band now, so every hand card and the bar strip must be
+        // inside the board column taking the pointer, and the middle card and first bar button must
+        // take the pointer at their probes.
+        await expect.poll(() => bandProblems(board), "the band fits beside the rail without an exemption").toEqual([]);
+        // The band sits in the pocket between the piles and the rail, overlapping the rail vertically,
+        // and none of its painted boxes intersects the rail's painted box horizontally.
+        await expect.poll(() => page.evaluate(() => {
+          const column = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+          const railBox = document.querySelector("[data-flex-zone='actionRail']")!.getBoundingClientRect();
+          const boxes = [
+            ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")),
+            ...Array.from(document.querySelectorAll("[data-player-bar-slot] [data-two-mains]")),
+          ].map((node) => node.getBoundingClientRect());
+          const piles = document.querySelector("[data-flex-zone='playerPiles']")?.getBoundingClientRect();
+          const pilesRight = piles && piles.width > 0 ? piles.right : column.left;
+          const bandWidth = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+          const bandTop = Math.min(...boxes.map((box) => box.top));
+          const bandBottom = Math.max(...boxes.map((box) => box.bottom));
+          return {
+            sideFits: railBox.left - pilesRight >= bandWidth,
+            railOverlapsBand: railBox.top < bandBottom && railBox.bottom > bandTop,
+            bandClearOfRail: boxes.every((box) => box.right <= railBox.left || box.left >= railBox.right),
+            // No hand card (probed 6px below its top edge, as in use) and no enabled bar control has the rail
+            // under its probe point. (Fan cards overlap each other, so only the rail counts as covering.)
+            covered: [
+              ...Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).filter((card) => {
+                const box = card.getBoundingClientRect();
+                return !!document.elementFromPoint(box.left + box.width / 2, box.top + 6)?.closest("[data-flex-zone='actionRail']");
+              }).map(() => "hand card"),
+              ...Array.from(document.querySelectorAll("[data-player-bar-slot] button:enabled")).filter((button) => {
+                const box = button.getBoundingClientRect();
+                return button.getClientRects().length > 0 && getComputedStyle(button).visibility === "visible" &&
+                  !!document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("[data-flex-zone='actionRail']");
+              }).map(() => "bar control"),
+            ],
+          };
+        }), "the band sits in the pocket beside the piles, clear of the overlapping rail").toEqual({
+          sideFits: true, railOverlapsBand: true, bandClearOfRail: true, covered: [],
+        });
+      });
+    });
   }
 });
 

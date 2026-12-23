@@ -1,6 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AttackTarget } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -8,6 +9,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { AttackTargetLines } from "../AttackTargetLines.tsx";
 import { BlockAssignmentLines } from "../BlockAssignmentLines.tsx";
+import { ARROW_CONCERNING_WIDTH, ARROW_ENDPOINT_GAP, ARROW_HEAD_TIP_PROJECTION } from "../../targeting/arrowVisuals.ts";
 
 // Mount each independently wired production reader. Only browser layout and
 // RAF delivery are controlled; visibleRect, hooks, stores and SVGs are real.
@@ -67,22 +69,26 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
         card_types: { core_types: ["Battle"], subtypes: ["Siege"] }, counters: { Defense: 4 },
         chosen_attributes: [{ type: "Player", value: 0 }],
       }).build();
+    const attackTarget: AttackTarget = reader === "attacker HUD"
+      ? { type: "Battle", data: 131 }
+      : { type: "Player", data: reader === "blocker HUD" ? 2 : 0 };
     const gameState = gameStateFactory.withPlayers(0, 1, 2, 3).withObjects(attacker, blocker, battle)
       .activePlayer(reader === "attacker HUD" ? 2 : 1).priority(0).inPhase("DeclareBlockers").params({
         combat: {
           attackers: [{
             object_id: 100,
             defending_player: reader === "attacker HUD" ? 0 : reader === "blocker HUD" ? 2 : 0,
-            attack_target: reader === "attacker HUD"
-              ? { type: "Battle", data: 131 }
-              : { type: "Player", data: reader === "blocker HUD" ? 2 : 0 },
+            attack_target: attackTarget,
           }],
           blocker_assignments: reader === "attacker HUD" ? {} : { 100: [20] },
           blocker_to_attacker: reader === "attacker HUD" ? {} : { 20: [100] },
           blockers_declared_by: [], pending_blocker_declaration_events: [], damage_assignments: {},
           first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
         },
-        derived: { blocker_assignment_pairs: reader === "attacker HUD" ? [] : [[20, 100]] },
+        derived: {
+          blocker_assignment_pairs: reader === "attacker HUD" ? [] : [[20, 100]],
+          attack_targets: { 100: attackTarget },
+        },
       }).build();
     act(() => { useGameStore.setState({ gameState, waitingFor: gameState.waiting_for }); });
 
@@ -114,28 +120,39 @@ describe.each(["blocker pair", "attacker HUD", "blocker HUD"] as const)("%s clip
     expect(target.closest("[data-opponent-rows-scroller], [data-card-swing-clip]")).toBe(scrollport);
 
     render(reader === "attacker HUD"
-      ? <AttackTargetLines effectiveMultiplayerBoardLayout="focused" />
-      : <BlockAssignmentLines effectiveMultiplayerBoardLayout="focused" />);
+      ? <AttackTargetLines />
+      : <BlockAssignmentLines />);
     settlePolling();
     const marker = reader === "attacker HUD" ? "attack-arrow-head" : "block-arrow-head";
     const paths = document.querySelectorAll(`path[marker-end="url(#${marker})"]`);
-    expect(paths).toHaveLength(2); // Underlay and foreground from precisely one reader.
-    const path = paths[1];
-    expect(path.getAttribute("d")).toMatch(reader === "blocker pair" ? /^M 40 120 Q / : /^M 40 40 Q /);
-    expect(path.getAttribute("d")).toMatch(/ 220 190$/);
+    expect(paths).toHaveLength(1); // Only the foreground carries the arrowhead.
+    const endpoint = () => {
+      const path = document.querySelector(`[data-arrow-line]`);
+      const values = path?.getAttribute("d")?.match(/-?\d+(?:\.\d+)?/g)?.map(Number);
+      expect(values).toHaveLength(6);
+      return { fromX: values![0], fromY: values![1], toX: values![4], toY: values![5] };
+    };
+    expect(endpoint().fromY).toBeGreaterThan(reader === "blocker pair" ? 100 : 40);
+    expect(endpoint().toY).toBeGreaterThanOrEqual(170);
+    expect(endpoint().toY).toBeLessThan(200);
 
     // No store/prop/resize update: only a captured, non-bubbling inner scroll.
     // Both readers have stopped scheduling frames before each scroll.
     scrollOffset = 120;
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
-    expect(path.getAttribute("d")).toMatch(reader === "blocker pair" ? /^M 40 100 Q / : /^M 40 40 Q /);
-    expect(path.getAttribute("d")).toMatch(/ 220 120$/);
+    // The visible part of the target is y 100-140. A block arrow lands a gap above its
+    // visible top edge, at its centre; the path ends up to one head projection before that.
+    expect(endpoint().toY).toBeGreaterThan(100 - ARROW_ENDPOINT_GAP - ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
+    expect(endpoint().toY).toBeLessThan(140);
 
     scrollOffset = 260;
     expect(target.getBoundingClientRect().bottom).toBeLessThan(100); // Wholly hidden above the viewport.
     act(() => { scrollport.dispatchEvent(new Event("scroll", { bubbles: false })); });
     settlePolling();
-    expect(path.getAttribute("d")).toMatch(/ 220 100$/);
+    expect(endpoint().toY).toBeGreaterThanOrEqual(90);
+    // The visible tip lands a gap inside the clipped edge, as on a visible card's
+    // edge; the path ends up to one head projection short of it.
+    expect(endpoint().toY).toBeLessThanOrEqual(100 + ARROW_ENDPOINT_GAP + ARROW_HEAD_TIP_PROJECTION * ARROW_CONCERNING_WIDTH);
   });
 });

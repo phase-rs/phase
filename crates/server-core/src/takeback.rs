@@ -112,11 +112,13 @@ impl GameSession {
     ) -> Result<TakebackOutcome, String> {
         self.reject_if_ai_driver_faulted()?;
         let ai_seats = self.ai_seat_list();
+        let eliminated_before = self.state.eliminated_players.clone();
         let outcome = self
             .takeback
             .request(&mut self.state, player, target, &ai_seats)?;
         if outcome == TakebackOutcome::Resolved(TakebackResolution::Approved) {
             self.after_takeback_approved();
+            self.note_revived_seats(&eliminated_before);
         }
         Ok(outcome)
     }
@@ -129,11 +131,13 @@ impl GameSession {
     ) -> Result<TakebackOutcome, String> {
         self.reject_if_ai_driver_faulted()?;
         let ai_seats = self.ai_seat_list();
+        let eliminated_before = self.state.eliminated_players.clone();
         let outcome = self
             .takeback
             .respond(&mut self.state, player, approve, &ai_seats)?;
         if outcome == TakebackOutcome::Resolved(TakebackResolution::Approved) {
             self.after_takeback_approved();
+            self.note_revived_seats(&eliminated_before);
         }
         Ok(outcome)
     }

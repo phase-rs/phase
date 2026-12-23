@@ -1,9 +1,11 @@
 import { act } from "react";
+import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ManaPaymentUI, ManaSourceSelectionUI } from "../ManaPaymentUI";
 import { useGameStore } from "../../../stores/gameStore";
+import deGame from "../../../i18n/locales/de/game.json";
 import type { GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
 import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
@@ -16,6 +18,12 @@ import {
   manaSourceOptionFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+
+const cancelDispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => cancelDispatch,
+}));
 
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
@@ -58,6 +66,7 @@ function spellStackEntry(objectId: number) {
 describe("ManaPaymentUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
+    cancelDispatch.mockClear();
   });
 
   afterEach(() => {
@@ -83,7 +92,8 @@ describe("ManaPaymentUI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("renders the mana ability payment window without a Pay button and cancels it", () => {
@@ -109,7 +119,8 @@ describe("ManaPaymentUI", () => {
     expect(screen.getByText("Payment is still pending. Tap permanents or cancel this action.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pay" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   // CR 601.2g + CR 605.3a: a manual Rakdos Signet ("{1}, {T}: Add {B}{R}.")
@@ -274,6 +285,30 @@ describe("ManaPaymentUI", () => {
     expect(
       screen.queryByText("Tap creatures or artifacts to help pay."),
     ).not.toBeInTheDocument();
+  });
+
+  it("localizes both the Phyrexian toggle and its life-cost total in ManaPayment", async () => {
+    const oldLanguage = i18n.language;
+    i18n.addResourceBundle("de", "game", deGame, true, true);
+    await i18n.changeLanguage("de");
+    try {
+      const spell = stackSpellObject(100, "Gitaxian Probe", {
+        type: "Cost", shards: ["PhyrexianBlue"], generic: 0,
+      }, ["Sorcery"]);
+      setGameStoreForTest({
+        gameState: createGameState({ objects: buildObjectMap(spell), stack: [spellStackEntry(100)] }),
+      });
+
+      render(<ManaPaymentUI />);
+      const toggle = screen.getByRole("button", { name: "U/P" });
+      fireEvent.click(toggle);
+
+      expect(toggle).toHaveTextContent("2 Leben");
+      expect(screen.getByText("(2 Leben)")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(oldLanguage);
+    }
   });
 
   // CR 107.4f + CR 601.2f: When the engine reports PhyrexianPayment, clicking Pay
@@ -493,7 +528,8 @@ describe("ManaPaymentUI", () => {
 
     expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   it("hides Cancel for an automatic ManaAbilityManaPayment with allows_cancel_cast false", () => {
@@ -542,7 +578,8 @@ describe("ManaPaymentUI", () => {
     render(<ManaPaymentUI />);
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
   // Issue #457 — CR 601.2f: ManaPaymentUI must display the engine-resolved
@@ -796,6 +833,7 @@ describe("ManaPaymentUI", () => {
 describe("ManaSourceSelectionUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
+    cancelDispatch.mockClear();
   });
 
   afterEach(() => {

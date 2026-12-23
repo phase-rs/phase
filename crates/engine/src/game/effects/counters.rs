@@ -160,6 +160,7 @@ pub fn preview_counter_addition(
             object_id: target.object_id,
             counter_type,
             cause,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),
@@ -231,8 +232,17 @@ pub(crate) fn place_counter_addition(
     cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> CounterAdditionOutcome {
-    place_counter_addition_with_receipt(state, actor, object_id, counter_type, count, cause, events)
-        .0
+    place_counter_addition_with_receipt(
+        state,
+        actor,
+        object_id,
+        counter_type,
+        count,
+        cause,
+        None,
+        events,
+    )
+    .0
 }
 
 // Keep the receipt window strictly inside the replacement boundary. A
@@ -250,6 +260,7 @@ pub(crate) fn commit_counter_placement(
     events[start..].iter().find_map(super::counter_recipient)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_counter_addition_with_receipt(
     state: &mut GameState,
     actor: PlayerId,
@@ -257,6 +268,7 @@ fn place_counter_addition_with_receipt(
     counter_type: CounterType,
     count: u32,
     cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
     events: &mut Vec<GameEvent>,
 ) -> (CounterAdditionOutcome, Option<ObjectId>) {
     if count == 0 {
@@ -274,6 +286,8 @@ fn place_counter_addition_with_receipt(
     // The redirect is safe against itself: the commit removes the liminal entry
     // BEFORE it inserts the object and re-enters this function for those counters,
     // so the second pass takes the ordinary live-object path below.
+    //
+    // CR 702.43a: the liminal-entry redirect drops the origin; unreachable for keyword-triggered placements, whose target is a battlefield artifact creature.
     if state.schedule_entry_counters(object_id, counter_type.clone(), count) {
         return (CounterAdditionOutcome::Settled, None);
     }
@@ -283,6 +297,7 @@ fn place_counter_addition_with_receipt(
             object_id,
             counter_type,
             cause,
+            ability_tag,
         },
         count,
         applied: HashSet::new(),
@@ -358,7 +373,7 @@ pub(crate) fn add_object_counters_then(
     let additions: Vec<PendingCounterAddition> = recipients
         .iter()
         .map(|&object_id| {
-            object_counter_addition(actor, object_id, counter_type.clone(), count, cause)
+            object_counter_addition(actor, object_id, counter_type.clone(), count, cause, None)
         })
         .collect();
     for (index, addition) in additions.iter().cloned().enumerate() {
@@ -396,6 +411,7 @@ pub(super) fn apply_counter_addition_plan_item(
             counter_type,
             count,
             cause,
+            ability_tag,
         } => {
             let (outcome, receipt) = place_counter_addition_with_receipt(
                 state,
@@ -404,6 +420,7 @@ pub(super) fn apply_counter_addition_plan_item(
                 counter_type,
                 count,
                 cause,
+                ability_tag,
                 events,
             );
             publish_proliferate_receipt(state, referent_set, receipt);
@@ -585,6 +602,7 @@ fn object_counter_addition(
     counter_type: CounterType,
     count: u32,
     cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
 ) -> PendingCounterAddition {
     PendingCounterAddition::Object {
         actor,
@@ -592,6 +610,7 @@ fn object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     }
 }
 
@@ -606,11 +625,25 @@ fn apply_object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     } = addition
     else {
         return true;
     };
-    add_counter_with_replacement(state, actor, object_id, counter_type, count, cause, events)
+    !matches!(
+        place_counter_addition_with_receipt(
+            state,
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+            ability_tag,
+            events,
+        )
+        .0,
+        CounterAdditionOutcome::Paused
+    )
 }
 
 fn merge_pending_counter_completion_after_nested_pause(
@@ -1083,6 +1116,26 @@ fn apply_pending_counter_post_action(
             crate::game::zones::record_and_emit_entry_from_no_zone(state, object_id, events);
             true
         }
+        // CR 508.4 + CR 509.4: resolve the blocking choice owed after an
+        // entry's earlier attack-destination answer before publication.
+        PendingCounterPostAction::SettleEntryBlocking {
+            object_id,
+            controller,
+        } => {
+            if super::token::settle_deferred_entry_blocking(state, object_id, controller, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::SettleEntryBlocking {
+                        object_id,
+                        controller,
+                    }],
+                );
+                return false;
+            }
+            true
+        }
         PendingCounterPostAction::FinalizeTokenEntry {
             object_id,
             name,
@@ -1125,7 +1178,9 @@ fn apply_pending_counter_post_action(
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
-            if matches!(sacrifice_at, Some(Duration::UntilEndOfCombat)) {
+            if state.objects.contains_key(&object_id)
+                && matches!(sacrifice_at, Some(Duration::UntilEndOfCombat))
+            {
                 let sacrifice_token = DelayedTrigger {
                     condition: DelayedTriggerCondition::AtNextPhase {
                         phase: crate::types::phase::Phase::EndCombat,
@@ -1191,6 +1246,7 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
         } => {
@@ -1221,7 +1277,9 @@ fn apply_pending_counter_post_action(
             // because `push_committed_token_entry_events` gates `TokenCreated` on the authority's
             // `None` verdict, so it never disagrees with the existence-guarded
             // `record_token_created` ledger write immediately above it.
-            super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
+                super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            }
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1277,8 +1335,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
@@ -1288,8 +1348,10 @@ fn apply_pending_counter_post_action(
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
             events,
@@ -1318,6 +1380,17 @@ fn apply_pending_counter_post_action(
             events,
         ),
         PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id } => {
+            // CR 509.4: a ControllerChooses parked entry settles at this
+            // pausable preflush, after the copy body and mandatory choices.
+            if super::token::settle_pending_token_entry_blocking(state, object_id, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id }],
+                );
+                return false;
+            }
             // CR 400.7 + CR 616.1: the ETB-counter ordering choice is answered and `BecomeCopy`
             // has run (or, on the pre-`BecomeCopy` commit pause, the copy chain was abandoned and
             // this is as realized as that route gets), so realize the entry inside the drain —
@@ -2336,6 +2409,8 @@ pub(crate) fn resolved_counter_additions(
                         *count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                        ability.context.ability_tag,
                     ))
                 } else {
                     None
@@ -2355,6 +2430,8 @@ pub(crate) fn resolved_counter_additions(
                     counter_count(obj_id),
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                    ability.context.ability_tag,
                 )
             })
             .collect()
@@ -2478,6 +2555,7 @@ pub fn resolve_reproduce_event_counters(
                     *amount,
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    None,
                 )
             })
         })
@@ -2648,6 +2726,7 @@ pub fn resolve_add_all(
                 counter_num,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             )
         })
         .collect();
@@ -2708,6 +2787,7 @@ pub fn resolve_multiply(
                 to_add,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             ));
         }
     }
@@ -3272,6 +3352,7 @@ pub fn resolve_move(
                         count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        None,
                     ));
                     if let Some(limit) = remaining.as_mut() {
                         *limit = limit.saturating_sub(count);
@@ -6241,6 +6322,7 @@ mod tests {
                     counter_type: CounterType::Plus1Plus1,
                     count: 1,
                     cause,
+                    ability_tag: None,
                 }],
                 PendingEffectResolved::new(EffectKind::GenericEffect, target_id),
             );
@@ -7002,6 +7084,7 @@ mod tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             }],
             completion: Some(PendingEffectResolved::with_post_actions_without_effect(
                 EffectKind::Token,
@@ -10423,6 +10506,7 @@ mod tests {
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     source_id,
@@ -10439,6 +10523,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     enters_attacking: false,
@@ -10460,6 +10545,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Saproling".to_string(),
                         enters_attacking: false,
@@ -10467,6 +10553,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10776,6 +10863,7 @@ mod tests {
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Copy Token".to_string(),
                     enters_attacking: false,
@@ -10786,6 +10874,7 @@ mod tests {
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Copy Token".to_string(),
                         enters_attacking: false,
@@ -10793,6 +10882,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }

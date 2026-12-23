@@ -947,6 +947,9 @@ pub(crate) fn commit_crime_after_stack_placement(
 enum CastingMode {
     Actual,
     Display,
+    /// Replay an explicit election. Skip live legality checks as for Display,
+    /// but keep Actual's elected price without display discounts or fallbacks.
+    Announced,
 }
 
 #[derive(Debug, Clone)]
@@ -3059,6 +3062,13 @@ pub(super) fn exile_cast_pays_printed_mana_cost(
     }
 }
 
+// Equal grants coalesce with the printed keyword in the effective list.
+pub(super) fn has_granted_buyback(state: &GameState, caster: PlayerId, id: ObjectId) -> bool {
+    granted_spell_keywords_for(state, caster, id, false)
+        .iter()
+        .any(|k| matches!(k, Keyword::Buyback(_)))
+}
+
 /// Collect the keywords granted to `object_id` by `CastWithKeyword` statics
 /// (CR 604.1). `fused` projects a pre-payment fused split spell with its COMBINED
 /// characteristics (CR 702.102b) so `CastWithKeyword` `affected` filters keyed on
@@ -4240,8 +4250,17 @@ fn has_exile_cast_permission(
             .is_some()
     };
     play_from_exile_route
-        || obj.casting_permissions.iter().any(|p| match p {
-            crate::types::ability::CastingPermission::AdventureCreature => obj.owner == player,
+        || obj.casting_permissions.iter().enumerate().any(|(index, p)| match p {
+            crate::types::ability::CastingPermission::AdventureCreature
+            | crate::types::ability::CastingPermission::WarpExile { .. } => {
+                object_permission_grants_cast(
+                    state,
+                    obj,
+                    player,
+                    CastingPermissionIndex(index),
+                    turn_number,
+                )
+            }
             crate::types::ability::CastingPermission::ExileWithAltCost { .. } => {
                 // CR 702.168b + CR 118.9a: a `NormalCost` grant restates the
                 // card's own printed cost — a normal cast route that admits
@@ -4252,14 +4271,16 @@ fn has_exile_cast_permission(
                 !alt_rider && exile_alt_cost_permission_supports_cast(state, obj, player, p, None)
             }
             crate::types::ability::CastingPermission::PlayFromExile { .. } => false,
-            crate::types::ability::CastingPermission::WarpExile {
-                castable_after_turn,
-            } => obj.owner == player && turn_number > *castable_after_turn,
-            crate::types::ability::CastingPermission::Plotted { turn_plotted } => {
-                !alt_rider && obj.owner == player && turn_number > *turn_plotted
-            }
-            crate::types::ability::CastingPermission::Foretold { turn_foretold, .. } => {
-                !alt_rider && obj.owner == player && turn_number > *turn_foretold
+            crate::types::ability::CastingPermission::Plotted { .. }
+            | crate::types::ability::CastingPermission::Foretold { .. } => {
+                !alt_rider
+                    && object_permission_grants_cast(
+                        state,
+                        obj,
+                        player,
+                        CastingPermissionIndex(index),
+                        turn_number,
+                    )
             }
         })
         // CR 601.2a + CR 113.6b: A `StaticMode::ExileCastPermission` static on a
@@ -4287,6 +4308,75 @@ fn has_exile_cast_permission(
             exile_cast_permission_source(state, player, obj.id).is_some()
         }
         || own_exile_cast_permission(state, obj, player)
+}
+
+/// CR 601.2a: whether the permission at `index` grants `player` a cast from exile now, read
+/// without the card: its grantee, turn window and budget, and any card filter admitting a nonland
+/// card (CR 305.9).
+fn object_permission_grants_cast(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+    index: CastingPermissionIndex,
+    turn_number: u32,
+) -> bool {
+    let Some(permission) = obj.casting_permissions.get(index.0) else {
+        return false;
+    };
+    match permission {
+        CastingPermission::AdventureCreature => obj.owner == player,
+        CastingPermission::ExileWithAltCost { .. }
+        | CastingPermission::ExileWithAltAbilityCost { .. } => {
+            exile_alt_cost_grant(state, player, permission).is_some()
+        }
+        CastingPermission::PlayFromExile { .. } => {
+            play_from_exile_grant_at_index(state, obj, player, index, Some(CardPlayMode::Cast))
+                .is_some_and(|(_, _, card_filter)| {
+                    card_filter
+                        .is_none_or(|filter| !super::filter::filter_admits_only_lands(filter))
+                })
+        }
+        CastingPermission::WarpExile {
+            castable_after_turn,
+        } => obj.owner == player && turn_number > *castable_after_turn,
+        CastingPermission::Plotted { turn_plotted } => {
+            obj.owner == player && turn_number > *turn_plotted
+        }
+        CastingPermission::Foretold { .. } => foretold_castable_by(obj, player, turn_number),
+    }
+}
+
+/// CR 702.143a + CR 702.143d: `player` owns this foretold card and may cast it after the turn it
+/// was foretold has ended.
+fn foretold_castable_by(obj: &GameObject, player: PlayerId, turn_number: u32) -> bool {
+    obj.owner == player
+        && obj.casting_permissions.iter().any(|permission| {
+            matches!(
+                permission,
+                CastingPermission::Foretold { turn_foretold, .. } if turn_number > *turn_foretold
+            )
+        })
+}
+
+/// CR 406.3a + CR 601.3: whether a grant lets `player` cast a card from face-down exiled `obj`,
+/// read without the card: an object-carried permission or a battlefield or emblem
+/// `ExileCastPermission` static whose pool holds it. The card's own exile-cast static is not read:
+/// a card exiled face down has no characteristics (CR 406.3a).
+pub(crate) fn face_down_exile_cast_grant(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+) -> bool {
+    (0..obj.casting_permissions.len()).any(|index| {
+        object_permission_grants_cast(
+            state,
+            obj,
+            player,
+            CastingPermissionIndex(index),
+            state.turn_number,
+        )
+    }) || exile_permission_grants(state, player, obj.id)
+        .any(|source| !super::filter::filter_admits_only_lands(source.filter))
 }
 
 /// CR 604.6 + CR 113.6f: a card's own "You may cast this card from exile"
@@ -4905,8 +4995,20 @@ pub(super) fn exile_alt_cost_permission_supports_cast(
     permission: &crate::types::ability::CastingPermission,
     resulting_mv: Option<u32>,
 ) -> bool {
+    exile_alt_cost_grant(state, player, permission).is_some_and(|constraint| {
+        cast_permission_constraint_allows_cast(state, obj, constraint, resulting_mv)
+    })
+}
+
+/// The grantee and single-use budget gates of an alternative-cost exile permission, without the
+/// card's own terms; returns its card constraint unread.
+fn exile_alt_cost_grant<'a>(
+    state: &GameState,
+    player: PlayerId,
+    permission: &'a CastingPermission,
+) -> Option<&'a Option<crate::types::ability::CastPermissionConstraint>> {
     match permission {
-        crate::types::ability::CastingPermission::ExileWithAltCost {
+        CastingPermission::ExileWithAltCost {
             granted_to,
             constraint,
             single_use_group,
@@ -4915,21 +5017,22 @@ pub(super) fn exile_alt_cost_permission_supports_cast(
             // CR 608.2c + CR 611.2a: a spent shared budget no longer authorizes
             // another cast (the sweep in `consume_single_use_play_from_exile`
             // strips the siblings; this is the gate for a stale copy).
-            single_use_group
+            (single_use_group
                 .as_ref()
                 .is_none_or(|group| !state.exile_play_single_use_consumed.contains(group))
-                && exile_alt_cost_permission_grants_to_player(player, *granted_to)
-                && cast_permission_constraint_allows_cast(state, obj, constraint, resulting_mv)
+                && exile_alt_cost_permission_grants_to_player(player, *granted_to))
+            .then_some(constraint)
         }
-        crate::types::ability::CastingPermission::ExileWithAltAbilityCost {
+        CastingPermission::ExileWithAltAbilityCost {
             granted_to,
             constraint,
             ..
-        } => {
-            exile_alt_cost_permission_grants_to_player(player, *granted_to)
-                && cast_permission_constraint_allows_cast(state, obj, constraint, resulting_mv)
-        }
-        _ => false,
+        } => exile_alt_cost_permission_grants_to_player(player, *granted_to).then_some(constraint),
+        CastingPermission::AdventureCreature
+        | CastingPermission::PlayFromExile { .. }
+        | CastingPermission::WarpExile { .. }
+        | CastingPermission::Plotted { .. }
+        | CastingPermission::Foretold { .. } => None,
     }
 }
 
@@ -5544,9 +5647,31 @@ fn play_from_exile_permission_source_at_index(
     state: &GameState,
     obj: &crate::game::game_object::GameObject,
     player: PlayerId,
-    CastingPermissionIndex(index): CastingPermissionIndex,
+    index: CastingPermissionIndex,
     requested_mode: Option<CardPlayMode>,
 ) -> Option<(ObjectId, CastFrequency)> {
+    let (source, frequency, card_filter) =
+        play_from_exile_grant_at_index(state, obj, player, index, requested_mode)?;
+    // CR 601.2a: A typed grant authorizes only cards matching its printed-card
+    // filter, evaluated without source/controller context.
+    if let Some(filter) = card_filter {
+        let ctx = crate::game::filter::FilterContext::neutral();
+        if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+            return None;
+        }
+    }
+    Some((source, frequency))
+}
+
+/// [`play_from_exile_permission_source_at_index`]'s gates but its card filter, which it returns
+/// unread.
+fn play_from_exile_grant_at_index<'a>(
+    state: &GameState,
+    obj: &'a crate::game::game_object::GameObject,
+    player: PlayerId,
+    CastingPermissionIndex(index): CastingPermissionIndex,
+    requested_mode: Option<CardPlayMode>,
+) -> Option<(ObjectId, CastFrequency, Option<&'a TargetFilter>)> {
     let crate::types::ability::CastingPermission::PlayFromExile {
         granted_to,
         mode,
@@ -5574,14 +5699,6 @@ fn play_from_exile_permission_source_at_index(
         return None;
     }
     let source = source_id.unwrap_or(obj.id);
-    // CR 601.2a: A typed grant authorizes only cards matching its printed-card
-    // filter, evaluated without source/controller context.
-    if let Some(filter) = card_filter {
-        let ctx = crate::game::filter::FilterContext::neutral();
-        if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
-            return None;
-        }
-    }
     // CR 601.3 + CR 611.2a: a turn-window grant authorizes a play only on a
     // turn its condition holds; the effect itself persists (CR 400.7 zone
     // exit is its only end). CR 113.1b + CR 109.5: the granted permission is
@@ -5618,13 +5735,13 @@ fn play_from_exile_permission_source_at_index(
             return has_collection_counter(obj)
                 .then(|| live_collection_counter_play_permission_source(state, player))
                 .flatten()
-                .map(|live_source| (live_source, *frequency));
+                .map(|live_source| (live_source, *frequency, card_filter.as_ref()));
         }
         if state.exile_play_permissions_used.contains(&source) {
             return None;
         }
     }
-    Some((source, *frequency))
+    Some((source, *frequency, card_filter.as_ref()))
 }
 
 /// CR 601.2a: Resolve source/frequency only from the permission elected for
@@ -5744,14 +5861,7 @@ pub(super) fn selected_object_cast_permission_index(
     // ordinary object-grant path elects its first functioning permission.
     let inferred_foretell = variant_override.is_none()
         && obj.zone == Zone::Exile
-        && obj.owner == player
-        && obj.casting_permissions.iter().any(|permission| {
-            matches!(
-                permission,
-                CastingPermission::Foretold { turn_foretold, .. }
-                    if state.turn_number > *turn_foretold
-            )
-        });
+        && foretold_castable_by(obj, player, state.turn_number);
     let selected_variant =
         variant_override.or(inferred_foretell.then_some(CastingVariant::Foretell));
 
@@ -7030,6 +7140,30 @@ fn static_source_is_normal_cost_authority(source: &ExilePermissionSource<'_>) ->
         )
 }
 
+/// The `ExileCastPermission` statics whose frequency slot, timing and pool let `player` cast
+/// `exiled_id`, read without the card.
+fn exile_permission_grants(
+    state: &GameState,
+    player: PlayerId,
+    exiled_id: ObjectId,
+) -> impl Iterator<Item = ExilePermissionSource<'_>> + '_ {
+    // Card-scoped fast exit (O(1)): with no pool scope able to offer this
+    // candidate no static can authorize the cast, so skip the battlefield scan
+    // in `exile_permission_sources`.
+    let sources = if exile_permission_pools_cannot_offer(state, exiled_id) {
+        Vec::new()
+    } else {
+        exile_permission_sources(state, player)
+    };
+    sources.into_iter().filter(move |source| {
+        exile_cast_frequency_available(state, source.source_id, source.frequency)
+            // CR 601.3: A `YourTurnOnly` permission does not allow a cast
+            // outside the controller's turn.
+            && exile_permission_timing_active(state, source, player)
+            && exile_permission_pool_contains(state, source, exiled_id)
+    })
+}
+
 /// Predicate-aware sibling of [`exile_cast_permission_source`]: returns the
 /// first authorizing static whose SOURCE satisfies `source_ok`, applying the
 /// same source gates (frequency slot, your-turn timing, pool membership,
@@ -7050,25 +7184,7 @@ fn exile_cast_permission_source_matching(
     if !exile_object_can_enter_cast_path(obj) {
         return None;
     }
-    // Card-scoped fast exit (O(1)): with no pool scope able to offer this
-    // candidate no static can authorize the cast, so skip the battlefield scan
-    // in `exile_permission_sources`.
-    if exile_permission_pools_cannot_offer(state, exiled_id) {
-        return None;
-    }
-    let sources = exile_permission_sources(state, player);
-    sources.into_iter().find_map(|source| {
-        if !exile_cast_frequency_available(state, source.source_id, source.frequency) {
-            return None;
-        }
-        // CR 117.1c: A `YourTurnOnly` permission does not authorize a cast
-        // outside the controller's turn.
-        if !exile_permission_timing_active(state, &source, player) {
-            return None;
-        }
-        if !exile_permission_pool_contains(state, &source, exiled_id) {
-            return None;
-        }
+    exile_permission_grants(state, player, exiled_id).find_map(|source| {
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
         if !super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx) {
@@ -7109,24 +7225,10 @@ fn exile_cast_permission_source_full(
     if !exile_object_can_enter_cast_path(obj) {
         return None;
     }
-    // Card-scoped fast exit (O(1)), as in the sibling admission scans.
-    if exile_permission_pools_cannot_offer(state, exiled_id) {
-        return None;
-    }
-    let sources = exile_permission_sources(state, player);
-    sources.into_iter().find(|source| {
+    exile_permission_grants(state, player, exiled_id).find(|source| {
         // CR 601.2a: Bind to the elected permission when one was committed. A
         // mismatched (or no-longer-functioning) elected source fails closed.
         if elected_source.is_some_and(|elected| elected != source.source_id) {
-            return false;
-        }
-        if !exile_cast_frequency_available(state, source.source_id, source.frequency) {
-            return false;
-        }
-        if !exile_permission_timing_active(state, source, player) {
-            return false;
-        }
-        if !exile_permission_pool_contains(state, source, exiled_id) {
             return false;
         }
         let ctx =
@@ -8411,6 +8513,17 @@ fn top_of_library_grants(
                 enters_modifications,
             })
         })
+}
+
+/// CR 601.3 + CR 401.5: the library tops `player` holds a grant to cast a card from, read without
+/// the card: each top-of-library grant whose filter admits a nonland card (CR 305.9).
+pub(crate) fn top_of_library_cast_grant_tops(
+    state: &GameState,
+    player: PlayerId,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    top_of_library_grants(state, player, CardPlayMode::Cast)
+        .filter(|grant| !super::filter::filter_admits_only_lands(grant.affected))
+        .map(|grant| grant.object_id)
 }
 
 /// CR 601.2a + CR 305.1: Elect the authorizer for the requested object.
@@ -11479,6 +11592,42 @@ fn prepare_spell_cast_with_variant_override_inner(
     )
 }
 
+/// CR 601.2b + CR 601.2f: replay the announced route without paying or
+/// offering a different permission. Only the pre-modifier base is evidence.
+pub(super) fn announced_route_base(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Option<ManaCost> {
+    // CR 702.94a: Miracle uses the offer's latched cost. PendingCast does
+    // not retain that offer, so the printed cost cannot verify this route.
+    if pending.casting_variant == CastingVariant::Miracle {
+        return None;
+    }
+    // CR 608.2g + CR 601.2f: a resolving effect can add mana after
+    // preparation. Its permission survives, but the offer's surcharge does not.
+    if resolution_cast_is_in_flight(state, pending) {
+        return None;
+    }
+    let prepared = prepare_spell_cast_announced(
+        state,
+        player,
+        pending.object_id,
+        Some(pending.casting_variant),
+        None,
+        pending.casting_permission_index,
+        CastingMode::Announced,
+        None,
+        InstanceElection::Announced(pending.alternative_cost_keyword.as_ref()),
+    )
+    .ok()?;
+    (prepared.casting_variant == pending.casting_variant
+        && prepared.casting_permission_index == pending.casting_permission_index
+        && prepared.alternative_cost_keyword == pending.alternative_cost_keyword
+        && prepared.top_of_library_cast_latch == pending.ability.context.top_of_library_cast_latch)
+        .then_some(prepared.base_mana_cost)
+}
+
 /// `prepare_spell_cast_with_variant_override_inner` for a cast announced under
 /// a specific graveyard permission (CR 601.2a + CR 601.2b; see
 /// `resolve_graveyard_authority`) or top-of-library permission. `None`
@@ -12495,6 +12644,7 @@ fn prepare_spell_cast_announced_inner(
         && match mode {
             CastingMode::Display => true,
             CastingMode::Actual => variant_override.is_none(),
+            CastingMode::Announced => false,
         };
 
     // CR 702.34a: Non-mana flashback costs use NoCost for mana (cost is paid separately).
@@ -14492,6 +14642,32 @@ pub(crate) fn spend_only_on_x_info(
         Some(colors),
         compute_spend_only_on_x_generic_count(state, obj, pending),
     )
+}
+
+/// CR 601.2b + CR 107.3a: the lowest X the caster may announce. The larger of the
+/// ability's own floor (`min_x_value`: an instant's or sorcery's "X can't be 0", an
+/// activation's) and the object's `CastingRestriction::MinimumX`, the only carrier
+/// for a spell with no spell ability (Thieving Skydiver's "Kicker {X}"). CR 107.3i:
+/// one X per object, so the object floor binds whichever cost announces it.
+/// CR 602.2b + CR 107.3k: an activated ability's X is its own, so the object's
+/// spell floor never applies to an activation.
+pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32 {
+    let ability_floor = pending.ability.min_x_value;
+    if pending.activation_ability_index.is_some() {
+        return ability_floor;
+    }
+    let object_floor = state
+        .objects
+        .get(&pending.object_id)
+        .and_then(|obj| {
+            super::extremum::greatest(
+                obj.casting_restrictions
+                    .iter()
+                    .filter_map(super::restrictions::restriction_announced_x_floor),
+            )
+        })
+        .unwrap_or(0);
+    ability_floor.max(object_floor)
 }
 
 /// CR 601.2f: Recompute the FULL concrete pending cost for a known X. Floors
@@ -32842,7 +33018,8 @@ fn alternative_keyword_kind(tag: AbilityTag) -> Option<KeywordKind> {
         | AbilityTag::Outlast
         | AbilityTag::Backup
         | AbilityTag::PowerUp
-        | AbilityTag::Augment => None,
+        | AbilityTag::Augment
+        | AbilityTag::Modular => None,
     }
 }
 
@@ -41661,6 +41838,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -44901,7 +45079,7 @@ fn is_blocked_by_cant_cast_during(state: &GameState, caster: PlayerId) -> bool {
 /// for `activator` right now?
 ///
 /// Sole authority consulted by `is_blocked_by_cant_activate_during`,
-/// `is_non_mana_activation_blocked_by_cant_activate_during`, and
+/// `non_mana_keyword_activation_block_reason`, and
 /// `cant_activate_during_sources` so enforcement and display can never drift.
 fn cant_activate_during_static_hits_for(
     state: &GameState,
@@ -45039,31 +45217,54 @@ pub(super) fn is_blocked_by_cant_activate_during(
     })
 }
 
-/// CR 602.5 + CR 117.1b: Check if any active `CantActivateDuring` static blocks
-/// a non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
+/// Why a non-mana keyword activation can't begin right now. See
+/// [`non_mana_keyword_activation_block_reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NonManaKeywordActivationBlock {
+    /// CR 702.61a: a spell with split second is on the stack.
+    SplitSecond,
+    /// CR 602.5: a `CantActivateDuring` static prohibits the activation.
+    CantActivateDuring,
+}
+
+/// CR 602.5 + CR 117.1b + CR 702.61a: What, if anything, currently prohibits a
+/// non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
 /// Saddle CR 702.171a, Station CR 702.184a) on `activating_source_id` that does
-/// not construct an `AbilityDefinition`.
-pub(crate) fn is_non_mana_activation_blocked_by_cant_activate_during(
+/// not construct an `AbilityDefinition`. The dedicated Equip action checks split
+/// second only; see `equip_activation_targets`.
+/// [`split_second_prevents_activation`] is the split-second check for
+/// activations that do.
+///
+/// `split_second_active` is [`super::keywords::stack_has_split_second`] for this
+/// state. A priority window reads it once for all its offers; the reducer and a
+/// stored prompt read it live.
+pub(crate) fn non_mana_keyword_activation_block_reason(
     state: &GameState,
     activator: PlayerId,
     activating_source_id: ObjectId,
-) -> bool {
+    split_second_active: bool,
+) -> Option<NonManaKeywordActivationBlock> {
+    if split_second_active {
+        return Some(NonManaKeywordActivationBlock::SplitSecond);
+    }
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
     if !static_kind_present(state, StaticModeKind::CantActivateDuring) {
-        return false;
+        return None;
     }
     crate::game::perf_counters::record_static_full_scan();
     // CR 702.26b + CR 604.1: Functioning gate owned by `battlefield_active_statics`.
-    super::functioning_abilities::battlefield_active_statics(state).any(|(bf_obj, def)| {
-        cant_activate_during_static_hits_for(
-            state,
-            activator,
-            activating_source_id,
-            false,
-            bf_obj,
-            def,
-        )
-    })
+    super::functioning_abilities::battlefield_active_statics(state)
+        .any(|(bf_obj, def)| {
+            cant_activate_during_static_hits_for(
+                state,
+                activator,
+                activating_source_id,
+                false,
+                bf_obj,
+                def,
+            )
+        })
+        .then_some(NonManaKeywordActivationBlock::CantActivateDuring)
 }
 
 /// CR 602.5: first-matching activation prohibition in enforcement-gate order;
@@ -47632,7 +47833,7 @@ mod dandan_read_sweep_tests {
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Moved).execute(child),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )
         };

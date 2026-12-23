@@ -6,13 +6,13 @@ import type {
   DraftWorkspaceVirtualBasic,
 } from "./types";
 
-function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>): number {
+function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>, row: number, column: number): number {
   let maximum = -1;
   for (const placement of Object.values(placements)) {
     if (
       placement.zone === "deck"
-      && placement.row === 0
-      && placement.column === 0
+      && placement.row === row
+      && placement.column === column
     ) {
       maximum = Math.max(maximum, placement.order);
     }
@@ -28,6 +28,7 @@ export function addVirtualBasic(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
   basic: DraftWorkspaceVirtualBasic,
+  { row, column }: Pick<DraftCardPlacement, "row" | "column"> = { row: 0, column: 0 },
 ): DraftWorkspaceState {
   if (basic.instanceId.length === 0 || basic.name.length === 0) return state;
 
@@ -42,9 +43,9 @@ export function addVirtualBasic(
       ...state.placements,
       [basic.instanceId]: {
         zone: "deck",
-        row: 0,
-        column: 0,
-        order: nextDefaultOrder(state.placements),
+        row,
+        column,
+        order: nextDefaultOrder(state.placements, row, column),
       },
     },
     virtualBasics: [...state.virtualBasics, basic],

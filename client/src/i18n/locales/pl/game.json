@@ -5,6 +5,9 @@
     "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
     "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
   },
+  "animation": {
+    "hiddenCard": "Ukryta karta"
+  },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
     "declined": "Nie wybrano obiektu",
@@ -257,6 +260,7 @@
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "endTurn": "Zakończ turę",
+    "passAll": "Pasuj dalej",
     "stopPassing": "Nie pasuj",
     "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
     "passing": "Pasowanie…",
@@ -732,6 +736,9 @@
     "exileLower": "wygnanie",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Brak kart w strefie {{zone}}",
+    "noFilterMatches": "Żadna karta nie pasuje do tego filtra",
+    "organizeGraveyard": "Uporządkuj cmentarz",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} z {{count}})",
     "castFromZone": "Rzuć z {{zone}}: {{name}}",
     "activateFromZone": "Aktywuj z {{zone}}: {{name}}",
     "viewCount": "Zobacz {{count}}",
@@ -888,6 +895,8 @@
     "collapsePanel": "Zwiń panel stosu",
     "expandPanelWithCount": "Pokaż stos ({{count}}), następny: {{next}}",
     "allTargets": "Wszystkie cele",
+    "allTargetsIllegal": "Wszystkie cele są nielegalne",
+    "allTargetsIllegalAnnouncement": "{{name}}: wszystkie cele są nielegalne",
     "moreTargets_one": "+{{count}} więcej",
     "moreTargets_other": "+{{count}} więcej",
     "moreTargets_few": "+{{count}} więcej",
@@ -910,7 +919,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} kolorów",
+    "paidColorsSpent_one": "{{count}} kolor",
+    "paidColorsSpent_few": "{{count}} kolory",
+    "paidColorsSpent_many": "{{count}} kolorów",
+    "paidColorsSpent_other": "{{count}} koloru",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
     "paidAdditionalCost": "dodatkowy koszt",
@@ -945,6 +957,8 @@
     "chooseCreatureTokenToPopulate": "Wybierz żeton stwora do populacji",
     "chooseReturnAsAuraTarget": "Wybierz permanent do zaczarowania",
     "chooseTokenHost": "Wybierz gospodarza dla żetonu",
+    "chooseBlockingAttacker": "Wybierz, którego atakującego blokuje {{name}}",
+    "chooseBlockingAttackerUnnamed": "Wybierz, którego atakującego blokuje",
     "chooseOneHighlighted": "Wybierz jedną z podświetlonych opcji",
     "chooseUpToOneHighlighted": "Wybierz maksymalnie jedną z podświetlonych opcji",
     "tapUntappedCreatures_one": "Obróć {{count}} nieobróconego stwora",
@@ -1285,6 +1299,8 @@
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
       "rematch": "Rewanż",
+      "saveLog": "Zapisz dziennik gry",
+      "saveReplay": "Zapisz powtórkę",
       "viewBoard": "Zobacz pole bitwy",
       "showResults": "Pokaż wyniki",
       "reviewBanner": "Koniec gry: przegląd pola bitwy",
@@ -2251,6 +2267,55 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Zapłacić koszt potomstwa {{cost}}?",
+      "pay": "Zapłać za potomstwo",
+      "without": "Kontynuuj bez potomstwa"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Zapłacić koszt „drużyna” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „drużyna” {{cost}}?",
+        "once": "Zapłać koszt „drużyna” raz",
+        "without": "Kontynuuj bez płacenia kosztu „drużyna”"
+      },
+      "replicate": {
+        "question": "Zapłacić koszt „replikacja” {{cost}}?",
+        "again": "Ponownie zapłacić koszt „replikacja” {{cost}}?",
+        "once": "Zapłać koszt „replikacja” raz",
+        "without": "Kontynuuj bez płacenia kosztu „replikacja”"
+      },
+      "more": "Zapłać jeszcze raz (łącznie {{total}})",
+      "stop": "Zakończ na {{declared}}"
+    },
+    "buyback": {
+      "question": "Zapłacić koszt wykupu {{cost}}?",
+      "pay": "Zapłać za wykup",
+      "without": "Kontynuuj bez wykupu"
+    },
+    "kicker": {
+      "question": "Zapłacić podbicie {{cost}}?",
+      "multi": "Zapłacić wielokrotne podbicie {{cost}}?",
+      "kick": "Podbij ten czar",
+      "damage_one": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenie",
+      "damage_few": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażenia",
+      "damage_many": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "damage_other": "Jeśli czar zostanie rozpatrzony, zada {{count}} obrażeń",
+      "without": "Kontynuuj bez podbicia",
+      "choose": "Wybierz podbicie {{cost}}",
+      "skip": "Pomiń to podbicie",
+      "too": "Wybierz też podbicie {{cost}}",
+      "keep": "Zachowaj tylko podbicie {{cost}}",
+      "once": "Podbij raz",
+      "more_one": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_few": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_many": "Podbij jeszcze raz (łącznie {{count}})",
+      "more_other": "Podbij jeszcze raz (łącznie {{count}})",
+      "stop_one": "Zatrzymaj się na {{count}}",
+      "stop_few": "Zatrzymaj się na {{count}}",
+      "stop_many": "Zatrzymaj się na {{count}}",
+      "stop_other": "Zatrzymaj się na {{count}}"
+    },
     "replicate": {
       "title": "Zapłacić koszt replikacji?",
       "again": "Ponownie zapłacić koszt replikacji? (Zapłacono {{times}} razy)",
@@ -3334,8 +3399,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} many",
     "detailsTitle": "Szczegóły paska",
-    "moreAria": "Pokaż więcej szczegółów paska"
+    "moreAria": "Pokaż więcej szczegółów paska",
+    "phaseGroupBeginning": "Początek",
+    "phaseGroupCombat": "Walka",
+    "phaseGroupEnding": "Koniec",
+    "phaseGroupSteps": "Kroki"
   },
   "stateDisplay": {
     "turn": {

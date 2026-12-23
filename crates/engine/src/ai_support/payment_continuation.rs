@@ -1946,6 +1946,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
 
         assert_eq!(

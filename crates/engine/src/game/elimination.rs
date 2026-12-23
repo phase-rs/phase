@@ -210,6 +210,7 @@ fn abandon_pending_casts(
                         object_id,
                         counter_type: CounterType::Minus1Minus1,
                         cause: CounterCause::Other,
+                        ability_tag: _,
                     },
                     ..
                 }),
@@ -401,6 +402,27 @@ pub(crate) fn win_by_effect(state: &mut GameState, winner: PlayerId, events: &mu
             eliminate_players_simultaneously(state, &opponents, LossReason::OpponentWon, events);
         }
     }
+}
+
+/// Public wording for recorded loss reasons, in their deterministic enum order.
+/// This reports the game's decision, not a deduction from final life or counters.
+pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
+    let mut result = String::new();
+    for reason in reasons {
+        if !result.is_empty() {
+            result.push_str("; ");
+        }
+        result.push_str(match reason {
+            LossReason::LifeTotal => "life total at 0 or less",
+            LossReason::DrewFromEmptyLibrary => "attempted to draw from an empty library",
+            LossReason::Poison => "poison limit reached",
+            LossReason::CommanderDamage => "commander combat-damage limit reached",
+            LossReason::Conceded => "concession",
+            LossReason::EffectStatedLoss => "an effect says they lose",
+            LossReason::OpponentWon => "an opponent won by an effect",
+        });
+    }
+    result
 }
 
 /// CR 104.3e + CR 104.2b + CR 104.3f + CR 104.4a + CR 810.8a: a simultaneous event's
@@ -1402,6 +1424,20 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        let entry_blocking_choice =
+            match super::engine_resolution_choices::settle_entry_blocking_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry blocking choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry blocking choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
 
         // CR 800.4a + CR 608.2d + CR 609.3: an open resolution-time player choice
         // ("choose a different opponent") stored its options when it was raised.
@@ -1889,6 +1925,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_blocking_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1969,6 +2009,7 @@ pub(crate) fn eliminate_players(
                 player_scope_choice,
                 resolution_object_choice,
                 entry_attack_choice,
+                entry_blocking_choice,
                 resolution_player_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
@@ -3269,6 +3310,10 @@ fn move_owned_object_leaving_game(
         WaitingFor::EntryAttackTargetChoice {
             object_id: entrant,
             purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        }
+        | WaitingFor::EntryBlockingAttackerChoice {
+            object_id: entrant,
             ..
         } if entrant == object_id
     ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)
@@ -4949,6 +4994,15 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     {
         return;
     }
+    retire_game_resolution(state);
+}
+
+/// The retirement itself, for a terminal boundary that is its own authority:
+/// [`retire_finished_game_resolution`] after its check, and
+/// `match_flow::apply_trusted_match_settlement`, whose admitted settlement ends
+/// the match outside any active resolver even when it names no winner (and so
+/// records no `match_forfeit_result`).
+pub(super) fn retire_game_resolution(state: &mut GameState) {
     // CR 104.1: a private pile prompt has no remaining authority when the game ends.
     state.private_library_piles = None;
     // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
@@ -7557,6 +7611,7 @@ mod tests {
                     object_id: o,
                     counter_type: CounterType::Plus1Plus1,
                     cause: CounterCause::Other,
+                    ability_tag: None,
                 },
                 count: 1,
                 applied: HashSet::new(),
@@ -9464,6 +9519,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -9555,6 +9611,7 @@ mod r4b_staged_elimination_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -9711,6 +9768,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

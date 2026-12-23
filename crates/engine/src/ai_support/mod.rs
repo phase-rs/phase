@@ -5760,14 +5760,16 @@ mod tests {
             "Extracted helper must ignore standalone mana abilities"
         );
 
+        use crate::game::game_object::ObjectIncarnationRefExt;
         use crate::types::ability::KeywordAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
         state.stack.push_back(StackEntry {
             id: ObjectId(100),
             source_id: land,
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: land,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&land]),
                     paid_creature_ids: Vec::new(),
                 },
             },

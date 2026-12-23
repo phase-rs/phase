@@ -5,6 +5,9 @@
     "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
     "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
   },
+  "animation": {
+    "hiddenCard": "Carte cachée"
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",
@@ -257,6 +260,7 @@
     "resolveAllTooltip": "Continuez de passer la priorité pendant que la pile se résout. Un choix requis ou un arrêt peut l'interrompre.",
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "endTurn": "Finir le tour",
+    "passAll": "Tout passer",
     "stopPassing": "Ne plus passer",
     "passToEndTooltip": "Continue de passer la priorité jusqu'à la fin de ce tour, sauf si un choix, un arrêt ou le Contrôle total interrompt. Quand un autre joueur lance un sort ou active une capacité autre qu'une capacité de mana, vous recevez la priorité ; avec Moins d’arrêts, seulement si vous pouvez y répondre. Raccourci : Entrée.",
     "passing": "Passage…",
@@ -732,6 +736,9 @@
     "exileLower": "exil",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "Aucune carte dans {{zone}}",
+    "noFilterMatches": "Aucune carte ne correspond à ce filtre",
+    "organizeGraveyard": "Organiser le cimetière",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} sur {{count}})",
     "castFromZone": "Lancer depuis {{zone}} : {{name}}",
     "activateFromZone": "Activer depuis {{zone}} : {{name}}",
     "viewCount": "Voir {{count}}",
@@ -888,6 +895,8 @@
     "collapsePanel": "Réduire le panneau de la pile",
     "expandPanelWithCount": "Afficher la pile ({{count}}), prochain : {{next}}",
     "allTargets": "Toutes les cibles",
+    "allTargetsIllegal": "Toutes les cibles sont illégales",
+    "allTargetsIllegalAnnouncement": "{{name}} : toutes les cibles sont illégales",
     "moreTargets_one": "+{{count}} de plus",
     "moreTargets_other": "+{{count}} de plus",
     "moreTargets_few": "+{{count}} de plus",
@@ -910,7 +919,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} couleurs",
+    "paidColorsSpent_one": "{{count}} couleur",
+    "paidColorsSpent_few": "{{count}} couleurs",
+    "paidColorsSpent_many": "{{count}} couleurs",
+    "paidColorsSpent_other": "{{count}} couleurs",
     "paidKicked": "kické",
     "paidKickedTimes": "kické ×{{count}}",
     "paidAdditionalCost": "coût supplémentaire",
@@ -943,6 +955,8 @@
     "chooseCreatureTokenToPopulate": "Choisissez un jeton de créature à peupler",
     "chooseReturnAsAuraTarget": "Choisissez un permanent à enchanter",
     "chooseTokenHost": "Choisissez un hôte pour le jeton",
+    "chooseBlockingAttacker": "Choisissez quel attaquant {{name}} bloque",
+    "chooseBlockingAttackerUnnamed": "Choisissez quel attaquant il bloque",
     "chooseOneHighlighted": "Choisissez l'une des options en surbrillance",
     "chooseUpToOneHighlighted": "Choisissez jusqu'à une des options en surbrillance",
     "tapUntappedCreatures_one": "Engagez {{count}} créature dégagée",
@@ -1285,6 +1299,8 @@
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
       "rematch": "Revanche",
+      "saveLog": "Enregistrer le journal",
+      "saveReplay": "Enregistrer le replay",
       "viewBoard": "Voir le plateau",
       "showResults": "Voir les résultats",
       "reviewBanner": "Partie terminée : consultation du plateau",
@@ -2251,6 +2267,55 @@
     "attachments": "Avec {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "Payer le coût de progéniture de {{cost}} ?",
+      "pay": "Payer la progéniture",
+      "without": "Continuer sans progéniture"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Payer escouade {{cost}} ?",
+        "again": "Payer à nouveau escouade {{cost}} ?",
+        "once": "Payer escouade une fois",
+        "without": "Continuer sans escouade"
+      },
+      "replicate": {
+        "question": "Payer duplication {{cost}} ?",
+        "again": "Payer à nouveau duplication {{cost}} ?",
+        "once": "Payer duplication une fois",
+        "without": "Continuer sans duplication"
+      },
+      "more": "Payer encore une fois ({{total}} au total)",
+      "stop": "Arrêter à {{declared}}"
+    },
+    "buyback": {
+      "question": "Payer le coût de rappel de {{cost}} ?",
+      "pay": "Payer le rappel",
+      "without": "Continuer sans rappel"
+    },
+    "kicker": {
+      "question": "Payer le kick {{cost}} ?",
+      "multi": "Payer le multikick {{cost}} ?",
+      "kick": "Kicker ce sort",
+      "damage_one": "À sa résolution, inflige {{count}} blessure",
+      "damage_few": "À sa résolution, inflige {{count}} blessures",
+      "damage_many": "À sa résolution, inflige {{count}} blessures",
+      "damage_other": "À sa résolution, inflige {{count}} blessures",
+      "without": "Continuer sans kicker",
+      "choose": "Choisir le kick {{cost}}",
+      "skip": "Ignorer ce kick",
+      "too": "Choisir aussi le kick {{cost}}",
+      "keep": "Garder uniquement le kick {{cost}}",
+      "once": "Kicker une fois",
+      "more_one": "Kicker encore une fois ({{count}} au total)",
+      "more_few": "Kicker encore une fois ({{count}} au total)",
+      "more_many": "Kicker encore une fois ({{count}} au total)",
+      "more_other": "Kicker encore une fois ({{count}} au total)",
+      "stop_one": "S’arrêter à {{count}}",
+      "stop_few": "S’arrêter à {{count}}",
+      "stop_many": "S’arrêter à {{count}}",
+      "stop_other": "S’arrêter à {{count}}"
+    },
     "replicate": {
       "title": "Payer le coût de duplication ?",
       "again": "Payer à nouveau le coût de duplication ? (Payé {{times}} fois)",
@@ -3334,8 +3399,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} manas",
     "detailsTitle": "Détails de la barre",
-    "moreAria": "Afficher plus de détails de la barre"
+    "moreAria": "Afficher plus de détails de la barre",
+    "phaseGroupBeginning": "Début",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Fin",
+    "phaseGroupSteps": "Étapes"
   },
   "stateDisplay": {
     "turn": {

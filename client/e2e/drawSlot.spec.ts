@@ -55,27 +55,50 @@ function drawState(handSize: number, active: number, seats: number) {
 }
 
 interface Box { left: number; top: number; width: number; height: number }
+interface TrailPoint extends Box { at: number }
 interface Flight {
-  /** The last place the flight painted before the hand committed the card. */
+  /** The last place the flight painted before it handed over to the hand card. */
   parked: Box;
+  /** The slot the flight was aiming at when the hand committed the card. */
+  aimed: Box;
 }
 
 /** Records every flight from inside the page's own frames. */
 async function recordFlights(page: Page, handCard: string, count: number) {
   await page.evaluate(({ handCard, count }) => {
-    const seen: { parked?: unknown } = {};
+    const seen: { parked?: unknown; trail: TrailPoint[] } = { trail: [] };
+    let aimed: unknown;
     Object.assign(window, { drawFlight: seen });
     const sample = () => {
       const flight = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
-      if (flight && getComputedStyle(flight).visibility === "visible"
-          && document.querySelectorAll(handCard).length === count) {
+      // The flight keeps easing toward its slot after the hand commits, so its last painted place is
+      // the one just before it hands over, not the one at the commit.
+      if (flight && getComputedStyle(flight).visibility === "visible") {
         const { left, top, width, height } = flight.getBoundingClientRect();
-        seen.parked = { parked: { left, top, width, height } };
+        seen.trail.push({ at: performance.now(), left, top, width, height });
+        // Where the flight was heading when the hand committed the card: the slot it predicted.
+        const aim = flight.getAttribute("data-draw-aim");
+        if (aim !== null && document.querySelectorAll(handCard).length === count) {
+          const [aimLeft, aimTop, aimWidth, aimHeight] = aim.split(",").map(Number);
+          aimed = { left: aimLeft, top: aimTop, width: aimWidth, height: aimHeight };
+        }
+        seen.parked = { parked: { left, top, width, height }, aimed };
       }
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
   }, { handCard, count });
+}
+
+/** The consecutive-frame displacements of the flight's painted box, split at the hand's raise toggle. */
+function flightSteps(trail: readonly TrailPoint[], toggleAt: number) {
+  const before: number[] = [];
+  const after: number[] = [];
+  for (let i = 1; i < trail.length; i++) {
+    const step = Math.hypot(trail[i].left - trail[i - 1].left, trail[i].top - trail[i - 1].top);
+    (trail[i].at < toggleAt ? before : after).push(step);
+  }
+  return { before, after };
 }
 
 async function load(
@@ -106,12 +129,14 @@ async function load(
 }
 
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
-async function drawForTurn(page: Page, handCard: string, count: number) {
+async function drawForTurn(page: Page, handCard: string, count: number, during?: () => Promise<void>) {
   // An empty hand already matches on the menu: wait for the player's priority.
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
   await page.keyboard.press("Space");
+  // Something the player does while the card is in the air (raise or lower the hand).
+  await during?.();
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   const card = page.locator(`${handCard} >> nth=${count}`);
@@ -134,17 +159,155 @@ async function drawForTurn(page: Page, handCard: string, count: number) {
   return { flight: flight!, slot };
 }
 
-function expectSameSlot(parked: Box, slot: Box) {
+function expectSameSlot(parked: Box, slot: Box, tolerance = 1.5) {
   for (const side of ["left", "top", "width", "height"] as const) {
     expect(Math.abs(parked[side] - slot[side]), `${side}: flew to ${parked[side]}, the card rests at ${slot[side]}`)
-      .toBeLessThanOrEqual(1.5);
+      .toBeLessThanOrEqual(tolerance);
   }
 }
 
-/** Pass priority until the active opponent has drawn for the turn; no flight may appear. */
-async function passForOpponentDraw(page: Page, handCard: string, count: number) {
-  await expect(page.getByRole("button", { name: /^Pass turn/ })).toBeEnabled();
+/** Pass priority until the active opponent has drawn for the turn: a face-down card flies to the slot their hand gives it. */
+async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
+  await recordFlights(page, handCard, count);
+  await page.keyboard.press("Space");
+  await expect(page.locator(handCard)).toHaveCount(count + 1);
+  await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
+  const card = page.locator(`${handCard} >> nth=${count}`);
+  await expect(card).toBeVisible();
+  let last = "";
+  await expect.poll(async () => {
+    const box = JSON.stringify(await card.boundingBox());
+    const still = box === last;
+    last = box;
+    return still;
+  }, { intervals: [250] }).toBe(true);
+  const slot = await card.evaluate((node): Box => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return { left, top, width, height };
+  });
+  const flight = await page.evaluate(() =>
+    (window as unknown as { drawFlight: { parked?: Flight } }).drawFlight.parked);
+  expect(flight, "the opponent's draw flew").toBeDefined();
+  return { flight: flight!, slot };
+}
+
+// In a room barely wider than the fan, the slim bar's centring (useBandCentring) pins the fan against the room's edge, and
+// the card a draw adds moves that pin by about 2px, which a slot predicted before the commit cannot know. The approved
+// bar and hand (6183) measure 2.0px there at both sizes marked 2.5; the flight lands on the live card either way.
+const NARROW_ROOM_TOLERANCE = 2.5;
+for (const [width, height, hand, preferences, tolerance] of [
+  [1366, 1024, 7, {}, NARROW_ROOM_TOLERANCE],
+  [1920, 1080, 7, {}, 1.5],
+  [1920, 1080, 0, {}, 1.5],
+  [1920, 1080, 2, {}, 1.5],
+  [1920, 1080, 20, {}, 1.5],
+  [1024, 1366, 7, {}, 1.5],
+  [3840, 2160, 7, {}, 1.5],
+  [1440, 900, 7, { logPanelLastChoice: "open", logDockSide: "left" }, NARROW_ROOM_TOLERANCE],
+] as const) {
+  const log = "logDockSide" in preferences ? " with the log docked left" : "";
+  test(`a draw flies to its own slot in a ${hand}-card hand at ${width}x${height}${log}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, hand, 0, preferences);
+    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
+    // The slot it predicted when the hand committed, then the place it landed.
+    expectSameSlot(flight.aimed, slot, tolerance);
+    expectSameSlot(flight.parked, slot, tolerance);
+  });
+}
+
+// The hand raises when its empty space is clicked and lowers when the pointer leaves it. A draw predicts its slot
+// from the hand as it stands, so it must land in the raised slot too, and still end in its slot if the hand lowers.
+for (const [width, height, hand] of [[1920, 1080, 7], [1366, 768, 7]] as const) {
+  test(`a draw flies to its own slot in a raised ${hand}-card hand at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, hand, 0);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
+    const area = (await page.locator("[data-player-hand]").boundingBox())!;
+    // The empty space at the left of the hand: its own padding, left of the first (tilted) card.
+    await page.mouse.click(area.x + 4, area.y + area.height * 0.6);
+    await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
+    await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+    expectSameSlot(flight.aimed, slot);
+    expectSameSlot(flight.parked, slot);
+  });
+}
+
+// The flight follows the hand's live pose: raising or lowering the hand while the card is in the air must not leave it
+// parked at the pose it launched with.
+for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
+  for (const change of ["raised", "lowered"] as const) {
+    test(`a draw still lands in its slot when the hand is ${change} during the flight at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await load(page, 7, 0);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+      const area = (await page.locator("[data-player-hand]").boundingBox())!;
+      const raise = () => page.mouse.click(area.x + 4, area.y + area.height * 0.6);
+      if (change === "lowered") {
+        await raise();
+        await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(1);
+      }
+      let toggledAt = 0;
+      const { flight, slot } = await drawForTurn(page, "[data-hand-card]", 7, async () => {
+        // Toggle only after a flight has painted while the hand still shows the old count (uncommitted).
+        await expect.poll(() => page.evaluate(() => {
+          const node = document.querySelector<HTMLElement>("[data-hand-draw-flight]");
+          const state = window as unknown as { drawFlight?: { trail?: unknown[] } };
+          return node !== null
+            && getComputedStyle(node).visibility === "visible"
+            && document.querySelectorAll("[data-hand-card]").length === 7
+            && (state.drawFlight?.trail?.length ?? 0) >= 2;
+        }), { intervals: [16] }).toBe(true);
+        toggledAt = await page.evaluate(() => performance.now());
+        if (change === "raised") await raise();
+        else await page.mouse.move(10, 10);
+      });
+      await expect(page.locator("[data-player-hand][data-hand-raised]")).toHaveCount(change === "raised" ? 1 : 0);
+      expectSameSlot(flight.parked, slot);
+      const trail = await page.evaluate(() => {
+        const state = window as unknown as { drawFlight: { trail: TrailPoint[] } };
+        return state.drawFlight.trail;
+      });
+      const { before, after } = flightSteps(trail, toggledAt);
+      expect(before.length, "the flight painted before the hand changed").toBeGreaterThan(0);
+      expect(after.length, "the flight kept painting after the hand changed").toBeGreaterThan(0);
+      expect(Math.max(...after), "the hand change bends the flight without a jump")
+        .toBeLessThanOrEqual(2 * Math.max(...before) + 10);
+    });
+  }
+}
+
+test("an opponent's draw flies to its own slot with the log docked left", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await load(page, 4, 1, { logPanelLastChoice: "open", logDockSide: "left" });
+  const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 4);
+  expectSameSlot(flight.parked, slot);
+});
+
+test("an opponent's draw flies to its own slot in a four-player split view", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 4, 1, { multiplayerBoardLayout: "split" }, 4);
+  const { flight, slot } = await opponentDrawForTurn(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
+  expectSameSlot(flight.parked, slot);
+});
+
+for (const [width, height] of [[1920, 1080], [1366, 1024]] as const) {
+  test(`an opponent's draw flies to its own slot at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await load(page, 5, 1);
+    const { flight, slot } = await opponentDrawForTurn(page, "[data-opponent-hand-card]", 5);
+    expectSameSlot(flight.parked, slot);
+  });
+}
+
+test("an opponent's draw flies nothing under reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, 4, 1);
+  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await page.evaluate(() => {
     const seen = { flight: false };
     Object.assign(window, { opponentDraw: seen });
@@ -155,44 +318,8 @@ async function passForOpponentDraw(page: Page, handCard: string, count: number) 
     requestAnimationFrame(sample);
   });
   await page.keyboard.press("Space");
-  await expect(page.locator(handCard)).toHaveCount(count + 1);
-  // Give a flight that started on the draw commit time to mount before asserting none did.
+  await expect(page.locator("[data-opponent-hand-card]")).toHaveCount(5);
   await page.waitForTimeout(300);
-  const seen = await page.evaluate(() => {
-    const state = window as Window & { opponentDraw?: { flight: boolean } };
-    return state.opponentDraw?.flight;
-  });
-  expect(seen, "an opponent's draw shows no flight").toBe(false);
-  expect(await page.locator("[data-hand-draw-flight]").count()).toBe(0);
-}
-
-for (const [width, height, hand, preferences] of [
-  [1366, 1024, 7, {}],
-  [1920, 1080, 7, {}],
-  [1920, 1080, 0, {}],
-  [1920, 1080, 2, {}],
-  [1920, 1080, 20, {}],
-  [1024, 1366, 7, {}],
-  [3840, 2160, 7, {}],
-  [1440, 900, 7, { logPanelLastChoice: "open", logDockSide: "left" }],
-] as const) {
-  const log = "logDockSide" in preferences ? " with the log docked left" : "";
-  test(`a draw flies to its own slot in a ${hand}-card hand at ${width}x${height}${log}`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await load(page, hand, 0, preferences);
-    const { flight, slot } = await drawForTurn(page, "[data-hand-card]", hand);
-    expectSameSlot(flight.parked, slot);
-  });
-}
-
-test("an opponent's draw shows no flight with the log docked left", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await load(page, 4, 1, { logPanelLastChoice: "open", logDockSide: "left" });
-  await passForOpponentDraw(page, "[data-opponent-hand-card]", 4);
-});
-
-test("an opponent's draw shows no flight in a four-player split view", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await load(page, 4, 1, { multiplayerBoardLayout: "split" }, 4);
-  await passForOpponentDraw(page, '[data-opponent-hand="1"] [data-opponent-hand-card]', 4);
+  const seen = await page.evaluate(() => (window as Window & { opponentDraw?: { flight: boolean } }).opponentDraw?.flight);
+  expect(seen, "reduced motion shows no flight").toBe(false);
 });

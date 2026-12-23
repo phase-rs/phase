@@ -17,8 +17,10 @@ interface ManaCurveProps {
   /**
    * Compact is a presentation-only variant for space-constrained summaries.
    * It deliberately retains the curve's meter semantics and translated title.
+   * Tiny keeps only the bars (the title for assistive technology alone), for
+   * a one-line summary such as a closed drawer.
    */
-  presentation?: "default" | "compact";
+  presentation?: "default" | "compact" | "tiny";
 }
 
 // ── Constants ───────────────────────────────────────────────────────────
@@ -30,13 +32,15 @@ const DEFAULT_CURVE_HEIGHT = MAX_BAR_HEIGHT + 24;
 // those labels a readable line above and below a shorter landscape bar.
 const COMPACT_CURVE_HEIGHT = 52;
 const COMPACT_MAX_BAR_HEIGHT = 24;
+const TINY_CURVE_HEIGHT = 20;
 
 // ── Component ───────────────────────────────────────────────────────────
 
 export function ManaCurve({ curve, unavailableLabel, colorDistribution, presentation = "default" }: ManaCurveProps) {
   const { t } = useTranslation("draft");
-  const compact = presentation === "compact";
-  const maxBarHeight = compact ? COMPACT_MAX_BAR_HEIGHT : MAX_BAR_HEIGHT;
+  const tiny = presentation === "tiny";
+  const compact = presentation === "compact" || tiny;
+  const maxBarHeight = tiny ? TINY_CURVE_HEIGHT : compact ? COMPACT_MAX_BAR_HEIGHT : MAX_BAR_HEIGHT;
   const counts = CMC_BUCKETS.map((label, index) => ({ label, count: curve?.[index] ?? 0 }));
 
   const maxCount = Math.max(1, ...counts.map((b) => b.count));
@@ -50,7 +54,7 @@ export function ManaCurve({ curve, unavailableLabel, colorDistribution, presenta
     >
       <div
         data-mana-curve-title
-        className={compact
+        className={tiny ? "sr-only" : compact
           ? "text-[0.6rem] font-semibold uppercase leading-none tracking-[0.18em] text-slate-500"
           : "text-[0.68rem] font-semibold uppercase tracking-[0.18em] text-slate-500"}
       >
@@ -64,7 +68,7 @@ export function ManaCurve({ curve, unavailableLabel, colorDistribution, presenta
       {curve !== null && <div
         data-mana-curve-plot
         className={compact ? "flex items-end gap-1" : "flex items-end gap-1.5"}
-        style={{ height: compact ? COMPACT_CURVE_HEIGHT : DEFAULT_CURVE_HEIGHT }}
+        style={{ height: tiny ? TINY_CURVE_HEIGHT : compact ? COMPACT_CURVE_HEIGHT : DEFAULT_CURVE_HEIGHT }}
       >
         {counts.map(({ label, count }) => (
           <div
@@ -79,14 +83,14 @@ export function ManaCurve({ curve, unavailableLabel, colorDistribution, presenta
               ? "flex h-full flex-1 flex-col items-center gap-px"
               : "flex flex-1 flex-col items-center gap-0.5"}
           >
-            <span
+            {!tiny && <span
               data-mana-curve-count
               className={compact
                 ? "h-3 text-[8px] leading-3 text-white/50"
                 : "h-4 text-[10px] leading-4 text-white/50"}
             >
               {count > 0 ? count : ""}
-            </span>
+            </span>}
             <div
               data-mana-curve-bar
               className={compact
@@ -96,16 +100,16 @@ export function ManaCurve({ curve, unavailableLabel, colorDistribution, presenta
                 height: count > 0 ? Math.max(compact ? 2 : 4, (count / maxCount) * maxBarHeight) : 0,
               }}
             />
-            <span
+            {!tiny && <span
               data-mana-curve-bucket
               className={compact ? "h-3 text-[8px] leading-3 text-white/30" : "text-[10px] text-white/30"}
             >
               {label}
-            </span>
+            </span>}
           </div>
         ))}
       </div>}
-      <ColorDistribution distribution={colorDistribution} presentation={presentation} />
+      {!tiny && <ColorDistribution distribution={colorDistribution} presentation={presentation} />}
     </div>
   );
 }

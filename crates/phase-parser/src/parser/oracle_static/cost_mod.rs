@@ -31,6 +31,7 @@ pub(crate) fn parse_taggable_ability_keyword(input: &str) -> OracleResult<'_, &'
 /// store and compare the tag itself instead of reconstructing it from text.
 /// Single authority for the keyword list: the string form now delegates here
 /// instead of duplicating the `alt()` arms.
+/// Triggered-keyword sibling: [`crate::parser::oracle_nom::primitives::parse_triggered_ability_tag`] (kept separate so activation-cost gates never accept a triggered keyword).
 pub(crate) fn parse_taggable_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
     alt((
         value(AbilityTag::PowerUp, tag("power-up")),

@@ -15,7 +15,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::StaticMode;
+use engine::types::statics::{RuleModExemptionAction, StaticMode};
 use engine::types::zones::Zone;
 
 const HALL: &str = "Hall of Echoes";
@@ -205,7 +205,10 @@ fn hall_of_echoes_exempts_live_permanents_for_its_activator() {
         assert!(artifact
             .static_definitions
             .iter_all()
-            .all(|definition| definition.mode != StaticMode::LegendRuleDoesntApply));
+            .all(|definition| definition.mode
+                != StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                }));
     }
 
     runner.act(GameAction::PassPriority).expect("pass to P1");
@@ -361,7 +364,9 @@ fn hall_of_echoes_copy_and_exemption_expire_together_in_cleanup() {
             matches!(
                 modification,
                 ContinuousModification::AddStaticMode {
-                    mode: StaticMode::LegendRuleDoesntApply
+                    mode: StaticMode::RuleModExemption {
+                        action: RuleModExemptionAction::LegendRule,
+                    },
                 }
             )
         })));

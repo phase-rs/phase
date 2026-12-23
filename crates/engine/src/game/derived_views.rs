@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
-use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
+use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
@@ -42,10 +42,10 @@ use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
-    ActivationRestriction, CharacteristicSetRef, ContinuousModification, CounterCostSelection,
-    Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity, RestrictionPlayerScope,
-    TargetFilter, TargetRef,
+    keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
+    AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
+    CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity,
+    RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -61,7 +61,7 @@ use crate::types::game_state::{
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
     StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
@@ -72,6 +72,14 @@ use crate::types::zones::{EtbTapState, Zone};
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A single commander-damage badge the HUD renders: which victim received
@@ -88,6 +96,12 @@ pub struct CommanderDamageView {
 pub struct StackTargetDisplay {
     pub target: TargetRef,
     pub label: String,
+    /// CR 400.7 + CR 608.2b: whether this slot still names the pinned object.
+    /// Uses the positional announcement pin for a declared target, or the
+    /// keyed referent pin for an undeclared one. This is not a resolution-legality
+    /// check. Player and unpinned targets stay current.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -806,9 +820,62 @@ pub enum LaterStep {
     Draw { player: PlayerRef, count: u32 },
 }
 
+/// CR 702.33b + CR 702.33c: independent and repeated declarations at this offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum KickerFamily {
+    Single,
+    Independent {
+        position: crate::types::ability::KickerVariant,
+        retained: Option<ManaCost>,
+    },
+    Repeatable {
+        declared: u32,
+        next_total: u32,
+    },
+}
+
+/// CR 601.2b: fixed one-shot additions announced during casting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FixedCostKeyword {
+    Buyback,
+    Offspring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum KeywordCostFamily {
+    Once {
+        keyword: FixedCostKeyword,
+    },
+    Repeatable {
+        keyword: RepeatableCostKeyword,
+        declared: u32,
+        next_total: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatableCostKeyword {
+    /// CR 702.157a: one more squad declaration.
+    Squad,
+    /// CR 702.56a: one more replicate declaration.
+    Replicate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 601.2b: announce this addition before payment.
+    PayKeywordCost {
+        family: KeywordCostFamily,
+        cost: ManaCost,
+    },
+    /// CR 702.33a: the offered addition, before determining the total cost.
+    PayKicker {
+        cost: ManaCost,
+        family: KickerFamily,
+    },
     /// CR 119.4: optional life payment before entry.
     PayLifeForEntry {
         amount: i32,
@@ -833,8 +900,25 @@ pub enum ChoiceQuestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixedDamageInstruction {
+    pub amount: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 702.33d: declare this kicker.
+    Kick {
+        family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
+    },
+    /// CR 702.33b + CR 702.33c: preserve prior declarations.
+    DeclineKicker {
+        family: KickerFamily,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_instruction: Option<FixedDamageInstruction>,
+    },
     /// CR 118.11: show totals only when the payment loss is predictable.
     PayLifeForEntry {
         amount: i32,
@@ -979,7 +1063,10 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::Generic { .. } | ChoiceQuestion::PayLifeForEntry { .. } => None,
+        ChoiceQuestion::PayKeywordCost { .. }
+        | ChoiceQuestion::PayKicker { .. }
+        | ChoiceQuestion::Generic { .. }
+        | ChoiceQuestion::PayLifeForEntry { .. } => None,
         ChoiceQuestion::DiscardLandForEntry { .. } => outcomes
             .iter()
             .find(|o| o.answer == AutoMayChoice::Accept && o.tone == ChoiceOutcomeTone::Safe)
@@ -1128,6 +1215,192 @@ fn entry_payment_presentation(
     })
 }
 
+fn optional_cost_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    use crate::types::ability::{AdditionalCost, AdditionalCostOrigin};
+    let WaitingFor::OptionalCostChoice {
+        player,
+        pending_cast,
+        cost: offer,
+        times_kicked,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalCostChoice {
+        player: seat,
+        pending_cast: visible,
+        cost: shown,
+        times_kicked: count,
+        origin,
+        gift_kind,
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    if player != seat || offer != shown || times_kicked != count {
+        return None;
+    }
+    // CR 400.2 + CR 400.7: an offer alone does not disclose a name. Bind
+    // inspection only to this live incarnation and its visible printed face.
+    let visible_face = (|| {
+        let id = pending_cast.object_id;
+        let spell = state.objects.get(&id)?;
+        let seen = filtered.objects.get(&id)?;
+        let printed = spell.printed_ref.as_ref()?;
+        (id != ObjectId(0)
+            && visible.object_id == id
+            && visible.card_id == pending_cast.card_id
+            && seen.incarnation == spell.incarnation
+            && seen.display_visible_to_viewer
+            && !printed.face_name.is_empty()
+            && printed.face_name != super::visibility::HIDDEN_CARD_NAME
+            && [spell, seen].iter().all(|o| {
+                o.id == id
+                    && o.card_id == pending_cast.card_id
+                    && o.zone == spell.zone
+                    && !o.face_down
+                    && !o.is_copy
+                    && !o.is_token
+                    && o.characteristic_set() == crate::types::ability::CharacteristicSetRef::Own
+                    && o.printed_ref.as_ref() == Some(printed)
+                    && o.name == printed.face_name
+            }))
+        .then_some((spell, seen, printed))
+    })();
+    let source = visible_face.and_then(|(spell, seen, printed)| {
+        (spell.base_printed_ref.as_ref() == Some(printed)
+            && seen.base_printed_ref.as_ref() == Some(printed))
+        .then(|| ChoiceSourceView {
+            name: seen.name.clone(),
+            object_id: Some(seen.id),
+        })
+    });
+    let outcome = |answer, label| ChoiceOutcomeView {
+        answer,
+        label,
+        tone: ChoiceOutcomeTone::Neutral,
+        remembered_label: None,
+    };
+
+    let interaction_id = super::interaction::single_prompt_id_for_viewer(state, *player, viewer);
+    let (question, outcomes) = if let AdditionalCost::Optional { cost: operand, .. } = offer {
+        use super::casting_costs;
+        let (_, seen, printed) = visible_face?;
+        if gift_kind.is_some()
+            || seen
+                .base_printed_ref
+                .as_ref()
+                .is_some_and(|base| base != printed)
+            || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
+        {
+            return None;
+        }
+        let (family, cost) = match origin {
+            AdditionalCostOrigin::Other => {
+                let price = casting_costs::buyback_declaration(state)?;
+                casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
+                (
+                    KeywordCostFamily::Once {
+                        keyword: FixedCostKeyword::Buyback,
+                    },
+                    price,
+                )
+            }
+            AdditionalCostOrigin::Offspring => {
+                let price = casting_costs::offspring_declaration(state)?;
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                    || !casting_costs::unique_offspring(&seen.keywords, &price)
+                {
+                    return None;
+                }
+                (
+                    KeywordCostFamily::Once {
+                        keyword: FixedCostKeyword::Offspring,
+                    },
+                    price,
+                )
+            }
+            AdditionalCostOrigin::Squad | AdditionalCostOrigin::Replicate => {
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue.first()
+                        != pending_cast.additional_cost_queue.first()
+                {
+                    return None;
+                }
+                let (keyword, price, declared) =
+                    casting_costs::repeatable_declaration(state, *origin, &seen.keywords)?;
+                (
+                    KeywordCostFamily::Repeatable {
+                        keyword,
+                        declared,
+                        next_total: declared.checked_add(1)?,
+                    },
+                    price,
+                )
+            }
+            AdditionalCostOrigin::Kicker
+            | AdditionalCostOrigin::Casualty
+            | AdditionalCostOrigin::Conspire
+            | AdditionalCostOrigin::Bargain
+            | AdditionalCostOrigin::Teamwork
+            | AdditionalCostOrigin::Gift
+            | AdditionalCostOrigin::Printed => return None,
+        };
+        (
+            ChoiceQuestion::PayKeywordCost { family, cost },
+            [
+                outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
+                outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
+            ],
+        )
+    } else {
+        let (cost, family) = super::casting_costs::kicker_declaration(state)?;
+        let damage = if source.is_some() && family == KickerFamily::Single {
+            super::casting_costs::kicker_damage_instructions(state, pending_cast, &cost)
+        } else {
+            None
+        };
+        let outcomes = [
+            outcome(
+                AutoMayChoice::Accept,
+                ChoiceOutcomeLabel::Kick {
+                    damage_instruction: damage
+                        .map(|pair| FixedDamageInstruction { amount: pair[0] }),
+                    family: family.clone(),
+                },
+            ),
+            outcome(
+                AutoMayChoice::Decline,
+                ChoiceOutcomeLabel::DeclineKicker {
+                    damage_instruction: damage
+                        .map(|pair| FixedDamageInstruction { amount: pair[1] }),
+                    family: family.clone(),
+                },
+            ),
+        ];
+        let question = ChoiceQuestion::PayKicker { cost, family };
+        (question, outcomes)
+    };
+    Some(ChoicePresentation {
+        interaction_id,
+        source,
+        rules_text: None,
+        trigger_events: vec![],
+        done_steps: vec![],
+        later_steps: vec![],
+        default_answer: choice_default(&question, &outcomes),
+        question,
+        outcomes: outcomes.into(),
+    })
+}
+
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -1137,6 +1410,9 @@ fn choice_presentation(
     use crate::types::resolution::OptionalEffectPromptOwner;
 
     let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::OptionalCostChoice { .. } => {
+            return optional_cost_presentation(state, filtered, viewer)
+        }
         WaitingFor::ReplacementChoice { .. } => {
             return entry_payment_presentation(state, filtered, viewer)
         }
@@ -1433,6 +1709,17 @@ fn typed_choice(
     }
 }
 
+/// The viewing player's own applied Un-card touch: the permanent incarnation
+/// they touched and the board revision the engine began applying it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnTouchView {
+    pub target: ObjectIncarnationRef,
+    /// The board's revision when the engine began applying the touch. It
+    /// equals the revision the player pressed on unless something changed the
+    /// board in between, and then the press is refused.
+    pub from_revision: u64,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -1533,6 +1820,11 @@ pub struct DerivedViews {
     /// occurrence/count, never contents. Fresh-engine restores may lower the value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_revision: Option<u64>,
+    /// The viewing player's own applied Un-card touch, present only while the
+    /// board is still at the revision that touch produced. Absent for every
+    /// other viewer and spectator, and whenever no touch receipt is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_touch: Option<OwnTouchView>,
     /// Viewer-visible object ids in each player's shared exile pile. This is
     /// projected after face-down visibility filtering so the client can anchor
     /// rejection feedback without reimplementing private-information rules.
@@ -2080,6 +2372,7 @@ fn private_library_pile_display(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -3764,6 +4057,39 @@ fn mana_values(state: &GameState) -> BTreeMap<ObjectId, u32> {
         .collect()
 }
 
+/// The viewer's own touch receipt, if it is still current and visible to them.
+///
+/// - Only the authenticated actor receives it: the receipt discloses who
+///   touched what, and that is private to the toucher.
+/// - Only while the authoritative board is still at the revision the touch
+///   produced: any later action (a laugh, a pass, a repair, a takeback bump)
+///   moved the board past the decision the touch opened, so the receipt must
+///   not match a later decision.
+/// - Only while the viewer's filtered board still names the touched
+///   incarnation: a hidden or replaced object cannot be the card the player
+///   pressed.
+fn own_touch_view(
+    authority: &GameState,
+    filtered: &GameState,
+    viewer: Option<PlayerId>,
+) -> Option<OwnTouchView> {
+    let viewer = viewer?;
+    let receipt = authority.touch_receipt.as_ref()?;
+    if receipt.actor != viewer || receipt.at_revision != authority.state_revision {
+        return None;
+    }
+    filtered
+        .objects
+        .get(&receipt.target.object_id)
+        .filter(|object| {
+            object.incarnation == receipt.target.incarnation && object.zone == Zone::Battlefield
+        })
+        .map(|_| OwnTouchView {
+            target: receipt.target,
+            from_revision: receipt.from_revision,
+        })
+}
+
 fn delivered_prompt_identity(filtered_state: &GameState) -> serde_json::Result<CanonicalDigest> {
     let projected = crate::game::visibility::project_paid_cast_cleanup_authority(filtered_state);
     let mut prompt = crate::types::display_only::rules_projection(&projected.waiting_for)?;
@@ -3871,6 +4197,10 @@ pub fn derive_filtered_views(
     }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
+    // Presentation receipt: only the actor who touched, only while the board
+    // is still at the revision the touch produced, and only if the viewer's
+    // filtered board still names that exact incarnation.
+    views.own_touch = own_touch_view(authoritative_state, filtered_state, viewer);
     // Presentation identity: read from the authoritative state (never `filtered_state`, whose
     // in-process clone zeroes the count); the same value for every viewer and spectator.
     // CR 708.5: a viewer who is shown ordinary priority while another seat announces a
@@ -4906,27 +5236,64 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
     }
 }
 
-fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
-    let targets = match &entry.kind {
-        StackEntryKind::KeywordAction { action } => action.targets(),
-        _ => effective_stack_ability(state, entry)
-            .ability
-            .map(|ability| {
-                let declared = declared_targets_in_chain(ability);
-                // An entry that declared no target shows what it holds.
-                if declared.is_empty() {
-                    flatten_targets_in_chain(ability)
-                } else {
-                    declared
-                }
-            })
-            .unwrap_or_default(),
+/// CR 115.9b + CR 400.7 + CR 608.2b: each declared target of a stack entry,
+/// paired with whether its positional announcement pin still names the live
+/// object. For an object target, this uses the same announcement-pin check as
+/// `stack_entry_counted_targets`. A player target is always marked current here,
+/// while that function also drops a player who left the game. Neither is a
+/// resolution-legality check. Equip's chosen creature carries its pin on the
+/// keyword-action payload; Crew, Saddle and Station declare no target. An
+/// ordinary entry that declared no target falls back to the referents it holds,
+/// checking each against the keyed pins on the node that holds it. Shared by
+/// `stack_entry_targets` and the stack grouping key so the two surfaces cannot
+/// disagree on target currency.
+pub(crate) fn stack_entry_target_currency(
+    state: &GameState,
+    entry: &StackEntry,
+) -> Vec<(TargetRef, bool)> {
+    let declared = match &entry.kind {
+        StackEntryKind::KeywordAction { action } => action.declared_target_entries(),
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::ActivatedAbility { .. }
+        | StackEntryKind::TriggeredAbility { .. }
+        | StackEntryKind::CombatDamage { .. } => {
+            let Some(ability) = effective_stack_ability(state, entry).ability else {
+                return Vec::new();
+            };
+            let declared = declared_target_entries_in_chain(ability);
+            if declared.is_empty() {
+                return map_targets_in_chain(ability, |node, target| {
+                    let current = match target {
+                        TargetRef::Object(id) => {
+                            keyed_target_pin_is_current(&node.target_incarnations, *id, state)
+                        }
+                        TargetRef::Player(_) => true,
+                    };
+                    (target.clone(), current)
+                });
+            }
+            declared
+        }
     };
-    targets
+    declared
         .into_iter()
-        .map(|target| StackTargetDisplay {
+        .map(|entry| {
+            // CR 400.7 + CR 608.2b: a target whose announced incarnation is no
+            // longer the live object names a new object; player and unpinned
+            // targets are current.
+            let current = entry.pin.is_none_or(|pin| pin.is_current(state));
+            (entry.target, current)
+        })
+        .collect()
+}
+
+fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
+    stack_entry_target_currency(state, entry)
+        .into_iter()
+        .map(|(target, current)| StackTargetDisplay {
             label: target_label(state, &target),
             target,
+            current,
         })
         .collect()
 }
@@ -5172,13 +5539,22 @@ fn trigger_event_display_with_record(
                 player: Some(*player_id),
             })
         }
-        // CR 400.7: neither event pins its permanent or records its controller.
-        // Preserve the recorded count without attributing it to a later object.
-        GameEvent::VehicleCrewed { creatures, .. } | GameEvent::Saddled { creatures, .. } => {
-            let action = if matches!(event, GameEvent::VehicleCrewed { .. }) {
-                "A vehicle was crewed"
-            } else {
-                "A permanent was saddled"
+        // CR 400.7: keep the display generic. The source pin identifies the original permanent, but the event stores no controller.
+        GameEvent::VehicleCrewed {
+            vehicle_id: id,
+            creatures,
+            ..
+        }
+        | GameEvent::Saddled {
+            mount_id: id,
+            creatures,
+            ..
+        } => {
+            let action = match (event, id) {
+                (GameEvent::VehicleCrewed { .. }, Some(_)) => "A vehicle was crewed",
+                (GameEvent::VehicleCrewed { .. }, None) => "The crew cost was paid",
+                (_, Some(_)) => "A permanent was saddled",
+                (_, None) => "The saddle cost was paid",
             };
             let label = match creatures.len() {
                 0 => action.to_owned(),
@@ -8061,6 +8437,267 @@ mod tests {
             wire["derived"]["stack_entry_details"][trigger.0.to_string()]["provenance"],
             serde_json::json!({"type": "Storm", "data": {"copy_count": 2}}),
             "the frontend's derived stack-detail wire retains Storm provenance",
+        );
+    }
+
+    /// CR 601.2c + CR 400.7: pushes a spell whose targets were announced (pinned
+    /// to the live incarnations) and returns its stack id.
+    fn push_announced_spell(
+        state: &mut GameState,
+        card_id: CardId,
+        name: &str,
+        targets: Vec<TargetRef>,
+    ) -> ObjectId {
+        let spell = create_object(state, card_id, PlayerId(0), name.to_string(), Zone::Stack);
+        let mut ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "fixture".to_string(),
+                description: None,
+            },
+            targets,
+            spell,
+            PlayerId(0),
+        );
+        ability.announce_target_pins(state);
+        state.stack.push_back(StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: Some(Box::new(ability)),
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        spell
+    }
+
+    #[test]
+    fn stack_target_stays_current_while_the_announced_incarnation_matches() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let bolt = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Lightning Bolt",
+            vec![TargetRef::Object(bears)],
+        );
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&bolt].targets[0];
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(
+            slot.current,
+            "the announced incarnation is still the live one"
+        );
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_slot = &wire["stack_entry_details"][bolt.0.to_string()]["targets"][0];
+        assert_eq!(wire_slot["label"], "Grizzly Bears");
+        assert!(
+            wire_slot.get("current").is_none(),
+            "the wire omits `current` when the target is current, got {wire_slot}"
+        );
+    }
+
+    #[test]
+    fn stack_target_turns_stale_when_the_object_becomes_a_new_incarnation() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let bolt = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Lightning Bolt",
+            vec![TargetRef::Object(bears)],
+        );
+
+        // CR 400.7: a blink returns a new object under the same storage id.
+        state.objects.get_mut(&bears).unwrap().bump_incarnation();
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&bolt].targets[0];
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(
+            !slot.current,
+            "the announced incarnation is no longer the live one"
+        );
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        assert_eq!(
+            wire["stack_entry_details"][bolt.0.to_string()]["targets"][0]["current"],
+            serde_json::json!(false),
+        );
+    }
+
+    /// The omitted-when-true wire field round-trips: a payload without `current`
+    /// reads as current, and a stale slot writes `"current": false` and reads back stale.
+    #[test]
+    fn stack_target_current_round_trips_through_the_wire() {
+        let current = StackTargetDisplay {
+            target: TargetRef::Player(PlayerId(1)),
+            label: "Player 1".to_string(),
+            current: true,
+        };
+        let wire = serde_json::to_value(&current).expect("a current slot serializes");
+        assert!(
+            wire.get("current").is_none(),
+            "a current slot omits `current`, got {wire}"
+        );
+        let read: StackTargetDisplay =
+            serde_json::from_value(wire).expect("the omitted field reads back");
+        assert!(read.current, "an absent `current` reads as true");
+
+        let stale = StackTargetDisplay {
+            current: false,
+            ..current
+        };
+        let wire = serde_json::to_value(&stale).expect("a stale slot serializes");
+        assert_eq!(wire["current"], serde_json::json!(false));
+        let read: StackTargetDisplay =
+            serde_json::from_value(wire).expect("a stale slot reads back");
+        assert!(!read.current, "`current: false` survives the round trip");
+    }
+
+    #[test]
+    fn stack_player_target_stays_current() {
+        let mut state = GameState::new_two_player(42);
+        let thoughtseize = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Thoughtseize",
+            vec![TargetRef::Player(PlayerId(1))],
+        );
+
+        let views = derive_views(&state, None);
+        let slot = &views.stack_entry_details[&thoughtseize].targets[0];
+        assert_eq!(slot.label, "Player 1");
+        assert_eq!(slot.target, TargetRef::Player(PlayerId(1)));
+        assert!(
+            slot.current,
+            "a player target is never pinned to an incarnation"
+        );
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_slot = &wire["stack_entry_details"][thoughtseize.0.to_string()]["targets"][0];
+        assert!(
+            wire_slot.get("current").is_none(),
+            "a current player target omits `current` on the wire, got {wire_slot}"
+        );
+    }
+
+    #[test]
+    fn stack_two_targets_only_the_blinked_slot_turns_stale() {
+        let mut state = GameState::new_two_player(42);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let giant = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Hill Giant".to_string(),
+            Zone::Battlefield,
+        );
+        let fork = push_announced_spell(
+            &mut state,
+            CardId(1),
+            "Forked Bolt",
+            vec![TargetRef::Object(bears), TargetRef::Object(giant)],
+        );
+
+        state.objects.get_mut(&bears).unwrap().bump_incarnation();
+
+        let views = derive_views(&state, None);
+        let targets = &views.stack_entry_details[&fork].targets;
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].label, "Grizzly Bears");
+        assert_eq!(targets[1].label, "Hill Giant");
+        assert!(!targets[0].current, "the blinked slot is stale");
+        assert!(targets[1].current, "the untouched slot stays current");
+
+        let wire = serde_json::to_value(&views).expect("the derived views serialize");
+        let wire_targets = &wire["stack_entry_details"][fork.0.to_string()]["targets"];
+        assert_eq!(wire_targets[0]["current"], serde_json::json!(false));
+        assert!(
+            wire_targets[1].get("current").is_none(),
+            "only the stale slot emits `current`, got {wire_targets}"
+        );
+    }
+
+    /// CR 702.6a + CR 400.7: Equip's chosen creature carries its own
+    /// announcement pin; the equipment source staying live does not keep the
+    /// target current after the creature becomes a new object.
+    #[test]
+    fn stack_equip_target_turns_stale_when_the_creature_becomes_a_new_incarnation() {
+        let mut state = GameState::new_two_player(42);
+        let equipment = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Bonesplitter".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let entry_id = ObjectId(9_001);
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: equipment,
+            controller: PlayerId(0),
+            kind: StackEntryKind::KeywordAction {
+                action: KeywordAction::equip(&state.objects[&equipment], &state.objects[&creature]),
+            },
+        });
+
+        let before = derive_views(&state, Some(PlayerId(0)));
+        let slot = &before.stack_entry_details[&entry_id].targets[0];
+        assert_eq!(slot.target, TargetRef::Object(creature));
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(slot.current, "the announced creature incarnation is live");
+        let wire = serde_json::to_value(&before).expect("the derived views serialize");
+        assert!(
+            wire["stack_entry_details"][entry_id.0.to_string()]["targets"][0]
+                .get("current")
+                .is_none(),
+            "a current Equip target omits `current` on the wire"
+        );
+
+        state.objects.get_mut(&creature).unwrap().bump_incarnation();
+
+        let after = derive_views(&state, Some(PlayerId(0)));
+        let slot = &after.stack_entry_details[&entry_id].targets[0];
+        assert_eq!(slot.target, TargetRef::Object(creature));
+        assert_eq!(slot.label, "Grizzly Bears");
+        assert!(
+            !slot.current,
+            "the equipment's live pin must not stand in for the stale creature pin"
+        );
+        let wire = serde_json::to_value(&after).expect("the derived views serialize");
+        assert_eq!(
+            wire["stack_entry_details"][entry_id.0.to_string()]["targets"][0]["current"],
+            serde_json::json!(false),
         );
     }
 

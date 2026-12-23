@@ -2352,6 +2352,7 @@ mod tests {
                     GameEvent::CardsDrawn {
                         player_id,
                         count: 1,
+                        hand_slot: None,
                     },
                 )
             };

@@ -516,6 +516,7 @@ fn vraska_returned_creature_becomes_treasure_artifact_not_vraska() {
     runner.state_mut().current_trigger_event = Some(GameEvent::CreatureDestroyed {
         object_id: dead,
         source_id: None,
+        incarnation: None,
     });
 
     let ability = build_resolved_from_def(&return_def, vraska, P0);

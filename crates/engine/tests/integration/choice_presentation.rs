@@ -3973,3 +3973,8 @@ fn selvala_equal_power_does_not_offer_a_draw() {
     finish_draw(&mut r);
     assert_eq!(r.state().library_of(P0).len(), 2);
 }
+
+mod buyback;
+mod kicker;
+mod offspring;
+mod repeatable;

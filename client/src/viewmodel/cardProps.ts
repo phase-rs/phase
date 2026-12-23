@@ -13,6 +13,10 @@ export const FACE_DOWN_CARD_NAME = "Face-down card";
 export function shouldRenderCardBack(obj: Pick<GameObject, "face_down" | "display_visible_to_viewer"> | undefined): boolean {
   return obj?.face_down === true && obj.display_visible_to_viewer !== true;
 }
+/** Whether an object shows the card called `name` in the open: a name from the past must not lead to a card that is hidden now. */
+export function isOpenlyNamed(obj: Pick<GameObject, "face_down" | "name" | "back_face">, name: string): boolean {
+  return !obj.face_down && (obj.name === name || obj.back_face?.name === name);
+}
 /** Convert a small integer (1–5) to a Roman numeral string. Values outside the
  *  table fall back to the arabic numeral for a positive integer, or "" for a
  *  non-positive / non-integer input — so a missing/NaN class level renders blank

@@ -23,10 +23,37 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return {
       onEvent: vi.fn((handler: (event: unknown) => void) => { mocks.eventHandler = handler; return vi.fn(); }),
-      initialize: vi.fn(async () => {}),
+      initialize: vi.fn(async (
+        config: { preferredRoomCode?: string },
+        installation: {
+          enter(): Promise<() => void>;
+          isPreparingCurrent(): boolean;
+          prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+            locator: null;
+            commit(): () => void;
+          };
+          isPublishedCurrent(locator: null): boolean;
+        },
+      ) => {
+        const release = await installation.enter();
+        try {
+          if (!installation.isPreparingCurrent()) throw new Error("superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+          prepared.commit()();
+        } finally {
+          release();
+        }
+      }),
       submitDeck: mocks.submitDeck,
       updateWorkspace: mocks.updateWorkspace,
       submitAuthorized: mocks.submitAuthorized,
@@ -150,6 +177,24 @@ describe("multiplayerDraftStore Bo3", () => {
     await useMultiplayerDraftStore.getState().leave();
   });
 
+  it("rejects a workspace change after the sideboard prompt ends", () => {
+    const draftView = view();
+    const original = {
+      schemaVersion: 1 as const,
+      placements: {},
+      virtualBasics: [],
+    };
+    useMultiplayerDraftStore.setState({
+      phase: "matchInProgress", sideboardPrompt: null,
+      view: draftView, intergameWorkspaceState: original,
+    });
+    expect(useMultiplayerDraftStore.getState().setIntergameWorkspaceState({
+      ...original,
+      placements: { "twin-a": { zone: "sideboard", column: 0, row: 0, order: 0 } },
+    })).toBe(false);
+    expect(useMultiplayerDraftStore.getState().intergameWorkspaceState).toBe(original);
+  });
+
   describe("BO3-01: match result reporting", () => {
     it.todo("reports match result only when MatchPhase is Completed");
     it.todo("does not report match result after game 1 in Bo3");
@@ -235,7 +280,7 @@ describe("multiplayerDraftStore Bo3", () => {
           "twin-b": { ...seeded.placements["twin-b"], zone: "deck" as const },
         },
       };
-      useMultiplayerDraftStore.getState().setIntergameWorkspaceState(moved);
+      expect(useMultiplayerDraftStore.getState().setIntergameWorkspaceState(moved)).toBe(true);
       const partition = projectWorkspacePartition(moved, draftView.pool);
       useMultiplayerDraftStore.getState().submitSideboard(
         "match-1", partition.mainDeck, countProjectedNames(partition.sideboard),

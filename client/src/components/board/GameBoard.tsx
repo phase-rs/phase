@@ -8,6 +8,7 @@ import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/p
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
@@ -133,6 +134,7 @@ export const GameBoard = memo(function GameBoard({
     const selectableManaCostCreatureIds = new Set<number>();
     const undoableTapObjectIds = new Set<number>();
     const committedAttackerIds = new Set<number>();
+    const committedBlockerIds = blockingCreatures(gameState?.combat);
     const incomingAttackerCounts = new Map<number, number>();
 
     if (gameState?.combat?.attackers) {
@@ -176,8 +178,10 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
-      validTargetObjectIds.add(objectId);
+    if (canActForWaitingState) {
+      for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
+        validTargetObjectIds.add(objectId);
+      }
     }
 
     const sacrificeChoice = getBattlefieldSacrificeChoice(waitingFor);
@@ -194,13 +198,13 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    if (waitingFor?.type === "EquipTarget") {
+    if (canActForWaitingState && waitingFor?.type === "EquipTarget") {
       for (const objectId of waitingFor.data.valid_targets) {
         validTargetObjectIds.add(objectId);
       }
     }
 
-    if (waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    if (canActForWaitingState && waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
       for (const objectId of waitingFor.data.choices) {
         selectableManaCostCreatureIds.add(objectId);
       }
@@ -212,6 +216,7 @@ export const GameBoard = memo(function GameBoard({
         blockableAttackerIds,
         boardChoiceObjectIds,
         committedAttackerIds,
+        committedBlockerIds,
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
@@ -227,6 +232,7 @@ export const GameBoard = memo(function GameBoard({
       blockableAttackerIds,
       boardChoiceObjectIds,
       committedAttackerIds,
+      committedBlockerIds,
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
@@ -344,8 +350,9 @@ export const GameBoard = memo(function GameBoard({
             data-focused-opponent=""
             className="relative flex min-h-0 flex-1 flex-col"
             // A basis of twice the tabs' extra height buys the opponent exactly the
-            // height after the split that a larger nameplate would have taken.
-            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+            // height after the split that a larger nameplate would have taken. The same goes for
+            // most of what the resting hand's minimum adds to the bottom band: the viewer's area gives it.
+            style={{ flexBasis: `calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1) + var(--hand-band-excess, 0px))` }}
           >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —

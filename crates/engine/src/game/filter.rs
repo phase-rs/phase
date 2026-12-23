@@ -3946,6 +3946,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -5130,6 +5131,171 @@ pub(crate) fn filter_implies_battlefield_permanent(filter: &TargetFilter) -> boo
     }
 }
 
+/// CR 305.9: whether `filter` describes only lands, which are played and never cast. True when a
+/// `Typed` term is `Land` (or an `AnyOf` of lands), an `And` has such a member, or every branch of
+/// an `Or` does.
+pub(crate) fn filter_admits_only_lands(filter: &TargetFilter) -> bool {
+    fn type_is_land(t: &TypeFilter) -> bool {
+        match t {
+            TypeFilter::Land => true,
+            TypeFilter::AnyOf(inners) => !inners.is_empty() && inners.iter().all(type_is_land),
+            TypeFilter::Creature
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Permanent
+            | TypeFilter::Subtype(_)
+            | TypeFilter::Non(_)
+            | TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Card
+            | TypeFilter::Scheme
+            | TypeFilter::Any => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(tf) => tf.type_filters.iter().any(type_is_land),
+        TargetFilter::And { filters } => filters.iter().any(filter_admits_only_lands),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_admits_only_lands)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+/// CR 108.2: the subject must be a card on every successful branch.
+/// A negated card term or one alternative alone cannot impose that requirement.
+pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed.type_filters.contains(&TypeFilter::Card),
+        TargetFilter::And { filters } => filters.iter().any(filter_requires_card),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(filter_requires_card)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
 /// CR 109.2: does `filter` denote ONLY permanents on the battlefield? True
 /// when it describes its object by a permanent card type or subtype
 /// ([`filter_implies_battlefield_permanent`]) and names no zone of its own
@@ -5178,6 +5344,53 @@ pub(crate) fn matches_target_filter_on_departure(
         ctx,
         ControllerLookup::Departed(from),
     )
+}
+
+/// CR 603.6c + CR 603.10: evaluate a non-look-back zone-change half's subject filter against the
+/// moved object as it appears immediately after the event in its destination zone. The live
+/// object supplies the post-move appearance (types, keywords, P/T, colors, owner, controller);
+/// the record's identity and provenance fields (trigger source context for `SelfRef`, cast/play
+/// origin, departure status) are preserved. Falls back to the record when the object is no longer
+/// present in the destination zone.
+pub(crate) fn matches_target_filter_on_zone_change_after_event(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    licensed: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let after_event_snapshot = state
+        .objects
+        .get(&record.object_id)
+        .filter(|live| {
+            live.zone == record.to_zone
+                && record
+                    .entered_incarnation
+                    .is_none_or(|incarnation| live.incarnation == incarnation)
+        })
+        .map(|live| {
+            live.snapshot_for_zone_change(record.object_id, record.from_zone, record.to_zone)
+        });
+    let Some(mut post_move) = after_event_snapshot else {
+        return matches_target_filter_on_zone_change_record_licensed(
+            state, record, licensed, filter, ctx,
+        );
+    };
+    // The live snapshot supplies the after-event appearance; the move record keeps
+    // the identity and provenance of the object whose zone change this is.
+    post_move.trigger_source_context = record.trigger_source_context.clone();
+    post_move.trigger_definitions = record.trigger_definitions.clone();
+    post_move.cast_from_zone = record.cast_from_zone;
+    post_move.played_from_zone = record.played_from_zone;
+    post_move.departure = record.departure;
+    post_move.departed_face_down = record.departed_face_down;
+    post_move.entered_incarnation = record.entered_incarnation;
+    post_move.turn_zone_change_index = record.turn_zone_change_index;
+    post_move.recorded_turn_number = record.recorded_turn_number;
+    post_move.library_pile_seat = record.library_pile_seat;
+    // `InZone`/`InAnyZone` read the object's current zone on the after-event read.
+    post_move.from_zone = Some(record.to_zone);
+    matches_target_filter_on_zone_change_record_licensed(state, &post_move, licensed, filter, ctx)
 }
 
 /// CR 603.10 + CR 603.6a + CR 611.3c: evaluate an enters observer's subject filter against the
@@ -7993,6 +8206,50 @@ pub fn matches_target_filter_on_damage_record_source(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    // CR 400.7 + CR 301.5a + CR 303.4b: `AttachedTo` on a damage-history record
+    // must match the host's exact incarnation, not merely its storage `ObjectId`
+    // — a creature that dealt damage, blinked (becoming a new object), and was
+    // re-attached did not deal that earlier damage. For a latched departed
+    // attachment whose host also left the battlefield, accept only when that
+    // host's exact battlefield-departure row at `recorded` carried this source.
+    if matches!(filter, TargetFilter::AttachedTo) {
+        let Some(attached_id) = ctx
+            .trigger_source
+            .map(|source| source.source_read(state).attached_to())
+            .unwrap_or_else(|| {
+                state
+                    .objects
+                    .get(&ctx.source_id)
+                    .and_then(|source| source.attached_to)
+            })
+            .and_then(|target| target.as_object())
+        else {
+            return false;
+        };
+        if attached_id != record.source_id {
+            return false;
+        }
+        return record.source_incarnation.is_none_or(|recorded| {
+            match state.objects.get(&attached_id) {
+                Some(host) if host.zone == Zone::Battlefield => host.incarnation == recorded,
+                _ => ctx.trigger_source.is_some_and(|source| {
+                    matches!(
+                        source.source_read(state),
+                        crate::types::game_state::TriggerSourceRead::Latched(_)
+                    ) && crate::types::game_state::exact_battlefield_departure_row(
+                        state,
+                        crate::types::identifiers::ObjectIncarnationRef::of(attached_id, recorded),
+                    )
+                    .is_some_and(|row| {
+                        row.attachments
+                            .iter()
+                            .any(|att| att.identity == Some(source.identity.reference))
+                    })
+                }),
+            }
+        });
+    }
+
     // CR 608.2i + CR 608.2h: reconstruct the synthetic source with its
     // damage-time zone (Stack for a spell, Battlefield for a permanent) so a
     // zone-discriminating look-back source filter evaluates correctly instead
@@ -12150,13 +12407,28 @@ fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
 
 /// CR 201.2a: one common name suffices, regardless of which object has
 /// additional names. A nameless object cannot match even itself.
+///
+/// CR 613.4c: with no resolving ability in scope, the parent-target referent
+/// falls back to the per-recipient object being modified ("that creature" in
+/// Mirror Box's same-name anthem), mirroring `FilterProp::Another`'s
+/// `recipient_id` branch. A missing recipient keeps the historical fail-closed
+/// `false`.
 fn shares_parent_target_name(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
+    recipient_id: Option<ObjectId>,
     candidate: &[String],
 ) -> bool {
     ability
         .and_then(|ability| parent_target_names(state, ability))
+        .or_else(|| {
+            recipient_id.and_then(|id| {
+                state
+                    .objects
+                    .get(&id)
+                    .map(|obj| live_object_names(obj).into_owned())
+            })
+        })
         .is_some_and(|target| {
             candidate
                 .iter()
@@ -13291,9 +13563,14 @@ fn matches_filter_prop(
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
         // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
-        FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &live_object_names(obj))
-        }
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object (Mirror Box's "that creature").
+        FilterProp::SameNameAsParentTarget => shares_parent_target_name(
+            state,
+            source.ability,
+            source.recipient_id,
+            &live_object_names(obj),
+        ),
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14396,8 +14673,15 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
+        // CR 613.4c: with no resolving ability, the referent is the
+        // per-recipient object, as in the live evaluator.
         FilterProp::SameNameAsParentTarget => {
-            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+            shares_parent_target_name(
+                state,
+                source.ability,
+                source.recipient_id,
+                &captured_names(&record.name),
+            )
         }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
@@ -14566,7 +14850,8 @@ fn zone_change_record_matches_property(
         // CR 608.2h: predicates whose state IS captured into the exit-time LKI
         // snapshot (counters, tap status) are answered from `lki_cache`, keyed by
         // the record's object id. Predicates that are NOT snapshotted (attachment,
-        // face-down, etc.) fall through to the fail-closed group below.
+        // etc.) fall through to the fail-closed group below; face-down instead
+        // reads the record's departure snapshot (`departed_face_down`).
         FilterProp::Counters {
             counters,
             comparator,
@@ -14693,9 +14978,9 @@ fn zone_change_record_matches_property(
         }
 
         // CR 700.9 + CR 603.10a: The attachment check reads `record.attachments`,
-        // which `zones::capture_attachment_snapshot` fills per moved object.
-        // Attachments that left earlier in the same batch are missing here,
-        // as they are for `EnchantedBy` and `EquippedBy`.
+        // as `EnchantedBy` and `EquippedBy` do. A batch observed by
+        // `zones::capture_batch_departures` keeps the attachments that left
+        // earlier in that batch.
         // An attachment that is both an Aura and an Equipment is recorded with one kind.
         FilterProp::Modified => {
             // The context authority also rejects records from zones other than the battlefield.
@@ -14737,6 +15022,9 @@ fn zone_change_record_matches_property(
                     attachment.kind == crate::types::ability::AttachmentKind::Equipment
                 })
         }
+        // CR 603.10a + CR 708.2: a leave-the-battlefield look-back filter asking
+        // whether the departing object was face down reads the departure snapshot.
+        FilterProp::FaceDown => record.departed_face_down(),
         FilterProp::SaddledSource
         | FilterProp::ConvokedSource
         | FilterProp::ProtectorMatches { .. }
@@ -14750,7 +15038,6 @@ fn zone_change_record_matches_property(
         | FilterProp::AttachedTo {
             to: AttachmentReferent::Host { .. },
         }
-        | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
         | FilterProp::HasAdventure
@@ -17640,6 +17927,7 @@ mod tests {
         if let ProposedEvent::ZoneChange { enter_as_copy, .. } = &mut event {
             *enter_as_copy = Some(Box::new(crate::types::proposed_event::CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: Default::default(),
                 extra_keywords: vec![],
@@ -31326,6 +31614,7 @@ mod tests {
         {
             *enter_as_copy = Some(Box::new(CopyTokenSpec {
                 blocking_attacker: None,
+                blocking_choice: Default::default(),
                 values: Box::new(values),
                 display: crate::game::game_object::DisplayIdentity {
                     display_source: crate::game::game_object::DisplaySource::Token,
@@ -33076,8 +33365,9 @@ mod dandan_axis_collapse_tests {
         );
     }
 
-    /// A `Destroyed` observer reads the already-moved pile card through the plain door, so a
-    /// bare "you control" leaf keeps one comparison.
+    /// With no battlefield departure row recorded, a `Destroyed` observer falls back to the
+    /// already-moved pile card through the plain door, so a bare "you control" leaf keeps one
+    /// comparison.
     #[test]
     fn a_destroy_observer_ignores_the_other_seats_creature_in_the_shared_graveyard() {
         use crate::types::ability::TriggerDefinition;
@@ -33109,6 +33399,7 @@ mod dandan_axis_collapse_tests {
                 GameEvent::CreatureDestroyed {
                     object_id: id,
                     source_id: None,
+                    incarnation: None,
                 }
             };
             let own = destroyed(P0, 6);

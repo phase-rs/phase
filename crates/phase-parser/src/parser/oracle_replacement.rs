@@ -60,18 +60,19 @@ use super::oracle_util::{
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, CastVariantPaid, ChoiceType,
-    ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator, ContinuousModification,
-    ControllerRef, CopyManaValueLimit, CountScope, CounterReplacementSubject, DamageModification,
-    DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, DieRollIgnoreRule,
-    DrawReplacementScope, Duration, Effect, EffectScope, FilterProp, LibraryInstructionActor,
-    LibraryPosition, ManaModification, ManaReplacementScope, ManaSpendPermission,
-    PermissionGrantee, PlayerFilter, PreventionAmount, PreventionApplicationScope,
-    PreventionFormula, PreventionScope, QuantityExpr, QuantityModification, QuantityRef,
-    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ReplacementPlayerScope, RoundingMode, SourceExclusion, StaticCondition,
-    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TokenAttackDestination,
-    TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
+    ChoiceType, ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator,
+    ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
+    CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
+    DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
+    EffectScope, FilterProp, LibraryInstructionActor, LibraryPosition, ManaModification,
+    ManaReplacementScope, ManaSpendPermission, PermissionGrantee, PlayerFilter, PreventionAmount,
+    PreventionApplicationScope, PreventionFormula, PreventionScope, QuantityExpr,
+    QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, ReplacementPlayerScope,
+    RoundingMode, SourceExclusion, StaticCondition, StaticDefinition, SubAbilityLink,
+    TapStateChange, TargetFilter, TokenAttackDestination, TriggerConstraint, TriggerDefinition,
+    TypeFilter, TypedFilter,
 };
 use crate::types::ability::{CardPlayMode, CastingPermission, PlayerScope};
 use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
@@ -866,6 +867,8 @@ fn parse_replacement_line_inner(
         || nom_primitives::scan_contains(&lower, "counter would be put on")
         || nom_primitives::scan_contains(&lower, "would put one or more counters")
         || nom_primitives::scan_contains(&lower, "would put a counter")
+        // CR 614.1a: the scope-anchor combinator is the detector — every anchor routes here (Zabaz, the Glimmerwasp's keyword-triggered anchor has no other marker).
+        || nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor).is_some()
     {
         if let Some(def) = parse_counter_replacement(&lower, &text) {
             return Some(def);
@@ -7875,7 +7878,7 @@ pub(crate) fn triggering_spell_entry_rider(
         AbilityKind::Spell,
         Effect::AddTargetReplacement {
             replacement: Box::new(replacement),
-            target: TargetFilter::None,
+            target: TargetFilter::None.into(),
         },
     )
 }
@@ -8790,7 +8793,7 @@ pub(crate) fn parse_windowed_enter_wasnt_cast_exile_install(
     let def = parse_creature_enter_wasnt_cast_exile_replacement(norm_lower, original_text)?;
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -8836,7 +8839,13 @@ pub(crate) fn parse_damage_history_source(input: &str) -> Option<(&str, TargetFi
             tag::<_, _, OracleError<'_>>("this creature"),
         ),
         value(TargetFilter::SelfRef, tag("~")),
-        value(TargetFilter::AttachedTo, tag("enchanted creature")),
+        // CR 301.5a + CR 303.4b: the creature an Equipment / Aura is attached
+        // to, read when the condition is checked — not when the damage was
+        // dealt (Scythe of the Wretched / Unscythe, Killer of Kings rulings).
+        value(
+            TargetFilter::AttachedTo,
+            alt((tag("enchanted creature"), tag("equipped creature"))),
+        ),
         value(
             TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
             alt((
@@ -9248,7 +9257,7 @@ fn parse_graveyard_exile_replacement(
 /// same family — the mirror image of [`parse_graveyard_exile_replacement`].
 ///
 /// Accepts exactly the definitions that one declines (a stated window) and wraps
-/// them in `Effect::AddTargetReplacement { target: TargetFilter::None }`, the
+/// them in `Effect::AddTargetReplacement` with a `TargetFilter::None` operand, the
 /// engine's existing "install this self-contained definition globally" slot
 /// (`game/effects/add_target_replacement.rs`). The resolver anchors
 /// `source_controller` to the resolving ability's controller, so a
@@ -9271,7 +9280,7 @@ pub(crate) fn parse_windowed_graveyard_redirect_install(text: &str) -> Option<Ef
     def.expiry.as_ref()?;
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -10902,7 +10911,7 @@ pub(crate) fn parse_oneshot_enter_as_copy_replacement(norm_lower: &str) -> Optio
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),
-        target: TargetFilter::None,
+        target: TargetFilter::None.into(),
     })
 }
 
@@ -14812,6 +14821,7 @@ fn token_description_to_spec(
         // Replacement-created tokens carry no blocking rider either.
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        blocking_choice: Default::default(),
     })
 }
 
@@ -14868,16 +14878,21 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
     let mut def = ReplacementDefinition::new(ReplacementEvent::AddCounter)
         .quantity_modification(modification)
         .description(original_text.to_string());
-    if let Some((valid_card, anchor)) = parse_counter_replacement_valid_card(lower) {
-        def = def.valid_card(valid_card);
-        // CR 614.16: effect-worded doublers ("if an effect would put ...",
-        // Doubling Season) apply only to effect-caused placements; bare
-        // wordings ("counters would be put on ...", Constrictor) stay
-        // cause-blind. The gate arm reads the placement's `CounterCause` at
-        // runtime.
-        if matches!(anchor, CounterScopeAnchor::EffectWorded) {
-            def = def.condition(ReplacementCondition::EffectCausedPlacement);
+    match parse_counter_replacement_scope(lower) {
+        Some((anchor, Some(valid_card))) => {
+            def = def.valid_card(valid_card);
+            if let Some(condition) = anchor.condition() {
+                def = def.condition(condition);
+            }
         }
+        // CR 614.1a + CR 702.43a: a keyword-triggered anchor is the line's only
+        // routing evidence, and its origin gate is meaningful only on the scoped
+        // object; without a parsed scope the definition would replace every
+        // placement, so fail closed and leave the line unsupported.
+        Some((CounterScopeAnchor::KeywordTriggered(_), None)) => return None,
+        // Pre-existing behavior: bare / effect-worded lines without an object scope
+        // (actor-scoped Vorinclex wordings) keep their scope-free definition.
+        Some((CounterScopeAnchor::EffectWorded | CounterScopeAnchor::Bare, None)) | None => {}
     }
     // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers scope by the
     // player *putting* the counters (the actor), per the official Vorinclex ruling
@@ -14912,24 +14927,51 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
 
 /// CR 614.16: which counter-replacement scope wording the anchor matched —
 /// the effect-worded branch ("an effect would put ...", Doubling Season)
-/// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the bare
-/// branch ("counters would be put on ...", Constrictor) leaves it untagged.
+/// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the
+/// keyword-triggered branch ("a modular triggered ability would put ...",
+/// Zabaz, the Glimmerwasp) stamps `ReplacementCondition::PlacementByTaggedAbility`,
+/// and the bare branch ("counters would be put on ...", Constrictor) leaves it
+/// untagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CounterScopeAnchor {
     EffectWorded,
     Bare,
+    /// CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put …"
+    /// (Zabaz, the Glimmerwasp) — only placements proposed by that keyword's
+    /// triggered ability.
+    KeywordTriggered(AbilityTag),
 }
 
-fn parse_counter_replacement_valid_card(lower: &str) -> Option<(TargetFilter, CounterScopeAnchor)> {
+impl CounterScopeAnchor {
+    /// The replacement condition each scope wording carries.
+    fn condition(self) -> Option<ReplacementCondition> {
+        match self {
+            // CR 614.16: effect-worded doublers ("if an effect would put ...",
+            // Doubling Season) apply only to effect-caused placements. The gate
+            // arm reads the placement's `CounterCause` at runtime.
+            Self::EffectWorded => Some(ReplacementCondition::EffectCausedPlacement),
+            // CR 614.1a + CR 702.43a: keyword-origin gate.
+            Self::KeywordTriggered(tag) => {
+                Some(ReplacementCondition::PlacementByTaggedAbility { tag })
+            }
+            // Bare wordings stay cause-blind (Winding Constrictor).
+            Self::Bare => None,
+        }
+    }
+}
+
+/// The scope anchor a counter-replacement line uses, with its object scope
+/// when the type phrase and tail after the anchor parse (`None` otherwise).
+fn parse_counter_replacement_scope(
+    lower: &str,
+) -> Option<(CounterScopeAnchor, Option<TargetFilter>)> {
     let (_, anchor, after_anchor) =
         nom_primitives::scan_preceded(lower, parse_counter_replacement_scope_anchor)?;
     let (filter, rest) = parse_type_phrase_folding(after_anchor);
-    if !is_counter_replacement_object_scope(&filter)
-        || parse_counter_replacement_scope_tail(rest).is_err()
-    {
-        return None;
-    }
-    Some((filter, anchor))
+    let scope = (is_counter_replacement_object_scope(&filter)
+        && parse_counter_replacement_scope_tail(rest).is_ok())
+    .then_some(filter);
+    Some((anchor, scope))
 }
 
 fn is_counter_replacement_object_scope(filter: &TargetFilter) -> bool {
@@ -14957,6 +14999,22 @@ fn parse_counter_replacement_scope_anchor(input: &str) -> OracleResult<'_, Count
         value(
             CounterScopeAnchor::EffectWorded,
             tag("an effect would put a counter on "),
+        ),
+        // CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put … on " —
+        // gated to placements proposed by that keyword's triggered ability.
+        map(
+            (
+                nom_primitives::parse_article,
+                nom_primitives::parse_triggered_ability_tag,
+                tag(" triggered ability would put "),
+                alt((tag("one or more "), tag("a "))),
+                opt(terminated(
+                    nom_primitives::parse_strict_counter_type,
+                    tag(" "),
+                )),
+                alt((tag("counters on "), tag("counter on "))),
+            ),
+            |(_, ability_tag, _, _, _, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
         ),
     ))
     .parse(input)
@@ -17631,6 +17689,27 @@ pub(crate) fn rewrite_triggering_source_to_post_replacement_damage_source(
     }
 }
 
+/// CR 614.10 + CR 500.7: The whole sentence "if <subject> would begin an extra
+/// turn, that player skips that turn instead", returning the players the subject
+/// names. The match consumes the line, so another subject, consequent or outer
+/// condition is not claimed.
+fn parse_extra_turn_skip(input: &str) -> OracleResult<'_, ReplacementPlayerScope> {
+    all_consuming(delimited(
+        tag("if "),
+        alt((
+            value(ReplacementPlayerScope::Opponent, tag("an opponent")),
+            value(ReplacementPlayerScope::AnyPlayer, tag("a player")),
+        )),
+        (
+            tag(" would "),
+            alt((tag("begin"), tag("take"))),
+            tag(" an extra turn, that player skips that turn instead"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// CR 614.1a: Parse event substitution replacement effects.
 /// Handles patterns where an event is completely skipped or replaced with a different outcome:
 /// - "if [player] would begin an extra turn, that player skips that turn instead"
@@ -17640,17 +17719,16 @@ fn parse_event_substitution_replacement(
     norm_lower: &str,
     original_text: &str,
 ) -> Option<ReplacementDefinition> {
-    // CR 500.7 + CR 614.10: "would begin an extra turn" / "would take an extra turn"
-    // — Stranglehold ("that player skips that turn instead") and similar.
-    // `OnlyExtraTurn` gates the replacement to fire only for extra turns.
-    if nom_primitives::scan_contains(norm_lower, "would begin an extra turn")
-        || nom_primitives::scan_contains(norm_lower, "would take an extra turn")
-    {
-        return Some(
-            ReplacementDefinition::new(ReplacementEvent::BeginTurn)
-                .condition(ReplacementCondition::OnlyExtraTurn)
-                .description(original_text.to_string()),
-        );
+    // CR 500.7 + CR 614.10: an extra-turn skip. "an opponent" (Stranglehold,
+    // Trouble in Pairs) spares the controller's side; "a player" (Ugin's Nexus,
+    // Gerrard's Hourglass Pendant) does not. `OnlyExtraTurn` gates the
+    // replacement to fire only for extra turns.
+    if let Ok((_, scope)) = parse_extra_turn_skip(norm_lower) {
+        let mut def = ReplacementDefinition::new(ReplacementEvent::BeginTurn)
+            .condition(ReplacementCondition::OnlyExtraTurn)
+            .description(original_text.to_string());
+        def.valid_player = Some(scope);
+        return Some(def);
     }
 
     // "would lose the game" — Platinum Angel, Lich's Mastery
@@ -30296,6 +30374,102 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 ..
             })) if type_filters == vec![TypeFilter::Creature]
         ));
+        // CR 614.16: the bare anchor carries no origin or cause gate — the
+        // sibling of Zabaz's keyword-triggered anchor below.
+        assert_eq!(def.condition, None);
+    }
+
+    const ZABAZ_LINE_2: &str = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+
+    /// T-P1 — CR 614.1a + CR 702.43a: Zabaz, the Glimmerwasp's verbatim second
+    /// line parses to an `AddCounter` replacement adding one +1/+1 counter to a
+    /// creature you control, gated to placements a modular triggered ability
+    /// proposes.
+    #[test]
+    fn counter_replacement_keyword_triggered_anchor_zabaz() {
+        let def = parse_replacement_line(ZABAZ_LINE_2, "Zabaz, the Glimmerwasp")
+            .expect("Zabaz's modular-gated counter replacement must parse");
+        let expected = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            })
+            .description(ZABAZ_LINE_2.to_string());
+        assert_eq!(def, expected);
+    }
+
+    /// T-P2 — CR 702.43a + CR 614.1a + CR 614.16: the counter-scope anchor
+    /// building block. The keyword-triggered arm composes article, keyword,
+    /// verb phrase, count, optional counter type and noun; the existing bare
+    /// and effect-worded arms are unchanged. The first input is Zabaz, the
+    /// Glimmerwasp's printed wording. The singular ("a counter") and untyped
+    /// ("one or more counters") inputs are synthetic: no printed card has them,
+    /// Zabaz is the nearest, and they pin the two wordings the effect-worded
+    /// anchors also accept.
+    #[test]
+    fn counter_scope_anchor_keyword_triggered_arm() {
+        for input in [
+            "a modular triggered ability would put one or more +1/+1 counters on ",
+            "a modular triggered ability would put a counter on ",
+            "a modular triggered ability would put one or more counters on ",
+        ] {
+            assert_eq!(
+                parse_counter_replacement_scope_anchor(input),
+                Ok((
+                    "",
+                    CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
+                )),
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            parse_counter_replacement_scope_anchor("an effect would put a counter on "),
+            Ok(("", CounterScopeAnchor::EffectWorded))
+        );
+        assert_eq!(
+            parse_counter_replacement_scope_anchor("counters would be put on "),
+            Ok(("", CounterScopeAnchor::Bare))
+        );
+        for hostile in [
+            // Boast is an activated keyword, not a triggered-keyword tag.
+            "a boast triggered ability would put a counter on ",
+            // "triggered" is part of the grammar.
+            "a modular ability would put a counter on ",
+        ] {
+            assert!(
+                parse_counter_replacement_scope_anchor(hostile).is_err(),
+                "{hostile:?} must not match a counter-scope anchor"
+            );
+        }
+    }
+
+    /// T-P4 — CR 614.1a + CR 702.43a: a keyword-anchored line whose object
+    /// scope does not parse fails closed instead of producing an ungated
+    /// every-placement replacement. Synthetic hostile text: no printed card
+    /// exhibits this shape — the "a <keyword> triggered ability would" grammar
+    /// has exactly one printed card, Zabaz, the Glimmerwasp ("If a modular
+    /// triggered ability would put one or more +1/+1 counters on a creature you
+    /// control, that many plus one +1/+1 counters are put on it instead."),
+    /// whose verbatim line is T-P1's positive; " this turn" here breaks the
+    /// scope tail.
+    #[test]
+    fn counter_replacement_keyword_triggered_anchor_fails_closed_without_scope() {
+        let text = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control this turn, that many plus one +1/+1 counters are put on it instead.";
+        let lower = text.to_lowercase();
+        // Reach-guard: the anchor is found, so the gate routes the line to the
+        // counter branch and the `None` comes from the fail-closed arm.
+        let (_, anchor, _) =
+            nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor)
+                .expect("keyword-triggered anchor present");
+        assert_eq!(
+            anchor,
+            CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
+        );
+        assert_eq!(parse_replacement_line(text, "Zabaz, the Glimmerwasp"), None);
     }
 
     fn controlled_or_branch_types(valid_card: Option<TargetFilter>) -> Vec<Vec<TypeFilter>> {
@@ -31542,13 +31716,39 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
     #[test]
     fn event_substitution_extra_turn_skip() {
-        // CR 614.1a: "If a player would begin an extra turn, that player skips that turn instead."
-        let def = parse_replacement_line(
-            "If a player would begin an extra turn, that player skips that turn instead.",
-            "Stranglehold",
-        )
-        .unwrap();
-        assert_eq!(def.event, ReplacementEvent::BeginTurn);
+        // CR 614.10: the printed lines of Ugin's Nexus ("a player") and
+        // Stranglehold ("an opponent").
+        for (line, card, scope) in [
+            (
+                "If a player would begin an extra turn, that player skips that turn instead.",
+                "Ugin's Nexus",
+                ReplacementPlayerScope::AnyPlayer,
+            ),
+            (
+                "If an opponent would begin an extra turn, that player skips that turn instead.",
+                "Stranglehold",
+                ReplacementPlayerScope::Opponent,
+            ),
+        ] {
+            let def = parse_replacement_line(line, card).unwrap();
+            assert_eq!(def.event, ReplacementEvent::BeginTurn);
+            assert_eq!(def.condition, Some(ReplacementCondition::OnlyExtraTurn));
+            assert_eq!(def.valid_player, Some(scope));
+        }
+
+        // No printed card has these shapes; each varies one part of the
+        // sentence above, which this arm must then leave unclaimed.
+        for line in [
+            "If you would begin an extra turn, that player skips that turn instead.",
+            "If an opponent would begin an extra turn, that player loses 2 life instead.",
+            "If an opponent would begin an extra turn, that player skips that turn instead. Scry 1.",
+        ] {
+            assert_ne!(
+                parse_replacement_line(line, "Stranglehold").map(|def| def.event),
+                Some(ReplacementEvent::BeginTurn),
+                "{line}"
+            );
+        }
     }
 
     #[test]
@@ -32457,7 +32657,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", exec.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         assert!(
             replacement.consume_on_apply,
             "floating install must be one-shot (CR 614.1c: one qualifying entry, then gone)"
@@ -32542,7 +32742,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", exec.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         assert!(
             replacement.consume_on_apply,
             "floating install must be one-shot, or it would apply to a later, \
@@ -32874,7 +33074,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         else {
             panic!("expected AddTargetReplacement, got {:?}", execute.effect);
         };
-        assert_eq!(target, &TargetFilter::None);
+        assert_eq!(target.filter(), Some(&TargetFilter::None));
         replacement
     }
 
@@ -38717,7 +38917,11 @@ mod snapshot_tests {
         else {
             panic!("expected AddTargetReplacement");
         };
-        assert_eq!(target, TargetFilter::None, "shield is a global install");
+        assert_eq!(
+            target.filter(),
+            Some(&TargetFilter::None),
+            "shield is a global install"
+        );
         assert_eq!(replacement.event, ReplacementEvent::ChangeZone);
         assert_eq!(replacement.destination_zone, Some(Zone::Battlefield));
         assert_eq!(
@@ -38786,8 +38990,8 @@ mod snapshot_tests {
             );
         };
         assert_eq!(
-            target,
-            &TargetFilter::None,
+            target.filter(),
+            Some(&TargetFilter::None),
             "Mystic installs a global entry shield"
         );
         let execute = replacement.execute.as_ref().expect("copy execute");

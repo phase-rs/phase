@@ -178,6 +178,21 @@ enum HumanResponseModel {
     LoopShortcut,
 }
 
+/// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
+/// paid, so canceling is the only answer to it. A restored prompt gets here when
+/// split second (CR 702.61a) forbids the activation; see
+/// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
+/// selection projection both ask this, so what is published can be submitted.
+fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::CrewVehicle { eligible_creatures, .. }
+        | WaitingFor::SaddleMount { eligible_creatures, .. }
+        | WaitingFor::StationTarget { eligible_creatures, .. }
+            if eligible_creatures.is_empty()
+    )
+}
+
 /// Exhaustive authority boundary for human responses. Only variants in
 /// `ExactCandidates` may consult the AI candidate generator; every family
 /// whose AI producer intentionally prunes its search space is either projected
@@ -185,6 +200,9 @@ enum HumanResponseModel {
 fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> HumanResponseModel {
     match waiting_for {
         WaitingFor::GameOver { .. } => HumanResponseModel::Terminal,
+        _ if tap_payment_prompt_has_no_payers(waiting_for) => {
+            HumanResponseModel::ExactCandidates(AuditedExactCandidates)
+        }
         WaitingFor::LibraryTopArrangement { .. } => HumanResponseModel::LibraryTopArrangement,
         WaitingFor::OrderTriggers { .. } => HumanResponseModel::TriggerOrder,
         // CR 705.1 / CR 706.6: both are "pick exactly K of N" sequences; the
@@ -317,6 +335,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::AssistChoosePlayer { .. }
         | WaitingFor::ExertChoice { .. }
@@ -408,6 +427,11 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
 fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
     let (code, simultaneous, slot_kind) = match waiting_for {
         WaitingFor::GameOver { .. } => (InteractionWaitingForCode::Terminal, None, None),
+        _ if tap_payment_prompt_has_no_payers(waiting_for) => (
+            InteractionWaitingForCode::Choose,
+            None,
+            Some(InteractionSlotKind::Single),
+        ),
         WaitingFor::MulliganDecision { .. } => (
             InteractionWaitingForCode::Mulligan,
             Some(SimultaneousDecisionKind::Mulligan),
@@ -586,6 +610,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ChooseXValue { .. }
         | WaitingFor::UntapChoice { .. }
         | WaitingFor::ExertChoice { .. }
@@ -846,6 +871,16 @@ pub(crate) fn single_prompt_id_for_viewer(
             slot.semantic_owner == player.0 && slot.slot_kind == InteractionSlotKind::Single
         })
         .map(|slot| slot.interaction_id.clone())
+}
+
+/// A local game may be unbound. A bound prompt needs exactly the current
+/// slots and a usable occurrence, even when first-match lookup succeeds.
+pub(super) fn valid_single_prompt_binding(state: &GameState, id: Option<&InteractionId>) -> bool {
+    if state.interaction_session_id.is_none() {
+        return state.active_interaction_slots.is_empty();
+    }
+    slots_describe_current_decision(state, &state.active_interaction_slots)
+        && id.is_some_and(|id| !id.0.trim().is_empty() && id.0.len() <= MAX_INTERACTION_STRING_LEN)
 }
 
 pub(crate) fn increment_decimal(value: &str) -> Option<String> {
@@ -5168,6 +5203,9 @@ fn selection_projection(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<SelectionProjection>, InteractionReasonCode> {
+    if tap_payment_prompt_has_no_payers(waiting_for) {
+        return Ok(None);
+    }
     let candidate_count = match waiting_for {
         WaitingFor::OpeningHandBottomCards { .. } | WaitingFor::MulliganDecision { .. } => state
             .players
@@ -5831,6 +5869,7 @@ fn selection_projection(
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::ManaPayment { .. }
         | WaitingFor::ManaSourceSelection { .. }
         | WaitingFor::ManaAbilityManaPayment { .. }

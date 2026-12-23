@@ -1116,6 +1116,7 @@ fn move_self_activation_cost(
                 // A self-move is one object, so no group can form.
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             });
             // A mandatory replacement may have delivered this cost move and
             // surfaced its own post-effect prompt. Only a still-pending CR
@@ -3411,6 +3412,7 @@ fn pay_ability_cost_inner(
                             // CR 603.10a simultaneous-departure group can form.
                             deferred_cost_events: Vec::new(),
                             departure_record_indices: Vec::new(),
+                            departure_snapshots: Vec::new(),
                         });
                         if state.pending_replacement.is_some() {
                             pause_cost_payment_for_replacement_choice(state, choice_player);

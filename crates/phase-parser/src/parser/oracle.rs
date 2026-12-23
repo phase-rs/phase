@@ -2604,6 +2604,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -7766,6 +7767,7 @@ fn parse_normalized_oracle_ir(
                 if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                     merge_kicker_additional_cost(&mut result.additional_cost, cost);
                     additional_cost_line.get_or_insert(item_line);
+                    emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
                     emitter.keyword_at(item_line, __item);
@@ -9673,6 +9675,7 @@ fn parse_normalized_oracle_ir(
             if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                 merge_kicker_additional_cost(&mut result.additional_cost, cost);
                 additional_cost_line.get_or_insert(item_line);
+                emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 recorded = true;
             }
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
@@ -10300,6 +10303,28 @@ fn parse_normalized_oracle_ir(
                     continue;
                 }
             }
+        }
+
+        // Leftover permanent text can still be a valid static even when classifier
+        // heuristics miss it. Ask the actual static parser before any effect parser,
+        // which would read an ongoing bonus as a one-shot spell effect. The static
+        // parser strips a known ability word itself, so the line goes in as printed.
+        let static_line = normalize_self_refs_for_static(&line, card_name);
+        let defs = parse_static_line_with_graveyard_keyword_continuation(
+            &static_line,
+            Some(raw_line),
+            Some(card_name),
+        );
+        if !defs.is_empty() {
+            for __item in defs {
+                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
+            }
+            i += 1;
+            continue;
+        }
+
+        // Not a static: the body under the ability word may still be an effect.
+        if let Some(effect_text) = strip_ability_word(&line) {
             // Try as effect
             ctx.subject = None;
             ctx.actor = None;
@@ -10322,23 +10347,6 @@ fn parse_normalized_oracle_ir(
                 i += 1;
                 continue;
             }
-        }
-
-        // Leftover permanent text can still be a valid static even when classifier
-        // heuristics miss it. Try the actual static parser before falling through
-        // to generic dispatch/unimplemented categorization.
-        let static_line = normalize_self_refs_for_static(&line, card_name);
-        let defs = parse_static_line_with_graveyard_keyword_continuation(
-            &static_line,
-            Some(raw_line),
-            Some(card_name),
-        );
-        if !defs.is_empty() {
-            for __item in defs {
-                emitter.static_ir_at(item_line, StaticIr::from_definition(&static_line, __item));
-            }
-            i += 1;
-            continue;
         }
 
         // Priority 14a: the dispatcher parses once and retains successful spell IR.
@@ -15366,6 +15374,18 @@ fn x_annotation_min_value(line: &str) -> u32 {
         1
     } else {
         0
+    }
+}
+
+/// CR 601.2b + CR 107.3a: a kicker line's "X can't be 0." ("Kicker {X}. X can't be
+/// 0.", Thieving Skydiver) floors the X announced for the kicker. The line is
+/// consumed as a keyword plus an additional cost and a permanent spell has no
+/// spell node to carry the floor, so it rides the object as
+/// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
+/// X annotation bounds the X of the suspend special action (CR 107.3d + CR 116.2f).
+fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
+    if min_x_value > 0 {
+        emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
     }
 }
 

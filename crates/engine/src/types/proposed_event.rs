@@ -10,8 +10,8 @@ use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
 
 use super::ability::{
-    ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
-    LibraryPosition, TargetFilter, TargetRef,
+    AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
+    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{
@@ -24,7 +24,7 @@ use super::player::{PlayerCounterKind, PlayerId};
 use super::zones::Zone;
 
 pub use super::token_spec::{
-    TokenAttackRequest, TokenCharacteristics, TokenHostRequest, TokenSpec,
+    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenHostRequest, TokenSpec,
 };
 pub use super::zones::{ChainReferentIntent, EtbTapState};
 
@@ -406,6 +406,17 @@ pub enum CounterPlacement {
         /// CR 614.16 provenance; inert until the eligibility gate lands.
         #[serde(default)]
         cause: CounterCause,
+        /// CR 614.1a + CR 702.43a: keyword origin of the resolving ability that
+        /// proposes this placement ("a modular triggered ability", Zabaz). Stamped
+        /// only from `ResolvedAbility.context.ability_tag` by the PutCounter resolver
+        /// (`resolved_counter_additions`) and the probes that mirror it
+        /// (`resolution_prompt`'s chooser probe, `stack_reach::proposed_events`, the
+        /// mill-observer relief in `analysis::resource`);
+        /// `None` for every other producer. Survives replacement modification
+        /// (appliers move `placement` whole; `promote_counter_placement_cause`
+        /// rewrites only `cause`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ability_tag: Option<AbilityTag>,
     },
     Player {
         actor: PlayerId,
@@ -461,7 +472,8 @@ impl ProposedEvent {
     /// counter appliers that return a modified placement (`add_counter_applier`'s
     /// three `Modified` arms and `apply_compleated_replacement`); every other
     /// shape — including the move's remove stage, which is not a "put" — is
-    /// returned unchanged.
+    /// returned unchanged. The placement's `ability_tag` is preserved: a
+    /// modified placement is still proposed by the same ability (CR 616.1f + CR 616.2).
     pub fn promote_counter_placement_cause(mut event: ProposedEvent) -> ProposedEvent {
         match &mut event {
             ProposedEvent::AddCounter { placement, .. } => match placement {
@@ -518,6 +530,10 @@ pub struct CopyTokenSpec {
     /// CR 509.4: the bound attacker when a creation replacement makes a copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker: Option<ObjectIncarnationRef>,
+    /// CR 509.4 + CR 614.1a: matching default-omitted choice field for copy
+    /// delivery (`Pinned` if absent; `ControllerChooses` never carries a pin).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sacrifice_at: Option<Duration>,
     pub source_id: ObjectId,
@@ -535,6 +551,43 @@ pub struct CopyTokenSpec {
     /// an effect creating a token copy (each states why at its literal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_faced: Option<CopiedDoubleFaces>,
+}
+
+impl CopyTokenSpec {
+    /// CR 509.4: write a named pin. Writing a pin is a resolved choice, so it
+    /// resets `blocking_choice` to `Pinned`.
+    pub fn set_blocking_attacker_ref(&mut self, attacker: Option<ObjectIncarnationRef>) {
+        self.blocking_attacker = attacker;
+        if attacker.is_some() {
+            self.blocking_choice = TokenBlockingChoice::Pinned;
+        }
+    }
+
+    /// CR 509.4: set whether the blocking attacker is pinned or chosen on
+    /// entry. `ControllerChooses` clears the pin.
+    pub fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+        }
+    }
+
+    /// CR 509.4: the one setter contract for a complete blocking intent.
+    pub fn set_blocking_intent(
+        &mut self,
+        choice: TokenBlockingChoice,
+        pin: Option<ObjectIncarnationRef>,
+    ) {
+        match choice {
+            TokenBlockingChoice::ControllerChooses => {
+                self.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+            }
+            TokenBlockingChoice::Pinned => {
+                self.blocking_choice = TokenBlockingChoice::Pinned;
+                self.set_blocking_attacker_ref(pin);
+            }
+        }
+    }
 }
 
 /// CR 707.8a: the faces of a token copy of a double-faced permanent, or of a
@@ -2399,6 +2452,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2414,6 +2468,9 @@ mod tests {
         assert!(add_counter.get("actor").is_some());
         assert!(add_counter.get("object_id").is_some());
         assert!(add_counter.get("counter_type").is_some());
+        // CR 702.43a: an origin-less placement keeps the pre-origin wire shape
+        // (no `ability_tag` key at all).
+        assert!(add_counter.get("ability_tag").is_none());
 
         let roundtrip: ProposedEvent = serde_json::from_value(value).unwrap();
         assert!(matches!(
@@ -2431,6 +2488,50 @@ mod tests {
         ));
     }
 
+    /// CR 614.1a + CR 702.43a: a keyword-origin stamp serializes flat beside
+    /// `object_id`, round-trips, and a pre-origin save (no `ability_tag` key)
+    /// loads as `None`.
+    #[test]
+    fn add_counter_object_serde_carries_ability_tag() {
+        let event = ProposedEvent::AddCounter {
+            placement: CounterPlacement::Object {
+                actor: PlayerId(0),
+                object_id: ObjectId(1),
+                counter_type: CounterType::Plus1Plus1,
+                cause: CounterCause::ResolvingEffect,
+                ability_tag: Some(AbilityTag::Modular),
+            },
+            count: 2,
+            applied: HashSet::new(),
+        };
+        let mut wire = serde_json::to_value(&event).unwrap();
+        // Reach-guard: a fresh save carries the origin key flat in the payload.
+        assert_eq!(
+            wire["AddCounter"]["ability_tag"],
+            serde_json::json!({"type": "Modular"})
+        );
+        let roundtrip: ProposedEvent = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(roundtrip, event);
+
+        wire["AddCounter"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ability_tag");
+        let legacy: ProposedEvent = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            legacy,
+            ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    object_id: ObjectId(1),
+                    ability_tag: None,
+                    ..
+                },
+                count: 2,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn add_counter_object_serde_accepts_legacy_missing_actor() {
         let event = ProposedEvent::AddCounter {
@@ -2439,6 +2540,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             count: 1,
             applied: HashSet::new(),
@@ -2479,6 +2581,7 @@ mod tests {
                 object_id: ObjectId(1),
                 counter_type: CounterType::Plus1Plus1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             },
             CounterPlacement::Player {
                 actor: PlayerId(0),
@@ -2660,6 +2763,7 @@ mod tests {
         Box::new(TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: name.to_string(),
                 power: Some(1),
@@ -2974,6 +3078,7 @@ mod tests {
         TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
                 display_name: "Goblin".to_string(),
                 power: Some(1),
@@ -3009,6 +3114,7 @@ mod tests {
         );
         CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&id],
             )),
@@ -3027,6 +3133,49 @@ mod tests {
             donor: None,
             double_faced: None,
         }
+    }
+
+    /// CR 509.4 + old-save compatibility: a CopyTokenSpec serialized before
+    /// `blocking_choice` existed loads as `Pinned` with its named pin intact,
+    /// while only an unresolved choice writes the field.
+    #[test]
+    fn old_copy_token_spec_without_blocking_choice_loads_as_pinned() {
+        let mut old = serde_json::to_value(copy_token_spec_with(TokenAttackRequest::Unspecified))
+            .expect("serializes");
+        let object = old
+            .as_object_mut()
+            .expect("CopyTokenSpec serializes as an object");
+        object.remove("blocking_choice");
+        object.insert(
+            "blocking_attacker".to_string(),
+            serde_json::json!({
+                "object_id": 7,
+                "incarnation": crate::types::identifiers::LEGACY_INCARNATION
+            }),
+        );
+        let loaded: CopyTokenSpec =
+            serde_json::from_value(old).expect("old CopyTokenSpec JSON must load");
+        assert_eq!(loaded.blocking_choice, TokenBlockingChoice::Pinned);
+        assert_eq!(
+            loaded.blocking_attacker,
+            Some(ObjectIncarnationRef::of(
+                ObjectId(7),
+                crate::types::identifiers::LEGACY_INCARNATION
+            ))
+        );
+        let serialized = serde_json::to_value(&loaded).expect("serializes");
+        assert!(
+            serialized.get("blocking_choice").is_none(),
+            "Pinned stays omitted: {serialized}"
+        );
+        let mut choice = loaded;
+        choice.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        let serialized = serde_json::to_value(&choice).expect("serializes");
+        assert_eq!(
+            serialized.get("blocking_choice"),
+            Some(&serde_json::json!("ControllerChooses"))
+        );
+        assert!(serialized.get("blocking_attacker").is_none());
     }
 
     /// An unspecified request is omitted from the wire, a payload without the

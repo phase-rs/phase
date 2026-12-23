@@ -325,7 +325,7 @@ fn v4_opening_deal_draws_both_hands_from_the_pile() {
         assert!(
             result.events.iter().any(|event| matches!(
                 event,
-                GameEvent::CardsDrawn { player_id, count: 7 } if *player_id == seat
+                GameEvent::CardsDrawn { player_id, count: 7, .. } if *player_id == seat
             )),
             "{seat:?} drew its opening hand"
         );

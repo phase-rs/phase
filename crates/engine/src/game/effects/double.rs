@@ -105,6 +105,7 @@ fn resolve_double_counters(
                 count: current_count,
                 // CR 614.16: the double instruction is a resolving effect.
                 cause: CounterCause::ResolvingEffect,
+                ability_tag: None,
             });
         }
     }
@@ -117,6 +118,7 @@ fn resolve_double_counters(
             counter_type,
             count,
             cause,
+            ability_tag: _,
         } = addition
         else {
             continue;

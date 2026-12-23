@@ -13,10 +13,11 @@ use crate::game::replacement::{
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
-    AbilityCondition, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
-    ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter, TargetRef,
-    TypedFilter,
+    AbilityCondition, AbilityTag, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope,
+    FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter,
+    TargetRef, TypedFilter,
 };
+use crate::types::counter::CounterType;
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -997,6 +998,25 @@ fn proposed_events(
         source_incarnation: None,
         applied: Default::default(),
     };
+    let add_counters = |counter_type: &CounterType, ability_tag: Option<AbilityTag>| {
+        objects
+            .iter()
+            .map(|id| ProposedEvent::AddCounter {
+                placement: CounterPlacement::Object {
+                    actor: bound.controller,
+                    object_id: *id,
+                    counter_type: counter_type.clone(),
+                    // CR 614.16: `PutCounter` / `MultiplyCounter` are
+                    // resolving-effect instructions (`Other` would
+                    // misclassify this reach candidate as cost/TBA).
+                    cause: CounterCause::ResolvingEffect,
+                    ability_tag,
+                },
+                count: 1,
+                applied: Default::default(),
+            })
+            .collect::<Vec<_>>()
+    };
     let moves = |destinations: &[Zone]| -> Vec<ProposedEvent> {
         objects
             .iter()
@@ -1124,24 +1144,12 @@ fn proposed_events(
                 applied: Default::default(),
             })
             .collect(),
-        Effect::PutCounter { counter_type, .. } | Effect::MultiplyCounter { counter_type, .. } => {
-            objects
-                .iter()
-                .map(|id| ProposedEvent::AddCounter {
-                    placement: CounterPlacement::Object {
-                        actor: bound.controller,
-                        object_id: *id,
-                        counter_type: counter_type.clone(),
-                        // CR 614.16: `PutCounter` / `MultiplyCounter` are
-                        // resolving-effect instructions (`Other` would
-                        // misclassify this reach candidate as cost/TBA).
-                        cause: CounterCause::ResolvingEffect,
-                    },
-                    count: 1,
-                    applied: Default::default(),
-                })
-                .collect()
+        // CR 702.43a: mirror the PutCounter resolver's origin stamp (counters.rs::resolved_counter_additions) so an origin-gated replacement (Zabaz) is seen as possibly applying.
+        Effect::PutCounter { counter_type, .. } => {
+            add_counters(counter_type, bound.context.ability_tag)
         }
+        // its resolver is not the PutCounter producer; no origin.
+        Effect::MultiplyCounter { counter_type, .. } => add_counters(counter_type, None),
         Effect::RemoveCounter { counter_type, .. } => objects
             .iter()
             .filter_map(|id| board.objects.get(id))

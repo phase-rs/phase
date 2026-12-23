@@ -31,7 +31,7 @@ const PLAYER = 1;
 function creature(id: number, power: number | null): GameObject {
   return gameObjectFactory
     .withId(id)
-    .named(`Creature ${id}`)
+    .named(`Imaginary Strike Body ${id}`)
     .creature(2, 2)
     .onBattlefield()
     .withPower(power)

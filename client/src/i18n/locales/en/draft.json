@@ -296,8 +296,31 @@
     },
     "compact": { "sideboardRegion": "Compact pool" },
     "toolbar": { "label": "Board layout" },
-    "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row" },
-    "sort": { "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type" },
+    "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row", "sort": "Sort" },
+    "builderLayout": { "label": "Layout", "rail": "Deck rail", "boards": "Boards", "columns": "Columns", "stacks": "Stacks", "list": "List", "inspector": "Inspector", "settings": "Layout settings" },
+    "inspector": { "rail": "Card and Deck", "stats": "Stats", "empty": "Hover or focus a card to inspect it." },
+    "phoneLayout": { "tabs": "Tabs", "drawer": "Drawer" },
+    "drawer": { "label": "Deck", "view": "View deck", "done": "Done" },
+    "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
+    "filters": {
+      "label": "Filters",
+      "search": "Search card names",
+      "colors": "Colors",
+      "types": "Types",
+      "rarities": "Rarities",
+      "min": "Minimum mana value",
+      "max": "Maximum mana value",
+      "showing": "Showing {{shown}} of {{total}}",
+      "reset": "Reset",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Then order by",
+      "swap": "Swap grouping and order",
+      "name": "Name",
+      "none": "None",
+      "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type"
+    },
     "rows": { "label": "Board rows", "one": "One row", "two": "Two rows" },
     "rowHeaders": { "creatures": "Creatures", "nonCreatures": "Non-Creatures" },
     "columns": { "label": "Board columns", "add": "Add column", "removeFinal": "Remove final column", "removeHeader": "Remove column {{column}}" },
@@ -329,6 +352,7 @@
     },
     "announcement": {
       "moved": "Moved {{card}} to {{zone}}, column {{column}}, position {{position}}.",
+      "movedToSurface": "Moved {{card}} to {{zone}} ({{surface}}).",
       "columnRemoved": "Removed column {{column}} and rebuilt the board."
     }
   },
@@ -342,6 +366,11 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "Creatures",
+      "spells": "Noncreature spells",
+      "lands": "Lands"
+    },
     "clearDeck": "Clear deck",
     "undoClear": "Undo",
     "basicLandsCount_one": "Basic lands ({{count}})",

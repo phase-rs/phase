@@ -1,8 +1,9 @@
 use crate::game::object_reads::Reader;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::types::ability::DamageInstructionResult;
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
 };
@@ -30,6 +31,17 @@ fn redact_parent_target_iteration_members(ability: &mut crate::types::ability::R
     ability.context.parent_target_iteration_members = None;
     ability.context.damage_delivery_owner = None;
     ability.context.revealed_cards_by_player = None;
+    match ability.context.direct_damage_result.as_mut() {
+        Some(
+            DamageInstructionResult::AwaitingDelivery {
+                exact_recipients, ..
+            }
+            | DamageInstructionResult::Dealt {
+                exact_recipients, ..
+            },
+        ) => *exact_recipients = None,
+        Some(DamageInstructionResult::ContinuationPortion) | None => {}
+    }
     for (_, child) in ability.child_links_mut() {
         redact_parent_target_iteration_members(child);
     }
@@ -158,6 +170,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -1280,6 +1293,14 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// departure certificate reads. This wrapper is structurally incapable of that strip: it
 /// clones and then applies leaves through an `ObjectId`-keyed map that no `GameState`
 /// journal is reachable from.
+///
+/// Every decision a shortcut publishes — its offer's shape, count and statement, where its take
+/// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
+/// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
+/// (CR 401.2); whether a span is a draw or a win, whether a player can stop it, and whether it is
+/// offered read [`shared_hidden_view`] over every seat, which keeps a card only every seat may look
+/// at, outside a hand, so a library card one player may look at is blank, and keeps every hand;
+/// the engine rules nothing on a reading that shows a card it blanked (CR 104.4b, CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1292,8 +1313,96 @@ pub(crate) fn proposer_hidden_view_as_of(
     state: &GameState,
     proposer: PlayerId,
 ) -> GameState {
+    hidden_view(projection_source, state, &[proposer], KnownTo::AnyViewer).0
+}
+
+/// Which viewers must be able to look at a card for a view over several to keep it. `EveryViewer`
+/// still keeps a hand card any viewer may look at (phase-rs/phase#12310).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnownTo {
+    AnyViewer,
+    EveryViewer,
+}
+
+/// CR 401.2 + CR 701.20e + CR 732.2a: the view over `viewers` blanking each card `known` says they
+/// may not all look at, and the ids it blanked.
+pub(crate) fn shared_hidden_view(
+    state: &GameState,
+    viewers: &[PlayerId],
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    hidden_view(state, state, viewers, known)
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.5: the objects `viewer` may not look at in `state`.
+pub(crate) fn hidden_from(state: &GameState, viewer: PlayerId) -> BTreeSet<ObjectId> {
+    identity_projection_for_viewer(state, viewer)
+        .into_iter()
+        .filter_map(|(obj_id, projection)| match projection {
+            IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(obj_id),
+            IdentityProjection::FaceDownRevealed => None,
+        })
+        .collect()
+}
+
+/// CR 401.2: the objects of `hidden` that `state` holds and `viewer` may look at there.
+pub(crate) fn shown(
+    state: &GameState,
+    viewer: PlayerId,
+    hidden: &BTreeSet<ObjectId>,
+) -> BTreeSet<ObjectId> {
+    let now = hidden_from(state, viewer);
+    hidden
+        .iter()
+        .filter(|obj_id| state.objects.contains_key(obj_id) && !now.contains(obj_id))
+        .copied()
+        .collect()
+}
+
+fn hidden_view(
+    projection_source: &GameState,
+    state: &GameState,
+    viewers: &[PlayerId],
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    let projections: Vec<_> = viewers
+        .iter()
+        .map(|viewer| identity_projection_for_viewer(projection_source, *viewer))
+        .collect();
+    let ids: BTreeSet<ObjectId> = projections
+        .iter()
+        .flat_map(|map| map.keys().copied())
+        .collect();
     let mut view = state.clone();
-    for (obj_id, projection) in identity_projection_for_viewer(projection_source, proposer) {
+    let mut blanked = BTreeSet::new();
+    for obj_id in ids {
+        let hiding: Vec<&IdentityProjection> = projections
+            .iter()
+            .filter_map(|map| map.get(&obj_id))
+            .filter(|projection| {
+                matches!(
+                    projection,
+                    IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted
+                )
+            })
+            .collect();
+        let hidden_by_every = hiding.len() == projections.len();
+        let blank = match known {
+            KnownTo::AnyViewer => hidden_by_every,
+            KnownTo::EveryViewer
+                if projection_source
+                    .objects
+                    .get(&obj_id)
+                    .is_some_and(|obj| obj.zone == Zone::Hand) =>
+            {
+                hidden_by_every
+            }
+            KnownTo::EveryViewer => !hiding.is_empty(),
+        };
+        let (true, Some(projection)) = (blank, hiding.first()) else {
+            continue;
+        };
+        blanked.insert(obj_id);
         match projection {
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {
@@ -1305,7 +1414,7 @@ pub(crate) fn proposer_hidden_view_as_of(
             IdentityProjection::FaceDownRevealed => {}
         }
     }
-    view
+    (view, blanked)
 }
 
 /// Returns a filtered copy of the game state for the given viewer.
@@ -1935,6 +2044,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer clone carries no window count outside `derived.priority_window_identity`, which
     // `derive_filtered_views` reads from the authoritative state.
     filtered.priority_windows_opened = 0;
+    // In-process projection hygiene for the presentation receipt: the viewer clone carries no
+    // receipt; `derived.own_touch` is read from the authoritative state.
+    filtered.touch_receipt = None;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.
@@ -5593,7 +5705,8 @@ fn redact_observed_face_down_stack_to_battlefield_event(
 /// CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2: project a draw event for a
 /// viewer without private access to the drawer. Draws happen one card at a
 /// time (CR 121.2), so each `CardDrawn` becomes a single-card
-/// `CardsDrawn { count: 1 }`. Anyone may count the cards in another player's
+/// `CardsDrawn { count: 1 }` that may also carry `hand_slot`, a display index into the hand as it
+/// stands after the batch. Anyone may count the cards in another player's
 /// hand and library (CR 402.3, CR 401.3), but hand and library are hidden
 /// zones (CR 400.2), so the projected event carries no `object_id` and no
 /// `nth_in_turn` / `nth_in_step` ordinals.
@@ -5636,9 +5749,32 @@ fn project_card_drawn_for_viewer(
             } if moved == object_id => Some(*to),
             _ => None,
         });
-    (last_earlier_destination == Some(Zone::Hand)).then_some(GameEvent::CardsDrawn {
+    if last_earlier_destination != Some(Zone::Hand) {
+        return None;
+    }
+    // Display index, not a rules concept: where this card sits in the drawer's hand after the
+    // batch. A card keeps its id across zones, so the viewer cannot tell a card drawn again
+    // (Timetwister) from one it kept by comparing hands. Only the last draw of an object in the
+    // batch reports a slot, and only if the object ended in the hand.
+    let drawn_again = events[index + 1..].iter().any(|later| {
+        matches!(later, GameEvent::CardDrawn { object_id: again, .. } if again == object_id)
+    });
+    let hand_slot = (!drawn_again)
+        .then(|| {
+            state
+                .players
+                .iter()
+                .find(|player| player.id == *player_id)?
+                .hand
+                .iter()
+                .position(|card| card == object_id)
+        })
+        .flatten()
+        .and_then(|slot| u32::try_from(slot).ok());
+    Some(GameEvent::CardsDrawn {
         player_id: *player_id,
         count: 1,
+        hand_slot,
     })
 }
 
@@ -6287,6 +6423,7 @@ fn redact_paused_ability_payment(
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
+        choice.completion.departure_snapshots.clear();
     }
     if let Some(choice) = state.pending_player_scope_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
@@ -10827,7 +10964,7 @@ mod tests {
     }
 
     #[test]
-    fn unless_payment_projection_redacts_private_iteration_members() {
+    fn unless_payment_projection_redacts_private_iteration_members_and_damage_receipts() {
         let mut state = GameState::new_two_player(42);
         let mut pending = ResolvedAbility::new(
             Effect::Unimplemented {
@@ -10839,6 +10976,10 @@ mod tests {
             PlayerId(0),
         );
         pending.context.parent_target_iteration_members = Some(vec![ObjectId(1), ObjectId(2)]);
+        pending.context.direct_damage_result = Some(DamageInstructionResult::Dealt {
+            recipient: None,
+            exact_recipients: Some(Arc::new(vec![ObjectIncarnationRef::of(ObjectId(11), 2)])),
+        });
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost: AbilityCost::PayLife {
@@ -10859,6 +11000,16 @@ mod tests {
         assert_eq!(
             pending_effect.context.parent_target_iteration_members, None,
             "a viewer snapshot must not expose the private look-result object ids"
+        );
+        assert!(
+            matches!(
+                pending_effect.context.direct_damage_result,
+                Some(DamageInstructionResult::Dealt {
+                    exact_recipients: None,
+                    ..
+                })
+            ),
+            "the viewer keeps the result tag but receives no private damage receipts"
         );
     }
 
@@ -11413,6 +11564,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             }]
         );
         let json = serde_json::to_string(&opponent[0]).expect("projected draw serializes");
@@ -11431,6 +11583,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: PlayerId(0),
                 count: 1,
+                hand_slot: None,
             }]
         );
     }
@@ -11452,6 +11605,7 @@ mod tests {
                 vec![GameEvent::CardsDrawn {
                     player_id: drawer,
                     count: 1,
+                    hand_slot: None,
                 }],
                 "seat {seat} must receive the identity-free projection"
             );
@@ -11483,6 +11637,7 @@ mod tests {
         let projected = GameEvent::CardsDrawn {
             player_id: drawer,
             count: 1,
+            hand_slot: None,
         };
         assert_eq!(
             filter_events_for_viewer(&events, &state, PlayerId(0)),
@@ -11568,6 +11723,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: drawer,
                 count: 1,
+                hand_slot: None,
             }]
         );
 
@@ -11602,7 +11758,7 @@ mod tests {
         assert!(
             opponent_returned.iter().any(|event| matches!(
                 event,
-                GameEvent::CardsDrawn { player_id, count }
+                GameEvent::CardsDrawn { player_id, count, .. }
                     if *player_id == drawer && *count == 1
             )),
             "the last earlier move into the hand projects the draw: {opponent_returned:?}"
@@ -11731,6 +11887,7 @@ mod tests {
             vec![GameEvent::CardsDrawn {
                 player_id: drawer,
                 count: 1,
+                hand_slot: None,
             }],
             "an observer without turn-control authority receives only the identity-free draw projection"
         );
@@ -16051,6 +16208,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::Foretell {
                 player: PlayerId(0),
@@ -16071,6 +16229,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::SacrificeForCost {
                 player: PlayerId(0),
@@ -16099,6 +16258,7 @@ mod tests {
                 },
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             mana_resume,
         ];

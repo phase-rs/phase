@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
+import { SWING_BOW_PX, swingPoseAt } from "../../../animation/swingPath.ts";
 import { CARD_SURFACE_IDENTITY_ATTRIBUTES } from "../cardVfx/cardAnchors.ts";
 import {
   applyCardKnockback,
@@ -21,9 +22,9 @@ const STYLESHEET = readFileSync(
   "utf8",
 );
 
-function card() {
+function card(left = 0, top = 0) {
   const el = document.createElement("div");
-  el.getBoundingClientRect = () => new DOMRect(0, 0, 63, 88);
+  el.getBoundingClientRect = () => new DOMRect(left, top, 63, 88);
   document.body.appendChild(el);
   return el;
 }
@@ -77,14 +78,14 @@ describe("applyCardSlam", () => {
   });
 
   it("winds back, lands on the shared impact clock, and returns to rest", () => {
-    const el = card();
+    const el = card(200, 200);
     el.style.zIndex = "50";
     el.style.rotate = "45deg";
     el.style.filter = "blur(1px)";
     const ownRotate = el.style.rotate;
     const ownFilter = el.style.filter;
     const impact = vi.fn();
-    applyCardSlam(el, 231.5, 44, 1, impact, performance.now());
+    applyCardSlam(el, 431.5, 244, 1, impact, performance.now());
 
     vi.advanceTimersByTime(3 * FRAME_MS);
     expect(offset(el)[0]).toBeLessThan(0);
@@ -110,15 +111,15 @@ describe("applyCardSlam", () => {
       el.style.filter,
       el.style.zIndex,
     ]).toEqual(["", "", ownRotate, ownFilter, "50"]);
-    expect(applyCardSlam(el, 231.5, 44, 1, impact, performance.now())).toBe(true);
+    expect(applyCardSlam(el, 431.5, 244, 1, impact, performance.now())).toBe(true);
     vi.advanceTimersByTime(600);
   });
 
   it("creeps through a heavy wind-up and lands at the band's flight", () => {
-    const el = card();
+    const el = card(200, 200);
     const impact = vi.fn();
     const band = COMBAT_STRIKE_BANDS.heavy;
-    applyCardSlam(el, 400, 0, 1, impact, performance.now(), band);
+    applyCardSlam(el, 600, 200, 1, impact, performance.now(), band);
 
     vi.advanceTimersByTime(4 * FRAME_MS); // 64 ms: back into the wind-up
     expect(offset(el)[0]).toBeLessThan(0);
@@ -134,6 +135,105 @@ describe("applyCardSlam", () => {
     expect(impact).toHaveBeenCalledOnce();
 
     vi.advanceTimersByTime(band.flightMs + band.returnMs);
+  });
+
+  it("stops against the box it must not cover", () => {
+    const el = card(200, 200);
+    const life = new DOMRect(211, 600, 40, 20);
+    applyCardSlam(el, 231.5, 610, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.medium, undefined, life);
+    let lowest = 0;
+    for (let at = 0; at < COMBAT_STRIKE_BANDS.medium.flightMs + 32; at += FRAME_MS) {
+      vi.advanceTimersByTime(FRAME_MS);
+      lowest = Math.max(lowest, 200 + 88 + offset(el)[1]);
+    }
+    expect(lowest).toBeLessThanOrEqual(life.top);
+    expect(lowest).toBeGreaterThan(life.top - 20);
+  });
+
+  it("paints the exact contact pose before onImpact even when no rAF frame lands on flightMs", () => {
+    const el = card(200, 200);
+    const band = COMBAT_STRIKE_BANDS.heavy; // 540 ms: fake rAF frames land at 528 and 544.
+    const atImpact: [number, number][] = [];
+    const impact = vi.fn(() => { atImpact.push(offset(el)); });
+    applyCardSlam(el, 431.5, 244, 1, impact, performance.now(), band);
+
+    vi.advanceTimersByTime(band.flightMs + FRAME_MS);
+
+    const contact = swingPoseAt(band.flightMs, band);
+    const bow = SWING_BOW_PX * (88 / 102) * contact.lift;
+    // Horizontal travel puts across at (0, -1), so only the contact bow is off-axis.
+    expect(band.flightMs % FRAME_MS).not.toBe(0);
+    expect(contact.s).toBe(1);
+    expect(impact).toHaveBeenCalledOnce();
+    expect(atImpact).toHaveLength(1);
+    expect(atImpact[0]![0]).toBeCloseTo(200 * contact.s, 6);
+    expect(atImpact[0]![1]).toBeCloseTo(-bow, 6);
+    expect(offset(el)[0]).toBeCloseTo(200 * contact.s, 6);
+    expect(offset(el)[1]).toBeCloseTo(-bow, 6);
+  });
+
+  it("includes an attack arrow's reach in the stopAt contact point", () => {
+    const el = card(200, 200);
+    const arrow = document.createElement("div");
+    arrow.setAttribute("data-attack-arrow", "");
+    // The 88px card ends at y=288; its arrow reaches 42px farther, to 330.
+    arrow.getBoundingClientRect = () => new DOMRect(200, 230, 63, 100);
+    el.append(arrow);
+    const stopAt = new DOMRect(211.5, 600, 40, 20);
+    const band = COMBAT_STRIKE_BANDS.medium;
+    const atImpact: [number, number][] = [];
+    const impact = vi.fn(() => { atImpact.push(offset(el)); });
+    applyCardSlam(el, 231.5, 610, 1, impact, performance.now(), band, undefined, stopAt);
+
+    vi.advanceTimersByTime(band.flightMs + FRAME_MS);
+
+    const fromY = 200 + 88 / 2;
+    const arrowReach = 330 - (200 + 88);
+    const halfH = (88 / 2) * 1.06 + arrowReach;
+    const expectedTravelY = 610 - stopAt.height / 2 - halfH - fromY;
+    expect(arrowReach).toBe(42);
+    expect(impact).toHaveBeenCalledOnce();
+    expect(atImpact).toHaveLength(1);
+    expect(atImpact[0]![1]).toBeCloseTo(expectedTravelY, 6);
+    expect(offset(el)[1]).toBeCloseTo(expectedTravelY, 6);
+  });
+
+  it("writes the zoomed ancestor's local travel so on-screen travel equals the viewport distance", () => {
+    const ancestor = document.createElement("div");
+    ancestor.style.setProperty("zoom", "2");
+    document.body.append(ancestor);
+    const el = card(100, 100);
+    ancestor.append(el);
+    const band = COMBAT_STRIKE_BANDS.heavy;
+    const atImpact: [number, number][] = [];
+    const impact = vi.fn(() => { atImpact.push(offset(el)); });
+    const viewportTravel = 200;
+    applyCardSlam(el, 131.5 + viewportTravel, 144, 1, impact, performance.now(), band);
+
+    vi.advanceTimersByTime(band.flightMs + FRAME_MS);
+
+    const contact = swingPoseAt(band.flightMs, band);
+    const bow = SWING_BOW_PX * (88 / 102) * contact.lift;
+    expect(impact).toHaveBeenCalledOnce();
+    expect(atImpact).toHaveLength(1);
+    // viewportVector divides the 200px viewport travel by the ancestor's zoom.
+    expect(atImpact[0]![0]).toBeCloseTo(viewportTravel / 2, 6);
+    expect(atImpact[0]![0] * 2).toBeCloseTo(viewportTravel, 6);
+    expect(atImpact[0]![1]).toBeCloseTo(-bow / 2, 6);
+    expect(offset(el)[0]).toBeCloseTo(viewportTravel / 2, 6);
+  });
+
+  it("draws back only as far as the board's edge", () => {
+    // 8px from the window's left: the whole wind-up toward a far target is about 100px.
+    const el = card(8, 300);
+    applyCardSlam(el, 900, 344, 1, vi.fn(), performance.now(), COMBAT_STRIKE_BANDS.heavy);
+    let back = 0;
+    for (let frame = 0; frame < 20; frame++) {
+      vi.advanceTimersByTime(FRAME_MS);
+      back = Math.min(back, offset(el)[0]);
+    }
+    expect(back).toBeLessThan(0);
+    expect(back).toBeGreaterThan(-8);
   });
 
   it("stretches the whole swing, impact included, by the pace", () => {

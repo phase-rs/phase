@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
-import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { liveAttackKey, readAttackTargetDraft } from "../../game/choiceDraft.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -16,6 +17,7 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
@@ -83,6 +85,9 @@ const TARGET_SIZE = "pointer-coarse:min-h-11";
  *   fill buckets fast. Confirm stays disabled until Unassigned is empty, since
  *   every declared attacker must be given a target.
  *
+ * Closing the window keeps the targets, so a player can go back to the board for another attacker,
+ * or after the engine refused the attack, and carry on (`readAttackTargetDraft`).
+ *
  * Frontend display layer only: it merely arranges the attacker→target choices
  * the player makes and hands the flat array to the engine, which validates it.
  *
@@ -107,13 +112,21 @@ export function AttackTargetPicker({
   onCancel,
 }: AttackTargetPickerProps) {
   const { t } = useTranslation(["game", "common"]);
-  const [mode, setMode] = useState<"all" | "distribute">("all");
+  const [kept] = useState(() => readAttackTargetDraft(selectedAttackers));
+  const [mode, setMode] = useState<"all" | "distribute">(kept?.mode ?? "all");
   const [peeked, setPeeked] = useState(false);
-  // Every attacker starts in the Unassigned bucket (null). Keyed by attacker
+  // Every attacker without a kept target starts in the Unassigned bucket (null). Keyed by attacker
   // ObjectId so a stack's members can land on different targets.
   const [assignments, setAssignments] = useState<AssignmentMap>(
-    () => new Map(selectedAttackers.map((id) => [id, null] as const)),
+    () => kept?.assignments ?? new Map(selectedAttackers.map((id) => [id, null] as const)),
   );
+  // The game and the board go on while the dialog is open. A creature taken out of the attack gives
+  // up its target, as it does in the kept draft, and so does one whose target the engine no longer
+  // offers it (an opponent conceded). Every other choice stays.
+  const keeps = ([id, target]: [ObjectId, AttackTarget | null]) => selectedAttackers.includes(id)
+    && (target === null || attackTargetsForAttacker(id, validTargetsByAttacker, validTargets)
+      .some((offered) => attackTargetKey(offered) === attackTargetKey(target)));
+  if (![...assignments].every(keeps)) setAssignments(new Map([...assignments].filter(keeps)));
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
   const titleId = useId();
@@ -145,6 +158,20 @@ export function AttackTargetPicker({
       if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [openerRef]);
+
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
+  const setAttackTargetDraft = useUiStore(s => s.setAttackTargetDraft);
+  function keepTargets() {
+    // The live key: the choices already follow whatever changed while the window was open.
+    const key = liveAttackKey();
+    setAttackTargetDraft(key === null ? null : { key, mode, assignments });
+  }
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -302,6 +329,7 @@ export function AttackTargetPicker({
     // `attackAllTargets` is already the intersection of every selected
     // attacker's engine-provided legal set, so any offered target is legal for
     // all of them (CR 508.1c). No client legality re-check.
+    keepTargets();
     onConfirm(selectedAttackers.map((id) => [id, target]));
   }
 
@@ -397,6 +425,7 @@ export function AttackTargetPicker({
   /** Cancel hands focus back to the opener; submit does not (see the effect). */
   function handleCancel() {
     cancelRequested.current = true;
+    keepTargets();
     onCancel();
   }
 
@@ -410,6 +439,7 @@ export function AttackTargetPicker({
       const target = assignments.get(id);
       return target ? [[id, target]] : [];
     });
+    keepTargets();
     onConfirm(attacks);
   }
 

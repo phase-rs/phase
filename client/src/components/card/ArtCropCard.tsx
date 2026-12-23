@@ -1,3 +1,4 @@
+import { artCropHeaderHeight } from "./artCropGeometry.ts";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -127,12 +128,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     );
   }
 
-  // The name bar's ceilings grow with the screen above 1920×1080, like the
-  // counters and P/T box below. The compact branch is under 500px tall, where
-  // the screen scale is always 1.
-  const headerHeight = isCompactHeight
-    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
-    : "clamp(8px, calc(var(--art-crop-h) * 0.18), calc(20px * var(--screen-scale)))";
+  const headerHeight = artCropHeaderHeight(isCompactHeight);
   const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), calc(6px * var(--screen-scale)))";
   const headerStyle = {
     height: headerHeight,

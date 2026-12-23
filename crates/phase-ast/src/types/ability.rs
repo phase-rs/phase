@@ -11107,6 +11107,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -11989,6 +11990,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => {}
     }
 }
@@ -12423,7 +12425,24 @@ fn filter_prop_refs_parent_target(prop: &FilterProp) -> bool {
 /// it covers both scalar `InZone` (Broken Bond) and mixed `InAnyZone`
 /// (Worldsoul's Rage), while context references such as Beseech the Mirror's
 /// exile-linked card remain bound continuations rather than fresh choices.
+///
+/// CR 608.2d: a resolution-timed pick of one member of a published tracked set
+/// ("a creature card exiled this way", "a land card from among them") also owns
+/// a fresh choice. The tracked set is its provenance marker: it is the
+/// published set's id, not a reference to an object an earlier instruction
+/// chose, so the producer's moved objects are never its pick.
 pub fn effect_owns_resolution_zone_choice(effect: &Effect, timing: TargetChoiceTiming) -> bool {
+    if timing == TargetChoiceTiming::Resolution
+        && matches!(
+            effect,
+            Effect::ChangeZone {
+                target: TargetFilter::TrackedSetFiltered { .. },
+                ..
+            }
+        )
+    {
+        return true;
+    }
     let (target, origin) = match effect {
         Effect::ChangeZone { origin, target, .. } if timing == TargetChoiceTiming::Resolution => {
             (target, *origin)
@@ -12469,6 +12488,40 @@ mod r2_resolution_choice_authority_tests {
             TargetChoiceTiming::Stack
         ));
         assert_eq!(effect.target_filter(), Some(&target));
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::ParentTarget;
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+    }
+
+    /// CR 608.2d: a resolution-timed pick of one member of a published tracked
+    /// set ("a creature card exiled this way") owns a fresh choice; the same
+    /// node announced on the stack does not, and a parent-target reference
+    /// stays a bound continuation.
+    #[test]
+    fn tracked_set_member_pick_owns_a_resolution_choice_only_at_resolution() {
+        let mut effect: Effect =
+            serde_json::from_str(r#"{"type":"ChangeZone","destination":"Battlefield"}"#).unwrap();
+        let Effect::ChangeZone { target: slot, .. } = &mut effect else {
+            unreachable!()
+        };
+        *slot = TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+            caused_by: Some(ThisWayCause::Exiled),
+        };
+        assert!(effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Resolution
+        ));
+        assert!(!effect_owns_resolution_zone_choice(
+            &effect,
+            TargetChoiceTiming::Stack
+        ));
         let Effect::ChangeZone { target: slot, .. } = &mut effect else {
             unreachable!()
         };
@@ -14542,6 +14595,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::Devotion { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
@@ -15276,9 +15330,9 @@ fn quantity_ref_from_value<E: serde::de::Error>(
 }
 
 /// const fn version-component parser for the compile-time legacy tripwires
-/// (`LEGACY_TAP_COUNT_X_2026Q4`).
+/// (`LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4` and the others below it).
 /// `env!` yields a `&'static str` at compile time; this consumes ASCII digits.
-const fn parse_version_component(s: &str) -> u32 {
+pub(crate) const fn parse_version_component(s: &str) -> u32 {
     let bytes = s.as_bytes();
     let mut out: u32 = 0;
     let mut i = 0;
@@ -16437,6 +16491,12 @@ pub enum QuantityRef {
     /// the tally). Used by vote-tally effects ("for each X vote, do Y") whose
     /// per-choice count is bound to this ref during vote-block parsing.
     VoteCount { choice_index: u32 },
+    /// CR 706.4 + CR 706.6 + CR 608.2c: Number of individual results of the
+    /// most recent completed die roll instruction in this resolution that match
+    /// `filter` ("for each even result", "if you rolled 6 exactly seven
+    /// times"). Reads `state.die_results_this_resolution`: post-modifier
+    /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
+    DieResultCount { filter: DieResultFilter },
 }
 
 /// Which name stickers a [`QuantityRef::NameStickerLetterCount`] reads.
@@ -16595,6 +16655,7 @@ impl QuantityRef {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -16760,6 +16821,7 @@ impl QuantityRef {
             | QuantityRef::ColorsInCommandersColorIdentity
             | QuantityRef::CommanderCastFromCommandZoneCount
             | QuantityRef::CommanderManaValue { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         }
     }
@@ -16882,6 +16944,7 @@ impl QuantityRef {
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
+            | QuantityRef::DieResultCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -17865,6 +17928,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
     }
 }
@@ -23567,14 +23631,7 @@ where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize as _;
-    let mut raw = serde_json::Value::deserialize(d)?;
-    let cost = if raw["type"] == "AbilityCost" {
-        &mut raw["cost"]
-    } else {
-        &mut raw
-    };
-    normalize_legacy_tap_count(cost, Some(LegacyTapCountOwner::Resolution), "PayCost.cost")
-        .map_err(serde::de::Error::custom)?;
+    let raw = serde_json::Value::deserialize(d)?;
     // Try the modern AbilityCost shape first.
     if let Ok(cost) = serde_json::from_value::<AbilityCost>(raw.clone()) {
         return Ok(cost);
@@ -23584,17 +23641,6 @@ where
         serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
     Ok(legacy.into_ability_cost())
 }
-
-// LEGACY_TAP_COUNT_X_2026Q4: the count was shared by two distinct timings.
-#[allow(dead_code)]
-const _LEGACY_TAP_COUNT_X_2026Q4: () = {
-    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
-    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
-    assert!(
-        major == 0 && minor <= 149,
-        "LEGACY_TAP_COUNT_X_2026Q4: remove contextual tap-count decoding; see docs/LEGACY-COMPAT.md"
-    );
-};
 
 // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
 // were merged into AnyProduceableBy { measure, land_filter } (#11883).
@@ -23619,61 +23665,6 @@ const _LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: () = {
         "LEGACY_ASSIGN_DAMAGE_FROM_TOUGHNESS_2026Q4: remove the legacy AssignDamageFromToughness tag decoding; see docs/LEGACY-COMPAT.md"
     );
 };
-
-/// Recognize only the two historical encodings on a TapCreatures cost leaf.
-pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
-    let max = Some(u64::from(u32::MAX));
-    value["type"] == "TapCreatures"
-        && (value["count"].as_u64() == max
-            || value["requirement"].as_u64() == max
-            || (value["requirement"]["requirement"] == "count"
-                && value["requirement"]["count"].as_u64() == max))
-}
-
-#[derive(Clone, Copy)]
-enum LegacyTapCountOwner {
-    Activation,
-    Resolution,
-}
-
-fn normalize_legacy_tap_count(
-    value: &mut serde_json::Value,
-    owner: Option<LegacyTapCountOwner>,
-    path: &str,
-) -> Result<(), String> {
-    if is_legacy_tap_count_x(value) {
-        let tag = match owner {
-            Some(LegacyTapCountOwner::Activation) => "announced_x",
-            Some(LegacyTapCountOwner::Resolution) => "resolution_x",
-            None => {
-                return Err(format!(
-                    "{path}: legacy tap X has no supported payment owner"
-                ))
-            }
-        };
-        let Some(fields) = value.as_object_mut() else {
-            return Err(format!("{path}: legacy tap X must be an object"));
-        };
-        if fields.contains_key("count") && fields.contains_key("requirement") {
-            return Err(format!("{path}: duplicate legacy tap X requirement"));
-        }
-        fields.remove("count");
-        fields.insert(
-            "requirement".into(),
-            serde_json::json!({ "requirement": tag }),
-        );
-    } else if matches!(value["type"].as_str(), Some("Composite" | "OneOf")) {
-        if let Some(legs) = value
-            .get_mut("costs")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for (index, leg) in legs.iter_mut().enumerate() {
-                normalize_legacy_tap_count(leg, owner, &format!("{path}.costs[{index}]"))?;
-            }
-        }
-    }
-    Ok(())
-}
 
 /// CR 118.1: Legacy shadow type used ONLY by `deserialize_pay_cost_compat` to
 /// accept pre-Phase-4 serialized JSON. The variants and field names mirror the
@@ -24730,7 +24721,10 @@ pub enum PerpetualGrantModification {
     /// as a synthetic self-affecting `StaticDefinition` onto `static_definitions`
     /// + `base_static_definitions`.
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// A full spell/activated ability body (Topsoil Turner's "{T}: Add {G}{G}."
@@ -27930,8 +27924,8 @@ pub enum Effect {
     /// no per-target inference of `damage_target_filter`.
     AddTargetReplacement {
         replacement: Box<ReplacementDefinition>,
-        #[serde(default = "default_target_filter_any")]
-        target: TargetFilter,
+        #[serde(default = "default_replacement_recipient")]
+        target: ReplacementRecipient,
     },
     /// Apply a game-level restriction (e.g., disable damage prevention per CR 615.12).
     AddRestriction {
@@ -29255,6 +29249,11 @@ pub enum Effect {
     /// source exiled). Reveals the card's real characteristics; any conditional
     /// follow-up ("if it's a creature card, put it onto the battlefield …")
     /// chains as a sub-ability.
+    ///
+    /// CR 115.10a: this turn-face-up instruction declares a target when it says "target";
+    /// an untargeted described form ("turn a creature you control face up") chooses
+    /// its object while the effect is applied (CR 608.2d). CR 608.2b: a targeted
+    /// form is checked for target legality as it resolves.
     TurnFaceUp {
         #[serde(default = "default_target_filter_exiled_by_source")]
         target: TargetFilter,
@@ -30656,6 +30655,7 @@ pub fn effect_stack_target_declaration_matching(
         || (effect_needs_parent_target_combat_relation_slot(effect)
             && predicate(&parent_target_combat_relation_slot_filter()))
         || become_copy_recipient_slot_filter(effect).is_some_and(predicate)
+        || give_control_recipient_slot_filter(effect).is_some_and(predicate)
         || (!effect_target_filter_references_chosen_player(effect)
             && extract_target_filter_from_effect(effect).is_some_and(predicate))
 }
@@ -30683,6 +30683,142 @@ pub fn become_copy_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilte
     match effect {
         Effect::BecomeCopy { recipient, .. } => recipient.announced_filter(),
         _ => None,
+    }
+}
+
+/// CR 115.1: the declared-opponent recipient SHAPE shared by the
+/// announcement gate (`give_control_recipient_slot_filter` below) and the
+/// untargeted-recipient normalization (c1 in
+/// `phase-parser/.../oracle_effect/mod.rs::inject_subject_target`): the
+/// typeless-propertyless `Typed{controller: Some(Opponent)}` filter printed
+/// by "target opponent" — and, pre-normalization, by untargeted "an
+/// opponent" (the Vislor trap). Bare `TargetFilter::Opponent` is NOT this
+/// shape. Filter-level so both consumers delegate instead of re-deriving
+/// the `matches!`; a future gate widening without a lockstep c1 edit can't
+/// silently reopen the trap.
+pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(tf)
+            if tf.type_filters.is_empty()
+                && tf.properties.is_empty()
+                && matches!(tf.controller, Some(ControllerRef::Opponent))
+    )
+}
+
+/// CR 115.1 + CR 601.2c: the `Effect::GiveControl` RECIPIENT filter that must be
+/// announced as its own target slot, or `None` when the recipient needs no
+/// announcement (an untargeted CR 115.10a population, a resolution-time choice,
+/// or an event-context anaphor).
+///
+/// **Single authority.** Every site that asks "does this recipient claim a slot"
+/// delegates here and never re-derives the shape: `collect_target_slots_inner`,
+/// `collect_target_slot_specs`, `assign_targets_recursive`,
+/// `assign_selected_slots_recursive`, `node_has_target_sink`,
+/// `minimum_targets_in_chain`, `node_slot_filters` (Arm 9),
+/// `validate_targets_in_chain_inner`, `give_control_recipient` (the resolver
+/// guard), `give_control_recipient_is_unbound` (the coverage gap predicate),
+/// `effect_stack_target_declaration_matching` below, and `inject_subject_target`'s
+/// GiveControl arm (c1 — via `is_declared_opponent_recipient_shape`, which this
+/// gate also uses for its opponent arm, so the shape is derived once).
+///
+/// The recipient is declared FIRST (before the object) as an internal
+/// convention matching printed order in all 29 gate-reached wordings ("Target
+/// opponent gains control of target permanent you control"); no rule orders
+/// target announcement, so positional parity across the slot, assign,
+/// validate, and retarget arms is what keeps targets[0] the recipient.
+///
+/// Fires only for `Player` ("target player", the Donate class) and the
+/// typeless+propertyless `Typed{controller: Some(Opponent)}` ("target
+/// opponent", the Harmless Offering class). Bare `TargetFilter::Opponent`
+/// ("an opponent", Vislor/Khârn post-normalization) and every other shape —
+/// `ChoiceAssignment`, `ScopedPlayer`, `Triggering*`, `PlayerMatching`,
+/// `Neighbor`, `SpecificPlayer`, `ParentTarget*`, `DefendingPlayer` — resolve
+/// at resolution time and claim no slot.
+///
+/// Named neighbor, distinguished: `payer_is_declared_target` below shares the
+/// `Typed{typeless,propertyless,None|Opponent}` structural shape test, but
+/// there `Player` is anaphoric ("they pay") while here it is a declared
+/// target. Corpus surveys (re-run queries in the #8057 plan):
+/// `optional_targeting=true` on zero GiveControl nodes, and no
+/// untargeted-`Player` producer exists — so every gate-shaped node announces at
+/// Stack timing. The Vislor trap: untargeted "an opponent" parses to the same
+/// `Typed{Opponent}` shape as declared "target opponent" until the parser
+/// normalizes it to bare `Opponent`; the gate must never fire on the bare form.
+pub fn give_control_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Player,
+            ..
+        } => Some(recipient),
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Typed(_),
+            ..
+        } if is_declared_opponent_recipient_shape(recipient) => Some(recipient),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod give_control_recipient_slot_authority_tests {
+    use super::*;
+
+    fn gate(recipient: TargetFilter) -> Option<TargetFilter> {
+        let effect = Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient,
+        };
+        give_control_recipient_slot_filter(&effect).cloned()
+    }
+
+    fn untyped(controller: Option<ControllerRef>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller,
+            properties: vec![],
+        })
+    }
+
+    /// CR 115.1: declared recipients claim a slot — the positive rows are the
+    /// reach-guards for the negative rows below.
+    #[test]
+    fn declared_recipients_claim_a_slot() {
+        assert_eq!(gate(TargetFilter::Player), Some(TargetFilter::Player));
+        let opponent = untyped(Some(ControllerRef::Opponent));
+        assert_eq!(gate(opponent.clone()), Some(opponent));
+    }
+
+    /// CR 115.10a + CR 608.2d: untargeted, chosen, scoped, event-context, and
+    /// anaphoric recipients claim no slot.
+    #[test]
+    fn untargeted_and_contextual_recipients_claim_no_slot() {
+        for recipient in [
+            TargetFilter::Opponent,
+            TargetFilter::ChoiceAssignment {
+                side: ChoiceAssignmentSide::PlayerForObject,
+            },
+            TargetFilter::ScopedPlayer,
+            TargetFilter::TriggeringPlayer,
+            TargetFilter::TriggeringSourceController,
+            TargetFilter::TriggeringSpellController,
+            // Risky Move node 2 (no bare `ChosenPlayer` filter exists).
+            untyped(Some(ControllerRef::ChosenPlayer { index: 0 })),
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::Controller),
+            },
+            TargetFilter::Neighbor {
+                direction: SeatDirection::Right,
+            },
+            TargetFilter::SpecificPlayer { id: PlayerId(1) },
+            TargetFilter::ParentTargetController,
+            TargetFilter::ParentTarget,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            untyped(Some(ControllerRef::You)),
+        ] {
+            assert_eq!(gate(recipient.clone()), None, "no slot for {recipient:?}");
+        }
     }
 }
 
@@ -31880,6 +32016,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
+        | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => RecipientRead::Unread,
     }
 }
@@ -32045,6 +32182,12 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
             .map_or(RecipientRead::Unread, filter_recipient_read),
+        // CR 611.3a + CR 613.4c: "the same name as that creature" compares each
+        // candidate against the per-recipient object's name when no resolving
+        // ability is in scope (Mirror Box) — a characteristics read, like a
+        // ParentTarget-anchored shared quality, so battlefield entry rebinds
+        // existing recipients instead of probing source-only.
+        FilterProp::SameNameAsParentTarget => RecipientRead::Characteristics,
         // The Aura's own enchant filter lives in game state and receives the
         // recipient. Its unseen contents require a conservative grade.
         FilterProp::CanEnchant { .. } => RecipientRead::Characteristics,
@@ -32161,7 +32304,6 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::HasNoAbilities
         | FilterProp::Named { .. }
         | FilterProp::SameName
-        | FilterProp::SameNameAsParentTarget
         | FilterProp::SameNameAsExiledBySource
         | FilterProp::NameMatchesAnyPermanent { .. }
         | FilterProp::IsCommander
@@ -32557,7 +32699,7 @@ where
 fn validate_fixed_tap_count<E: serde::de::Error>(count: u32) -> Result<u32, E> {
     if count == u32::MAX {
         return Err(E::custom(
-            "legacy tap-X count requires a verified cost owner",
+            "legacy tap-X count is no longer accepted; tap X is `announced_x` or `resolution_x`",
         ));
     }
     Ok(count)
@@ -32828,6 +32970,84 @@ pub enum GrantedAbilityScope {
 
 pub fn default_target_filter_any() -> TargetFilter {
     TargetFilter::Any
+}
+
+fn default_replacement_recipient() -> ReplacementRecipient {
+    TargetFilter::Any.into()
+}
+
+/// CR 614.1a: whom the installed replacement affects. An instruction's
+/// actual damage deliveries are not a target filter (CR 115.10a).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "ReplacementRecipientWire")]
+pub enum ReplacementRecipient {
+    Filter(TargetFilter),
+    /// CR 608.2c + CR 614.9 + CR 615.6: objects actually dealt positive damage
+    /// by the immediately preceding instruction, after redirection and prevention.
+    PriorDamageRecipients,
+}
+
+// Keep the legacy `target` value unwrapped for card exports and saved states.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReplacementRecipientWire {
+    Prior(DamageRecipientTag),
+    Filter(TargetFilter),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum DamageRecipientTag {
+    PriorDamageRecipients,
+}
+
+impl From<ReplacementRecipientWire> for ReplacementRecipient {
+    fn from(wire: ReplacementRecipientWire) -> Self {
+        match wire {
+            ReplacementRecipientWire::Prior(DamageRecipientTag::PriorDamageRecipients) => {
+                Self::PriorDamageRecipients
+            }
+            ReplacementRecipientWire::Filter(filter) => Self::Filter(filter),
+        }
+    }
+}
+
+impl Serialize for ReplacementRecipient {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Filter(filter) => filter.serialize(serializer),
+            Self::PriorDamageRecipients => {
+                DamageRecipientTag::PriorDamageRecipients.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl From<TargetFilter> for ReplacementRecipient {
+    fn from(filter: TargetFilter) -> Self {
+        Self::Filter(filter)
+    }
+}
+
+impl ReplacementRecipient {
+    pub fn filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::Filter(filter) => Some(filter),
+            Self::PriorDamageRecipients => None,
+        }
+    }
+}
+
+impl Effect {
+    pub fn reads_prior_damage_recipients(&self) -> bool {
+        matches!(
+            self,
+            Self::AddTargetReplacement {
+                target: ReplacementRecipient::PriorDamageRecipients,
+                ..
+            }
+        )
+    }
 }
 
 /// Default number of random nonland cards a Heist looks at (Arena reminder: 3).
@@ -35715,6 +35935,14 @@ impl Effect {
             // cast-time target slot is built and CR 608.2b re-validates it at
             // resolution.
             | Effect::TurnFaceDown { target, .. }
+            // CR 115.1 + CR 115.1a + CR 115.1c + CR 115.1d + CR 708.7 + CR 608.2b:
+            // "Turn target face-down ... face up" declares a real target at
+            // announcement; surface it so the cast/activation/trigger target slot
+            // is built and re-validated at resolution. Described untargeted forms
+            // ("turn a creature you control face up") are parser Resolution-timed
+            // and surface no stack slot; context refs are filtered by
+            // extract_target_filter_from_effect's is_context_ref guard.
+            | Effect::TurnFaceUp { target }
             // CR 709.5f-g: the Room is a real declared target ("target Room you
             // control"); surface it so the cast/trigger-time target slot is
             // built and CR 608.2b re-validates it at resolution.
@@ -36164,7 +36392,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -36388,6 +36615,7 @@ impl Effect {
             | Effect::Goad { target, .. }
             | Effect::Detain { target, .. }
             | Effect::TurnFaceDown { target, .. }
+            | Effect::TurnFaceUp { target }
             | Effect::SetRoomDoorLock { target, .. }
             | Effect::ExtraTurn { target, .. }
             | Effect::GrantExtraLoyaltyActivations { target, .. }
@@ -36671,7 +36899,6 @@ impl Effect {
             | Effect::Manifest { .. }
             | Effect::ManifestDread
             | Effect::Cloak { .. }
-            | Effect::TurnFaceUp { .. }
             | Effect::RollDie { .. }
             | Effect::FlipCoins { .. }
             | Effect::RingTemptsYou
@@ -40493,6 +40720,8 @@ pub enum AbilityTag {
     Equip,
     /// Unstable Augment hand-activated combine ability.
     Augment,
+    /// CR 702.43a: This ability originated from a Modular keyword definition — stamped only on the dies-transfer triggered ability, never on the "enters with N +1/+1 counters" static half.
+    Modular,
 }
 
 impl AbilityTag {
@@ -40511,6 +40740,7 @@ impl AbilityTag {
             AbilityTag::PowerUp => "power-up",
             AbilityTag::Equip => "equip",
             AbilityTag::Augment => "augment",
+            AbilityTag::Modular => "modular",
         }
     }
 
@@ -40527,6 +40757,7 @@ impl AbilityTag {
             "power-up" => Some(AbilityTag::PowerUp),
             "equip" => Some(AbilityTag::Equip),
             "augment" => Some(AbilityTag::Augment),
+            "modular" => Some(AbilityTag::Modular),
             _ => None,
         }
     }
@@ -40605,7 +40836,7 @@ pub enum ActivationManaPaymentRestriction {
 
 /// Structured spell-casting restrictions parsed from Oracle text.
 /// These describe when — and, for `CantSpendMana`, how; for `OnlyFromZones`,
-/// from where — a spell may be cast.
+/// from where — a spell may be cast; `MinimumX` bounds which X may be announced.
 /// Runtime enforcement can be added independently of parsing/export support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -40646,6 +40877,16 @@ pub enum CastingRestriction {
     /// Parameterized over the allowed mana colors for paying {X}.
     SpendOnlyOnX {
         colors: Vec<ManaColor>,
+    },
+    /// CR 601.2b + CR 107.3a: "X can't be 0." — the lowest value the caster may
+    /// announce for the spell's X. Rides the object (copied from the face) so it
+    /// reaches an X announced only for an additional cost of a spell with no spell
+    /// ability: a permanent spell's "Kicker {X}" (Thieving Skydiver). A spell's or an
+    /// activated ability's own floor stays `AbilityDefinition::min_x_value`; the cast
+    /// announces at least the larger of the two (`casting::announced_x_floor`). Bounds
+    /// the announcement, never the timing or origin.
+    MinimumX {
+        value: u32,
     },
     /// CR 601.3 + CR 113.6f: "You may cast this card from your graveyard, but
     /// not from anywhere else." (Haakon, Stromgald Scourge) — restricts WHERE
@@ -41232,15 +41473,28 @@ pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&Abi
 /// ability resolves (Victory Chimes, Valleymaker; see
 /// [`chosen_player_mana_production`]) is not a target, so that branch stays a
 /// mana ability.
+/// CR 605.1a / CR 605.1b: true when a single effect within an ability's
+/// own resolution declares a stack target — either a `ManaTargetRole` filter
+/// on `Effect::Mana` (including count sources) or any target slot surfaced by
+/// `effect_has_stack_target_declaration` (including `GiveControl`'s declared
+/// recipient opponent, e.g. Witch Engine).
+fn effect_declares_mana_ability_disqualifying_target(effect: &Effect) -> bool {
+    match effect {
+        Effect::Mana { target, .. } => target
+            .as_ref()
+            .and_then(|r| r.declared_filters().next())
+            .is_some(),
+        _ => effect_has_stack_target_declaration(effect),
+    }
+}
+
 pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
-    // CR 605.1a: A mana ability "doesn't require a target." For a root
-    // `Effect::Mana`, read the ROLE's declared filters: this classifier treats
-    // ANY declared role — recipient or count source — as a target, so the
-    // ability uses the stack (Jeska's Will
-    // mode 1: "Add {R} for each card in target opponent's hand").
-    // `declared_filters`, not `surfaced_filters`: a context-ref recipient still
-    // makes this not-a-mana-ability under today's behavior, and this change
-    // must not widen mana-ability status for any shipping card.
+    // CR 605.1a: A mana ability "doesn't require a target." For any effect in
+    // the ability's `OwnResolutionOnly` tree, read declared mana roles and
+    // stack-target declarations (CR 115.6), excluding `chosen_player_mana_production`
+    // (CR 115.10a: Victory Chimes / Valleymaker choose their recipient on
+    // resolution rather than targeting) and separately registered delayed or
+    // reflexive payloads (CR 603.7 / CR 603.12).
     //
     // CR 605.1a: "it could add mana to a player's mana pool when it resolves".
     // The production is the root `Effect::Mana`, or — CR 107.1c + CR 701.20a —
@@ -41252,46 +41506,40 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
     // Add X mana ...") also meets CR 605.1a. CR 608.2c: its instructions run in
     // written order, so the immediate resolver performs that leading chain
     // (`inline_mana_preamble`) before it produces mana.
-    let target_attached = match &*ability_def.effect {
-        Effect::Mana { target, .. } => target
-            .as_ref()
-            .and_then(|r| r.declared_filters().next())
-            .is_some(),
+    let produces_mana = match &*ability_def.effect {
         Effect::RevealHand {
             cardinality: ObjectSelectionCardinality::AnyNumber,
             ..
-        } => match ability_def.sub_ability.as_deref().map(|sub| &*sub.effect) {
-            Some(Effect::Mana { target, .. }) => {
-                extract_target_filter_from_effect(&ability_def.effect).is_some()
-                    || target
-                        .as_ref()
-                        .and_then(|r| r.declared_filters().next())
-                        .is_some()
-            }
-            _ => return false,
-        },
-        // CR 605.1a + CR 701.10f: doubling a pool's mana adds mana; it requires a
-        // target only when the shared target-slot authority surfaces one ("you" is a
-        // context reference — Doubling Cube).
-        effect if effect.adds_mana_on_resolution() => {
-            extract_target_filter_from_effect(effect).is_some()
-        }
+        } => matches!(
+            ability_def.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::Mana { .. })
+        ),
+        effect if effect.adds_mana_on_resolution() => true,
         // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
-        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => true,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
-        _ => match inline_mana_preamble(ability_def) {
-            Some(mana) => match &*mana.effect {
-                Effect::Mana { target, .. } => target
-                    .as_ref()
-                    .and_then(|r| r.declared_filters().next())
-                    .is_some(),
-                _ => return false,
-            },
-            None => return false,
-        },
+        _ => inline_mana_preamble(ability_def).is_some(),
     };
+    if !produces_mana {
+        return false;
+    }
+
+    let mut target_attached = false;
+    if chosen_player_mana_production(ability_def).is_none() {
+        let _ = visit_ability_def_scoped(
+            ability_def,
+            ResolutionScope::OwnResolutionOnly,
+            &mut |effect| {
+                if effect_declares_mana_ability_disqualifying_target(effect) {
+                    target_attached = true;
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            },
+        );
+    }
     // CR 605.1a: A targeted mana-producing ability is not a mana ability.
     // Reject both the explicit `multi_target` mechanism and the embedded
     // `Effect::Mana::target` field (Jeska's Will mode 1: "Add {R} for each
@@ -41393,15 +41641,7 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
         if effect.adds_mana_on_resolution() {
             adds_mana = true;
         }
-        if let Effect::Mana { target, .. } = effect {
-            if target
-                .as_ref()
-                .is_some_and(|role| role.declared_filters().next().is_some())
-            {
-                targets = true;
-            }
-        }
-        if extract_target_filter_from_effect(effect).is_some() {
+        if effect_declares_mana_ability_disqualifying_target(effect) {
             targets = true;
         }
         ControlFlow::Continue(())
@@ -42041,10 +42281,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         let de = AbilityDefinitionDe::deserialize(deserializer)?;
         let cost = de
             .cost
-            .map(|mut raw| {
-                let owner =
-                    (de.kind == AbilityKind::Activated).then_some(LegacyTapCountOwner::Activation);
-                normalize_legacy_tap_count(&mut raw, owner, "AbilityDefinition.cost")?;
+            .map(|raw| {
                 serde_json::from_value(raw)
                     .map_err(|error| format!("AbilityDefinition.cost: {error}"))
             })
@@ -44215,6 +44452,26 @@ impl AbilityCondition {
         )
     }
 
+    /// CR 608.2c: Does this condition read the optional-effect-performed signal
+    /// (`EffectOutcome { OptionalEffectPerformed }`), directly, negated
+    /// ("If you don't"), or inside an `And`/`Or` composite? The paid
+    /// resolution cast-commit latch stamps the first source-ordered node whose
+    /// condition reads this signal in either polarity; narrower than
+    /// `condition_depends_on_effect_performed`, which accepts every
+    /// `EffectOutcome` signal (Guessed, RevealUntilMatched, ...).
+    pub fn reads_optional_effect_performed(&self) -> bool {
+        match self {
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            } => true,
+            AbilityCondition::Not { condition } => condition.reads_optional_effect_performed(),
+            AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
+                conditions.iter().any(Self::reads_optional_effect_performed)
+            }
+            _ => false,
+        }
+    }
+
     /// CR 602.2a + CR 608.2c: whether this condition reads its own ability's
     /// per-turn `tally` (`AbilityUseCountThisTurn`), through `And` / `Or` /
     /// `Not` / `ConditionInstead`.
@@ -45617,9 +45874,12 @@ pub enum ReplacementCondition {
     /// (`ProposedEvent::AddCounter` via its `CounterPlacement`, or the add
     /// stage of `ProposedEvent::MoveCounter`).
     EffectCausedPlacement,
+    /// CR 614.1a + CR 702.43a: Replacement applies only to an object counter placement proposed by a resolving ability whose keyword origin is `tag` (Zabaz, the Glimmerwasp: "If a modular triggered ability would put one or more +1/+1 counters on ..."). RUNTIME-evaluated by `evaluate_replacement_condition` against `CounterPlacement::Object::ability_tag`, which is snapshotted at proposal and survives modification by other replacements (CR 616.1f + CR 616.2). Player, energy, and `MoveCounter` placements carry no origin and never match.
+    PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
-    /// Used by Stranglehold ("If a player would begin an extra turn...").
+    /// Used by Ugin's Nexus ("If a player would begin an extra turn...") and
+    /// Stranglehold ("If an opponent would begin an extra turn...").
     /// Evaluated by `begin_turn_matcher` against `ProposedEvent::BeginTurn`.
     OnlyExtraTurn,
     /// CR 614.1a + CR 111.1: Gate a `CreateToken` replacement on whether the
@@ -45784,6 +46044,7 @@ impl ReplacementCondition {
             | Self::EventSourceControlledBy { .. }
             | Self::EffectCausedDiscard
             | Self::EffectCausedPlacement
+            | Self::PlacementByTaggedAbility { .. }
             | Self::OnlyExtraTurn
             | Self::TokenSubtypeMatches { .. }
             | Self::TokenCoreTypeMatches { .. }
@@ -46105,15 +46366,30 @@ pub struct BlockerCountThreshold {
     pub blocker: Option<TargetFilter>,
 }
 
-/// CR 706.2: Typed result-face filter for "Whenever you roll a [result]" die-roll
-/// triggers. `Exact` covers single faces ("roll a 1") AND disjunctions ("roll a 1
-/// or 2") — a set, which no single Comparator can express; `AtLeast` is the GE
-/// threshold special case ("roll a N or higher"), folded in for ergonomics rather
-/// than reusing `(Comparator, u8)` so the valid design space stays exact.
+/// CR 706.2: Typed result-face filter for die results — "Whenever you roll a
+/// [result]" die-roll triggers and [`QuantityRef::DieResultCount`] ("for each
+/// even result"). `Exact` covers single faces ("roll a 1") AND disjunctions
+/// ("roll a 1 or 2") — a set, which no single Comparator can express; `AtLeast`
+/// is the GE threshold special case ("roll a N or higher"), folded in for
+/// ergonomics rather than reusing `(Comparator, u8)` so the valid design space
+/// stays exact; `Parity` matches odd or even results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DieResultFilter {
     Exact(Vec<u8>),
     AtLeast(u8),
+    /// CR 706.2: result-face parity; a modified result of 0 is even.
+    Parity(Parity),
+}
+
+impl DieResultFilter {
+    /// CR 706.2: True when the (post-modifier) die `result` passes this filter.
+    pub fn matches(&self, result: u8) -> bool {
+        match self {
+            DieResultFilter::Exact(faces) => faces.contains(&result),
+            DieResultFilter::AtLeast(min) => result >= *min,
+            DieResultFilter::Parity(parity) => parity.matches(i64::from(result)),
+        }
+    }
 }
 
 /// CR 603.2c: How a damage trigger groups recipient occurrences.
@@ -46139,6 +46415,16 @@ impl DamageReceivedGrouping {
     fn is_per_event(&self) -> bool {
         *self == Self::PerEvent
     }
+}
+
+/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// independent of how often the ability triggers on a qualifying event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneChangeOccurrence {
+    #[default]
+    Any,
+    /// The first matching group this turn, even if it preceded the source.
+    FirstEachTurn,
 }
 
 /// Trigger definition with typed fields. Zero params HashMap.
@@ -46287,6 +46573,11 @@ pub struct TriggerDefinition {
     /// CR 508.3a: Required attack declaration ordinal for the attacking creature this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_declaration_ordinal: Option<u32>,
+    /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
+    /// arrival from anywhere with a triggering-spent OncePerTurn must encode
+    /// Any explicitly to distinguish it from the legacy first-event encoding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47257,6 +47548,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -47401,7 +47693,10 @@ impl TriggerDefinition {
 /// Static ability definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticDefinition {
-    #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+    #[serde(
+        serialize_with = "crate::types::statics::serialize_static_mode_compat",
+        deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+    )]
     pub mode: StaticMode,
     #[serde(default)]
     pub affected: Option<TargetFilter>,
@@ -48243,10 +48538,11 @@ pub enum PlaneswalkReplacementScope {
 /// CR 614.1a: Which player(s) a replacement effect applies to, scoped relative
 /// to the replacement source player. For permanents/spells this is the source's
 /// controller; for cards outside the battlefield/stack, CR 109.4 + CR 108.4a
-/// make this the owner. `valid_player: None` keeps the source-player default;
-/// `Some(You)` is the explicit source-player scope,
+/// make this the owner. `Some(You)` is the explicit source-player scope,
 /// `Some(Opponent)` an opponent-scoped replacement (Tainted Remedy), and
-/// `Some(AnyPlayer)` a global all-players replacement (Rain of Gore).
+/// `Some(AnyPlayer)` a global all-players replacement (Rain of Gore). What
+/// `valid_player: None` means depends on the event: the source player for most,
+/// every player for `BeginTurn`.
 ///
 /// Serialized as a bare string (no `#[serde(tag)]`) to match the prior
 /// `Option<ControllerRef>` field encoding — existing persisted / in-flight
@@ -48378,6 +48674,14 @@ impl AdditionalTokenSpec {
         QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         }
+    }
+
+    /// CR 614.1a + CR 616.1f: whether this appender's count is the canonical
+    /// "that many" form (`EventContextAmount`). Only that typed form is split
+    /// across the event's admitted batches; fixed and wrapped forms keep the
+    /// single-event legacy placement.
+    pub fn is_proportional(&self) -> bool {
+        self.count == Self::proportional_count()
     }
 }
 
@@ -48575,7 +48879,8 @@ pub struct ReplacementDefinition {
     /// CR 614.1a: Restricts which player this replacement applies to.
     /// "an opponent would gain life" → Some(Opponent); "a spell or ability would
     /// cause its controller to gain life" (Rain of Gore) → Some(AnyPlayer).
-    /// None = applies to the replacement source player only.
+    /// None = the event's own default: the replacement source player for most
+    /// events, every player for `BeginTurn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_player: Option<ReplacementPlayerScope>,
     /// Parser/runtime flag: mark `is_consumed` after this replacement successfully
@@ -49788,7 +50093,10 @@ pub enum ContinuousModification {
     /// Grants a rule-modification static mode (e.g. MustBeBlocked, CantBeBlocked)
     /// to the affected object. Applied at layer 6 (ability-modifying).
     AddStaticMode {
-        #[serde(deserialize_with = "crate::types::statics::deserialize_static_mode_fwd")]
+        #[serde(
+            serialize_with = "crate::types::statics::serialize_static_mode_compat",
+            deserialize_with = "crate::types::statics::deserialize_static_mode_fwd"
+        )]
         mode: StaticMode,
     },
     /// CR 113.3d + CR 604.1 + CR 613.1f: Grant a full static ability to the
@@ -51106,6 +51414,58 @@ mod tests {
                 conditions: vec![AbilityCondition::IsYourTurn, AbilityCondition::IsMonarch],
             })
         );
+    }
+
+    /// CR 608.2c: the paid resolution cast-commit latch stamps the first gate
+    /// that reads the optional-effect-performed signal, so the predicate must
+    /// accept the positive "If you do", the negated "If you don't", and both
+    /// composite forms — while rejecting every other `EffectOutcome` signal and
+    /// unrelated conditions.
+    #[test]
+    fn reads_optional_effect_performed_covers_polarity_composites_and_excludes_other_signals() {
+        let positive = AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        };
+        let negated = AbilityCondition::Not {
+            condition: Box::new(positive.clone()),
+        };
+        let unrelated_quantity = AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Fixed { value: 1 },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let composite_and = AbilityCondition::And {
+            conditions: vec![negated.clone(), unrelated_quantity.clone()],
+        };
+        let composite_or = AbilityCondition::Or {
+            conditions: vec![positive.clone(), unrelated_quantity.clone()],
+        };
+
+        for reading in [&positive, &negated, &composite_and, &composite_or] {
+            assert!(
+                reading.reads_optional_effect_performed(),
+                "must read OptionalEffectPerformed: {reading:?}"
+            );
+        }
+        for non_reading in [
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::Guessed {
+                    outcome: GuessOutcome::Correct,
+                },
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::RevealUntilMatched,
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::CurrentScopeSucceeded,
+            },
+            unrelated_quantity,
+        ] {
+            assert!(
+                !non_reading.reads_optional_effect_performed(),
+                "must not read OptionalEffectPerformed: {non_reading:?}"
+            );
+        }
     }
 
     /// CR 102.1 — `TargetFilter::PlayerMatching::is_player_scope()` is a DECIDED
@@ -54940,6 +55300,30 @@ mod tests {
     // --- Serde roundtrip tests for new typed definitions ---
 
     #[test]
+    fn zone_change_occurrence_roundtrip() {
+        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
+        trigger.batched = true;
+        trigger.destination = Some(Zone::Graveyard);
+        for (occurrence, encoded) in [
+            (None, None),
+            (Some(Any), Some("Any")),
+            (Some(FirstEachTurn), Some("FirstEachTurn")),
+        ] {
+            trigger.zone_change_occurrence = occurrence;
+            let wire = serde_json::to_value(&trigger).unwrap();
+            assert_eq!(
+                wire.get("zone_change_occurrence"),
+                encoded.map(serde_json::Value::from).as_ref()
+            );
+            assert_eq!(
+                serde_json::from_value::<TriggerDefinition>(wire).unwrap(),
+                trigger
+            );
+        }
+    }
+
+    #[test]
     fn trigger_definition_roundtrip() {
         let trigger = TriggerDefinition {
             mode: TriggerMode::ChangesZone,
@@ -54981,6 +55365,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
+            zone_change_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -55109,11 +55494,27 @@ mod tests {
             DieResultFilter::Exact(vec![1]),
             DieResultFilter::Exact(vec![1, 2]),
             DieResultFilter::AtLeast(3),
+            DieResultFilter::Parity(Parity::Even),
+            DieResultFilter::Parity(Parity::Odd),
         ] {
             let json = serde_json::to_string(&filter).unwrap();
             let deserialized: DieResultFilter = serde_json::from_str(&json).unwrap();
             assert_eq!(filter, deserialized);
         }
+    }
+
+    #[test]
+    fn die_result_filter_matches_each_variant() {
+        // CR 706.2: filters read the post-modifier result; a modified 0 is even.
+        assert!(DieResultFilter::Exact(vec![6]).matches(6));
+        assert!(!DieResultFilter::Exact(vec![6]).matches(5));
+        assert!(DieResultFilter::AtLeast(4).matches(4));
+        assert!(!DieResultFilter::AtLeast(4).matches(3));
+        let even = DieResultFilter::Parity(Parity::Even);
+        let odd = DieResultFilter::Parity(Parity::Odd);
+        assert!(even.matches(0) && even.matches(2) && even.matches(6));
+        assert!(!even.matches(1) && !even.matches(7));
+        assert!(odd.matches(1) && odd.matches(7) && !odd.matches(0));
     }
 
     #[test]
@@ -55182,6 +55583,28 @@ mod tests {
             ..ReplacementDefinition::new(ReplacementEvent::DamageDone)
         };
         let json = serde_json::to_string(&replacement).unwrap();
+        let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(replacement, deserialized);
+    }
+
+    /// CR 614.1a + CR 702.43a: a replacement gated on the proposing ability's
+    /// keyword origin round-trips through JSON with its `AbilityTag` intact.
+    #[test]
+    fn placement_by_tagged_ability_replacement_roundtrip() {
+        let replacement = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(QuantityModification::Plus { value: 1 })
+            .counter_match(CounterMatch::OfType(CounterType::Plus1Plus1))
+            .valid_card(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
+            .condition(ReplacementCondition::PlacementByTaggedAbility {
+                tag: AbilityTag::Modular,
+            });
+        let json = serde_json::to_string(&replacement).unwrap();
+        assert!(
+            json.contains(r#""PlacementByTaggedAbility""#) && json.contains(r#""Modular""#),
+            "serialized condition must carry its variant and tag: {json}"
+        );
         let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(replacement, deserialized);
     }
@@ -55506,6 +55929,48 @@ mod tests {
             TapCreaturesRequirement::ResolutionX.bind_announced_x(2),
             TapCreaturesRequirement::ResolutionX
         );
+    }
+
+    /// The removed `LEGACY_TAP_COUNT_X_2026Q4` shim read a `u32::MAX` tap count
+    /// as announced X under an activated ability's cost and as resolution X
+    /// under a `PayCost` effect. Both owners now refuse it.
+    #[test]
+    fn cost_owners_refuse_legacy_tap_x_sentinel() {
+        let legacy = serde_json::json!({
+            "type": "TapCreatures",
+            "count": u32::MAX,
+            "filter": { "type": "Any" }
+        });
+        let tap = |requirement| AbilityCost::TapCreatures {
+            requirement,
+            filter: TargetFilter::Any,
+            direction: TapStateChange::Tap,
+        };
+
+        let ability = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::PayCost {
+                cost: tap(TapCreaturesRequirement::ResolutionX),
+                scale: None,
+                payer: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![AbilityCost::Tap, tap(TapCreaturesRequirement::AnnouncedX)],
+        });
+        let current = serde_json::to_value(&ability).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AbilityDefinition>(current.clone()).unwrap(),
+            ability
+        );
+
+        let mut legacy_activation = current.clone();
+        legacy_activation["cost"]["costs"][1] = legacy.clone();
+        assert!(serde_json::from_value::<AbilityDefinition>(legacy_activation).is_err());
+
+        let mut legacy_resolution = current;
+        legacy_resolution["effect"]["cost"] = legacy;
+        assert!(serde_json::from_value::<AbilityDefinition>(legacy_resolution).is_err());
     }
 
     #[test]
@@ -60553,6 +61018,378 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod mana_ability_sub_target_tests {
+    use super::*;
+
+    fn fixed_mana(color: ManaColor, count: usize) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Fixed {
+                colors: vec![color; count],
+                contribution: ManaContribution::Base,
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    fn colorless_mana(count: i32) -> Effect {
+        Effect::Mana {
+            produced: ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: count },
+            },
+            restrictions: vec![],
+            grants: vec![],
+            expiry: None,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn witch_engine_give_control_sub_ability_disqualifies_mana_ability() {
+        let witch_engine =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
+        assert!(
+            !produces_mana_on_activation(&witch_engine),
+            "CR 605.1a: Witch Engine declares a target opponent in GiveControl sub_ability"
+        );
+        assert!(!is_mana_ability(&witch_engine));
+
+        // Printed positive witness: Llanowar Elves ("{T}: Add {G}.") IS a mana ability.
+        let llanowar_elves =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Green, 1))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&llanowar_elves));
+        assert!(is_mana_ability(&llanowar_elves));
+
+        // Synthetic ablation of Witch Engine without GiveControl: untargeted {T}: Add {B}{B}{B}{B}
+        // stays a mana ability.
+        let witch_ablation =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Black, 4))
+                .cost(AbilityCost::Tap);
+        assert!(produces_mana_on_activation(&witch_ablation));
+        assert!(is_mana_ability(&witch_ablation));
+    }
+
+    #[test]
+    fn victory_chimes_delayed_triggers_preambles_and_doublers_stay_mana_abilities() {
+        // CR 115.10a: Victory Chimes / Valleymaker chosen recipient is not a target.
+        let victory_chimes = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Choose {
+                chooser: ControllerRef::You,
+                choice_type: ChoiceType::Player {
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                },
+                persist: false,
+                selection: TargetSelectionMode::Chosen,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Mana {
+                produced: ManaProduction::Colorless {
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: Some(ManaTargetRole::Recipient {
+                    recipient: TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 0 }),
+                    ),
+                }),
+            },
+        ));
+        assert!(produces_mana_on_activation(&victory_chimes));
+        assert!(is_mana_ability(&victory_chimes));
+
+        // CR 603.7: Ether ("{T}, Exile this artifact: Add {U}. When you next cast an
+        // instant or sorcery spell this turn, copy that spell. You may choose new
+        // targets for the copy.") stays a mana ability. The trigger's "you" is left out:
+        // the classifier stops at the delayed trigger and never reads its caster.
+        let ether = AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+            .cost(AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Exile {
+                        count: 1,
+                        zone: None,
+                        filter: Some(TargetFilter::SelfRef),
+                    },
+                ],
+            })
+            .sub_ability(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::CreateDelayedTrigger {
+                    condition: DelayedTriggerCondition::WhenNextEvent {
+                        trigger: Box::new(
+                            TriggerDefinition::new(TriggerMode::SpellCast).valid_card(
+                                TargetFilter::Or {
+                                    filters: vec![
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                                    ],
+                                },
+                            ),
+                        ),
+                        or_trigger: None,
+                        lifetime: DelayedTriggerLifetime::ThisTurn,
+                    },
+                    effect: Box::new(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::CopySpell {
+                            target: TargetFilter::TriggeringSource,
+                            retarget: CopyRetargetPermission::MayChooseNewTargets,
+                            copier: None,
+                            additional_modifications: vec![],
+                            starting_loyalty_from_casualty_sacrifice: false,
+                        },
+                    )),
+                    uses_tracked_set: false,
+                },
+            ));
+        assert!(produces_mana_on_activation(&ether));
+        assert!(is_mana_ability(&ether));
+
+        // Synthetic shape (nearest printed cards: Ether, Sunken Palace): delayed trigger
+        // whose inner effect targets a creature — verifies ResolutionScope::OwnResolutionOnly
+        // stops at CreateDelayedTrigger.
+        let synthetic_delayed_target =
+            AbilityDefinition::new(AbilityKind::Activated, fixed_mana(ManaColor::Blue, 1))
+                .cost(AbilityCost::Tap)
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::CreateDelayedTrigger {
+                        condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                        effect: Box::new(AbilityDefinition::new(
+                            AbilityKind::Spell,
+                            Effect::DealDamage {
+                                amount: QuantityExpr::Fixed { value: 1 },
+                                target: TargetFilter::Typed(TypedFilter::creature()),
+                                damage_source: None,
+                                excess: None,
+                            },
+                        )),
+                        uses_tracked_set: false,
+                    },
+                ));
+        assert!(produces_mana_on_activation(&synthetic_delayed_target));
+        assert!(is_mana_ability(&synthetic_delayed_target));
+
+        // Adarkar Wastes ("{T}: Add {C}.\n{T}: Add {W} or {U}. This land deals 1 damage
+        // to you."), built here as its second ability — self-damage (Controller
+        // context ref) stays a mana ability.
+        let adarkar = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: vec![ManaColor::White, ManaColor::Blue],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+                damage_source: None,
+                excess: None,
+            },
+        ));
+        assert!(produces_mana_on_activation(&adarkar));
+        assert!(is_mana_ability(&adarkar));
+
+        // Synthetic shape (nearest printed card: Empowered Autogenerator, "{T}: Put a
+        // charge counter on this artifact. Add X mana of any one color, where X is the
+        // number of charge counters on this artifact."): a fixed {G} stands in for the
+        // counted amount, so the row covers a leading non-mana instruction only.
+        let autogenerator = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::PutCounter {
+                counter_type: CounterType::Generic("charge".to_string()),
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_mana(ManaColor::Green, 1),
+        ));
+        assert!(produces_mana_on_activation(&autogenerator));
+        assert!(is_mana_ability(&autogenerator));
+
+        // CR 701.10f: Doubling Cube ("{3}, {T}: Double the amount of each type of
+        // unspent mana you have.") stays a mana ability.
+        let doubling_cube = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Double {
+                target_kind: DoubleTarget::ManaPool { color: None },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(3),
+                },
+                AbilityCost::Tap,
+            ],
+        });
+        assert!(produces_mana_on_activation(&doubling_cube));
+        assert!(is_mana_ability(&doubling_cube));
+
+        // CR 605.1a: Millikin ("{T}, Mill a card: Add {C}.") — produces_mana_on_activation
+        // stays true while is_mana_ability is false (library clause).
+        let millikin = AbilityDefinition::new(AbilityKind::Activated, colorless_mana(1)).cost(
+            AbilityCost::Composite {
+                costs: vec![AbilityCost::Tap, AbilityCost::Mill { count: 1 }],
+            },
+        );
+        assert!(produces_mana_on_activation(&millikin));
+        assert!(!is_mana_ability(&millikin));
+
+        // CR 605.1a: Chromatic Sphere ("{1}, {T}, Sacrifice this artifact: Add one mana
+        // of any color. Draw a card.") — produces_mana_on_activation stays true while
+        // is_mana_ability is false.
+        let chromatic = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::AnyOneColor {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    color_options: vec![
+                        ManaColor::White,
+                        ManaColor::Blue,
+                        ManaColor::Black,
+                        ManaColor::Red,
+                        ManaColor::Green,
+                    ],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(1),
+                },
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+        .activation_restrictions(vec![ActivationRestriction::AsInstant])
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
+        assert!(produces_mana_on_activation(&chromatic));
+        assert!(!is_mana_ability(&chromatic));
+
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
+        // RevealHand { AnyNumber } -> non-Mana still returns false.
+        let reveal_non_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        ));
+        assert!(!produces_mana_on_activation(&reveal_non_mana));
+
+        // Synthetic shape (nearest printed card: Selvala, Explorer Returned):
+        // RevealHand { AnyNumber } -> Mana stays true.
+        let reveal_mana = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                card_filter: TargetFilter::Any,
+                count: None,
+                selection: CardSelectionMode::Chosen,
+                choice_optional: false,
+                reveal: true,
+                cardinality: ObjectSelectionCardinality::AnyNumber,
+                choice_count: None,
+            },
+        )
+        .cost(AbilityCost::Tap)
+        .sub_ability(AbilityDefinition::new(
+            AbilityKind::Spell,
+            fixed_mana(ManaColor::Green, 1),
+        ));
+        assert!(produces_mana_on_activation(&reveal_mana));
+    }
+
+    #[test]
+    fn triggered_mana_ability_body_rejects_give_control_recipient_target() {
+        // Synthetic shape (nearest printed card: Witch Engine's GiveControl sub-ability):
+        // triggered-ability body that adds mana and targets an opponent via GiveControl.
+        let targeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1))
+                .sub_ability(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiveControl {
+                        target: TargetFilter::SelfRef,
+                        recipient: TargetFilter::Typed(TypedFilter {
+                            controller: Some(ControllerRef::Opponent),
+                            ..Default::default()
+                        }),
+                    },
+                ));
+        assert!(
+            !could_be_triggered_mana_ability_body(&targeted_trigger),
+            "CR 605.1b: triggered mana ability body must reject GiveControl recipient targets"
+        );
+
+        // Synthetic ablation without GiveControl: untargeted mana body is admissible.
+        let untargeted_trigger =
+            AbilityDefinition::new(AbilityKind::Spell, fixed_mana(ManaColor::Black, 1));
+        assert!(could_be_triggered_mana_ability_body(&untargeted_trigger));
     }
 }
 

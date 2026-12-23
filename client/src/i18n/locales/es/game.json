@@ -5,6 +5,9 @@
     "bottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de la biblioteca de su propietario.",
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
+  "animation": {
+    "hiddenCard": "Carta oculta"
+  },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
     "declined": "No eligió ninguno",
@@ -257,6 +260,7 @@
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "endTurn": "Terminar turno",
+    "passAll": "Pasar todo",
     "stopPassing": "Dejar de pasar",
     "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
     "passing": "Pasando…",
@@ -732,6 +736,9 @@
     "exileLower": "exilio",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No hay cartas en {{zone}}",
+    "noFilterMatches": "Ninguna carta coincide con este filtro",
+    "organizeGraveyard": "Organizar el cementerio",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} de {{count}})",
     "castFromZone": "Lanzar desde {{zone}}: {{name}}",
     "activateFromZone": "Activar desde {{zone}}: {{name}}",
     "viewCount": "Ver {{count}}",
@@ -888,6 +895,8 @@
     "collapsePanel": "Contraer el panel de la pila",
     "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
     "allTargets": "Todos los objetivos",
+    "allTargetsIllegal": "Todos los objetivos son ilegales",
+    "allTargetsIllegalAnnouncement": "{{name}}: todos los objetivos son ilegales",
     "moreTargets_one": "+{{count}} más",
     "moreTargets_other": "+{{count}} más",
     "moreTargets_few": "+{{count}} más",
@@ -910,7 +919,10 @@
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} de maná",
     "paidXValueWithMana": "{{x}} · {{mana}}",
-    "paidColorsSpent": "{{count}} colores",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colores",
+    "paidColorsSpent_many": "{{count}} colores",
+    "paidColorsSpent_other": "{{count}} colores",
     "paidKicked": "estímulo",
     "paidKickedTimes": "estímulo ×{{count}}",
     "paidAdditionalCost": "coste extra",
@@ -943,6 +955,8 @@
     "chooseCreatureTokenToPopulate": "Elige una ficha de criatura para poblar",
     "chooseReturnAsAuraTarget": "Elige un permanente para encantar",
     "chooseTokenHost": "Elige un anfitrión para la ficha",
+    "chooseBlockingAttacker": "Elige qué atacante bloquea {{name}}",
+    "chooseBlockingAttackerUnnamed": "Elige qué atacante bloquea",
     "chooseOneHighlighted": "Elige una de las opciones resaltadas",
     "chooseUpToOneHighlighted": "Elige hasta una de las opciones resaltadas",
     "tapUntappedCreatures_one": "Gira {{count}} criatura sin girar",
@@ -1285,6 +1299,8 @@
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
       "rematch": "Revancha",
+      "saveLog": "Guardar registro",
+      "saveReplay": "Guardar repetición",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
       "reviewBanner": "Fin de la partida: revisando el tablero",
@@ -2251,6 +2267,55 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "offspring": {
+      "question": "¿Pagar el coste de cría de {{cost}}?",
+      "pay": "Pagar cría",
+      "without": "Continuar sin cría"
+    },
+    "repeat": {
+      "squad": {
+        "question": "¿Pagar escuadra {{cost}}?",
+        "again": "¿Volver a pagar escuadra {{cost}}?",
+        "once": "Pagar escuadra una vez",
+        "without": "Continuar sin escuadra"
+      },
+      "replicate": {
+        "question": "¿Pagar reproducir {{cost}}?",
+        "again": "¿Volver a pagar reproducir {{cost}}?",
+        "once": "Pagar reproducir una vez",
+        "without": "Continuar sin reproducir"
+      },
+      "more": "Pagar una vez más ({{total}} en total)",
+      "stop": "Parar en {{declared}}"
+    },
+    "buyback": {
+      "question": "¿Pagar el coste de recuperar de {{cost}}?",
+      "pay": "Pagar recuperar",
+      "without": "Continuar sin recuperar"
+    },
+    "kicker": {
+      "question": "¿Pagar el estímulo {{cost}}?",
+      "multi": "¿Pagar el multiestímulo {{cost}}?",
+      "kick": "Estimular este hechizo",
+      "damage_one": "Si se resuelve, hace {{count}} punto de daño",
+      "damage_few": "Si se resuelve, hace {{count}} puntos de daño",
+      "damage_many": "Si se resuelve, hace {{count}} puntos de daño",
+      "damage_other": "Si se resuelve, hace {{count}} puntos de daño",
+      "without": "Continuar sin estimular",
+      "choose": "Elegir el estímulo {{cost}}",
+      "skip": "Omitir este estímulo",
+      "too": "Elegir también el estímulo {{cost}}",
+      "keep": "Mantener solo el estímulo {{cost}}",
+      "once": "Estimular una vez",
+      "more_one": "Estimular una vez más ({{count}} en total)",
+      "more_few": "Estimular una vez más ({{count}} en total)",
+      "more_many": "Estimular una vez más ({{count}} en total)",
+      "more_other": "Estimular una vez más ({{count}} en total)",
+      "stop_one": "Parar en {{count}}",
+      "stop_few": "Parar en {{count}}",
+      "stop_many": "Parar en {{count}}",
+      "stop_other": "Parar en {{count}}"
+    },
     "replicate": {
       "title": "¿Pagar el coste de reproducir?",
       "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
@@ -3334,8 +3399,13 @@
     }
   },
   "playerBar": {
+    "manaTotal": "{{total}} de maná",
     "detailsTitle": "Detalles de la barra",
-    "moreAria": "Mostrar más detalles de la barra"
+    "moreAria": "Mostrar más detalles de la barra",
+    "phaseGroupBeginning": "Inicio",
+    "phaseGroupCombat": "Combate",
+    "phaseGroupEnding": "Final",
+    "phaseGroupSteps": "Pasos"
   },
   "stateDisplay": {
     "turn": {

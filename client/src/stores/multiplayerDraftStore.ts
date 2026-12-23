@@ -82,6 +82,8 @@ import {
   UnreadableSavedDraftError,
   type DraftPodHostConfig,
   type DraftPodHostEvent,
+  type DraftPodHostInstallation,
+  type DraftPodHostPublication,
   type DraftPodHostStatus,
 } from "../adapter/draftPodHostAdapter";
 import { Draft27IncompatibilityError, type Draft27CompatibilityError } from "../adapter/draft-compatibility";
@@ -105,6 +107,7 @@ import type { FullSessionKey } from "../adapter/ws-adapter";
 import {
   bindNativeDraftMatch,
   canonicalNativeDraftEndpoint,
+  captureDraftHostLocator,
   clearActiveDraftPodFor,
   clearActiveDraftGuest,
   clearActiveDraftGuestIfCurrent,
@@ -125,7 +128,10 @@ import {
   loadDraftSettlementOutbox,
   loadNativeDraftCapability,
   loadNativeDraftMatch,
+  prepareDraftHostLocator,
   releaseNativeDraftMatch,
+  resolveActiveDraftPod,
+  resolveDraftHostLocatorPredecessor,
   sameActiveDraftGuestCapture,
   saveActiveDraftPod,
   saveDraftIntergameCommands,
@@ -138,6 +144,7 @@ import {
   type ActiveDraftPodPhase,
   type ActiveDraftPointerTxn,
   type ActiveNativeDraftPointer,
+  type DraftHostLocatorPublication,
   type NativeDraftCapabilityHold,
   type PersistedDraftGuestSession,
   type NativeDraftRepublication,
@@ -229,6 +236,14 @@ export interface HostedDraftRecoveryAttempt {
    * host is installed and before its buffered events are delivered.
    */
   onCommitted?: () => void;
+}
+
+/** A deck confirmation the store declined to submit; the deck dialog reads a rejection as a failure. */
+export class DraftDeckNotSubmittedError extends Error {
+  constructor() {
+    super("Draft deck was not submitted");
+    this.name = "DraftDeckNotSubmittedError";
+  }
 }
 
 /** Every value `resumeHostedDraft` returns, and nothing else. */
@@ -628,10 +643,11 @@ interface MultiplayerDraftActions {
   setWorkspaceState: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => boolean;
   setWorkspacePlacement: (instanceId: string, placement: DraftCardPlacement) => void;
   /** Add one authorized copy; `false` when the store or the engine refused it. */
-  addBasicLand: (name: string) => boolean;
+  addBasicLand: (name: string, stack?: Pick<DraftCardPlacement, "row" | "column">) => boolean;
   removeBasicLand: (name: string) => void;
   retryWorkspaceSync: () => Promise<void>;
-  setIntergameWorkspaceState: (next: DraftWorkspaceState) => void;
+  /** Returns false when the between-games editor is no longer open. */
+  setIntergameWorkspaceState: (next: DraftWorkspaceState) => boolean;
   /** Both: submit the built deck. Rejects when the submission did not commit. */
   submitDeck: (commanders?: string[], companion?: string | null) => Promise<void>;
   /** Host: kick a player from the pod. */
@@ -1153,15 +1169,28 @@ export function currentDraftOwnerGeneration(): number {
   return draftOwnerGeneration;
 }
 
-function advanceDraftAdapterEpoch(succession: DraftOwnerSuccession): number {
+function advanceDraftAdapterEpoch(succession: DraftOwnerSuccession): number;
+function advanceDraftAdapterEpoch(
+  succession: DraftOwnerSuccession,
+  options: { readonly abortMode: "deferred" },
+): { readonly epoch: number; readonly replacedController: AbortController | null };
+function advanceDraftAdapterEpoch(
+  succession: DraftOwnerSuccession,
+  options?: { readonly abortMode?: "immediate" | "deferred" },
+): number | { readonly epoch: number; readonly replacedController: AbortController | null } {
   draftAdapterEpoch += 1;
+  let replacedController: AbortController | null = null;
   switch (succession) {
     case "replaced": {
       const replaced = ownerReplaced;
       ownerReplaced = new AbortController();
       // Before the abort that settles a waiting leave, so its exit sees the move.
       draftOwnerGeneration += 1;
-      replaced.abort();
+      if (options?.abortMode === "deferred") {
+        replacedController = replaced;
+      } else {
+        replaced.abort();
+      }
       break;
     }
     case "ended":
@@ -1169,7 +1198,9 @@ function advanceDraftAdapterEpoch(succession: DraftOwnerSuccession): number {
     default:
       assertNever(succession);
   }
-  return draftAdapterEpoch;
+  return options?.abortMode === "deferred"
+    ? { epoch: draftAdapterEpoch, replacedController }
+    : draftAdapterEpoch;
 }
 let resumeGuestDraftAttempt: {
   routeToken: number;
@@ -1232,6 +1263,11 @@ const DRAFT_MATCH_FORMAT_CONFIG = FORMAT_DEFAULTS.Limited;
 export const COMMANDER_P2P_SEAT_CEILING = 6;
 let lifecycleGeneration = 0;
 /**
+ * Moves only when the session is reset. A resume that registered before a reset ends with it;
+ * another attempt's commit moves `lifecycleGeneration` but not this, so it leaves the resume alone.
+ */
+let resetCount = 0;
+/**
  * Source of every published `interactionGeneration`: one monotone counter for
  * an owner's install, a leave, a reset and every prompt move alike, so no
  * value is issued twice. Separate from `lifecycleGeneration`, which gates
@@ -1241,6 +1277,37 @@ let lifecycleGeneration = 0;
 let interactionGenerationCounter = 0;
 let workspaceRevision = 0;
 let exclusivePickToken: symbol | null = null;
+let activeHostInstallations = 0;
+let hostInstallationSettlement: Promise<void> = Promise.resolve();
+let hostInstallationToken: symbol | null = null;
+let blockedHostInstallation: { readonly ownerGeneration: number | null } | null = null;
+let startingHostSettlement: {
+  readonly epoch: number;
+  readonly generation: number;
+  readonly dispose: (preserveRecovery: boolean) => Promise<void>;
+} | null = null;
+const hostWorkspaceWrites = new Set<Promise<void>>();
+const hostPicks = new Set<Promise<DraftPickOutcome>>();
+
+/**
+ * Whether the installed draft owner has lost its storage authority: its host
+ * installation is blocked, or a failed replacement left a block recorded
+ * against it (with no owner installed, the block a failed installation left).
+ * The lifecycle store's entries and the pod store's same-owner resume read this
+ * one predicate rather than deriving their own.
+ */
+export function isCurrentOwnerBlocked(): boolean {
+  if (installedDraftOwner?.role === "host" && installedDraftOwner.adapter.isInstallationBlocked) return true;
+  return blockedHostInstallation !== null
+    && (installedDraftOwner?.lifetime.generation ?? null) === blockedHostInstallation.ownerGeneration;
+}
+
+/** A deck confirmation is refused while recovery holds the draft or its owner has lost storage authority. */
+function deckConfirmationRefused(): boolean {
+  return useMultiplayerDraftStore.getState().pickInteractionLocked
+    || hostInstallationToken !== null
+    || isCurrentOwnerBlocked();
+}
 // Reset by the same lifecycle generation that fences installed owner events.
 const submittedNamesOnlyWorkspaces = new Map<string, DraftWorkspaceState>();
 let installedDeckRevision: AcceptedDraftDeckOwner | null = null;
@@ -1305,7 +1372,7 @@ function publishWorkspace(workspace: DraftWorkspaceState): Promise<void> {
   if (!adapter) return Promise.resolve();
   const generation = lifecycleGeneration;
   const revision = ++workspaceRevision;
-  return adapter.updateWorkspace(workspace).then(
+  const write = adapter.updateWorkspace(workspace).then(
     () => {
       if (generation === lifecycleGeneration && revision === workspaceRevision
         && activeWorkspaceAdapter() === adapter) {
@@ -1321,6 +1388,13 @@ function publishWorkspace(workspace: DraftWorkspaceState): Promise<void> {
       }
     },
   );
+  if (installedHost() === adapter) {
+    hostWorkspaceWrites.add(write);
+    void write.finally(() => {
+      hostWorkspaceWrites.delete(write);
+    });
+  }
+  return write;
 }
 
 /**
@@ -1408,24 +1482,35 @@ function intentForPick(request: MultiplayerPickRequest): PendingDraftPickIntent 
   }
 }
 
-async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOutcome> {
-  if (exclusivePickToken) return { status: "ignored", reason: "busy" };
+function performPick(request: MultiplayerPickRequest): Promise<DraftPickOutcome> {
+  if (
+    hostInstallationToken !== null
+    || exclusivePickToken !== null
+    || useMultiplayerDraftStore.getState().pickInteractionLocked
+    || isCurrentOwnerBlocked()
+  ) {
+    return Promise.resolve({ status: "ignored", reason: "busy" });
+  }
   if (request.kind === "pick" && (request.instanceIds.length === 0 || request.instanceIds.some((instanceId) => instanceId.length === 0))) {
-    return { status: "rejected", reason: "invalid-request" };
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
   }
   if (request.kind === "auto-pick" && request.instanceIds.length === 0) {
-    return { status: "rejected", reason: "invalid-request" };
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
   }
   if (request.kind === "draft-effect" && (request.instanceIds.length === 0
     || request.instanceIds.some((instanceId) => instanceId.length === 0)
     || new Set(request.instanceIds).size !== request.instanceIds.length)) {
-    return { status: "rejected", reason: "invalid-request" };
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
   }
   const state = useMultiplayerDraftStore.getState();
   const native = installedNative();
   const adapter = native === null ? activeWorkspaceAdapter() : null;
-  if ((!native && !adapter) || !state.view || !state.workspaceState) return { status: "rejected", reason: "invalid-request" };
-  if (draftViewPresentation(state.view).isReadOnly) return { status: "rejected", reason: "invalid-request" };
+  if ((!native && !adapter) || !state.view || !state.workspaceState) {
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
+  }
+  if (draftViewPresentation(state.view).isReadOnly) {
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
+  }
   // The draft-effect cards this selection uses, which leave the pool when it is accepted.
   const returned = request.kind === "draft-effect" ? [request.effectCardInstanceId] : [];
   // A native FIFO view takes one selection on the prompt it was composed on.
@@ -1434,9 +1519,13 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
   let selection: LocalFifoSelection | null = null;
   if (native && state.view.flow === "FifoAsync") {
     const prompt = draftViewPrompt(state.view);
-    if (request.kind === "auto-pick" || prompt === null) return { status: "rejected", reason: "invalid-request" };
+    if (request.kind === "auto-pick" || prompt === null) {
+      return Promise.resolve({ status: "rejected", reason: "invalid-request" });
+    }
     const count = draftSelectionPickCount(state.view, returned[0] ?? null);
-    if (count === null || request.instanceIds.length !== count) return { status: "rejected", reason: "invalid-request" };
+    if (count === null || request.instanceIds.length !== count) {
+      return Promise.resolve({ status: "rejected", reason: "invalid-request" });
+    }
     // Burns: this route composes none yet; core refuses a prompt that requires them.
     selection = {
       prompt_id: prompt,
@@ -1459,7 +1548,10 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
     if (exclusivePickToken !== token) return;
     exclusivePickToken = null;
     pendingGuestPick = null;
-    useMultiplayerDraftStore.setState({ pendingPickIntent: null, pickInteractionLocked: false });
+    useMultiplayerDraftStore.setState({
+      pendingPickIntent: null,
+      pickInteractionLocked: hostInstallationToken !== null || isCurrentOwnerBlocked(),
+    });
   };
   // Whatever the command's outcome, the native display may have moved past
   // the view this store holds while the pick held the token.
@@ -1468,110 +1560,120 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
     return outcome;
   };
 
-  try {
-    let acknowledgedView: GuestPickReceipt;
-    if (native) {
-      acknowledgedView = selection
-        ? await native.adapter.select(selection)
-        : request.kind === "draft-effect"
-          ? await native.adapter.submitPickWithDraftEffect(request.effectCardInstanceId, request.instanceIds)
-          : await native.adapter.submitPick(request.instanceIds);
-    } else if (!adapter) {
-      acknowledgedView = null;
-    } else if (state.role === "host" && installedHost() === adapter) {
-      acknowledgedView = request.kind === "draft-effect"
-        ? await adapter.submitPickWithDraftEffect(request.effectCardInstanceId, [...request.instanceIds])
-        : await adapter.submitPick([...request.instanceIds]);
-    } else if (state.role === "guest" && installedGuest() === adapter) {
-      const acknowledgement = new Promise<GuestPickReceipt>((resolve) => {
-        pendingGuestPick = { generation, resolve };
-      });
-      if (request.kind === "draft-effect") {
-        await adapter.submitPickWithDraftEffect(request.effectCardInstanceId, [...request.instanceIds]);
+  const isLocalHostPick = !native && state.role === "host" && adapter !== null && installedHost() === adapter;
+  const run = (async (): Promise<DraftPickOutcome> => {
+    try {
+      let acknowledgedView: GuestPickReceipt;
+      if (native) {
+        acknowledgedView = selection
+          ? await native.adapter.select(selection)
+          : request.kind === "draft-effect"
+            ? await native.adapter.submitPickWithDraftEffect(request.effectCardInstanceId, request.instanceIds)
+            : await native.adapter.submitPick(request.instanceIds);
+      } else if (!adapter) {
+        acknowledgedView = null;
+      } else if (state.role === "host" && installedHost() === adapter) {
+        acknowledgedView = request.kind === "draft-effect"
+          ? await adapter.submitPickWithDraftEffect(request.effectCardInstanceId, [...request.instanceIds])
+          : await adapter.submitPick([...request.instanceIds]);
+      } else if (state.role === "guest" && installedGuest() === adapter) {
+        const acknowledgement = new Promise<GuestPickReceipt>((resolve) => {
+          pendingGuestPick = { generation, resolve };
+        });
+        if (request.kind === "draft-effect") {
+          await adapter.submitPickWithDraftEffect(request.effectCardInstanceId, [...request.instanceIds]);
+        } else {
+          await adapter.submitPick([...request.instanceIds]);
+        }
+        acknowledgedView = await acknowledgement;
       } else {
-        await adapter.submitPick([...request.instanceIds]);
+        acknowledgedView = null;
       }
-      acknowledgedView = await acknowledgement;
-    } else {
-      acknowledgedView = null;
-    }
-    if (acknowledgedView === terminatedGuestPick) return { status: "rejected", reason: "adapter" };
-    if (!isFresh()) return { status: "ignored", reason: "stale" };
-    if (!acknowledgedView) {
+      if (acknowledgedView === terminatedGuestPick) return { status: "rejected", reason: "adapter" };
+      if (!isFresh()) return { status: "ignored", reason: "stale" };
+      if (!acknowledgedView) {
+        cleanup();
+        return settled({ status: "rejected", reason: "adapter" });
+      }
+      // The picked cards enter the pool and the draft-effect cards it used leave it.
+      const expected = request.instanceIds;
+      const valid = new Set(expected).size === expected.length
+        && acknowledgesSelection(before, poolMultiplicity(acknowledgedView.pool), expected, returned);
+      if (!valid) {
+        cleanup();
+        return settled({ status: "rejected", reason: "unacknowledged" });
+      }
+      // An answer the transport delivers together with its socket's close
+      // settles after the close: the connection-lost screen stands and nothing
+      // of the answer is installed (`installNativeDraftView`).
+      if (nativeDraftAttachmentEnded(acknowledgedView)) {
+        cleanup();
+        return settled({ status: "acknowledged" });
+      }
+      // Explicit destinations and hints own their geometry, including omitted rows.
+      const ownPlacement = request.kind === "auto-pick"
+        ? request.instanceIds.filter((instanceId) => request.placementHints?.[instanceId] !== undefined)
+        : request.placementHint !== undefined || request.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
+          ? request.instanceIds
+          : [];
+      // Sort hint-less Pool arrivals before applying the request's exact copy order.
+      let workspace = placeArrivingPoolCards(
+        reconcileDraftWorkspace(state.workspaceState!, acknowledgedView).workspace,
+        // Against the PRE-reconcile workspace, so the cards this pick just added
+        // still count as arriving; asked afterwards they would already hold
+        // reconcile's column-0 default and be filtered out.
+        unplacedPoolIds(state.workspaceState!, acknowledgedView.pool)
+          .filter((instanceId) => !ownPlacement.includes(instanceId)),
+        acknowledgedView.pool,
+        acknowledgedView.pool_groups,
+        getArrivingCardBoardPreferences(),
+      );
+      workspace = request.kind === "auto-pick"
+        ? request.instanceIds.reduce(
+          (next, instanceId) => applyDestination(
+            next,
+            acknowledgedView.pool,
+            [instanceId],
+            request.destination,
+            request.placementHints?.[instanceId],
+          ),
+          workspace,
+        )
+        : applyDestination(
+          workspace,
+          acknowledgedView.pool,
+          request.instanceIds,
+          request.destination,
+          request.placementHint,
+        );
+      exclusivePickToken = null;
+      pendingGuestPick = null;
+      installWorkspace({
+        view: acknowledgedView,
+        base: workspace,
+        publish: true,
+        patch: {
+          phase: draftViewPresentation(acknowledgedView).podPhase,
+          selectedCard: null,
+          pendingPickIntent: null,
+          pickInteractionLocked: hostInstallationToken !== null || isCurrentOwnerBlocked(),
+        },
+        cause: "accepted-selection",
+      });
+      return settled({ status: "acknowledged" });
+    } catch {
+      if (!isFresh()) return { status: "ignored", reason: "stale" };
       cleanup();
       return settled({ status: "rejected", reason: "adapter" });
     }
-    // The picked cards enter the pool and the draft-effect cards it used leave it.
-    const expected = request.instanceIds;
-    const valid = new Set(expected).size === expected.length
-      && acknowledgesSelection(before, poolMultiplicity(acknowledgedView.pool), expected, returned);
-    if (!valid) {
-      cleanup();
-      return settled({ status: "rejected", reason: "unacknowledged" });
-    }
-    // An answer the transport delivers together with its socket's close
-    // settles after the close: the connection-lost screen stands and nothing
-    // of the answer is installed (`installNativeDraftView`).
-    if (nativeDraftAttachmentEnded(acknowledgedView)) {
-      cleanup();
-      return settled({ status: "acknowledged" });
-    }
-    // Explicit destinations and hints own their geometry, including omitted rows.
-    const ownPlacement = request.kind === "auto-pick"
-      ? request.instanceIds.filter((instanceId) => request.placementHints?.[instanceId] !== undefined)
-      : request.placementHint !== undefined || request.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
-        ? request.instanceIds
-        : [];
-    // Sort hint-less Pool arrivals before applying the request's exact copy order.
-    let workspace = placeArrivingPoolCards(
-      reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
-      // Against the PRE-reconcile workspace, so the cards this pick just added
-      // still count as arriving; asked afterwards they would already hold
-      // reconcile's column-0 default and be filtered out.
-      unplacedPoolIds(state.workspaceState, acknowledgedView.pool)
-        .filter((instanceId) => !ownPlacement.includes(instanceId)),
-      acknowledgedView.pool,
-      acknowledgedView.pool_groups,
-      getArrivingCardBoardPreferences(),
-    );
-    workspace = request.kind === "auto-pick"
-      ? request.instanceIds.reduce(
-        (next, instanceId) => applyDestination(
-          next,
-          acknowledgedView.pool,
-          [instanceId],
-          request.destination,
-          request.placementHints?.[instanceId],
-        ),
-        workspace,
-      )
-      : applyDestination(
-        workspace,
-        acknowledgedView.pool,
-        request.instanceIds,
-        request.destination,
-        request.placementHint,
-      );
-    exclusivePickToken = null;
-    pendingGuestPick = null;
-    installWorkspace({
-      view: acknowledgedView,
-      base: workspace,
-      publish: true,
-      patch: {
-        phase: draftViewPresentation(acknowledgedView).podPhase,
-        selectedCard: null,
-        pendingPickIntent: null,
-        pickInteractionLocked: false,
-      },
-      cause: "accepted-selection",
+  })();
+  if (isLocalHostPick) {
+    hostPicks.add(run);
+    void run.finally(() => {
+      hostPicks.delete(run);
     });
-    return settled({ status: "acknowledged" });
-  } catch {
-    if (!isFresh()) return { status: "ignored", reason: "stale" };
-    cleanup();
-    return settled({ status: "rejected", reason: "adapter" });
   }
+  return run;
 }
 
 /**
@@ -1601,26 +1703,35 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
  * that re-derived "may this seat take pile 2" from pile sizes would be a second
  * authority, which Fork 4 forbids.
  */
-async function performSharedStackDecision(
+function performSharedStackDecision(
   pile: number,
   decision: SharedStackPileDecision,
 ): Promise<DraftPickOutcome> {
-  if (exclusivePickToken) return { status: "ignored", reason: "busy" };
+  if (
+    hostInstallationToken !== null
+    || exclusivePickToken !== null
+    || useMultiplayerDraftStore.getState().pickInteractionLocked
+    || isCurrentOwnerBlocked()
+  ) {
+    return Promise.resolve({ status: "ignored", reason: "busy" });
+  }
   if (!Number.isInteger(pile) || pile < 0) {
-    return { status: "rejected", reason: "invalid-request" };
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
   }
   const state = useMultiplayerDraftStore.getState();
   const native = installedNative();
   const adapter = native === null ? activeWorkspaceAdapter() : null;
   if ((!native && !adapter) || !state.view || !state.workspaceState) {
-    return { status: "rejected", reason: "invalid-request" };
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
   }
-  if (draftViewPresentation(state.view).isReadOnly) return { status: "rejected", reason: "invalid-request" };
+  if (draftViewPresentation(state.view).isReadOnly) {
+    return Promise.resolve({ status: "rejected", reason: "invalid-request" });
+  }
   // No live pile turn means no decision to make. This is the ENGINE's
   // discriminator (`shared_stack` is `Some` exactly while a pile turn is
   // live), not a kind check.
   const before = state.view.shared_stack;
-  if (!before) return { status: "rejected", reason: "invalid-request" };
+  if (!before) return Promise.resolve({ status: "rejected", reason: "invalid-request" });
 
   const token = Symbol("shared-stack-decision");
   exclusivePickToken = token;
@@ -1633,7 +1744,10 @@ async function performSharedStackDecision(
     if (exclusivePickToken !== token) return;
     exclusivePickToken = null;
     pendingGuestPick = null;
-    useMultiplayerDraftStore.setState({ pendingPickIntent: null, pickInteractionLocked: false });
+    useMultiplayerDraftStore.setState({
+      pendingPickIntent: null,
+      pickInteractionLocked: hostInstallationToken !== null || isCurrentOwnerBlocked(),
+    });
   };
   // As `performPick`'s: the native display may have moved while the decision held the token.
   const settled = (outcome: DraftPickOutcome): DraftPickOutcome => {
@@ -1641,78 +1755,100 @@ async function performSharedStackDecision(
     return outcome;
   };
 
-  try {
-    let acknowledgedView: GuestPickReceipt;
-    if (native) {
-      acknowledgedView = await native.adapter.submitSharedStackDecision(pile, decision);
-    } else if (!adapter) {
-      acknowledgedView = null;
-    } else if (state.role === "host" && installedHost() === adapter) {
-      acknowledgedView = await adapter.submitSharedStackDecision(pile, decision);
-    } else if (state.role === "guest" && installedGuest() === adapter) {
-      // The host answers with `draft_pick_ack`, which the guest adapter emits
-      // as `pickAcknowledged` — the same correlation slot a pick uses, because
-      // the exclusive token makes at most one of the two outstanding.
-      const acknowledgement = new Promise<GuestPickReceipt>((resolve) => {
-        pendingGuestPick = { generation, resolve };
+  const isLocalHostDecision = !native && state.role === "host" && adapter !== null && installedHost() === adapter;
+  const run = (async (): Promise<DraftPickOutcome> => {
+    try {
+      let acknowledgedView: GuestPickReceipt;
+      if (native) {
+        acknowledgedView = await native.adapter.submitSharedStackDecision(pile, decision);
+      } else if (!adapter) {
+        acknowledgedView = null;
+      } else if (state.role === "host" && installedHost() === adapter) {
+        acknowledgedView = await adapter.submitSharedStackDecision(pile, decision);
+      } else if (state.role === "guest" && installedGuest() === adapter) {
+        // The host answers with `draft_pick_ack`, which the guest adapter emits
+        // as `pickAcknowledged` — the same correlation slot a pick uses, because
+        // the exclusive token makes at most one of the two outstanding.
+        const acknowledgement = new Promise<GuestPickReceipt>((resolve) => {
+          pendingGuestPick = { generation, resolve };
+        });
+        await adapter.submitSharedStackDecision(pile, decision);
+        acknowledgedView = await acknowledgement;
+      } else {
+        acknowledgedView = null;
+      }
+      if (acknowledgedView === terminatedGuestPick) return { status: "rejected", reason: "adapter" };
+      if (!isFresh()) return { status: "ignored", reason: "stale" };
+      if (!acknowledgedView) {
+        cleanup();
+        return settled({ status: "rejected", reason: "adapter" });
+      }
+      const after = acknowledgedView.shared_stack;
+      const applied = after
+        ? after.decisions > before.decisions
+        // The decision that empties the stack also ends the draft, and
+        // `shared_stack` is status-gated to `Drafting` — so the view that
+        // acknowledges the FINAL decision publishes no counter to compare.
+        // A view still in `Drafting` with no shared stack is a genuine failure
+        // and stays one.
+        : acknowledgedView.status !== "Drafting";
+      if (!applied) {
+        cleanup();
+        return settled({ status: "rejected", reason: "unacknowledged" });
+      }
+      // As `performPick`'s: an answer settled after its socket's close installs nothing.
+      if (nativeDraftAttachmentEnded(acknowledgedView)) {
+        cleanup();
+        return settled({ status: "acknowledged" });
+      }
+      exclusivePickToken = null;
+      pendingGuestPick = null;
+      // A take collects a WHOLE PILE the engine chose the contents of, so unlike a
+      // pick there was no card to resolve a placement for before dispatching.
+      // Placed here, or every card this format delivers would stack in the
+      // board's first column.
+      installWorkspace({
+        view: acknowledgedView,
+        base: placeArrivingPoolCards(
+          reconcileDraftWorkspace(state.workspaceState!, acknowledgedView).workspace,
+          unplacedPoolIds(state.workspaceState!, acknowledgedView.pool),
+          acknowledgedView.pool,
+          acknowledgedView.pool_groups,
+          getArrivingCardBoardPreferences(),
+        ),
+        publish: true,
+        patch: {
+          phase: draftViewPresentation(acknowledgedView).podPhase,
+          selectedCard: null,
+          pendingPickIntent: null,
+          pickInteractionLocked: hostInstallationToken !== null || isCurrentOwnerBlocked(),
+        },
       });
-      await adapter.submitSharedStackDecision(pile, decision);
-      acknowledgedView = await acknowledgement;
-    } else {
-      acknowledgedView = null;
-    }
-    if (acknowledgedView === terminatedGuestPick) return { status: "rejected", reason: "adapter" };
-    if (!isFresh()) return { status: "ignored", reason: "stale" };
-    if (!acknowledgedView) {
+      return settled({ status: "acknowledged" });
+    } catch {
+      if (!isFresh()) return { status: "ignored", reason: "stale" };
       cleanup();
       return settled({ status: "rejected", reason: "adapter" });
     }
-    const after = acknowledgedView.shared_stack;
-    const applied = after
-      ? after.decisions > before.decisions
-      // The decision that empties the stack also ends the draft, and
-      // `shared_stack` is status-gated to `Drafting` — so the view that
-      // acknowledges the FINAL decision publishes no counter to compare.
-      // A view still in `Drafting` with no shared stack is a genuine failure
-      // and stays one.
-      : acknowledgedView.status !== "Drafting";
-    if (!applied) {
-      cleanup();
-      return settled({ status: "rejected", reason: "unacknowledged" });
-    }
-    // As `performPick`'s: an answer settled after its socket's close installs nothing.
-    if (nativeDraftAttachmentEnded(acknowledgedView)) {
-      cleanup();
-      return settled({ status: "acknowledged" });
-    }
-    exclusivePickToken = null;
-    pendingGuestPick = null;
-    // A take collects a WHOLE PILE the engine chose the contents of, so unlike a
-    // pick there was no card to resolve a placement for before dispatching.
-    // Placed here, or every card this format delivers would stack in the
-    // board's first column.
-    installWorkspace({
-      view: acknowledgedView,
-      base: placeArrivingPoolCards(
-        reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
-        unplacedPoolIds(state.workspaceState, acknowledgedView.pool),
-        acknowledgedView.pool,
-        acknowledgedView.pool_groups,
-        getArrivingCardBoardPreferences(),
-      ),
-      publish: true,
-      patch: {
-        phase: draftViewPresentation(acknowledgedView).podPhase,
-        selectedCard: null,
-        pendingPickIntent: null,
-        pickInteractionLocked: false,
-      },
+  })();
+  if (isLocalHostDecision) {
+    hostPicks.add(run);
+    void run.finally(() => {
+      hostPicks.delete(run);
     });
-    return settled({ status: "acknowledged" });
-  } catch {
-    if (!isFresh()) return { status: "ignored", reason: "stale" };
-    cleanup();
-    return settled({ status: "rejected", reason: "adapter" });
+  }
+  return run;
+}
+
+function releaseDetachedOwnerEffects(
+  detached: InstalledDraftOwner | null,
+  scope: "session" | "coordinator" = "session",
+): void {
+  if (scope === "session") abandonMatchStart();
+  void abandonCommanderBringUp();
+  retireNativeMatch();
+  if (detached) {
+    detached.lifetime.controller.abort();
   }
 }
 
@@ -1720,17 +1856,20 @@ async function performSharedStackDecision(
  * Detaches the installed owner, if any, and returns it for
  * `disposeDetachedOwner`. It writes no state.
  */
-function detachInstalledDraftOwner(scope: "session" | "coordinator" = "session"): InstalledDraftOwner | null {
-  if (scope === "session") abandonMatchStart();
-  void abandonCommanderBringUp();
-  retireNativeMatch();
+function detachInstalledDraftOwner(
+  scope: "session" | "coordinator" = "session",
+  options?: { readonly releaseMode?: "immediate" | "deferred" },
+): InstalledDraftOwner | null {
   const detached = installedDraftOwner;
   installedDraftOwner = null;
+  blockedHostInstallation = null;
   if (detached) {
-    const { controller, route, unsubscribe } = detached.lifetime;
-    controller.abort();
+    const { route, unsubscribe } = detached.lifetime;
     route?.signal.removeEventListener("abort", route.listener);
     unsubscribe();
+  }
+  if (options?.releaseMode !== "deferred") {
+    releaseDetachedOwnerEffects(detached, scope);
   }
   return detached;
 }
@@ -1775,6 +1914,11 @@ function disposeHostAdapter(adapter: DraftPodHostAdapter, preserveSession: boole
   if (inFlight) return inFlight;
   const teardown = tearDownHostAdapter(adapter, preserveSession);
   hostAdapterTeardowns.set(adapter, teardown);
+  void teardown.catch(() => {
+    if (hostAdapterTeardowns.get(adapter) === teardown) {
+      hostAdapterTeardowns.delete(adapter);
+    }
+  });
   const leftPersistenceId = leftHostAdapters.get(adapter);
   if (leftPersistenceId) retainDraftSessionTeardown(leftPersistenceId, teardown);
   return teardown;
@@ -1784,14 +1928,26 @@ function disposeHostAdapter(adapter: DraftPodHostAdapter, preserveSession: boole
  * Ends a host marked in `leftHostAdapters`: overrides the caller's
  * `preserveSession` to `false`, then clears the active-pod locator for the
  * persistence id captured when `leave` marked it (`clearActiveDraftPodFor`),
- * so a locator this player's own left pod saved does not outlive it.
+ * so a locator this player's own left pod saved does not outlive it. A host
+ * that lost its storage authority is only set down: its mark is dropped and it
+ * is disposed with `preserveSession` true, so its record and locator stay.
  */
 async function tearDownHostAdapter(adapter: DraftPodHostAdapter, preserveSession: boolean): Promise<void> {
+  if (adapter.isInstallationBlocked) {
+    leftHostAdapters.delete(adapter);
+    await adapter.dispose({ preserveSession: true });
+    return;
+  }
   if (!leftHostAdapters.has(adapter)) {
     await adapter.dispose({ preserveSession });
     return;
   }
-  await adapter.dispose({ preserveSession: false });
+  try {
+    await adapter.dispose({ preserveSession: false });
+  } catch (error) {
+    leftHostAdapters.delete(adapter);
+    throw error;
+  }
   const persistenceId = leftHostAdapters.get(adapter);
   if (persistenceId) clearActiveDraftPodFor(persistenceId);
 }
@@ -2110,16 +2266,20 @@ function recordAcceptedSubmission(input: AcceptedSubmission): void {
   if (generation === lifecycleGeneration) saveAcceptedSubmission(input);
 }
 
-function prepareAcceptedDeckOwner(
+function computeAcceptedDeckOwner(
   record: AcceptedDraftDeckOwner | undefined,
   view: DraftPlayerView,
   base: DraftWorkspaceState,
+  options: {
+    readonly seatIndex: number | null;
+    readonly currentDeckRevision: AcceptedDraftDeckOwner | null;
+    readonly isNative: boolean;
+    readonly consumePendingNamesOnly: boolean;
+  },
 ): AcceptedSubmission | null {
-  const owner = installedDraftOwner;
-  if (!record || !owner || owner.role === "native") return null;
-  const seat = owner.role === "host" ? 0 : useMultiplayerDraftStore.getState().seatIndex;
-  if (record.seat !== seat) return null;
-  if (installedDeckRevision && record.revision <= installedDeckRevision.revision) return null;
+  if (!record || options.isNative) return null;
+  if (record.seat !== options.seatIndex) return null;
+  if (options.currentDeckRevision && record.revision <= options.currentDeckRevision.revision) return null;
 
   let workspace: DraftWorkspaceState | null = null;
   let partition: DraftWorkspacePartition | null = null;
@@ -2146,12 +2306,14 @@ function prepareAcceptedDeckOwner(
       workspace.placements[instanceId] = { zone: "deck", row: 0, column: 0, order: view.pool.length + index };
     }
     partition = projectWorkspacePartition(workspace, view.pool);
-  } else if (installedDeckRevision?.copySelection === undefined) {
+  } else if (options.currentDeckRevision?.copySelection === undefined) {
     // A legacy revision can confirm a matching layout without claiming physical IDs from an exact revision.
     const captured = record.submissionId === undefined
       ? undefined
       : submittedNamesOnlyWorkspaces.get(record.submissionId);
-    if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
+    if (options.consumePendingNamesOnly && record.submissionId !== undefined) {
+      submittedNamesOnlyWorkspaces.delete(record.submissionId);
+    }
     const submitted = captured ?? base;
     // CR 100.4b: a revision without copies registered its main deck by name,
     // so its sideboard is the engine's names registration -- the one the host
@@ -2164,7 +2326,6 @@ function prepareAcceptedDeckOwner(
     }
   }
 
-  installedDeckRevision = record;
   return {
     view, workspace, partition,
     mainDeck: record.mainDeck,
@@ -2172,6 +2333,89 @@ function prepareAcceptedDeckOwner(
     companion: record.companion,
     registration: record.copySelection === undefined ? "names" : "exact-copies",
   };
+}
+
+function prepareEventViewPublication(input: {
+  readonly view: DraftPlayerView;
+  readonly acceptedDeckOwner?: AcceptedDraftDeckOwner;
+  readonly baseState: DraftWorkspaceState | null;
+  readonly restoredState?: DraftWorkspaceState | null;
+  readonly currentDeckRevision: AcceptedDraftDeckOwner | null;
+  readonly seatIndex: number | null;
+  readonly isNative: boolean;
+  readonly consumePendingNamesOnly: boolean;
+}): {
+  readonly workspace: DraftWorkspaceState;
+  readonly accepted: AcceptedSubmission | null;
+  readonly publish: boolean;
+  readonly patch: Partial<MultiplayerDraftState> & { readonly phase: MultiplayerDraftPhase };
+} {
+  const {
+    view,
+    acceptedDeckOwner,
+    baseState,
+    restoredState,
+    currentDeckRevision,
+    seatIndex,
+    isNative,
+    consumePendingNamesOnly,
+  } = input;
+  const presentation = draftViewPresentation(view);
+  const retained = Boolean(
+    currentDeckRevision?.copySelection !== undefined
+    && acceptedDeckOwner
+    && acceptedDeckOwner.revision <= currentDeckRevision.revision,
+  );
+  const hasRestored = restoredState !== undefined;
+  const base = (retained ? baseState : hasRestored ? (restoredState ?? baseState) : baseState)
+    ?? createDraftWorkspaceState();
+  // Cards can arrive on this path with no placement resolved for them: the host
+  // decides for a timed-out seat and broadcasts the result, a guest receives
+  // every one of its own shared-stack takes this way, and a reconnect or a
+  // resume arrives holding a whole pool at once. Same treatment as the decision
+  // path, for the same reason — otherwise they land in column 0.
+  const workspace = placeArrivingPoolCards(
+    reconcileDraftWorkspace(base, view).workspace,
+    unplacedPoolIds(base, view.pool),
+    view.pool,
+    view.pool_groups,
+    getArrivingCardBoardPreferences(),
+  );
+  const accepted = computeAcceptedDeckOwner(acceptedDeckOwner, view, workspace, {
+    seatIndex,
+    currentDeckRevision,
+    isNative,
+    consumePendingNamesOnly,
+  });
+  const exactWorkspace = acceptedDeckOwner?.copySelection !== undefined ? accepted?.workspace ?? null : null;
+  const finalWorkspace = reconcileDraftWorkspace(exactWorkspace ?? workspace, view).workspace;
+  const publish = !exactWorkspace && !retained && !presentation.isReadOnly && (hasRestored
+    ? (restoredState === null ? view.pool.length > 0 : workspace !== base)
+    : workspace !== baseState);
+  const patch: Partial<MultiplayerDraftState> & { readonly phase: MultiplayerDraftPhase } = {
+    phase: presentation.podPhase,
+    // Only overwrite the clock when the view actually carries one. A view
+    // NEVER does on the P2P path -- `draft-core` publishes
+    // `timer_remaining_ms: None` on every view it builds, and the countdown
+    // is a host-side JS timer delivered by `timerTick`.
+    ...(typeof view.timer_remaining_ms === "number"
+      ? { timerRemainingMs: view.timer_remaining_ms }
+      : {}),
+    standings: view.standings ?? [],
+    currentRound: view.current_round ?? 0,
+    pairings: view.pairings ?? [],
+    // CR 702.139a: the host-accepted designation is authoritative, so a
+    // reload or rejoin that lost the local record (or whose replayed command
+    // is already acknowledged and cleared) restores it from the view. Only a
+    // PRESENT value is applied: an absent field never erases a designation,
+    // which `recordAcceptedSubmission` clears when an accepted resubmit
+    // drops the companion.
+    ...(!acceptedDeckOwner && !currentDeckRevision && typeof view.submitted_companion === "string"
+      ? { submittedCompanion: view.submitted_companion }
+      : {}),
+    ...(accepted ? acceptedSubmissionPatch(accepted) : {}),
+  };
+  return { workspace: finalWorkspace, accepted, publish, patch };
 }
 
 function disposeMatchController(): void {
@@ -2767,6 +3011,22 @@ function replaceDraftSession(set: SetFn, next: Partial<MultiplayerDraftState>): 
   set({ ...initialState, ...next });
 }
 
+/**
+ * An attempt that waited out a host installation clears the session it left published only
+ * while it still owns it: no successor moved the epoch, no reset or leave moved the lifecycle
+ * generation, and no owner is installed. Returns whether it cleared.
+ */
+function clearAbandonedPresentation(
+  set: SetFn,
+  epoch: number,
+  generation: number,
+  patch: Partial<MultiplayerDraftState> = {},
+): boolean {
+  if (epoch !== draftAdapterEpoch || generation !== lifecycleGeneration || installedDraftOwner !== null) return false;
+  replaceDraftSession(set, patch);
+  return true;
+}
+
 /** The adapter a host start, a recovery's commit, a guest join or a native start or handoff installs. */
 type DraftOwnerInstall =
   | { readonly role: "host"; readonly adapter: DraftPodHostAdapter; readonly persistenceId: string | null }
@@ -2783,6 +3043,18 @@ type DraftOwnerInstall =
   };
 
 /**
+ * Ends `owner`'s lifetime: aborts its controller and, when it is still the
+ * installed owner, retires it and resets the session. One body for the route's
+ * end and for an owner that is ended right after it was installed.
+ */
+function endInstalledDraftOwner(set: SetFn, owner: InstalledDraftOwner): void {
+  owner.lifetime.controller.abort();
+  if (installedDraftOwner !== owner) return;
+  retireInstalledDraftOwner();
+  set(initialState);
+}
+
+/**
  * The one step that installs the tab's draft owner, for a host start, a
  * recovery's commit and a guest join alike. The caller has already advanced
  * `draftAdapterEpoch` and detached the previous owner. It begins the owner's
@@ -2795,27 +3067,28 @@ function installDraftOwner(
   set: SetFn,
   install: DraftOwnerInstall,
   routeSignal: AbortSignal | undefined,
+  options?: {
+    readonly publishMode?: "immediate" | "deferred";
+    readonly onHostEvent?: (event: DraftPodHostEvent) => void;
+  },
 ): InstalledDraftOwner {
   const generation = beginDraftLifecycle();
   draftOwnerGeneration += 1;
+  blockedHostInstallation = null;
   const controller = new AbortController();
 
   // The route's end ends this owner, and is not a successor: a leave still
   // waiting for it keeps waiting.
-  const abortOwner = () => {
-    controller.abort();
-    if (installedDraftOwner !== owner) return;
-    retireInstalledDraftOwner();
-    set(initialState);
-  };
+  const abortOwner = () => endInstalledDraftOwner(set, owner);
   const route = routeSignal ? { signal: routeSignal, listener: abortOwner } : null;
 
   let owner: InstalledDraftOwner;
   switch (install.role) {
     case "host": {
+      const deliverHostEvent = options?.onHostEvent ?? ((event: DraftPodHostEvent) => handleHostEvent(event, set));
       const unsubscribe = install.adapter.onEvent((event) => {
         if (generation === lifecycleGeneration && installedDraftOwner === owner) {
-          handleHostEvent(event, set);
+          deliverHostEvent(event);
         }
       });
       owner = { ...install, lifetime: { controller, generation, unsubscribe, route } };
@@ -2848,45 +3121,509 @@ function installDraftOwner(
   installedDraftOwner = owner;
   routeSignal?.addEventListener("abort", abortOwner, { once: true });
 
-  switch (owner.role) {
-    case "host":
-      replaceDraftSession(set, {
-        role: "host",
-        transport: "p2p",
-        phase: "connecting",
-        hostPersistenceId: owner.persistenceId,
-        seatIndex: 0,
-        interactionGeneration: nextInteractionGeneration(),
-      });
-      break;
-    case "guest":
-      replaceDraftSession(set, {
-        role: "guest",
-        transport: "p2p",
-        phase: "connecting",
-        interactionGeneration: nextInteractionGeneration(),
-      });
-      break;
-    case "native":
-      // The participant's role keeps the held-session predicates true for a
-      // native seat. Native commands select the adapter by its installed
-      // owner's role (`installedNative`), never by this one: starts, picks,
-      // shared-stack decisions, deck submission and match play reach the
-      // native adapter through each action's native arm, while workspace
-      // publication stays P2P-only.
-      replaceDraftSession(set, {
-        role: owner.participant,
-        transport: "native",
-        phase: "connecting",
-        draftCode: owner.capability?.draftCode ?? null,
-        interactionGeneration: nextInteractionGeneration(),
-      });
-      break;
-    default:
-      assertNever(owner);
+  if (options?.publishMode !== "deferred") {
+    switch (owner.role) {
+      case "host":
+        replaceDraftSession(set, {
+          role: "host",
+          transport: "p2p",
+          phase: "connecting",
+          hostPersistenceId: owner.persistenceId,
+          seatIndex: 0,
+          interactionGeneration: nextInteractionGeneration(),
+        });
+        break;
+      case "guest":
+        replaceDraftSession(set, {
+          role: "guest",
+          transport: "p2p",
+          phase: "connecting",
+          interactionGeneration: nextInteractionGeneration(),
+        });
+        break;
+      case "native":
+        // The participant's role keeps the held-session predicates true for a
+        // native seat. Native commands select the adapter by its installed
+        // owner's role (`installedNative`), never by this one: starts, picks,
+        // shared-stack decisions, deck submission and match play reach the
+        // native adapter through each action's native arm, while workspace
+        // publication stays P2P-only.
+        replaceDraftSession(set, {
+          role: owner.participant,
+          transport: "native",
+          phase: "connecting",
+          draftCode: owner.capability?.draftCode ?? null,
+          interactionGeneration: nextInteractionGeneration(),
+        });
+        break;
+      default:
+        assertNever(owner);
+    }
   }
 
   return owner;
+}
+
+type HostInstallationOutcome =
+  | { readonly status: "installed" }
+  | { readonly status: "incompatible"; readonly errorMessage: string }
+  | { readonly status: "unreadable"; readonly errorMessage: string }
+  | { readonly status: "aborted" }
+  | { readonly status: "superseded" }
+  | { readonly status: "offline" }
+  | { readonly status: "failed"; readonly errorMessage: string };
+
+async function installP2PHostThroughTransaction(input: {
+  readonly set: SetFn;
+  readonly config: DraftPodHostConfig;
+  readonly provisional: ProvisionalDraftOwner;
+  readonly predecessorOwner: InstalledDraftOwner | null;
+  readonly retirementMode: "at-commit" | "already-retired";
+  readonly expectedEpoch: number;
+  readonly routeSignal: AbortSignal | undefined;
+  readonly attemptSignal: AbortSignal | undefined;
+  readonly isRouteCurrent: () => boolean;
+  readonly onCommitted?: () => void;
+  readonly allowOfflineDuringInit: boolean;
+}): Promise<HostInstallationOutcome> {
+  const {
+    set,
+    config,
+    provisional,
+    predecessorOwner,
+    retirementMode,
+    expectedEpoch,
+    routeSignal,
+    attemptSignal,
+    isRouteCurrent,
+    onCommitted,
+    allowOfflineDuringInit,
+  } = input;
+
+  const adapter = new DraftPodHostAdapter();
+  const attemptController = new AbortController();
+  const bufferedEvents: DraftPodHostEvent[] = [];
+  const stopBuffering = adapter.onEvent((event) => {
+    bufferedEvents.push(event);
+  });
+  const startLifecycleGeneration = lifecycleGeneration;
+  const turnToken = Symbol("host-installation");
+  let phase: "preparing" | "publication-attempted" | "published" | "committed" | "compensating" = "preparing";
+  const commitState: {
+    committed: boolean;
+    ended: boolean;
+    owner: InstalledDraftOwner | null;
+    publication: DraftPodHostPublication | null;
+  } = {
+    committed: false,
+    ended: false,
+    owner: null,
+    publication: null,
+  };
+  // Set by the adapter's point of no return: from then on the attempt will
+  // commit, so a trigger that would tear the provisional host down is recorded
+  // and applied to the owner this installation installs instead.
+  let committing = false;
+  let abandonDeferred = false;
+  let initialPublication = true;
+  let expectedLocator: string | null = null;
+  let expectedPredecessor: ActiveDraftPodMeta | null = null;
+  let abandoned = false;
+
+  const stopAbandonListeners = () => {
+    attemptSignal?.removeEventListener("abort", abandonProvisional);
+    provisional.controller.signal.removeEventListener("abort", abandonProvisional);
+    routeSignal?.removeEventListener("abort", abandonProvisional);
+  };
+  const abandonProvisional = () => {
+    if (abandoned || commitState.committed) return;
+    if (committing) {
+      abandonDeferred = true;
+      return;
+    }
+    abandoned = true;
+    stopAbandonListeners();
+    stopBuffering();
+    attemptController.abort();
+    retainDraftSessionTeardown(config.persistenceId ?? null, disposeHostAdapter(adapter, true));
+  };
+  attemptSignal?.addEventListener("abort", abandonProvisional, { once: true });
+  provisional.controller.signal.addEventListener("abort", abandonProvisional, { once: true });
+  routeSignal?.addEventListener("abort", abandonProvisional, { once: true });
+
+  const startingHandle = retirementMode === "already-retired"
+    ? {
+        epoch: expectedEpoch,
+        generation: startLifecycleGeneration,
+        dispose: (preserveRecovery: boolean) => disposeHostAdapter(adapter, preserveRecovery),
+      }
+    : null;
+  if (startingHandle) startingHostSettlement = startingHandle;
+  const clearStartingHandle = () => {
+    if (startingHandle && startingHostSettlement === startingHandle) {
+      startingHostSettlement = null;
+    }
+  };
+
+  if (attemptSignal?.aborted || routeSignal?.aborted) {
+    clearStartingHandle();
+    abandonProvisional();
+    return { status: "aborted" };
+  }
+  if (!isCurrentProvisional(provisional)) {
+    clearStartingHandle();
+    abandonProvisional();
+    return { status: "superseded" };
+  }
+
+  // False once a successor, a leave or a reset has taken the session over;
+  // the signals' own ends do not move it.
+  const isSuccessionCurrent = () =>
+    startLifecycleGeneration === lifecycleGeneration
+    && expectedEpoch === draftAdapterEpoch
+    && installedDraftOwner === predecessorOwner
+    && isCurrentProvisional(provisional);
+
+  const isStoreLifetimeCurrent = () =>
+    isSuccessionCurrent()
+    && !attemptSignal?.aborted
+    && !routeSignal?.aborted
+    && !attemptController.signal.aborted;
+
+  const isPreparingCurrent = () =>
+    isStoreLifetimeCurrent()
+    && isRouteCurrent()
+    && (allowOfflineDuringInit || !getEffectiveOffline());
+
+  const isPublishedCurrent = (locator: DraftHostLocatorPublication | null) => {
+    const ok = isStoreLifetimeCurrent()
+      && (allowOfflineDuringInit || !getEffectiveOffline())
+      && (locator === null || captureDraftHostLocator() === locator.next);
+    if (ok) phase = "published";
+    return ok;
+  };
+
+  const enter = async (): Promise<() => void> => {
+    const previousTurn = hostInstallationSettlement;
+    let releaseSettlement!: () => void;
+    const currentTurn = new Promise<void>((resolve) => {
+      releaseSettlement = resolve;
+    });
+    activeHostInstallations += 1;
+    hostInstallationSettlement = previousTurn.then(() => currentTurn, () => currentTurn);
+
+    let released = false;
+    const releaseTurn = () => {
+      if (released) return;
+      released = true;
+      try {
+        if (hostInstallationToken === turnToken) {
+          hostInstallationToken = null;
+        }
+        if (
+          predecessorOwner !== null
+          && installedDraftOwner === predecessorOwner
+          && startLifecycleGeneration === lifecycleGeneration
+          && phase !== "compensating"
+          && !isCurrentOwnerBlocked()
+        ) {
+          set({ pickInteractionLocked: exclusivePickToken !== null });
+        }
+      } finally {
+        activeHostInstallations -= 1;
+        releaseSettlement();
+      }
+    };
+
+    try {
+      await previousTurn;
+      if (!isPreparingCurrent()) {
+        throw new Error("Draft host installation superseded before turn");
+      }
+      hostInstallationToken = turnToken;
+      if (
+        predecessorOwner !== null
+        && installedDraftOwner === predecessorOwner
+        && startLifecycleGeneration === lifecycleGeneration
+      ) {
+        set({ pickInteractionLocked: true });
+      }
+      if (predecessorOwner?.role === "host") {
+        while (hostPicks.size > 0 || hostWorkspaceWrites.size > 0) {
+          await Promise.allSettled([...hostPicks, ...hostWorkspaceWrites]);
+        }
+      }
+      if (!isPreparingCurrent()) {
+        throw new Error("Draft host installation superseded during drain");
+      }
+      expectedLocator = captureDraftHostLocator();
+      // The publication records the last committed pod a reader finds behind
+      // the locator it replaces, so an interruption before its record lands
+      // still leads readers there.
+      if (config.persistenceId && expectedLocator !== null) {
+        expectedPredecessor = await resolveDraftHostLocatorPredecessor(expectedLocator, loadDraftHostSession);
+        if (!isPreparingCurrent()) {
+          throw new Error("Draft host installation superseded during drain");
+        }
+      }
+      return releaseTurn;
+    } catch (error) {
+      releaseTurn();
+      throw error;
+    }
+  };
+
+  const prepare = (publication: DraftPodHostPublication) => {
+    const preparedView = publication.view
+      ? prepareEventViewPublication({
+          view: publication.view,
+          acceptedDeckOwner: publication.acceptedDeckOwner,
+          baseState: null,
+          restoredState: publication.workspaceState ? cloneWorkspace(publication.workspaceState) : null,
+          currentDeckRevision: null,
+          seatIndex: 0,
+          isNative: false,
+          consumePendingNamesOnly: false,
+        })
+      : null;
+
+    const locator = config.persistenceId
+      ? prepareDraftHostLocator(expectedLocator, {
+          id: config.persistenceId,
+          roomCode: publication.roomCode,
+          kind: config.kind,
+          podSize: config.podSize,
+          hostDisplayName: config.hostDisplayName,
+          tournamentFormat: config.tournamentFormat,
+          podPolicy: config.podPolicy,
+          phase: publication.view ? activePhaseForDraftView(publication.view) ?? "lobby" : "lobby",
+          pickCount: publication.view?.pool.length ?? 0,
+          updatedAt: Date.now(),
+        }, expectedPredecessor, config.recovery ? "recovery" : "start")
+      : null;
+
+    phase = "publication-attempted";
+
+    const commit = (): (() => void) => {
+      // Read before anything below changes the store: a trigger that arrived
+      // between the point of no return and this handover ends the owner that
+      // is installed here. A later attempt abort does not, and the route
+      // signal alone ends the installed owner from then on.
+      const endedInGap = committing && (abandonDeferred || !isStoreLifetimeCurrent());
+      const supplantedInGap = endedInGap && !isSuccessionCurrent();
+      clearStartingHandle();
+      stopAbandonListeners();
+      stopBuffering();
+      settleProvisional(provisional);
+      commitState.committed = true;
+      phase = "committed";
+      commitState.publication = publication;
+
+      if (supplantedInGap) {
+        // A successor's start, a leave or a reset owns the session now, and
+        // the successor retires whatever is installed. Installing and ending
+        // an owner here would move the generation and epoch that successor
+        // waits on and read to it as a reset, so the committed host is only
+        // torn down, as an abandoned attempt's is, and nothing is installed.
+        commitState.ended = true;
+        retainDraftSessionTeardown(config.persistenceId ?? null, disposeHostAdapter(adapter, true));
+        return () => {};
+      }
+
+      let replacedController: AbortController | null = null;
+      let detached: InstalledDraftOwner | null = null;
+      if (retirementMode === "at-commit") {
+        replacedController = advanceDraftAdapterEpoch("replaced", { abortMode: "deferred" }).replacedController;
+        detached = detachInstalledDraftOwner("session", { releaseMode: "deferred" });
+      }
+
+      const onHostEvent = (event: DraftPodHostEvent) => {
+        if (initialPublication && commitState.publication) {
+          if (event.type === "statusChanged" && event.status === commitState.publication.status) {
+            return;
+          }
+          if (event.type === "workspaceRestored" && commitState.publication.view !== null) {
+            return;
+          }
+          if (event.type === "viewUpdated" && event.view === commitState.publication.view) {
+            return;
+          }
+          handleHostEvent(event, set, false);
+          return;
+        }
+        handleHostEvent(event, set, true);
+      };
+
+      const owner = installDraftOwner(
+        set,
+        { role: "host", adapter, persistenceId: config.persistenceId ?? null },
+        routeSignal,
+        { publishMode: "deferred", onHostEvent },
+      );
+      commitState.owner = owner;
+      if (endedInGap) {
+        commitState.ended = true;
+        endInstalledDraftOwner(set, owner);
+      }
+
+      if (!endedInGap && preparedView?.accepted && publication.acceptedDeckOwner) {
+        installedDeckRevision = publication.acceptedDeckOwner;
+      }
+
+      const notify = () => {
+        if (detached) {
+          const detachedOwner = detached;
+          queueMicrotask(() => {
+            const teardown = disposeDetachedOwner(detachedOwner, true);
+            retainDraftSessionTeardown(detachedPersistenceId(detachedOwner), teardown);
+          });
+        }
+        try {
+          releaseDetachedOwnerEffects(detached, "session");
+        } catch (observerError) {
+          console.warn("[multiplayerDraftStore] detached owner effect release failed:", observerError);
+        }
+        try {
+          replacedController?.abort();
+        } catch (observerError) {
+          console.warn("[multiplayerDraftStore] replaced controller abort failed:", observerError);
+        }
+        // An owner ended in the gap publishes nothing: the store already holds
+        // the reset state.
+        if (commitState.ended) return;
+        try {
+          onCommitted?.();
+        } catch (observerError) {
+          console.warn("[multiplayerDraftStore] host recovery onCommitted failed:", observerError);
+        }
+
+        replaceDraftSession(set, {
+          role: "host",
+          transport: "p2p",
+          phase: preparedView
+            ? preparedView.patch.phase
+            : (publication.status === "idle" ? "connecting" : hostStatusToPhase(publication.status)),
+          hostPersistenceId: config.persistenceId ?? null,
+          roomCode: publication.roomCode || null,
+          seatIndex: 0,
+          interactionGeneration: nextInteractionGeneration(),
+          ...(preparedView && publication.view
+            ? {
+                ...preparedView.patch,
+                ...workspaceFacades(preparedView.workspace, publication.view),
+                view: publication.view,
+                nativeReadings: nativeDraftReadingsOf(publication.view),
+                workspaceState: preparedView.workspace,
+              }
+            : {}),
+        });
+
+        if (preparedView?.accepted && lifecycleGeneration === owner.lifetime.generation) {
+          saveAcceptedSubmission(preparedView.accepted);
+        }
+        if (
+          preparedView?.publish
+          && installedDraftOwner === owner
+          && lifecycleGeneration === owner.lifetime.generation
+        ) {
+          void publishWorkspace(preparedView.workspace);
+        }
+        for (const event of bufferedEvents) {
+          if (event.type === "statusChanged") continue;
+          if (event.type === "roomCreated" && event.roomCode === publication.roomCode) continue;
+          if (installedDraftOwner === owner && lifecycleGeneration === owner.lifetime.generation) {
+            handleHostEvent(event, set, false);
+          }
+        }
+      };
+
+      return notify;
+    };
+
+    return { locator, commit };
+  };
+
+  const block = (error: unknown) => {
+    phase = "compensating";
+    if (installedDraftOwner === predecessorOwner && startLifecycleGeneration === lifecycleGeneration) {
+      blockedHostInstallation = { ownerGeneration: predecessorOwner?.lifetime.generation ?? null };
+      const message = error instanceof Error ? error.message : String(error);
+      set({ error: message, pickInteractionLocked: true });
+    }
+  };
+
+  const predecessor = predecessorOwner?.role === "host" ? predecessorOwner.adapter : null;
+  const installation: DraftPodHostInstallation = {
+    predecessor,
+    enter,
+    isPreparingCurrent,
+    prepare,
+    isPublishedCurrent,
+    beginCommit: () => {
+      committing = true;
+    },
+    block,
+  };
+
+  try {
+    await adapter.initialize(
+      {
+        ...config,
+        signal: lifecycleSignal(attemptController),
+      },
+      installation,
+    );
+  } catch (error) {
+    clearStartingHandle();
+    stopAbandonListeners();
+    stopBuffering();
+    // A failure after the point of no return: the attempt did not commit, so
+    // a trigger that arrived meanwhile applies to the provisional host now.
+    committing = false;
+    if (abandonDeferred) abandonProvisional();
+    if (!commitState.committed) {
+      await disposeHostAdapter(adapter, true);
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (error instanceof Draft27IncompatibilityError) {
+        return { status: "incompatible", errorMessage };
+      }
+      if (error instanceof UnreadableSavedDraftError) {
+        return { status: "unreadable", errorMessage };
+      }
+      if (attemptSignal?.aborted || routeSignal?.aborted) {
+        return { status: "aborted" };
+      }
+      if (!isStoreLifetimeCurrent() || !isRouteCurrent()) {
+        return { status: "superseded" };
+      }
+      if (!allowOfflineDuringInit && getEffectiveOffline()) {
+        return { status: "offline" };
+      }
+      return { status: "failed", errorMessage };
+    }
+  } finally {
+    clearStartingHandle();
+    initialPublication = false;
+    stopAbandonListeners();
+    stopBuffering();
+  }
+
+  if (!commitState.committed || !commitState.owner) {
+    await disposeHostAdapter(adapter, true);
+    if (attemptSignal?.aborted || routeSignal?.aborted) return { status: "aborted" };
+    if (!isStoreLifetimeCurrent() || !isRouteCurrent()) return { status: "superseded" };
+    if (!allowOfflineDuringInit && getEffectiveOffline()) return { status: "offline" };
+    return { status: "failed", errorMessage: "Draft host installation did not commit" };
+  }
+
+  if (
+    installedDraftOwner === commitState.owner
+    && lifecycleGeneration === commitState.owner.lifetime.generation
+  ) {
+    return { status: "installed" };
+  }
+  if (commitState.ended && (attemptSignal?.aborted || routeSignal?.aborted)) return { status: "aborted" };
+  return { status: "superseded" };
 }
 
 /**
@@ -2957,10 +3694,28 @@ async function openNativeOwner(
   const epoch = advanceDraftAdapterEpoch("replaced");
   // A reset ends the lifecycle this start waits in, and supersedes no attempt.
   const waitingGeneration = lifecycleGeneration;
-  const previous = detachInstalledDraftOwner();
-  const previousTeardown = disposeDetachedOwner(previous, true);
-  retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
   try {
+    while (activeHostInstallations > 0) {
+      await hostInstallationSettlement;
+      if (
+        epoch !== draftAdapterEpoch
+        || waitingGeneration !== lifecycleGeneration
+        || !isCurrentProvisional(provisional)
+        || signal?.aborted
+      ) {
+        clearAbandonedPresentation(set, epoch, waitingGeneration);
+        return { status: "superseded" };
+      }
+      if (getEffectiveOffline()) {
+        if (!clearAbandonedPresentation(set, epoch, waitingGeneration, { error: DRAFT_OFFLINE_ERROR })) {
+          set({ error: DRAFT_OFFLINE_ERROR });
+        }
+        return { status: "failed", error: DRAFT_OFFLINE_ERROR };
+      }
+    }
+    const previous = detachInstalledDraftOwner();
+    const previousTeardown = disposeDetachedOwner(previous, true);
+    retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
     if (previous) await previousTeardown;
   } finally {
     settleProvisional(provisional);
@@ -3170,7 +3925,9 @@ export const useMultiplayerDraftStore = create<
     // Provisional from here: a leave or a later attempt supersedes it. It
     // supersedes other attempts only once it begins to act, below.
     const provisionalOwner = registerProvisionalOwner();
-    const isCurrentRecovery = () => attempt.isCurrent() && isCurrentProvisional(provisionalOwner);
+    const generation = resetCount;
+    const isCurrentRecovery = () => attempt.isCurrent() && isCurrentProvisional(provisionalOwner)
+      && generation === resetCount;
     try {
       // The check runs before anything is detached, so a typed refusal, or a
       // check that cannot answer, leaves an installed owner untouched.
@@ -3200,164 +3957,63 @@ export const useMultiplayerDraftStore = create<
       // the captured lifecycle protocol.
       const installed = installedDraftOwner;
       if (installed?.role === "host" && installed.persistenceId === attempt.config.persistenceId) {
-        return "resumed";
+        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
       }
 
       // The recovery begins to act here: it allocates the host that will
       // replace the installed owner, so other pending attempts end.
       supersedeOtherProvisionalOwners(provisionalOwner);
 
-      // Recovery must not borrow `hostDraft`: that normal new-host path
-      // intentionally detaches its predecessor before it allocates its next
-      // adapter.  Keep B local through its allocation. The one synchronous
-      // ownership handoff below comes before B restores a saved draft session
-      // or, when the record carries none, after B has initialized.
-      const provisional = new DraftPodHostAdapter();
-      const bufferedEvents: DraftPodHostEvent[] = [];
-      const stopBuffering = provisional.onEvent((event) => bufferedEvents.push(event));
-      const disposeProvisional = async () => {
-        stopBuffering();
-        await disposeHostAdapter(provisional, true);
-      };
-      // An attempt abandoned before its handover ends B at once, which closes any
-      // peer B has open, and the next attempt for this saved pod waits for that.
-      // Either its caller's signal or its supersession abandons it.
-      const stopAbandonListeners = () => {
-        attempt.config.signal?.removeEventListener("abort", abandonProvisional);
-        provisionalOwner.controller.signal.removeEventListener("abort", abandonProvisional);
-      };
-      const abandonProvisional = () => {
-        stopAbandonListeners();
-        retainDraftSessionTeardown(attempt.config.persistenceId ?? null, disposeProvisional());
-      };
-      attempt.config.signal?.addEventListener("abort", abandonProvisional, { once: true });
-      provisionalOwner.controller.signal.addEventListener("abort", abandonProvisional, { once: true });
+      // A retained teardown belongs to an earlier, already-detached owner or an
+      // abandoned attempt of this exact persistence source. Waiting for it does
+      // not touch live A; it only prevents B from racing that peer's release.
+      await claimDraftSessionOwner(attempt.config.persistenceId);
+      if (attempt.config.signal?.aborted) return "aborted";
+      if (!isCurrentRecovery()) return "superseded";
+      if (getEffectiveOffline()) return "offline";
 
-      // The fenced commit: detach the installed owner, install B through the
-      // shared install step (which binds B to the route signal and publishes its
-      // session), then deliver its buffered events. It contains no await.
-      let committedEpoch: number | null = null;
-      let committedGeneration: number | null = null;
-      const commit = (): { owner: AbortController; previousTeardown: Promise<void> } => {
-        stopAbandonListeners();
-        stopBuffering();
-        settleProvisional(provisionalOwner);
-        const epoch = advanceDraftAdapterEpoch("replaced");
-        committedEpoch = epoch;
-        const previous = detachInstalledDraftOwner();
-        const owner = installDraftOwner(
-          set,
-          { role: "host", adapter: provisional, persistenceId: attempt.config.persistenceId ?? null },
-          attempt.routeSignal,
-        );
-        committedGeneration = owner.lifetime.generation;
-        attempt.onCommitted?.();
-        // The wrapper emitted only into the private buffer while B was
-        // provisional. Deliver those events only after the fenced install.
-        for (const event of bufferedEvents) handleHostEvent(event, set);
+      const predecessorOwner = installedDraftOwner;
+      if (predecessorOwner?.role === "host" && predecessorOwner.persistenceId === attempt.config.persistenceId) {
+        return isCurrentOwnerBlocked() ? "initializationFailure" : "resumed";
+      }
 
-        const previousTeardown = disposeDetachedOwner(previous, true);
-        retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
-        return { owner: owner.lifetime.controller, previousTeardown };
-      };
-
-      // Called by B's initialization before its first write to the draft
-      // engine session: the attempt's last checks, the commit, then the retired
-      // owner's teardown, which closes its persistence and drains its saves.
-      const handover = async (): Promise<AbortSignal> => {
-        if (attempt.config.signal?.aborted || !isCurrentRecovery() || getEffectiveOffline()) {
-          throw new Error("Draft pod host recovery ended before its handover");
-        }
-        const { owner, previousTeardown } = commit();
-        await previousTeardown;
-        return owner.signal;
-      };
-
-      // After the handover the retired owner is not reinstated. A restore that
-      // fails ends B as well, with its saved session kept. That ends B with no
-      // successor, so a leave still waiting for B keeps waiting. A reset that
-      // ended B's lifecycle has published its own state, so B is only disposed.
-      const endCommittedRecovery = async () => {
-        if (
-          installedHost() === provisional &&
-          committedEpoch === draftAdapterEpoch &&
-          committedGeneration === lifecycleGeneration
-        ) {
-          advanceDraftAdapterEpoch("ended");
-          const detached = detachInstalledDraftOwner();
-          set(initialState);
-          const teardown = disposeDetachedOwner(detached, true);
-          retainDraftSessionTeardown(detachedPersistenceId(detached), teardown);
-          await teardown;
-        } else {
-          await disposeHostAdapter(provisional, true);
-        }
-      };
-
-      try {
-        // A retained teardown belongs to an earlier, already-detached owner or an
-        // abandoned attempt of this exact persistence source. Waiting for it does
-        // not touch live A; it only prevents B from racing that peer's release.
-        await claimDraftSessionOwner(attempt.config.persistenceId);
-        if (attempt.config.signal?.aborted) {
-          await disposeProvisional();
-          return "aborted";
-        }
-        if (!isCurrentRecovery()) {
-          await disposeProvisional();
-          return "superseded";
-        }
-        if (getEffectiveOffline()) {
-          await disposeProvisional();
-          return "offline";
-        }
-        await provisional.initialize({
+      const outcome = await installP2PHostThroughTransaction({
+        set,
+        config: {
           ...attempt.config,
           recovery: attempt.config.recovery
-            ? { ...attempt.config.recovery, isCurrent: isCurrentRecovery, handover }
+            ? { ...attempt.config.recovery, isCurrent: isCurrentRecovery }
             : undefined,
-        });
-      } catch (error) {
-        // Read as the failure lands: a reset, a leave or a successor that has
-        // ended B's lifecycle owns what the store shows.
-        const lifecycleEnded = committedGeneration !== null && committedGeneration !== lifecycleGeneration;
-        if (committedEpoch === null) await disposeProvisional();
-        else await endCommittedRecovery();
-        if (error instanceof Draft27IncompatibilityError) return "incompatible";
-        if (error instanceof UnreadableSavedDraftError) return "unreadable";
-        if (attempt.config.signal?.aborted) return "aborted";
-        if (lifecycleEnded || !isCurrentRecovery()) return "superseded";
-        if (getEffectiveOffline()) return "offline";
-        return "initializationFailure";
-      }
+        },
+        provisional: provisionalOwner,
+        predecessorOwner,
+        retirementMode: "at-commit",
+        expectedEpoch: draftAdapterEpoch,
+        routeSignal: attempt.routeSignal,
+        attemptSignal: attempt.config.signal,
+        isRouteCurrent: () => attempt.isCurrent(),
+        onCommitted: attempt.onCommitted,
+        allowOfflineDuringInit: false,
+      });
 
-      // B committed at its handover and has initialized. It is resumed unless
-      // its route, a later replacement or a reset has already ended it.
-      if (committedEpoch !== null) {
-        return installedHost() === provisional && committedGeneration === lifecycleGeneration
-          ? "resumed"
-          : "superseded";
+      switch (outcome.status) {
+        case "installed":
+          return "resumed";
+        case "incompatible":
+          return "incompatible";
+        case "unreadable":
+          return "unreadable";
+        case "aborted":
+          return "aborted";
+        case "superseded":
+          return "superseded";
+        case "offline":
+          return "offline";
+        case "failed":
+          return "initializationFailure";
+        default:
+          return assertNever(outcome);
       }
-
-      // A record without a draft session commits here. Every B non-commit
-      // outcome leaves A and its listener, durable source, credentials, outbox,
-      // and last admitted state untouched.  In particular, no await occurs after
-      // the final successful check and before the detach / install transition.
-      if (attempt.config.signal?.aborted) {
-        await disposeProvisional();
-        return "aborted";
-      }
-      if (!isCurrentRecovery()) {
-        await disposeProvisional();
-        return "superseded";
-      }
-      if (getEffectiveOffline()) {
-        await disposeProvisional();
-        return "offline";
-      }
-
-      void commit().previousTeardown;
-      return "resumed";
     } finally {
       settleProvisional(provisionalOwner);
     }
@@ -3376,86 +4032,98 @@ export const useMultiplayerDraftStore = create<
     const epoch = advanceDraftAdapterEpoch("replaced");
     // A reset ends the lifecycle this start waits in, and supersedes no attempt.
     const waitingGeneration = lifecycleGeneration;
-    const previous = detachInstalledDraftOwner();
-    const previousTeardown = disposeDetachedOwner(previous, true);
-    retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
     try {
+      while (activeHostInstallations > 0) {
+        await hostInstallationSettlement;
+        if (
+          epoch !== draftAdapterEpoch
+          || waitingGeneration !== lifecycleGeneration
+          || !isCurrentProvisional(provisional)
+          || config.signal?.aborted
+        ) {
+          clearAbandonedPresentation(set, epoch, waitingGeneration);
+          return { status: "superseded" };
+        }
+        if (getEffectiveOffline()) {
+          if (!clearAbandonedPresentation(set, epoch, waitingGeneration, { error: DRAFT_OFFLINE_ERROR })) {
+            set({ error: DRAFT_OFFLINE_ERROR });
+          }
+          return { status: "failed", error: DRAFT_OFFLINE_ERROR };
+        }
+      }
+
+      const previous = detachInstalledDraftOwner();
+      const previousTeardown = disposeDetachedOwner(previous, true);
+      retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
       if (previous) await previousTeardown;
       if (config.persistenceId) await claimDraftSessionOwner(config.persistenceId);
+
+      // A successor, a leave or a reset owns the session published now or next.
+      if (epoch !== draftAdapterEpoch || waitingGeneration !== lifecycleGeneration) {
+        return { status: "superseded" };
+      }
+      if (!isCurrentProvisional(provisional) || config.signal?.aborted) {
+        // A recovery, a leave or its route ended this start after it retired
+        // its predecessor, so no owner is installed and that session must not
+        // stay published.
+        replaceDraftSession(set, {});
+        return { status: "superseded" };
+      }
+      if (getEffectiveOffline()) {
+        // Replacement teardown was authorized before connectivity changed. This
+        // epoch now owns the detached lifecycle, so it must not leave the prior
+        // role/phase live after declining to construct its successor.
+        replaceDraftSession(set, { error: DRAFT_OFFLINE_ERROR });
+        return { status: "failed", error: DRAFT_OFFLINE_ERROR };
+      }
+
+      replaceDraftSession(set, {
+        role: "host",
+        transport: "p2p",
+        phase: "connecting",
+        hostPersistenceId: config.persistenceId ?? null,
+        seatIndex: 0,
+        interactionGeneration: nextInteractionGeneration(),
+      });
+
+      const outcome = await installP2PHostThroughTransaction({
+        set,
+        config,
+        provisional,
+        predecessorOwner: null,
+        retirementMode: "already-retired",
+        expectedEpoch: epoch,
+        routeSignal: config.signal,
+        attemptSignal: config.signal,
+        isRouteCurrent: () => true,
+        allowOfflineDuringInit: true,
+      });
+
+      if (outcome.status === "installed") {
+        return { status: "opened" };
+      }
+      if (epoch !== draftAdapterEpoch || waitingGeneration !== lifecycleGeneration) {
+        return { status: "superseded" };
+      }
+      if (outcome.status === "superseded" || outcome.status === "aborted") {
+        replaceDraftSession(set, {});
+        return { status: "superseded" };
+      }
+      if (outcome.status === "offline" || getEffectiveOffline()) {
+        replaceDraftSession(set, { error: DRAFT_OFFLINE_ERROR });
+        return { status: "failed", error: DRAFT_OFFLINE_ERROR };
+      }
+      set({
+        role: "host",
+        transport: "p2p",
+        phase: "error",
+        error: outcome.errorMessage,
+        pickInteractionLocked: isCurrentOwnerBlocked(),
+      });
+      return { status: "failed", error: get().error };
     } finally {
       settleProvisional(provisional);
     }
-    // A successor, a leave or a reset owns the session published now or next.
-    if (epoch !== draftAdapterEpoch || waitingGeneration !== lifecycleGeneration) return { status: "superseded" };
-    if (!isCurrentProvisional(provisional)) {
-      // A recovery superseded this start after it retired its predecessor, so
-      // no owner is installed and the predecessor's session must not stay published.
-      replaceDraftSession(set, {});
-      return { status: "superseded" };
-    }
-    if (config.signal?.aborted) {
-      // No newer call has started, so the session this call ended must not stay published.
-      replaceDraftSession(set, {});
-      return { status: "superseded" };
-    }
-    if (getEffectiveOffline()) {
-      // Replacement teardown was authorized before connectivity changed. This
-      // epoch now owns the detached lifecycle, so it must not leave the prior
-      // role/phase live after declining to construct its successor.
-      replaceDraftSession(set, { error: DRAFT_OFFLINE_ERROR });
-      return { status: "failed", error: DRAFT_OFFLINE_ERROR };
-    }
-
-    const adapter = new DraftPodHostAdapter();
-    const owner = installDraftOwner(
-      set,
-      { role: "host", adapter, persistenceId: config.persistenceId ?? null },
-      config.signal,
-    );
-    const { controller, generation } = owner.lifetime;
-    const isCurrentOwner = () => installedDraftOwner === owner
-      && epoch === draftAdapterEpoch
-      && generation === lifecycleGeneration;
-
-    let initialized = false;
-    try {
-      await adapter.initialize({ ...config, signal: lifecycleSignal(controller) });
-      initialized = true;
-      if (!isCurrentOwner()) return { status: "superseded" };
-      if (config.persistenceId) {
-        const view = get().view;
-        const phase = view ? activePhaseForDraftView(view) ?? "lobby" : "lobby";
-        saveActiveDraftPod({
-          id: config.persistenceId,
-          roomCode: adapter.roomCode ?? config.preferredRoomCode ?? "",
-          kind: config.kind,
-          podSize: config.podSize,
-          hostDisplayName: config.hostDisplayName,
-          tournamentFormat: config.tournamentFormat,
-          podPolicy: config.podPolicy,
-          phase,
-          pickCount: view?.pool.length ?? 0,
-          updatedAt: Date.now(),
-        });
-      }
-      return { status: "opened" };
-    } catch {
-      // The adapter reports the error while it is current. A late failure is
-      // deliberately silent: its event gate was detached by the new owner.
-    } finally {
-      if (!isCurrentOwner()) {
-        owner.lifetime.route?.signal.removeEventListener("abort", owner.lifetime.route.listener);
-        await disposeHostAdapter(adapter, true);
-      } else if (!initialized || adapter.status === "error") {
-        detachInstalledDraftOwner();
-        await disposeHostAdapter(adapter, true);
-        if (epoch === draftAdapterEpoch && generation === lifecycleGeneration && getEffectiveOffline()) {
-          replaceDraftSession(set, { error: DRAFT_OFFLINE_ERROR });
-        }
-      }
-    }
-    if (epoch !== draftAdapterEpoch || generation !== lifecycleGeneration) return { status: "superseded" };
-    return { status: "failed", error: get().error };
   },
 
   joinDraft: async (config, { failureReport = "store", standsOn = null, ownerSignal = config.signal } = {}) => {
@@ -3482,10 +4150,27 @@ export const useMultiplayerDraftStore = create<
     const epoch = advanceDraftAdapterEpoch("replaced");
     // See hostDraft: a reset ends the lifecycle this join waits in.
     const waitingGeneration = lifecycleGeneration;
-    const previous = detachInstalledDraftOwner();
-    const previousTeardown = disposeDetachedOwner(previous, true);
-    retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
     try {
+      while (activeHostInstallations > 0) {
+        await hostInstallationSettlement;
+        if (
+          epoch !== draftAdapterEpoch
+          || waitingGeneration !== lifecycleGeneration
+          || !isCurrentProvisional(provisional)
+          || config.signal?.aborted
+        ) {
+          clearAbandonedPresentation(set, epoch, waitingGeneration);
+          return { status: "superseded" };
+        }
+        if (getEffectiveOffline()) {
+          const patch = failureReport === "store" ? { error: DRAFT_OFFLINE_ERROR } : {};
+          if (!clearAbandonedPresentation(set, epoch, waitingGeneration, patch) && failureReport === "store") set(patch);
+          return { status: "failed", error: DRAFT_OFFLINE_ERROR };
+        }
+      }
+      const previous = detachInstalledDraftOwner();
+      const previousTeardown = disposeDetachedOwner(previous, true);
+      retainDraftSessionTeardown(detachedPersistenceId(previous), previousTeardown);
       if (previous) await previousTeardown;
     } finally {
       settleProvisional(provisional);
@@ -3609,7 +4294,9 @@ export const useMultiplayerDraftStore = create<
       // Provisional while it reads its seat: a leave or a later attempt
       // supersedes it. It supersedes nobody itself; its join does, on entry.
       const provisional = registerProvisionalOwner();
-      const isCurrentResume = () => isCurrent() && isCurrentProvisional(provisional);
+      const generation = resetCount;
+      const isCurrentResume = () => isCurrent() && isCurrentProvisional(provisional)
+        && generation === resetCount;
       try {
         let session: Awaited<ReturnType<typeof loadDraftGuestSession>>;
         try {
@@ -3708,7 +4395,9 @@ export const useMultiplayerDraftStore = create<
     // Provisional until its handoff: a leave or a later attempt supersedes it.
     // It supersedes other attempts only once it begins to act, below.
     const provisional = registerProvisionalOwner();
-    const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted;
+    const generation = resetCount;
+    const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted
+      && generation === resetCount;
     // The preference as this reattach begins, before its first await: a mode
     // picked at any later point of it is newer than the board of a match its
     // answer announces. Only this resume's handoff passes it on.
@@ -3811,6 +4500,18 @@ export const useMultiplayerDraftStore = create<
       if (getEffectiveOffline()) {
         abandon();
         return { status: "offline" };
+      }
+
+      while (activeHostInstallations > 0) {
+        await hostInstallationSettlement;
+        if (!isCurrentResume()) {
+          abandon();
+          return { status: "superseded" };
+        }
+        if (getEffectiveOffline()) {
+          abandon();
+          return { status: "offline" };
+        }
       }
 
       // The pointer goes first, and only over the pointer this resume read: a
@@ -4057,12 +4758,12 @@ export const useMultiplayerDraftStore = create<
     installWorkspace({ view: state.view, base: next, publish: true });
   },
 
-  addBasicLand: (name) => {
+  addBasicLand: (name, stack) => {
     const state = get();
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
       || draftViewPresentation(state.view).isReadOnly) return false;
     // The engine's capacity, read on the repaired workspace the addition joins.
-    const base = addWorkspaceAddition(state.workspaceState, state.view, name);
+    const base = addWorkspaceAddition(state.workspaceState, state.view, name, stack);
     if (base === null) return false;
     installWorkspace({ view: state.view, base, publish: true });
     return true;
@@ -4085,27 +4786,30 @@ export const useMultiplayerDraftStore = create<
 
   retryWorkspaceSync: async () => {
     const state = get();
+    if (state.pickInteractionLocked || hostInstallationToken !== null || isCurrentOwnerBlocked()) return;
     if (!state.view || !state.workspaceState || draftViewPresentation(state.view).isReadOnly) return;
     await publishWorkspace(reconcileDraftWorkspace(state.workspaceState, state.view).workspace);
   },
 
   setIntergameWorkspaceState: (next) => {
     const state = get();
-    if (draftPodScreen(state) !== "betweenGames" || !state.view || !state.intergameWorkspaceState) return;
+    if (draftPodScreen(state) !== "betweenGames" || !state.view || !state.intergameWorkspaceState) return false;
     const workspace = reconcileDraftWorkspace(next, state.view).workspace;
-    if (workspace === state.intergameWorkspaceState) return;
-    set({ intergameWorkspaceState: workspace });
+    if (workspace !== state.intergameWorkspaceState) set({ intergameWorkspaceState: workspace });
+    return true;
   },
 
   submitDeck: async (commanders = [], companion = null) => {
-    const { role, view, workspaceState } = get();
-    if (!view || !workspaceState) return;
+    const state = get();
+    if (deckConfirmationRefused()) throw new DraftDeckNotSubmittedError();
+    const { role, view, workspaceState } = state;
+    if (!view || !workspaceState) throw new DraftDeckNotSubmittedError();
     // The engine's repair of the saved workspace is what any submission binds.
     const workspace = reconcileDraftWorkspace(workspaceState, view).workspace;
 
     const native = installedNative();
     if (native) {
-      if (!view.deck_submission_open) return;
+      if (!view.deck_submission_open) throw new DraftDeckNotSubmittedError();
       const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
       // CR 100.4b: the registration the saved deck records, as the engine
       // resolves it (`null`, and so no autosave, while it is not prepared).
@@ -4142,9 +4846,9 @@ export const useMultiplayerDraftStore = create<
     }
     const owner = installedDraftOwner;
     const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
-    if (!adapter) return;
+    if (!adapter) throw new DraftDeckNotSubmittedError();
     if (usesExactP2PDraftDecks(view)) {
-      if (!view.deck_submission_open) return;
+      if (!view.deck_submission_open) throw new DraftDeckNotSubmittedError();
       const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
       // CR 100.4b: the sideboard the engine registers with these exact copies.
       const registration = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
@@ -4155,7 +4859,11 @@ export const useMultiplayerDraftStore = create<
       const { printings } = await submitDeckList({
         main_deck: mainDeck, sideboard, commander: capturedCommanders, companion: companion ? [companion] : [],
       });
-      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
+      // The metadata await can outlast the owner or a recovery's lock: the same
+      // refusal that stopped the confirmation at its start stops it here.
+      if (installedDraftOwner !== owner || lifecycleGeneration !== generation || deckConfirmationRefused()) {
+        throw new DraftDeckNotSubmittedError();
+      }
       await adapter.submitDeck(mainDeck, capturedCommanders, companion ?? undefined, {
         copySelection: mainCopySelection, printings,
       });
@@ -4203,7 +4911,9 @@ export const useMultiplayerDraftStore = create<
   },
 
   launchCommanderGame: async (navigate) => {
-    const { role, view, seatIndex, roomCode } = get();
+    const state = get();
+    if (state.pickInteractionLocked || hostInstallationToken !== null || isCurrentOwnerBlocked()) return;
+    const { role, view, seatIndex, roomCode } = state;
     const hostAdapter = installedHost();
     if (
       role !== "host" ||
@@ -4885,13 +5595,18 @@ export const useMultiplayerDraftStore = create<
       rememberLaunch(get().matchPairing);
       return get().startMatchAttempt(signal);
     }
-    const meta = loadActiveDraftPod();
-    if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
-    const persisted = await loadDraftHostSession(meta.id);
+    const stored = loadActiveDraftPod();
+    if (!stored) return { status: "unavailable" };
+    const { pod: meta, loaded: persisted } = await resolveActiveDraftPod(stored, loadDraftHostSession);
+    if (meta.kind !== "Premier" && meta.kind !== "Sealed") return { status: "unavailable" };
     if (!isCurrent() || persisted.type !== "admitted" || !persisted.session.matchLaunches?.some(({ launch, seat }) =>
       seat === 0 && isDraftRoomLaunchForRoute(launch, gameId, seat))) return { status: "unavailable" };
     const outcome = await get().resumeHostedDraft({
-      isCurrent: () => isCurrent() && loadActiveDraftPod()?.id === meta.id,
+      isCurrent: () => {
+        if (!isCurrent()) return false;
+        const current = loadActiveDraftPod()?.id;
+        return current === stored.id || current === meta.id;
+      },
       onCommitted: captureInstalledOwner,
       config: {
         poolInput: persisted.session.poolInput,
@@ -4954,6 +5669,8 @@ export const useMultiplayerDraftStore = create<
     );
     // A pod session already detached has no pod left to host or report this match.
     if (!activeWorkspaceAdapter() && recovery?.source !== "retainedGuest") return { status: "unavailable" };
+    // A host that has lost its storage authority cannot keep this match's result, so it opens no room.
+    if (installedDraftOwner?.role === "host" && isCurrentOwnerBlocked()) return { status: "unavailable" };
     if (matchStartInFlight && sameMatchAttempt(matchStartInFlight.launch, matchPairing)
       && !matchStartInFlight.abort.signal.aborted) return { status: "unavailable" };
 
@@ -5583,6 +6300,12 @@ export const useMultiplayerDraftStore = create<
     // Moved as the leave begins, before any await, so an exit reads its own
     // leave's generation right after calling it.
     draftOwnerGeneration += 1;
+    const startingHost = !installedDraftOwner
+      && startingHostSettlement !== null
+      && startingHostSettlement.epoch === draftAdapterEpoch
+      && startingHostSettlement.generation === lifecycleGeneration
+      ? startingHostSettlement
+      : null;
     // Then, before any read or await: every attempt that has not installed an
     // owner ends here, whether it is still reading, allocating or waiting for
     // its predecessor's teardown. The installed owner is this leave's own.
@@ -5674,7 +6397,19 @@ export const useMultiplayerDraftStore = create<
       return;
     }
 
-    const wait = leaveWait(owner, preserveRecovery, cleanup);
+    if (owner) {
+      while (activeHostInstallations > 0) {
+        await settleUnlessReplaced(hostInstallationSettlement, replaced);
+        if (!isCurrent()) {
+          disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
+          return;
+        }
+      }
+    }
+
+    const wait = leaveWait(owner, preserveRecovery, cleanup)
+      ?? startingHost?.dispose(preserveRecovery)
+      ?? null;
     if (wait) await settleUnlessReplaced(wait, replaced);
     const roomCleanup = pending?.completion ?? terminalCleanup;
     if (roomCleanup) await roomCleanup;
@@ -5693,6 +6428,7 @@ export const useMultiplayerDraftStore = create<
     disposeMatchAdapter(set);
 
     if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
+    if (installedDraftOwner === null) blockedHostInstallation = null;
     replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
   },
 
@@ -5702,6 +6438,8 @@ export const useMultiplayerDraftStore = create<
     for (const responder of draftCloseResponders.values()) responder.finish();
     redirectedHostDeparture = null;
     for (const attempt of pendingCloseResponders.keys()) attempt.abort.abort();
+    blockedHostInstallation = null;
+    resetCount += 1;
     beginDraftLifecycle();
     disposeMatchAdapter(set);
     replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
@@ -5828,68 +6566,35 @@ async function runNativeHostCommand(
 function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDraftDeckOwner): void {
   if (exclusivePickToken) return;
   const generation = lifecycleGeneration;
-  const presentation = draftViewPresentation(view);
   const state = useMultiplayerDraftStore.getState();
+  const owner = installedDraftOwner;
   const restored = restoredWorkspace?.generation === lifecycleGeneration ? restoredWorkspace : null;
   restoredWorkspace = null;
-  const retained = installedDeckRevision?.copySelection !== undefined
-    && acceptedDeckOwner && acceptedDeckOwner.revision <= installedDeckRevision.revision;
-  const base = (retained ? state.workspaceState : restored?.state ?? state.workspaceState)
-    ?? createDraftWorkspaceState();
-  // Cards can arrive on this path with no placement resolved for them: the host
-  // decides for a timed-out seat and broadcasts the result, a guest receives
-  // every one of its own shared-stack takes this way, and a reconnect or a
-  // resume arrives holding a whole pool at once. Same treatment as the decision
-  // path, for the same reason — otherwise they land in column 0.
-  const workspace = placeArrivingPoolCards(
-    reconcileDraftWorkspace(base, view).workspace,
-    unplacedPoolIds(base, view.pool),
-    view.pool,
-    view.pool_groups,
-    getArrivingCardBoardPreferences(),
-  );
-  const accepted = prepareAcceptedDeckOwner(acceptedDeckOwner, view, workspace);
-  const exactWorkspace = acceptedDeckOwner?.copySelection !== undefined ? accepted?.workspace : null;
-  const publish = !exactWorkspace && !retained && !presentation.isReadOnly && (restored !== null
-    ? (restored.state === null ? view.pool.length > 0 : workspace !== base)
-    : workspace !== state.workspaceState);
+  const prepared = prepareEventViewPublication({
+    view,
+    acceptedDeckOwner,
+    baseState: state.workspaceState,
+    restoredState: restored ? restored.state : undefined,
+    currentDeckRevision: installedDeckRevision,
+    seatIndex: owner?.role === "host" ? 0 : state.seatIndex,
+    isNative: !owner || owner.role === "native",
+    consumePendingNamesOnly: true,
+  });
+  if (prepared.accepted && acceptedDeckOwner) {
+    installedDeckRevision = acceptedDeckOwner;
+  }
   installWorkspace({
     view,
-    base: exactWorkspace ?? workspace,
-    publish,
-    patch: {
-      phase: presentation.podPhase,
-      // Only overwrite the clock when the view actually carries one. A view
-      // NEVER does on the P2P path -- `draft-core` publishes
-      // `timer_remaining_ms: None` on every view it builds, and the countdown
-      // is a host-side JS timer delivered by `timerTick`. Coalescing to `null`
-      // here therefore wiped the clock on every broadcast, and `startPickTimer`
-      // re-arms on each applied decision and is immediately followed by
-      // `broadcastViews()` -- so the timer unmounted and remounted once per
-      // turn, shifting the rows under the deciding player for ~1s of exactly
-      // the window `timerTick` exists to cover.
-      ...(typeof view.timer_remaining_ms === "number"
-        ? { timerRemainingMs: view.timer_remaining_ms }
-        : {}),
-      standings: view.standings ?? [],
-      currentRound: view.current_round ?? 0,
-      pairings: view.pairings ?? [],
-      // CR 702.139a: the host-accepted designation is authoritative, so a
-      // reload or rejoin that lost the local record (or whose replayed command
-      // is already acknowledged and cleared) restores it from the view. Only a
-      // PRESENT value is applied: an absent field never erases a designation,
-      // which `recordAcceptedSubmission` clears when an accepted resubmit
-      // drops the companion.
-      ...(!acceptedDeckOwner && !installedDeckRevision && typeof view.submitted_companion === "string"
-        ? { submittedCompanion: view.submitted_companion }
-        : {}),
-      ...(accepted ? acceptedSubmissionPatch(accepted) : {}),
-    },
+    base: prepared.workspace,
+    publish: prepared.publish,
+    patch: prepared.patch,
   });
-  if (accepted && generation === lifecycleGeneration) saveAcceptedSubmission(accepted);
+  if (prepared.accepted && generation === lifecycleGeneration) {
+    saveAcceptedSubmission(prepared.accepted);
+  }
 }
 
-function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
+function handleHostEvent(event: DraftPodHostEvent, set: SetFn, persistProgress = true): void {
   switch (event.type) {
     case "workspaceRestored":
       restoredWorkspace = {
@@ -5899,14 +6604,14 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       break;
     case "statusChanged":
       set({ phase: hostStatusToPhase(event.status) });
-      {
+      if (persistProgress) {
         const activePhase = activePhaseForHostStatus(event.status);
         if (activePhase) saveDraftPodProgress(activePhase);
       }
       break;
     case "roomCreated":
       set({ roomCode: event.roomCode });
-      updateActiveDraftPod({ roomCode: event.roomCode });
+      if (persistProgress) updateActiveDraftPod({ roomCode: event.roomCode });
       break;
     case "deckOwnerAccepted":
       installEventView(event.view, event.acceptedDeckOwner);
@@ -5914,8 +6619,10 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
     case "viewUpdated":
       {
         installEventView(event.view, event.acceptedDeckOwner);
-        const activePhase = activePhaseForDraftView(event.view);
-        if (activePhase) saveDraftPodProgress(activePhase, event.view);
+        if (persistProgress) {
+          const activePhase = activePhaseForDraftView(event.view);
+          if (activePhase) saveDraftPodProgress(activePhase, event.view);
+        }
       }
       break;
     case "lobbyUpdate":
@@ -5925,13 +6632,15 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       break;
     case "draftStarted": {
       installEventView(event.view);
-      const activePhase = activePhaseForDraftView(event.view);
-      if (activePhase) saveDraftPodProgress(activePhase, event.view);
+      if (persistProgress) {
+        const activePhase = activePhaseForDraftView(event.view);
+        if (activePhase) saveDraftPodProgress(activePhase, event.view);
+      }
       break;
     }
     case "draftComplete":
       set({ phase: "deckbuilding" });
-      saveDraftPodProgress("deckbuilding");
+      if (persistProgress) saveDraftPodProgress("deckbuilding");
       break;
     case "allDecksSubmitted":
       // Shape B: a documented no-op. This event fires for EVERY pod kind, so it
@@ -5963,7 +6672,7 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
         currentRound: event.round,
         pairings: event.pairings,
       });
-      saveDraftPodProgress("matchInProgress");
+      if (persistProgress) saveDraftPodProgress("matchInProgress");
       break;
     case "matchStart":
       // A pairing replaced by another match ends the start bound to the old one.
@@ -5992,7 +6701,7 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       // `currentRound` is engine-owned: `viewUpdated` and `pairingsGenerated`
       // both write it from engine state moments later.
       set({ phase: "pairing" });
-      saveDraftPodProgress("pairing");
+      if (persistProgress) saveDraftPodProgress("pairing");
       break;
     case "roundComplete":
       disposeMatchAdapter(set);
@@ -6029,7 +6738,7 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       break;
     case "bo3GameStarted":
       set({ phase: "matchInProgress", sideboardPrompt: null, playDrawPrompt: null, sideboardSubmitted: false });
-      saveDraftPodProgress("matchInProgress");
+      if (persistProgress) saveDraftPodProgress("matchInProgress");
       break;
     case "bo3SideboardPrompt":
       useMultiplayerDraftStore.getState().handleBetweenGamesPrompt(event);

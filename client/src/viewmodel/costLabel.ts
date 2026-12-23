@@ -40,6 +40,14 @@ export const SHARD_ABBREVIATION: Record<string, string> = {
   PhyrexianGreenWhite: "G/W/P", PhyrexianGreenBlue: "G/U/P",
 };
 
+/** Check wire fields before formatting a price, including an explicit zero. */
+export function isDisplayableManaCost(value: unknown): value is Extract<ManaCost, { type: "Cost" }> {
+  const cost = value as ManaCost | undefined;
+  return cost?.type === "Cost" && Number.isInteger(cost.generic) && cost.generic >= 0 && cost.generic <= 0xffff_ffff
+    && Array.isArray(cost.shards) && cost.shards.every((s) =>
+      typeof s === "string" && Object.hasOwn(SHARD_ABBREVIATION, s));
+}
+
 /** Convert a ManaCost to display-ready shard abbreviations (e.g., ["2", "U", "U"]). */
 export function manaCostToShards(cost: ManaCost): string[] {
   if (cost.type !== "Cost") return [];
@@ -810,6 +818,19 @@ export function additionalCostChoices(
 ): { title: string; options: AdditionalCostOption[] } {
   switch (cost.type) {
     case "Optional": {
+      const operand = cost.data?.cost;
+      if (!operand || typeof operand.type !== "string"
+        || (operand.type === "Mana" && !isDisplayableManaCost(operand.cost))) {
+        // Older saves can still be waiting for an unpayable replicate cost.
+        // Preserve the engine's decline index without formatting a mana price.
+        const restoredReplicate = origin === "Replicate" && operand?.type === "Mana"
+          && typeof operand.cost === "object" && operand.cost !== null
+          && "type" in operand.cost && operand.cost.type === "NoCost";
+        return {
+          title: i18n.t("game:cardChoice.discard.reason.additionalCost"),
+          options: restoredReplicate ? [{ id: "1", label: i18n.t("game:optionalCost.replicate.decline") }] : [],
+        };
+      }
       if (origin === "Replicate" && cost.data.cost.type !== "Mana") {
         return {
           title: timesKicked > 0
@@ -862,7 +883,8 @@ export function additionalCostChoices(
     }
     case "Kicker": {
       const first = cost.data.costs[0];
-      const label = first ? formatAbilityCost(first) : "kicker";
+      const label = first && (first.type !== "Mana" || isDisplayableManaCost(first.cost))
+        ? formatAbilityCost(first) : "kicker";
       if (timesKicked > 0) {
         // CR 702.33c/d: repeatable multikicker re-prompt — the spell has
         // already been kicked `timesKicked` times.
