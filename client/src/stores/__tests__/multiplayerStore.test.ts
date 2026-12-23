@@ -859,6 +859,19 @@ describe("multiplayerStore", () => {
     });
   });
 
+  it("keeps a remembered Tournament loop-detection choice", () => {
+    const normalized = normalizeRememberedHostConfig({
+      format: "Commander",
+      loopDetection: { type: "Tournament" },
+    });
+
+    expect(normalized?.loopDetection).toEqual({ type: "Tournament" });
+    expect(
+      normalizeRememberedHostConfig({ format: "Commander", loopDetection: { type: "Unknown" } })
+        ?.loopDetection,
+    ).toEqual({ type: "Off" });
+  });
+
   it("restores a remembered poison-counter threshold for a format with an individual threshold", () => {
     const normalized = normalizeRememberedHostConfig({
       format: "Commander",

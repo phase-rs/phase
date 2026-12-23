@@ -1351,12 +1351,16 @@ pub fn ability_usage_key(
 /// the ability through the rewrite (CR 602.5c). Non-carrier leaves are
 /// touched by neither rewrite nor dewording, so distinct bodies (two equip
 /// costs, reconfigure's attach vs unattach modes) still fingerprint apart.
+/// A spellbook instruction is fingerprinted without its list, which its text does
+/// not hold and an older save does not have.
+///
 /// The normalized triple prints as its canonical JSON `Value`
 /// (`serde_json::Map` is key-sorted, so the encoding is deterministic within
 /// a save-compatible binary — saves already fail closed across binaries).
 pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
+    let definition = super::effects::spellbook::ability_without_books(definition);
     let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
         &definition.effect,
@@ -1992,10 +1996,15 @@ fn casting_restriction_applies(
         // must not admit a later hand cast. The origin zone's owner is the
         // object's owner (CR 400.3).
         CastingRestriction::OnlyFromZones { .. } => {
-            let origin = state.objects.get(&source_id).map(|obj| CastOrigin {
-                zone: super::casting::pending_cast_origin_zone_for(state, source_id)
-                    .unwrap_or(obj.zone),
-                zone_owner: obj.owner,
+            // CR 707.12 + CR 113.6f: A copy of a card synthesized physically in
+            // exile carries its logical cast origin (`copied_from_zone`, both
+            // zone and zone owner); non-copy objects use their pending/live origin.
+            let origin = state.objects.get(&source_id).map(|obj| {
+                obj.copied_from_zone.unwrap_or_else(|| CastOrigin {
+                    zone: super::casting::pending_cast_origin_zone_for(state, source_id)
+                        .unwrap_or(obj.zone),
+                    zone_owner: obj.owner,
+                })
             });
             restriction_permits_cast_origin(restriction, player, origin)
         }

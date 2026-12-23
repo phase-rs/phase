@@ -2867,6 +2867,10 @@ pub struct SpellContext {
     /// viewer states: it is the ability's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
+    /// CR 113.7a: the card a copy showed when this ability was activated, or when this delayed
+    /// ability was created. Only the token lookup reads it, so no viewer gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<Box<PrintedCardRef>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -6548,6 +6552,14 @@ impl ResolvedAbility {
         self.context.announced_this_ability = this_ability.clone();
         for (_, child) in self.child_links_mut() {
             child.set_announced_this_ability_recursive(this_ability.clone());
+        }
+    }
+
+    /// CR 113.7a: keep the copied card with every branch of the ability.
+    pub(crate) fn set_copied_face_recursive(&mut self, face: Option<PrintedCardRef>) {
+        self.context.copied_face = face.clone().map(Box::new);
+        for (_, child) in self.child_links_mut() {
+            child.set_copied_face_recursive(face.clone());
         }
     }
 

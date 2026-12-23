@@ -405,6 +405,7 @@ fn a_replacement_that_leaves_a_non_aura_entrant_still_creates_the_token() {
         // The announcement is untouched by the replacement: the instruction
         // named a host and nothing bound it.
         attach_to: TokenHostRequest::Unbound,
+        copied_face: None,
     };
 
     let mut events = Vec::new();
@@ -472,6 +473,7 @@ fn an_unbound_aura_entrant_is_denied_at_the_apply_seam() {
         source_id: board.source,
         controller: P0,
         attach_to: TokenHostRequest::Unbound,
+        copied_face: None,
     };
 
     let mut events = Vec::new();

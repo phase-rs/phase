@@ -9659,15 +9659,18 @@ pub(crate) fn bound_comparators(
 }
 
 /// CR 603.4 / CR 604.1 / CR 614.1a / CR 611.2b: every comparison a functioning condition on
-/// `state` reads — over the surfaces the firewall's fire-time scan walks: functioning triggers,
-/// both replacement stores, functioning statics, and transient effects' conditions and
-/// durations.
-pub(crate) fn functioning_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+/// `state` reads — over the surfaces the firewall's fire-time scan walks: functioning triggers
+/// (the `triggers` part of each), both replacement stores, functioning statics, and transient
+/// effects' conditions and durations.
+pub(crate) fn functioning_comparators(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+) -> Vec<FunctioningComparator> {
     use crate::game::ability_scan as scan;
     let mut records = Vec::new();
     for (obj, def) in functioning_board_triggers(state) {
         let mut reads = Vec::new();
-        scan::trigger_definition_comparators(def, &mut reads);
+        scan::trigger_definition_comparators(def, triggers, &mut reads);
         records.extend(bound_comparators(state, obj.id, obj.controller, reads));
     }
     for (host, _, def) in loop_window_replacement_defs(state) {
@@ -9722,7 +9725,7 @@ pub(crate) fn functioning_comparators(state: &GameState) -> Vec<FunctioningCompa
 pub fn functioning_comparator_seats_for_tests(
     state: &GameState,
 ) -> Vec<(ObjectId, Option<PlayerId>)> {
-    functioning_comparators(state)
+    functioning_comparators(state, crate::game::ability_scan::DefinitionPart::Whole)
         .into_iter()
         .map(|record| (record.source, record.scoped))
         .collect()
@@ -11039,6 +11042,7 @@ mod tests {
     }
     use super::*;
     use crate::analysis::decision_template::ChoicePoint;
+    use crate::game::ability_scan::DefinitionPart;
     use crate::game::game_object::GameObject;
     use crate::types::ability::{AggregateFunction, TriggerDefinitionRef};
     use crate::types::actions::ReplacementAutoChoice;
@@ -20628,6 +20632,7 @@ mod tests {
         let flip = GameEvent::CoinFlipped {
             player_id: p0,
             won: true,
+            reading: None,
         };
         assert!(fires(minotaur, wins, flip), "reach: the win trigger fires");
         assert!((1..=20).all(|face| !fires(minotaur, wins, roll(p0, face))));
@@ -30307,10 +30312,11 @@ mod tests {
         let mut scenario = GameScenario::new_n_player(2, 7);
         let ward = scenario.add_real_card(PlayerId(1), "Ward of Bones", Zone::Battlefield, db);
         let runner = scenario.build();
-        let records: Vec<FunctioningComparator> = functioning_comparators(runner.state())
-            .into_iter()
-            .filter(|record| record.source == ward)
-            .collect();
+        let records: Vec<FunctioningComparator> =
+            functioning_comparators(runner.state(), DefinitionPart::Whole)
+                .into_iter()
+                .filter(|record| record.source == ward)
+                .collect();
         assert_eq!(records.len(), 8, "{records:?}");
         for pair in records.chunks(2) {
             assert_eq!(
@@ -30321,6 +30327,71 @@ mod tests {
             assert_eq!(pair[0].read, pair[1].read);
             assert_eq!(pair[0].controller, PlayerId(1));
         }
+    }
+
+    /// CR 603.4 + CR 603.8 + CR 608.2c: a trigger's `Gate` reads its intervening-if or, for a state
+    /// trigger, its trigger condition; `Whole` adds the conditions its effect reads as it resolves.
+    #[test]
+    fn a_trigger_gate_reads_its_intervening_if_but_not_its_effect_conditions() {
+        use crate::game::ability_scan::ComparatorRead;
+        use crate::game::scenario::GameScenario;
+        const MEREN: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
+        const FELIDAR: &str = "Vigilance (Attacking doesn't cause this creature to tap.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)\nAt the beginning of your upkeep, if you have 40 or more life, you win the game.";
+        const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+        const SPAWN: &str = "Spectacle {1}{B}{B} (You may cast this spell for its spectacle cost rather than its mana cost if an opponent lost life this turn.)\nFlying, trample\nAt the beginning of your upkeep, this creature deals 1 damage to each player. Then if you have 10 or less life, put a +1/+1 counter on this creature.";
+        const SCUTE: &str = "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature token. If you control six or more lands, create a token that's a copy of this creature instead.";
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        let meren = scenario
+            .add_creature_from_oracle(PlayerId(1), "Meren of Clan Nel Toth", 3, 4, MEREN)
+            .id();
+        let felidar = scenario
+            .add_creature_from_oracle(PlayerId(1), "Felidar Sovereign", 4, 6, FELIDAR)
+            .id();
+        let scute = scenario
+            .add_creature_from_oracle(PlayerId(1), "Scute Swarm", 1, 1, SCUTE)
+            .id();
+        let pianist = scenario
+            .add_creature_from_oracle(PlayerId(1), "Prismari Pianist", 2, 1, PIANIST)
+            .id();
+        let spawn = scenario
+            .add_creature_from_oracle(PlayerId(1), "Spawn of Mayhem", 4, 4, SPAWN)
+            .id();
+        let runner = scenario.build();
+        let reads = |source: ObjectId, part: DefinitionPart| -> Vec<ComparatorRead> {
+            functioning_comparators(runner.state(), part)
+                .into_iter()
+                .filter(|record| record.source == source)
+                .map(|record| record.read)
+                .collect()
+        };
+        assert_eq!(
+            reads(meren, DefinitionPart::Whole),
+            vec![ComparatorRead::Unstated]
+        );
+        assert_eq!(reads(meren, DefinitionPart::Gate), Vec::new());
+        let felidar_gate = reads(felidar, DefinitionPart::Gate);
+        assert!(
+            matches!(felidar_gate.as_slice(), [ComparatorRead::Stated(_)]),
+            "{felidar_gate:?}"
+        );
+        assert_eq!(reads(felidar, DefinitionPart::Whole), felidar_gate);
+        let scute_whole = reads(scute, DefinitionPart::Whole);
+        assert!(
+            matches!(scute_whole.as_slice(), [ComparatorRead::Stated(_)]),
+            "{scute_whole:?}"
+        );
+        assert_eq!(reads(scute, DefinitionPart::Gate), Vec::new());
+        assert_eq!(
+            reads(pianist, DefinitionPart::Whole),
+            vec![ComparatorRead::Unstated]
+        );
+        assert_eq!(reads(pianist, DefinitionPart::Gate), Vec::new());
+        let spawn_whole = reads(spawn, DefinitionPart::Whole);
+        assert!(
+            matches!(spawn_whole.as_slice(), [ComparatorRead::Stated(_)]),
+            "{spawn_whole:?}"
+        );
+        assert_eq!(reads(spawn, DefinitionPart::Gate), Vec::new());
     }
 
     /// CR 611.2b: Aquitect's Will ("Put a flood counter on target land. That land is an Island in
@@ -30342,7 +30413,10 @@ mod tests {
         }
         let will = scenario.add_real_card(PlayerId(0), "Aquitect's Will", Zone::Hand, db);
         let mut runner = scenario.build();
-        assert_eq!(functioning_comparators(runner.state()), Vec::new());
+        assert_eq!(
+            functioning_comparators(runner.state(), DefinitionPart::Whole),
+            Vec::new()
+        );
         runner.cast(will).target_objects(&[land]).resolve();
         assert_eq!(
             runner.state().transient_continuous_effects.len(),
@@ -30350,7 +30424,7 @@ mod tests {
             "reach: the type change is installed"
         );
         assert_eq!(
-            functioning_comparators(runner.state()),
+            functioning_comparators(runner.state(), DefinitionPart::Whole),
             vec![FunctioningComparator {
                 source: will,
                 controller: PlayerId(0),

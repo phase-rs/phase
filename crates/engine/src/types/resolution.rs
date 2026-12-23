@@ -1601,6 +1601,21 @@ impl ResolutionPosition {
     }
 }
 
+/// The unresolved ability a frame parks, if it parks one whole. `$as` is `as_ref` or `as_mut`.
+macro_rules! paused_ability {
+    ($frame:expr, $as:ident) => {
+        match $frame {
+            ResolutionFrame::AbilityContinuation(frame) => Some(frame.pending.chain.$as()),
+            ResolutionFrame::RepeatFor(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::RepeatUntil(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerPlayerZoneChoice(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerCategoryZoneChoice(frame) => Some(frame.pending.ability.$as()),
+            ResolutionFrame::OptionalEffect(frame) => Some(frame.ability.$as()),
+            _ => None,
+        }
+    };
+}
+
 impl ResolutionStack {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
@@ -5580,6 +5595,18 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    pub(crate) fn paused_abilities(&self) -> impl Iterator<Item = &ResolvedAbility> {
+        self.frames
+            .iter()
+            .filter_map(|frame| paused_ability!(frame, as_ref))
+    }
+
+    pub(crate) fn paused_abilities_mut(&mut self) -> impl Iterator<Item = &mut ResolvedAbility> {
+        self.frames
+            .iter_mut()
+            .filter_map(|frame| paused_ability!(frame, as_mut))
+    }
+
     /// CR 104.4b + CR 400.7: preserve pending choice membership when
     /// canonicalizing the object incarnations of a suspended resolution.
     pub(crate) fn for_each_choice_result_pin_mut(
@@ -6632,7 +6659,9 @@ impl ResolutionStack {
 /// order could decide wrongly is refused
 /// (`refuse_legacy_unstaged_battlefield_batches`); batches it had already
 /// staged still load.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 28;
+/// Version 29 preserves the call of a paused coin flip in the keep prompt.
+/// A v28 reader would drop it and resume a face-only flip with win/loss semantics.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
 
 /// The last writer that delivered some multi-member battlefield batches one
 /// member at a time, deciding each member's entry replacements after the previous
@@ -8150,6 +8179,7 @@ impl ResolutionStateWire {
             | 25
             | 26
             | LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
+            | 28
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -12487,6 +12517,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             })
             .expect("coin-flip frame owns its coin-flip prompt");
         assert_eq!(
@@ -12557,6 +12588,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             }),
             Err(ResolutionStackError::MultipleDirectChoiceOwners)
         );
@@ -12870,6 +12902,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let pending = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -12998,6 +13031,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let expected = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -13427,6 +13461,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let mut coin = restore_current_coin_flip_fixture(
             coin,
@@ -15481,7 +15516,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 28);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 29);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15499,6 +15534,7 @@ mod tests {
             25,
             26,
             LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION,
+            28,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15986,7 +16022,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16005,6 +16041,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(27, 26).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(28, 27).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(29, 28).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -16469,6 +16506,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         state.push_coin_flip_frame(PendingCoinFlip {
             source_id: ObjectId(7),
