@@ -4,7 +4,6 @@
 /// <reference lib="es2024.promise" />
 import { visibleHandCardPoint } from "./handCardClick.ts";
 import { GAME_Z } from "../src/constants/ui.ts";
-import { ARROW_HEAD_TIP_PROJECTION } from "../src/components/targeting/arrowVisuals.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
@@ -3467,34 +3466,21 @@ async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   }).toBeLessThan(0.75);
 }
 
-/** An attack arrow's visible tip (the path end plus the marker tip's projection along the end tangent) ends on the visible part of its target, or at most ARROW_ENDPOINT_GAP (6px at scale 1) short of it. */
+/** The tip of an attack arrow's head lies on the visible part of its target. */
 async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
   await expect.poll(async () => {
     const g = await targetGeometry(target);
-    const { x, y, left, right } = await arrow.evaluate((element, { id, tipProjection }) => {
-      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
-      const length = element.getTotalLength();
-      const pathEnd = element.getPointAtLength(length);
-      const before = element.getPointAtLength(Math.max(0, length - 1));
-      const dx = pathEnd.x - before.x;
-      const dy = pathEnd.y - before.y;
-      const magnitude = Math.hypot(dx, dy) || 1;
-      const strokeWidth = Number.parseFloat(getComputedStyle(element).strokeWidth);
-      const projection = tipProjection * strokeWidth;
+    const { x, y, left, right } = await arrow.evaluate((element, id) => {
+      const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
       const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
-      return {
-        x: pathEnd.x + (dx / magnitude) * projection,
-        y: pathEnd.y + (dy / magnitude) * projection,
-        left: box.left,
-        right: box.right,
-      };
-    }, { id: targetId, tipProjection: ARROW_HEAD_TIP_PROJECTION });
+      return { x: head.e, y: head.f, left: box.left, right: box.right };
+    }, targetId);
     const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
     const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
     return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
-  }).toBeLessThanOrEqual(6.75);
+  }).toBeLessThanOrEqual(0.75);
 }
 
 async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" | "bottom") {
@@ -3551,8 +3537,8 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
   const area = page.getByTestId("player-area-1");
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="131"]');
-  const arrows = page.locator('path[marker-end="url(#attack-arrow-head)"]');
-  await expect(arrows).toHaveCount(1); // The committed-attack path; the dark under-stroke has no head.
+  const arrows = page.locator("[data-arrow-key*='->']");
+  await expect(arrows).toHaveCount(1);
   await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
