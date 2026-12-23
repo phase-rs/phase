@@ -1611,7 +1611,11 @@ fn build_state_update_message(
         end_continuous_effect_offers,
         mana_payment_shortcut_actions,
         eliminated_players: eliminated.to_vec(),
-        log_entries: source.log_entries.to_vec(),
+        log_entries: server_core::filter_log_entries_for_player(
+            source.log_entries,
+            raw_state,
+            player,
+        ),
         spell_costs: actor_decision.map_or_else(HashMap::new, |d| d.spell_costs.clone()),
         legal_actions_by_object: actor_decision
             .map_or_else(HashMap::new, |d| object_action_payloads(d.by_object)),
@@ -1695,7 +1699,11 @@ fn build_spectator_state_update_message(
         end_continuous_effect_offers: Vec::new(),
         mana_payment_shortcut_actions: Vec::new(),
         eliminated_players,
-        log_entries: log_entries.to_vec(),
+        log_entries: server_core::filter_log_entries_for_player(
+            log_entries,
+            raw_state,
+            SPECTATOR_PLAYER_ID,
+        ),
         spell_costs: HashMap::new(),
         legal_actions_by_object: HashMap::new(),
         // CR 117.1: spectators have no action authority — empty by the same
@@ -59837,6 +59845,100 @@ mod pt_projection_tests {
                     .unwrap()
                     .contains("Grizzly Bears"));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod hidden_log_link_wire_tests {
+    use super::*;
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::types::identifiers::ObjectId;
+    use engine::types::log::LogSegment;
+    use engine::types::mana::ManaCost;
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+
+    /// Unsummon, verbatim Oracle text.
+    const UNSUMMON: &str = "Return target creature to its owner's hand.";
+
+    /// The object ids a `StateUpdate`'s log links the card name `name` to.
+    fn sent_log_links(message: &ServerMessage, name: &str) -> Vec<ObjectId> {
+        let ServerMessage::StateUpdate { log_entries, .. } = message else {
+            panic!("a StateUpdate, got {message:?}");
+        };
+        log_entries
+            .iter()
+            .flat_map(|entry| &entry.segments)
+            .filter_map(|segment| match segment {
+                LogSegment::CardName {
+                    name: card,
+                    object_id,
+                } if card == name => Some(*object_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 400.2: Unsummon returns Grizzly Bears to its owner's hand. The log of
+    /// that bounce still names the Bears in every `StateUpdate`, but only the
+    /// owner, who sees that hand, receives the link to the card in it; the
+    /// opponent's and a spectator's frames link the name to no card.
+    #[test]
+    fn a_state_update_log_links_no_card_the_viewer_cannot_see() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(unsummon).target_object(bears).commit();
+        let mut events = Vec::new();
+        let mut log_entries = Vec::new();
+        for _ in 0..4 {
+            if runner.state().stack.is_empty() {
+                break;
+            }
+            let result = runner
+                .act(GameAction::PassPriority)
+                .expect("Unsummon resolves");
+            events.extend(result.events);
+            log_entries.extend(result.log_entries);
+        }
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&bears].zone,
+            Zone::Hand,
+            "reach guard: the Bears are in their owner's hand"
+        );
+        let source = game_executor::StateUpdateSource {
+            revision: 2,
+            state,
+            events: events.as_slice().into(),
+            log_entries: &log_entries,
+            decision: None,
+            saying: false,
+        };
+        let key = server_core::FullSessionKey {
+            game_code: "LOGLNK".into(),
+            generation: 1,
+        };
+        let owner = build_state_update_message(&source, &key, P0, Vec::new(), &[]);
+        assert!(
+            sent_log_links(&owner, "Grizzly Bears").contains(&bears),
+            "reach guard: the owner's log links the Bears to the card in the hand"
+        );
+        let opponent = build_state_update_message(&source, &key, P1, Vec::new(), &[]);
+        let spectator =
+            build_spectator_state_update_message(&key, state, &events, &log_entries, 2).unwrap();
+        for (viewer, message) in [("opponent", opponent), ("spectator", spectator)] {
+            let links = sent_log_links(&message, "Grizzly Bears");
+            assert!(
+                !links.is_empty() && links.iter().all(|link| *link == ObjectId(0)),
+                "the {viewer}'s log names the Bears but links them to no card: {links:?}"
+            );
         }
     }
 }

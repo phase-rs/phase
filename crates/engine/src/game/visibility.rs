@@ -13,11 +13,12 @@ use crate::types::events::{
     EventSubject, GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView, RecordIdReach,
 };
 use crate::types::game_state::{
-    CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
-    LibraryKnowledgeStamp, PayCostKind, ProjectedStackSourceName, ReplacementChoiceKind,
+    CastOfferKind, DamageRow, DeferredSpellSacrifice, DigSecondKeepPrompt, DistributionScope,
+    GameState, LibraryKnowledgeStamp, PayCostKind, ProjectedStackSourceName, ReplacementChoiceKind,
     StackEntry, StackEntryKind, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
+use crate::types::log::{GameLogEntry, LogSegment};
 use crate::types::player::PlayerId;
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
@@ -5237,63 +5238,68 @@ pub fn filter_events_for_viewer(
     } else {
         HashSet::new()
     };
-    events
+    let mut projected: Vec<(usize, GameEvent)> = events
         .iter()
         .enumerate()
         .zip(hidden_search_viewers.iter())
         .filter(|((_, event), hidden_search_viewers)| {
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
-        .filter_map(|((index, event), _)| match event {
-            GameEvent::LibraryPileDisclosed(disclosure) => Some(GameEvent::LibraryPileDisclosed(
-                Box::new(disclosure.for_viewer((!spectator).then_some(viewer))),
-            )),
-            // CR 401.2: a revealed card that now sits in a library at a hidden
-            // position keeps its name (reveal order, no position) but loses the
-            // object id that would locate it in the projected library order.
-            // The disclosed occurrences are engine bookkeeping for the
-            // knowledge finalizer; no viewer receives them.
-            GameEvent::CardsRevealed {
-                player,
-                card_ids,
-                card_names,
-                occurrences: _,
-            } => Some(GameEvent::CardsRevealed {
-                player: *player,
-                card_ids: card_ids
-                    .iter()
-                    .copied()
-                    .filter(|id| !hidden_library.contains(id))
-                    .collect(),
-                card_names: card_names.clone(),
-                occurrences: Vec::new(),
-            }),
-            GameEvent::EffectResolved { .. } | GameEvent::Explored { .. } => {
-                let mut event = event.clone();
-                redact_hidden_library_event(&mut event, &hidden_library);
-                Some(event)
+        .filter_map(|((index, event), _)| {
+            match event {
+                GameEvent::LibraryPileDisclosed(disclosure) => {
+                    Some(GameEvent::LibraryPileDisclosed(Box::new(
+                        disclosure.for_viewer((!spectator).then_some(viewer)),
+                    )))
+                }
+                // CR 401.2: a revealed card that now sits in a library at a hidden
+                // position keeps its name (reveal order, no position) but loses the
+                // object id that would locate it in the projected library order.
+                // The disclosed occurrences are engine bookkeeping for the
+                // knowledge finalizer; no viewer receives them.
+                GameEvent::CardsRevealed {
+                    player,
+                    card_ids,
+                    card_names,
+                    occurrences: _,
+                } => Some(GameEvent::CardsRevealed {
+                    player: *player,
+                    card_ids: card_ids
+                        .iter()
+                        .copied()
+                        .filter(|id| !hidden_library.contains(id))
+                        .collect(),
+                    card_names: card_names.clone(),
+                    occurrences: Vec::new(),
+                }),
+                GameEvent::EffectResolved { .. } | GameEvent::Explored { .. } => {
+                    let mut event = event.clone();
+                    redact_hidden_library_event(&mut event, &hidden_library);
+                    Some(event)
+                }
+                // `causes` are engine bookkeeping for the observer matcher; no viewer
+                // receives them (same treatment as `CardsRevealed.occurrences`).
+                GameEvent::AbilityTriggered {
+                    stack_entry,
+                    source_id,
+                    controller,
+                    origin,
+                    ..
+                } => Some(GameEvent::AbilityTriggered {
+                    stack_entry: *stack_entry,
+                    source_id: *source_id,
+                    controller: *controller,
+                    origin: *origin,
+                    causes: Vec::new(),
+                }),
+                GameEvent::CardDrawn { .. } => {
+                    project_card_drawn_for_viewer(event, events, index, state, viewer)
+                }
+                other => Some(other.clone()),
             }
-            // `causes` are engine bookkeeping for the observer matcher; no viewer
-            // receives them (same treatment as `CardsRevealed.occurrences`).
-            GameEvent::AbilityTriggered {
-                stack_entry,
-                source_id,
-                controller,
-                origin,
-                ..
-            } => Some(GameEvent::AbilityTriggered {
-                stack_entry: *stack_entry,
-                source_id: *source_id,
-                controller: *controller,
-                origin: *origin,
-                causes: Vec::new(),
-            }),
-            GameEvent::CardDrawn { .. } => {
-                project_card_drawn_for_viewer(event, events, index, state, viewer)
-            }
-            other => Some(other.clone()),
+            .map(|event| (index, event))
         })
-        .map(|mut event| {
+        .map(|(index, mut event)| {
             match &mut event {
                 GameEvent::ZoneChanged { record, .. }
                 | GameEvent::CreatureExploited { record, .. } => {
@@ -5304,9 +5310,440 @@ pub fn filter_events_for_viewer(
             }
             redact_face_down_zone_change_event(&mut event, state, viewer, spectator);
             redact_spell_cast_event(&mut event, state, Some(viewer));
-            event
+            (index, event)
         })
+        .collect();
+    redact_hidden_occurrences_in_batch(
+        &mut projected,
+        state,
+        (!spectator).then_some(viewer),
+        &hidden_search_viewers,
+    );
+    redact_hidden_record_members_in_batch(&mut projected, state, (!spectator).then_some(viewer));
+    projected.into_iter().map(|(_, event)| event).collect()
+}
+
+/// CR 400.2 + CR 401.2: `viewer`'s copy of the game log. The log engine
+/// already decides which card names are public, so every row keeps its text,
+/// but a name no longer links to a card this viewer's state projection hides
+/// (`IdentityProjection::Hidden`: a card in a hand or library it can't look
+/// at). That link would pair the public name with the hidden occurrence the
+/// projected state carries under its id. The segment keeps its name and points
+/// at `ObjectId(0)`, the id the projection writes over a hidden card wherever
+/// it keeps a reference, so a client still renders the name as a card and
+/// opens it by name.
+pub fn filter_log_entries_for_viewer(
+    entries: &[GameLogEntry],
+    state: &GameState,
+    viewer: PlayerId,
+) -> Vec<GameLogEntry> {
+    let mut filtered = entries.to_vec();
+    let names_a_card = filtered
+        .iter()
+        .flat_map(|entry| &entry.segments)
+        .any(|segment| matches!(segment, LogSegment::CardName { .. }));
+    if !names_a_card {
+        return filtered;
+    }
+    let seated = state.players.iter().any(|player| player.id == viewer);
+    let projection = identity_projection_for_wire_viewer(state, seated.then_some(viewer));
+    for segment in filtered
+        .iter_mut()
+        .flat_map(|entry| entry.segments.iter_mut())
+    {
+        if let LogSegment::CardName { object_id, .. } = segment {
+            if matches!(projection.get(object_id), Some(IdentityProjection::Hidden)) {
+                *object_id = ObjectId(0);
+            }
+        }
+    }
+    filtered
+}
+
+/// CR 113.7a + CR 400.2 + CR 401.2: the objects an ability on the stack names:
+/// its source, the permanent, target and creatures paid for a keyword action,
+/// and, at every node of an ability's chain, the object that granted it, the
+/// granter its references are bound to, its object targets and division, and
+/// the objects it carries from a cost, an event or its creation. The viewer
+/// projection pairs that ability with none of them once one is a card this
+/// viewer can't identify. The event a trigger retained is public history the
+/// projection redacts on its own, not an object the ability names.
+fn stack_linked_object_ids(state: &GameState) -> HashSet<ObjectId> {
+    let mut named = HashSet::new();
+    for entry in state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.iter())
+        .chain(state.departed_activated_abilities.values())
+        .chain(state.departed_triggered_abilities.values())
+    {
+        named.insert(entry.source_id);
+        match &entry.kind {
+            StackEntryKind::KeywordAction { action } => {
+                collect_keyword_action_object_ids(action, &mut named);
+            }
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::TriggeredAbility { .. }
+            | StackEntryKind::CombatDamage { .. } => {}
+        }
+        if let Some(ability) = entry.ability() {
+            collect_ability_object_ids(ability, &mut named);
+        }
+    }
+    named
+}
+
+/// CR 702.6a / CR 702.122a / CR 702.171a / CR 702.184a: the permanent a keyword
+/// action acts for, its declared target and the creatures paid for it.
+fn collect_keyword_action_object_ids(
+    action: &crate::types::ability::KeywordAction,
+    named: &mut HashSet<ObjectId>,
+) {
+    use crate::types::ability::KeywordAction;
+    match action {
+        KeywordAction::Equip {
+            equipment,
+            target_creature,
+        } => named.extend([equipment.object_id, target_creature.object_id]),
+        KeywordAction::Crew {
+            source,
+            paid_creature_ids,
+        }
+        | KeywordAction::Saddle {
+            source,
+            paid_creature_ids,
+        } => {
+            named.insert(source.object_id);
+            named.extend(paid_creature_ids.iter().copied());
+        }
+        KeywordAction::Station {
+            source,
+            paid_creature_id,
+            snapshot_power: _,
+        } => named.extend([source.object_id, *paid_creature_id]),
+    }
+}
+
+/// The objects one ability names across its sub/else chain (see
+/// `stack_linked_object_ids`).
+fn collect_ability_object_ids(
+    ability: &crate::types::ability::ResolvedAbility,
+    named: &mut HashSet<ObjectId>,
+) {
+    use crate::types::ability::TargetRef;
+    named.extend(
+        ability
+            .context
+            .granting_object
+            .map(|granter| granter.object_id),
+    );
+    let targets = ability.targets.iter().chain(
+        ability
+            .distribution
+            .iter()
+            .flatten()
+            .map(|(target, _)| target),
+    );
+    for target in targets {
+        match target {
+            TargetRef::Object(id) => {
+                named.insert(*id);
+            }
+            TargetRef::Player(_) => {}
+        }
+    }
+    named.extend(
+        ability
+            .effect_context_object
+            .iter()
+            .chain(ability.cost_paid_object.iter())
+            .chain(ability.amassed_army_object.iter())
+            .map(|snapshot| snapshot.object_id),
+    );
+    named.extend(
+        ability
+            .cost_paid_objects
+            .iter()
+            .map(|paid| paid.object_id()),
+    );
+    for_each_bound_granter(ability, &mut |granter| {
+        named.insert(granter);
+    });
+    for (_, child) in ability.child_links() {
+        collect_ability_object_ids(child, named);
+    }
+}
+
+/// CR 201.5a: the granters one ability node's references are bound to, in its
+/// own fields and in every definition nested in its effect. A granted ability
+/// expanded onto another carrier keeps references bound to the object that
+/// first granted it, whatever object its `granting_object` names.
+fn for_each_bound_granter(
+    ability: &crate::types::ability::ResolvedAbility,
+    visit: &mut impl FnMut(ObjectId),
+) {
+    let mut on_symbol = |symbol: granter_symbols::Symbol<'_>| {
+        if let Some(granter) = bound_granter_id(&symbol) {
+            visit(granter);
+        }
+    };
+    granter_symbols::resolved_node_fields(
+        &ability.effect,
+        ability.condition.as_ref(),
+        ability.duration.as_ref(),
+        &mut on_symbol,
+    );
+    granter_symbols::each_node_in_effect(&ability.effect, &mut |node| {
+        granter_symbols::node_fields(node, &mut on_symbol);
+    });
+}
+
+/// CR 201.5a: the object a bound granter symbol names, if it is bound.
+fn bound_granter_id(symbol: &granter_symbols::Symbol<'_>) -> Option<ObjectId> {
+    use crate::types::ability::ObjectScope;
+    match symbol {
+        granter_symbols::Symbol::Filter(bound) => bound.map(|granter| granter.object_id),
+        granter_symbols::Symbol::Scope(scope) => {
+            if let ObjectScope::SpecificObject { object } = scope {
+                Some(object.object_id)
+            } else {
+                None
+            }
+        }
+        granter_symbols::Symbol::Caster(_) => None,
+    }
+}
+
+/// CR 113.7a + CR 400.2 + CR 401.2: the cards a batch of events would pair
+/// with a spell or ability once this viewer's state projection hides them
+/// (`IdentityProjection::Hidden`: a card in a hand or library it can't look
+/// at). A card an ability on the stack names (`stack_linked_object_ids`)
+/// qualifies in every batch, whether or not the batch moved it: the projected
+/// stack pairs that ability with no hidden card, so no event may either. A card
+/// the batch records as the source of a spell or ability that resolved, or as
+/// an object paid for one (`objects_named_by_resolution_in_batch`), qualifies
+/// too, since the ability has left the stack by the time the batch is
+/// filtered, unless the batch also records that card arriving in its hand or
+/// library: that move is public and keeps its id (a spell that shuffles itself
+/// away). A card a hidden search this viewer watched found keeps its identity.
+/// The identity projection is built only when a candidate sits where a
+/// projection can hide it. `viewer` is `None` for a viewer holding no seat.
+fn hidden_event_identities(
+    events: &mut [(usize, GameEvent)],
+    state: &GameState,
+    viewer: Option<PlayerId>,
+    hidden_search_viewers: &[HiddenSearchAudiences],
+) -> HashSet<ObjectId> {
+    if events.is_empty() {
+        return HashSet::new();
+    }
+    let on_stack = stack_linked_object_ids(state);
+    let resolved = objects_named_by_resolution_in_batch(events);
+    if on_stack.is_empty() && resolved.is_empty() {
+        return HashSet::new();
+    }
+    let mut arrived: HashSet<ObjectId> = HashSet::new();
+    let mut found_by_viewer: HashSet<ObjectId> = HashSet::new();
+    for (index, event) in events.iter_mut() {
+        if matches!(
+            event,
+            GameEvent::CardsRevealed { .. } | GameEvent::HiddenSearchViewed { .. }
+        ) {
+            continue;
+        }
+        let audiences = &hidden_search_viewers[*index];
+        event.for_each_object_id_mut(RecordIdReach::Whole, &mut |_| {}, &mut |subject| {
+            if let EventSubject::Record(record) = subject {
+                if !matches!(record.to_zone, Zone::Hand | Zone::Library)
+                    || !(on_stack.contains(&record.object_id)
+                        || resolved.contains(&record.object_id))
+                {
+                    return;
+                }
+                let found = record
+                    .trigger_source_context()
+                    .and_then(|context| audiences.get(&context.identity.reference))
+                    .zip(viewer)
+                    .is_some_and(|(audience, viewer)| audience.contains(&viewer));
+                if found {
+                    found_by_viewer.insert(record.object_id);
+                } else {
+                    arrived.insert(record.object_id);
+                }
+            }
+        });
+    }
+    let candidates: HashSet<ObjectId> = on_stack
+        .iter()
+        .chain(resolved.iter().filter(|id| !arrived.contains(id)))
+        .copied()
+        .filter(|id| !found_by_viewer.contains(id))
+        // CR 400.2 + CR 406.3: only a card in a hidden zone, or face down, can be one
+        // the projection hides.
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| !object.zone.is_public() || object.face_down)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return HashSet::new();
+    }
+    let projection = identity_projection_for_wire_viewer(state, viewer);
+    candidates
+        .into_iter()
+        .filter(|id| matches!(projection.get(id), Some(IdentityProjection::Hidden)))
         .collect()
+}
+
+/// CR 608.2 + CR 608.2n: the sources of the spells and abilities whose
+/// resolution this batch records, and the objects paid for them
+/// (`GameEvent::for_each_resolution_object_id`). A resolution that paused for
+/// a choice completes in a later batch that records it by its Saga chapter,
+/// its choice or its payers, not by an `EffectResolved`.
+fn objects_named_by_resolution_in_batch(events: &[(usize, GameEvent)]) -> HashSet<ObjectId> {
+    let mut named = HashSet::new();
+    for (_, event) in events {
+        event.for_each_resolution_object_id(&mut |id| {
+            named.insert(id);
+        });
+    }
+    named
+}
+
+/// CR 400.2: the identity projection a wire viewer's snapshot applies: a seat's own, or the
+/// unseated observer's for a viewer holding no seat.
+fn identity_projection_for_wire_viewer(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> BTreeMap<ObjectId, IdentityProjection> {
+    match viewer {
+        Some(viewer) => identity_projection_for_viewer(state, viewer),
+        None => identity_projection_for_unseated_viewer(state),
+    }
+}
+
+/// CR 400.2 + CR 401.2: a batch naming a card this viewer's state projection
+/// hides and pairs with no spell or ability (`hidden_event_identities`): one an
+/// ability on the stack names, or the source of one that just resolved or an
+/// object paid for it. The batch keeps its public record of what happened (a
+/// card shuffled from a graveyard into a library keeps its name), but no event
+/// of the batch names that card by an object id, card id or journal coordinate,
+/// nor as the granter an activation cost is bound to: not the record of the
+/// move, nor an unattachment or an activation the same move caused, nor the
+/// resolution of the ability in a later batch, nor a creature paid for it. So
+/// no batch pairs the record with the hidden occurrence the projected state
+/// carries under its id. This is the decision the projection applies to the
+/// events its stack carriers retain. A reveal (CR 701.20a) and a hidden
+/// search's view keep the identities they disclose to their audience:
+/// `CardsRevealed` drops a hidden library position above, `HiddenSearchViewed`
+/// reaches only its audience, and a card that audience found keeps its identity
+/// for that audience.
+/// `viewer` is `None` for a viewer holding no seat.
+fn redact_hidden_occurrences_in_batch(
+    events: &mut [(usize, GameEvent)],
+    state: &GameState,
+    viewer: Option<PlayerId>,
+    hidden_search_viewers: &[HiddenSearchAudiences],
+) {
+    let disclosed = hidden_event_identities(events, state, viewer, hidden_search_viewers);
+    if disclosed.is_empty() {
+        return;
+    }
+    // CR 400.2: a hidden card's card id names it as its object id does.
+    let disclosed_cards: HashSet<CardId> = disclosed
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .map(|object| object.card_id)
+        .filter(|card_id| *card_id != CardId(0))
+        .collect();
+    for (_, event) in events.iter_mut() {
+        if matches!(
+            event,
+            GameEvent::CardsRevealed { .. } | GameEvent::HiddenSearchViewed { .. }
+        ) {
+            continue;
+        }
+        redact_event_ids(
+            event,
+            RecordIdReach::Whole,
+            &|id| disclosed.contains(&id),
+            &|card| disclosed_cards.contains(&card),
+        );
+    }
+}
+
+/// CR 400.2 + CR 401.2: a public record a batch carries keeps its own subject,
+/// but names no other object this viewer's state projection hides
+/// (`IdentityProjection::Hidden`), nor the card id of one it hides or keeps face
+/// down: a departure keeps its record while a creature that saddled or convoked
+/// it, a granter, an attachment or another member now in a hand or library goes
+/// (`redact_public_zone_change_record`), and a Saga's latched context, an
+/// explorer's and an effect subject's snapshot drop theirs
+/// (`redact_hidden_zone_change_event`). The projected state redacts the same
+/// members of the records it retains. The identity projection is built only
+/// when the batch carries such a record. `viewer` is `None` for a viewer
+/// holding no seat.
+fn redact_hidden_record_members_in_batch(
+    events: &mut [(usize, GameEvent)],
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) {
+    let carries_record = events.iter().any(|(_, event)| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged { .. }
+                | GameEvent::CreatureExploited { .. }
+                | GameEvent::SagaChapterAbilityResolved { .. }
+                | GameEvent::Explored {
+                    explorer: Some(_),
+                    ..
+                }
+                | GameEvent::EffectResolved {
+                    subject: Some(_),
+                    ..
+                }
+        )
+    });
+    if !carries_record {
+        return;
+    }
+    let projection = identity_projection_for_wire_viewer(state, viewer);
+    let hidden_ids: HashSet<ObjectId> = projection
+        .iter()
+        .filter(|(_, projected)| matches!(projected, IdentityProjection::Hidden))
+        .map(|(id, _)| *id)
+        .collect();
+    // CR 400.2 + CR 708.5: a card id names its card as its object id does,
+    // face down included.
+    let hidden_card_ids: HashSet<CardId> = projection
+        .iter()
+        .filter(|(_, projected)| {
+            matches!(
+                projected,
+                IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted
+            )
+        })
+        .filter_map(|(id, _)| state.objects.get(id))
+        .map(|object| object.card_id)
+        .filter(|card_id| *card_id != CardId(0))
+        .collect();
+    if hidden_ids.is_empty() && hidden_card_ids.is_empty() {
+        return;
+    }
+    for (_, event) in events.iter_mut() {
+        // A move the batch records is public and keeps its record whatever
+        // zone it moved the object to.
+        if let GameEvent::ZoneChanged { record, .. } | GameEvent::CreatureExploited { record, .. } =
+            event
+        {
+            redact_public_zone_change_record(record, &hidden_ids, &hidden_card_ids);
+        } else {
+            redact_hidden_zone_change_event(event, &hidden_ids, &hidden_card_ids);
+        }
+    }
 }
 
 fn event_visible_to_viewer(
@@ -6047,9 +6484,10 @@ fn project_retained_pile_event(event: &mut GameEvent, viewer: Option<PlayerId>) 
 /// The retained event shapes that carry a `ZoneChangeRecord` or a `TriggerSourceContext`:
 /// `ZoneChanged`, `CreatureExploited` (the sacrificed victim's record) and
 /// `SagaChapterAbilityResolved` (the Saga's latched trigger-source context). A record whose
-/// object is hidden is redacted whole; otherwise only hidden-source payment entries and hidden
-/// linked-exile members' mana values are. The Saga context is never redacted whole here;
-/// only those are.
+/// object is hidden is redacted whole; otherwise only its hidden members are
+/// (`redact_public_zone_change_record`). The Saga context is never redacted whole here;
+/// only its hidden members are. An explorer's or an effect subject's snapshot keeps its own
+/// identity and drops its hidden members (`redact_event_object_snapshot_hidden_members`).
 fn redact_hidden_zone_change_event(
     event: &mut GameEvent,
     hidden_ids: &HashSet<ObjectId>,
@@ -6088,6 +6526,15 @@ fn redact_hidden_zone_change_event(
         } => {
             redact_source_context_hidden_members(saga, hidden_ids, hidden_card_ids);
         }
+        GameEvent::Explored {
+            explorer: Some(snapshot),
+            revealed: _,
+        }
+        | GameEvent::EffectResolved {
+            subject: Some(snapshot),
+            kind: _,
+            source_id: _,
+        } => redact_event_object_snapshot_hidden_members(snapshot, hidden_ids),
         // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the
         // observed firing's cause events; each is hidden exactly as the same
         // event is at top level.
@@ -6097,6 +6544,32 @@ fn redact_hidden_zone_change_event(
             }
         }
         _ => {}
+    }
+}
+
+/// CR 400.2 + CR 400.7: an event's snapshot of an object keeps the object's own
+/// identity (a hidden library occurrence's goes with `redact_hidden_library_event`,
+/// a stack-linked card's with `redact_hidden_occurrences_in_batch`), but no
+/// other object it names is a hidden card: an attachment so named keeps its slot,
+/// controller and kind and names `ObjectId(0)` at incarnation 0, and a hidden
+/// object it was in combat with, or that saddled (CR 702.171c) or convoked
+/// (CR 702.51a) it, is dropped.
+fn redact_event_object_snapshot_hidden_members(
+    snapshot: &mut crate::types::events::EventObjectSnapshot,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    for attachment in snapshot.attachments.iter_mut() {
+        if hidden_ids.contains(&attachment.identity.object_id) {
+            attachment.identity.object_id = ObjectId(0);
+            attachment.identity.incarnation = 0;
+        }
+    }
+    for related in [
+        &mut snapshot.combat.related_objects,
+        &mut snapshot.relations.saddled_sources,
+        &mut snapshot.relations.convoked_sources,
+    ] {
+        related.retain(|reference| !hidden_ids.contains(&reference.object_id));
     }
 }
 
@@ -6227,9 +6700,176 @@ fn linked_exile_names_hidden_member(
         .any(|member| hidden_ids.contains(&member.exiled_id))
 }
 
+/// CR 201.5a + CR 400.2 + CR 613.1f: the trigger entries an object, a record or a
+/// latched source context carries name no hidden card as a granter: not in a
+/// definition's lineage stamps or bound references (`redact_hidden_granter_node`),
+/// nor as the provider an expanded grant's occurrence names, whose id reads
+/// `ObjectId(0)`. Each entry keeps its slot.
+fn redact_trigger_entries_hidden_members(
+    entries: &mut [crate::types::ability::TriggerEntry],
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    for entry in entries.iter_mut() {
+        granter_symbols_mut::each_node(
+            DefinitionNodeMut::Trigger(&mut entry.definition),
+            &mut |node| redact_hidden_granter_node(node, hidden_ids),
+        );
+        crate::types::events::visit_trigger_definition_occurrence_ref_object_ids(
+            &mut entry.occurrence,
+            &mut |id| {
+                if hidden_ids.contains(id) {
+                    *id = ObjectId(0);
+                }
+            },
+        );
+    }
+}
+
+/// Read-only twin of `redact_trigger_entries_hidden_members`.
+fn trigger_entries_name_hidden_member(
+    entries: &[crate::types::ability::TriggerEntry],
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    entries.iter().any(|entry| {
+        let mut names_hidden = false;
+        granter_symbols::each_node(DefinitionNode::Trigger(&entry.definition), &mut |node| {
+            names_hidden |= granter_node_names_hidden(node, hidden_ids);
+        });
+        entry.occurrence.for_each_incarnation(&mut |id, _| {
+            names_hidden |= hidden_ids.contains(&id);
+        });
+        names_hidden
+    })
+}
+
+/// CR 301.5 + CR 303.4 + CR 400.2: an attachment latched as a hidden card keeps
+/// its slot, controller and kind, but names no object and no incarnation.
+fn redact_hidden_attachments(
+    attachments: &mut [crate::types::game_state::AttachmentSnapshot],
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    for attachment in attachments.iter_mut() {
+        if attachment_is_hidden(attachment, hidden_ids) {
+            attachment.object_id = ObjectId(0);
+            attachment.identity = None;
+        }
+    }
+}
+
+/// Read-only twin of `redact_hidden_attachments`.
+fn attachments_name_hidden(
+    attachments: &[crate::types::game_state::AttachmentSnapshot],
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    attachments
+        .iter()
+        .any(|attachment| attachment_is_hidden(attachment, hidden_ids))
+}
+
+fn attachment_is_hidden(
+    attachment: &crate::types::game_state::AttachmentSnapshot,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    hidden_ids.contains(&attachment.object_id)
+        || attachment
+            .identity
+            .is_some_and(|identity| hidden_ids.contains(&identity.object_id))
+}
+
+/// CR 400.2: last known information latches the attachments its object had and
+/// the cards chosen for it; a hidden attachment names no object, and a chosen
+/// hidden card is dropped.
+fn redact_lki_hidden_members(
+    lki: &mut crate::types::game_state::LKISnapshot,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    redact_hidden_attachments(&mut lki.attachments, hidden_ids);
+    lki.chosen_attributes
+        .retain(|attribute| !chosen_attribute_is_hidden_card(attribute, hidden_ids));
+}
+
+/// Read-only twin of `redact_lki_hidden_members`.
+fn lki_names_hidden_member(
+    lki: &crate::types::game_state::LKISnapshot,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    attachments_name_hidden(&lki.attachments, hidden_ids)
+        || lki
+            .chosen_attributes
+            .iter()
+            .any(|attribute| chosen_attribute_is_hidden_card(attribute, hidden_ids))
+}
+
+fn chosen_attribute_is_hidden_card(
+    attribute: &crate::types::ability::ChosenAttribute,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    matches!(
+        attribute,
+        crate::types::ability::ChosenAttribute::Card(card) if hidden_ids.contains(&card.object_id)
+    )
+}
+
+/// CR 506.3 + CR 508.1b + CR 400.2: the planeswalker or battle an object was
+/// attacking, latched as a hidden card, is no longer named.
+fn redact_combat_status_hidden_members(
+    status: &mut crate::types::game_state::ZoneChangeCombatStatus,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    if attack_target_is_hidden(status.attack_target.as_ref(), hidden_ids) {
+        status.attack_target = None;
+    }
+    if status
+        .attack_target_identity
+        .is_some_and(|identity| hidden_ids.contains(&identity.object_id))
+    {
+        status.attack_target_identity = None;
+    }
+}
+
+/// Read-only twin of `redact_combat_status_hidden_members`.
+fn combat_status_names_hidden_member(
+    status: &crate::types::game_state::ZoneChangeCombatStatus,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    attack_target_is_hidden(status.attack_target.as_ref(), hidden_ids)
+        || status
+            .attack_target_identity
+            .is_some_and(|identity| hidden_ids.contains(&identity.object_id))
+}
+
+fn attack_target_is_hidden(
+    target: Option<&crate::game::combat::AttackTarget>,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    use crate::game::combat::AttackTarget;
+    match target {
+        Some(AttackTarget::Planeswalker(id) | AttackTarget::Battle(id)) => hidden_ids.contains(id),
+        Some(AttackTarget::Player(_)) | None => false,
+    }
+}
+
+/// CR 301.5 + CR 303.4: the permanent an object was attached to, if that is a
+/// hidden card.
+fn attach_target_is_hidden(
+    target: Option<&crate::game::game_object::AttachTarget>,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    use crate::game::game_object::AttachTarget;
+    match target {
+        Some(AttachTarget::Object(id)) => hidden_ids.contains(id),
+        Some(AttachTarget::Player(_)) | None => false,
+    }
+}
+
 /// Blanks the hidden-source payment entries and zeroes hidden linked-exile members of one
 /// latched source context, and drops a hidden card's card id, which a context latched from a
-/// copy of that card carries (CR 400.2 + CR 707.10).
+/// copy of that card carries (CR 400.2 + CR 707.10). Every other object it latched that is
+/// now a hidden card goes too: the creatures that saddled or convoked it, the object that
+/// granted it and the granters its trigger entries name, its attachments and what it was
+/// attached to or paired with, the cards its last known information chose, the cards it
+/// exiled this turn, the source of the ability it entered with, the granter of an additional
+/// cost paid for it, and what it was attacking.
 fn redact_source_context_hidden_members(
     context: &mut crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
@@ -6238,10 +6878,74 @@ fn redact_source_context_hidden_members(
     redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
     redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
     redact_hidden_card_id(&mut context.card_id, hidden_card_ids);
+    // CR 702.171c + CR 702.51a: the creatures that saddled or convoked it.
+    context.saddled_by.retain(|id| !hidden_ids.contains(id));
+    context
+        .convoked_creatures
+        .retain(|id| !hidden_ids.contains(id));
+    // CR 201.5a + CR 613.1f: the object that granted it.
+    if context
+        .granting_object
+        .is_some_and(|granter| hidden_ids.contains(&granter.object_id))
+    {
+        context.granting_object = None;
+    }
+    redact_trigger_entries_hidden_members(&mut context.trigger_entries, hidden_ids);
+    redact_hidden_attachments(&mut context.attachments, hidden_ids);
+    redact_lki_hidden_members(&mut context.lki, hidden_ids);
+    // CR 702.95b: the creature it was paired with.
+    if context
+        .paired_with
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        context.paired_with = None;
+    }
+    if attach_target_is_hidden(context.attached_to.as_ref(), hidden_ids) {
+        context.attached_to = None;
+    }
+    context
+        .cards_exiled_this_turn
+        .retain(|id| !hidden_ids.contains(id));
+    if context
+        .entered_via_ability_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        context.entered_via_ability_source = None;
+    }
+    redact_additional_cost_grant_sources(&mut context.additional_cost_payments, hidden_ids);
+    redact_combat_status_hidden_members(&mut context.combat_status, hidden_ids);
 }
 
-/// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
-/// mana source, a hidden linked-exile member or a hidden card's card id?
+/// CR 702.153b + CR 611.3b: an additional-cost payment keeps its count, but
+/// names no hidden card as the permanent that granted that cost.
+fn redact_additional_cost_grant_sources(
+    payments: &mut [crate::types::ability::AdditionalCostInstancePayment],
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    for payment in payments {
+        if payment
+            .grant_source
+            .is_some_and(|id| hidden_ids.contains(&id))
+        {
+            payment.grant_source = None;
+        }
+    }
+}
+
+/// Read-only twin of `redact_additional_cost_grant_sources`.
+fn additional_cost_grant_sources_name_hidden(
+    payments: &[crate::types::ability::AdditionalCostInstancePayment],
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    payments.iter().any(|payment| {
+        payment
+            .grant_source
+            .is_some_and(|id| hidden_ids.contains(&id))
+    })
+}
+
+/// Read-only twin of `redact_source_context_hidden_members`: does the context name, as any
+/// member that function redacts, a hidden card or a hidden card's card id?
 fn source_context_names_hidden_member(
     context: &crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
@@ -6250,12 +6954,31 @@ fn source_context_names_hidden_member(
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
         || hidden_card_ids.contains(&context.card_id)
+        || context
+            .saddled_by
+            .iter()
+            .chain(&context.convoked_creatures)
+            .chain(&context.cards_exiled_this_turn)
+            .chain(&context.paired_with)
+            .chain(&context.entered_via_ability_source)
+            .any(|id| hidden_ids.contains(id))
+        || additional_cost_grant_sources_name_hidden(&context.additional_cost_payments, hidden_ids)
+        || context
+            .granting_object
+            .is_some_and(|granter| hidden_ids.contains(&granter.object_id))
+        || trigger_entries_name_hidden_member(&context.trigger_entries, hidden_ids)
+        || attachments_name_hidden(&context.attachments, hidden_ids)
+        || lki_names_hidden_member(&context.lki, hidden_ids)
+        || attach_target_is_hidden(context.attached_to.as_ref(), hidden_ids)
+        || combat_status_names_hidden_member(&context.combat_status, hidden_ids)
 }
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
 /// trigger-source context, and the cards linked as exiled with it both on the record and in
 /// that context. Remove engine-only copy data and redact the hidden-source payment
-/// entries and linked-exile mana values.
+/// entries and linked-exile mana values. The record's own trigger entries, attachments,
+/// attachment and attack target, block pairings, and the objects that left or entered the
+/// battlefield with it name no hidden card either, as its context's do not.
 fn redact_public_zone_change_record(
     record: &mut crate::types::game_state::ZoneChangeRecord,
     hidden_ids: &HashSet<ObjectId>,
@@ -6266,6 +6989,21 @@ fn redact_public_zone_change_record(
     if let Some(context) = record.trigger_source_context.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids, hidden_card_ids);
     }
+    redact_trigger_entries_hidden_members(&mut record.trigger_definitions, hidden_ids);
+    redact_hidden_attachments(&mut record.attachments, hidden_ids);
+    if attach_target_is_hidden(record.attached_to.as_ref(), hidden_ids) {
+        record.attached_to = None;
+    }
+    redact_combat_status_hidden_members(&mut record.combat_status, hidden_ids);
+    // CR 509.1g + CR 506.4: a block pairing it was in names a hidden card.
+    record.block_pairs.retain(|pair| {
+        !hidden_ids.contains(&pair.blocker.object_id)
+            && !hidden_ids.contains(&pair.attacker.object_id)
+    });
+    // CR 603.10a + CR 603.6a: the objects that left or entered the battlefield
+    // in the same event, now hidden cards.
+    record.co_departed.retain(|id| !hidden_ids.contains(id));
+    record.co_entered.retain(|id| !hidden_ids.contains(id));
 }
 
 /// A resolved ability latches its source's payment snapshots and linked-exile members in
@@ -6284,6 +7022,33 @@ fn redact_ability_payment(
     ability.announced_usage_key = None;
     ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
+    redact_hidden_granter_references(ability, hidden_ids);
+    // CR 702.153b + CR 118.9 + CR 611.3b: the permanents that granted an
+    // additional or an alternative cost paid for it, now hidden cards.
+    redact_additional_cost_grant_sources(&mut ability.context.additional_cost_payments, hidden_ids);
+    if ability
+        .context
+        .alt_cost_grant_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        ability.context.alt_cost_grant_source = None;
+    }
+    // CR 400.2 + CR 401.2: "that card" pairs its id with the card's last known
+    // identity, so once the card is hidden a viewer copy drops it, as it drops
+    // a hidden library occurrence's (`redact_hidden_library_ability`).
+    if ability
+        .effect_context_object
+        .as_ref()
+        .is_some_and(|snapshot| hidden_ids.contains(&snapshot.object_id))
+    {
+        ability.effect_context_object = None;
+    }
+    // CR 400.2 + CR 608.2h: the other objects it carries from a cost, an event
+    // or its creation name no hidden card, whatever its source is.
+    redact_node_carried_objects(ability, &|id| hidden_ids.contains(&id));
+    if let Some(event) = ability.context.creation_lookback_event.as_deref_mut() {
+        redact_hidden_event_object_ids(event, hidden_ids, hidden_card_ids);
+    }
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids, hidden_card_ids);
     }
@@ -6308,20 +7073,23 @@ fn payment_names_hidden_source(
 }
 
 /// Read-only twin of `redact_ability_payment`, over the same sub/else chain: does any
-/// `trigger_source` name a hidden mana source, a hidden linked-exile member or a hidden
-/// card's card id?
+/// node carry a hidden object or name a hidden granter, or any `trigger_source` name a
+/// hidden mana source, a hidden linked-exile member or a hidden card's card id?
 fn ability_payment_names_hidden_source(
     ability: &crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
     hidden_card_ids: &HashSet<CardId>,
 ) -> bool {
-    ability.trigger_source.as_ref().is_some_and(|context| {
-        source_context_names_hidden_member(context, hidden_ids, hidden_card_ids)
-    }) || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
-        payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
-    }) || ability
-        .child_links()
-        .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids, hidden_card_ids))
+    ability_node_names_hidden_reference(ability, hidden_ids, hidden_card_ids)
+        || ability.trigger_source.as_ref().is_some_and(|context| {
+            source_context_names_hidden_member(context, hidden_ids, hidden_card_ids)
+        })
+        || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
+            payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
+        })
+        || ability.child_links().any(|(_, child)| {
+            ability_payment_names_hidden_source(child, hidden_ids, hidden_card_ids)
+        })
 }
 
 /// A paused cast keeps its spell ability; blank only its hidden-source payment entries and
@@ -6335,11 +7103,173 @@ fn redact_pending_cast_payment(
     hidden_card_ids: &HashSet<CardId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids, hidden_card_ids);
+    // CR 115.1 + CR 400.7: a target the paused cast chose that is now a hidden
+    // card names no object.
+    redact_hidden_ability_targets(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // CR 702.51a + CR 400.2: a creature that convoked the paused cast and is
+    // now a hidden card names no permanent.
+    pending
+        .convoked_creatures
+        .retain(|id| !hidden_ids.contains(id));
+    // CR 702.66a + CR 400.2: a card delved for the paused cast that is now a
+    // hidden card names no object.
+    pending.delved_cards.retain(|id| !hidden_ids.contains(id));
+    // CR 701.68a + CR 400.2: the creature a staged blight payment would put
+    // counters on, now a hidden card, names no object.
+    if pending
+        .blight_in_flight
+        .is_some_and(|recipient| hidden_ids.contains(&recipient.object_id))
+    {
+        pending.blight_in_flight = None;
+    }
+    let unbind_hidden = &mut |symbol: granter_symbols_mut::Symbol<'_>| {
+        unbind_hidden_granter_symbol(symbol, &|id| hidden_ids.contains(&id))
+    };
+    // CR 201.5a + CR 602.1a: a reference in a paused activation's cost bound
+    // to a hidden granter reads unbound again.
+    if let Some(cost) = pending.activation_cost.as_mut() {
+        granter_symbols_mut::cost_fields(cost, unbind_hidden);
+    }
+    if let Some(snapshot) = pending.activation_cost_snapshot.as_deref_mut() {
+        granter_symbols_mut::cost_fields(&mut snapshot.base_cost, unbind_hidden);
+    }
+    // CR 201.5a + CR 601.2b: so does one in the required additional cost the
+    // paused cast deferred, in the additional costs it is announcing or has
+    // queued, and in the life-gain cost its alternative cost left unpaid.
+    if let Some(cost) = pending.deferred_required_additional_cost.as_mut() {
+        granter_symbols_mut::cost_fields(cost, unbind_hidden);
+    }
+    if let Some(cost) = pending.additional_cost_flow.as_mut() {
+        granter_symbols_mut::additional_cost_fields(cost, unbind_hidden);
+    }
+    for instance in pending.additional_cost_queue.iter_mut() {
+        granter_symbols_mut::additional_cost_fields(&mut instance.cost, unbind_hidden);
+    }
+    match pending.deferred_life_gain_cost.as_mut() {
+        Some(crate::types::game_state::DeferredLifeGainCost::Unpaid { cost }) => {
+            granter_symbols_mut::cost_fields(cost, unbind_hidden);
+        }
+        Some(crate::types::game_state::DeferredLifeGainCost::Owed { .. }) | None => {}
+    }
+    // CR 601.2h + CR 400.2: a permanent selected to be tapped at the payment
+    // commit that is now a hidden card names no object, and the tap cost's
+    // references bound to a hidden granter read unbound again.
+    for tap in pending.deferred_tapped_permanents.iter_mut() {
+        tap.object_ids.retain(|id| !hidden_ids.contains(id));
+        granter_symbols_mut::cost_fields(&mut tap.cost, unbind_hidden);
+    }
+    // CR 118.9 + CR 722.3c: the permanent granting the alternative cost it was
+    // offered, and the prepared permanent a cancelled cast restores, now
+    // hidden cards.
+    if pending
+        .alt_cost_grant_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        pending.alt_cost_grant_source = None;
+    }
+    if pending
+        .cancel_restore_prepared_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        pending.cancel_restore_prepared_source = None;
+    }
+    // CR 611.3b + CR 601.2b: an additional cost the paused cast queued, is
+    // prompting for, or is paying names no hidden card as its granter.
+    let visible_grant_source =
+        |grant_source: Option<ObjectId>| grant_source.filter(|id| !hidden_ids.contains(id));
+    for instance in pending.additional_cost_queue.iter_mut() {
+        instance.grant_source = visible_grant_source(instance.grant_source);
+    }
+    for key in pending
+        .additional_cost_prompt
+        .iter_mut()
+        .chain(pending.paying_additional_cost.iter_mut())
+    {
+        key.grant_source = visible_grant_source(key.grant_source);
+    }
+    // CR 601.2h + CR 702.153a: a permanent selected to be sacrificed at the
+    // payment commit that is now a hidden card is dropped; a surviving one
+    // names no hidden card as the granter of the cost it pays, and its filter's
+    // references bound to a hidden granter read unbound again.
+    pending
+        .deferred_sacrificed_permanents
+        .retain(|sacrifice| match sacrifice {
+            DeferredSpellSacrifice::Selected { object_id, .. } => !hidden_ids.contains(object_id),
+            DeferredSpellSacrifice::All { .. } => true,
+        });
+    for sacrifice in pending.deferred_sacrificed_permanents.iter_mut() {
+        let filter = match sacrifice {
+            DeferredSpellSacrifice::Selected {
+                filter, instance, ..
+            } => {
+                if let Some(key) = instance.as_mut() {
+                    key.grant_source = visible_grant_source(key.grant_source);
+                }
+                filter
+            }
+            DeferredSpellSacrifice::All { filter, .. } => filter,
+        };
+        granter_symbols_mut::filter_fields(filter, unbind_hidden);
+    }
+    // CR 601.2f + CR 400.2: a cost reduction the paused cast took from a
+    // static whose source is now a hidden card names no object.
+    for entry in pending.accepted_cost_reductions.iter_mut().chain(
+        pending
+            .activation_cost_snapshot
+            .iter_mut()
+            .flat_map(|snapshot| snapshot.reductions.iter_mut()),
+    ) {
+        redact_reduction_provenance_source(&mut entry.provenance, hidden_ids);
+    }
+    let elected_orders = pending
+        .cost_reduction_election
+        .iter_mut()
+        .map(|election| &mut election.order)
+        .chain(
+            pending
+                .activation_cost_snapshot
+                .iter_mut()
+                .filter_map(|snapshot| match &mut snapshot.lock {
+                    crate::types::casting_costs::ActivationCostLock::Locked { order, .. } => {
+                        order.as_mut()
+                    }
+                    crate::types::casting_costs::ActivationCostLock::Open { .. } => None,
+                }),
+        );
+    for order in elected_orders {
+        for provenance in order.iter_mut() {
+            redact_reduction_provenance_source(provenance, hidden_ids);
+        }
+    }
     if hidden_identity_ids.contains(&pending.object_id) {
         pending.card_id = CardId(0);
         pending.alternative_cost_keyword = None;
+    }
+}
+
+/// CR 601.2f + CR 400.2: a reduction from a static whose source is a hidden
+/// card names no object.
+fn redact_reduction_provenance_source(
+    provenance: &mut crate::types::casting_costs::ReductionProvenance,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    use crate::types::casting_costs::ReductionProvenance;
+    match provenance {
+        ReductionProvenance::Static { source, .. } => {
+            if hidden_ids.contains(source) {
+                *source = ObjectId(0);
+            }
+        }
+        ReductionProvenance::Defiler
+        | ReductionProvenance::CastingPermission
+        | ReductionProvenance::PendingOneShot { .. }
+        | ReductionProvenance::Affinity
+        | ReductionProvenance::Undaunted
+        | ReductionProvenance::AbilityCostRider
+        | ReductionProvenance::TransientEffect { .. }
+        | ReductionProvenance::SacrificedForCost(_) => {}
     }
 }
 
@@ -6365,9 +7295,10 @@ fn redact_pending_mana_ability_payment(
     // provider once the activation pauses at a prompt. Walk the same node axis
     // as the object/TCE walks; nested pendings recurse through this choke
     // point via `ManaAbilityManaPayment`. Projection only.
+    // CR 201.5a: a reference in it bound to a hidden granter reads unbound again.
     if let Some(snapshot) = pending.ability_snapshot.as_mut() {
         granter_symbols_mut::each_node(DefinitionNodeMut::Ability(snapshot), &mut |node| {
-            redact_granter_lineage_node(node, hidden_ids);
+            redact_hidden_granter_node(node, hidden_ids);
         });
     }
     redact_mana_ability_resume_payment(
@@ -6830,6 +7761,85 @@ fn redact_granter_lineage_node(node: DefinitionNodeMut<'_>, hidden_ids: &HashSet
     }
 }
 
+/// CR 201.5a + CR 400.2: a granted ability names the object that granted it
+/// (`SpellContext::granting_object`), and its references to that object by
+/// name ("put an aim counter on Hankyu") are bound to it. The ability stays
+/// public on the stack with its source, but once its granter is a card this
+/// viewer can't identify, this node names it nowhere: the stamp goes, each
+/// bound reference reads unbound again, and so does every definition nested
+/// in its effect, stamps included. Its chain's other nodes take the same
+/// redaction through the caller's walk.
+fn redact_hidden_granter_references(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    if hidden_ids.is_empty() {
+        return;
+    }
+    if ability
+        .context
+        .granting_object
+        .is_some_and(|granter| hidden_ids.contains(&granter.object_id))
+    {
+        ability.context.granting_object = None;
+    }
+    let mut unbind = |symbol: granter_symbols_mut::Symbol<'_>| {
+        unbind_hidden_granter_symbol(symbol, &|id| hidden_ids.contains(&id))
+    };
+    granter_symbols_mut::resolved_node_fields(
+        &mut ability.effect,
+        ability.condition.as_mut(),
+        ability.duration.as_mut(),
+        &mut unbind,
+    );
+    granter_symbols_mut::each_node_in_effect(&mut ability.effect, &mut |node| {
+        redact_hidden_granter_node(node, hidden_ids);
+    });
+}
+
+/// CR 201.5a + CR 400.2 + CR 613.1f: one definition node names no hidden card
+/// as a granter: not in its lineage stamps (`redact_granter_lineage_node`),
+/// nor as the object a reference in its own fields is bound to, which reads
+/// unbound again.
+fn redact_hidden_granter_node(mut node: DefinitionNodeMut<'_>, hidden_ids: &HashSet<ObjectId>) {
+    redact_granter_lineage_node(node.reborrow(), hidden_ids);
+    granter_symbols_mut::node_fields(node, &mut |symbol| {
+        unbind_hidden_granter_symbol(symbol, &|id| hidden_ids.contains(&id))
+    });
+}
+
+/// The pre-pass twin of [`redact_hidden_granter_node`].
+fn granter_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<ObjectId>) -> bool {
+    let mut names_hidden = lineage_node_names_hidden(node, hidden_ids);
+    granter_symbols::node_fields(node, &mut |symbol| {
+        names_hidden |= bound_granter_id(&symbol).is_some_and(|id| hidden_ids.contains(&id));
+    });
+    names_hidden
+}
+
+/// CR 201.5a + CR 400.2: a granter reference bound to a hidden card reads
+/// unbound again, as it was written.
+fn unbind_hidden_granter_symbol(
+    symbol: granter_symbols_mut::Symbol<'_>,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+) {
+    use crate::types::ability::ObjectScope;
+    match symbol {
+        granter_symbols_mut::Symbol::Filter(bound) => {
+            if bound.is_some_and(|granter| is_hidden(granter.object_id)) {
+                *bound = None;
+            }
+        }
+        granter_symbols_mut::Symbol::Scope(scope) => {
+            if matches!(scope, ObjectScope::SpecificObject { object } if is_hidden(object.object_id))
+            {
+                *scope = ObjectScope::GrantingObject;
+            }
+        }
+        granter_symbols_mut::Symbol::Caster(_) => {}
+    }
+}
+
 /// CR 400.2 + CR 613.1f: whether one definition node names a hidden id in its
 /// lineage stamps. The pre-pass twin of [`redact_granter_lineage_node`].
 fn lineage_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<ObjectId>) -> bool {
@@ -6966,7 +7976,6 @@ fn redact_ability_source_references(
     ability: &mut crate::types::ability::ResolvedAbility,
     source_id: ObjectId,
 ) {
-    use crate::types::ability::CostPaidObjectRecord;
     redact_ability_node_source(ability, source_id);
     if ability
         .force_block_attacker
@@ -6975,22 +7984,7 @@ fn redact_ability_source_references(
         ability.force_block_attacker = None;
     }
     redact_node_targets(ability, &|id| id == source_id);
-    for snapshot in ability
-        .effect_context_object
-        .iter_mut()
-        .chain(ability.cost_paid_object.iter_mut())
-        .chain(ability.amassed_army_object.iter_mut())
-    {
-        redact_object_snapshot_source(snapshot, source_id);
-    }
-    for record in ability.cost_paid_objects.iter_mut() {
-        match record {
-            CostPaidObjectRecord::Captured(snapshot) => {
-                redact_object_snapshot_source(snapshot, source_id)
-            }
-            CostPaidObjectRecord::MembershipOnly(id) => redact_object_id(id, source_id),
-        }
-    }
+    redact_node_carried_objects(ability, &|id| id == source_id);
     if let Some(event) = ability.context.creation_lookback_event.as_deref_mut() {
         redact_event_object_id(event, source_id);
     }
@@ -7062,18 +8056,153 @@ fn redact_hidden_ability_targets(
     }
 }
 
-/// CR 400.2: an object an ability carries keeps its last known information,
-/// but names the hidden source nowhere: not by its own id, nor a permanent
-/// attached to it, nor a card it chose (CR 607.2d: Koh, the Face Stealer's
-/// chosen card). It walks the snapshot with the id walker retained events
-/// use, so both reach the same ids.
-fn redact_object_snapshot_source(
-    snapshot: &mut crate::types::ability::CostPaidObjectSnapshot,
-    source_id: ObjectId,
+/// Read-only twin of `redact_hidden_ability_targets`, over the same chain: does
+/// any node name a hidden card as a target, a target pin, a share of a
+/// division, a chain-root target or the spell whose cast triggered it?
+fn ability_targets_name_hidden(
+    ability: &crate::types::ability::ResolvedAbility,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    use crate::types::ability::TargetRef;
+    let names_hidden_target = ability
+        .targets
+        .iter()
+        .chain(
+            ability
+                .distribution
+                .iter()
+                .flatten()
+                .map(|(target, _)| target),
+        )
+        .chain(ability.context.chain_root_targets.iter())
+        .any(|target| match target {
+            TargetRef::Object(id) => hidden_ids.contains(id),
+            TargetRef::Player(_) => false,
+        });
+    names_hidden_target
+        || ability
+            .target_incarnations
+            .iter()
+            .chain(&ability.legacy_selected_target_incarnations)
+            .any(|pin| hidden_ids.contains(&pin.object_id))
+        || ability
+            .target_pins
+            .iter()
+            .flatten()
+            .any(|pin| hidden_ids.contains(&pin.object_id))
+        || ability
+            .context
+            .triggering_spell
+            .is_some_and(|spell| hidden_ids.contains(&spell.object_id))
+        || ability
+            .child_links()
+            .any(|(_, child)| ability_targets_name_hidden(child, hidden_ids))
+}
+
+/// CR 400.2 + CR 608.2h: an object one ability node carries from a cost, an
+/// event or its creation (the creature sacrificed to pay for it, "that card",
+/// the amassed Army) keeps its last known information, but names no card
+/// `is_hidden` picks: not by its own id, nor a permanent attached to it, nor a
+/// card it chose (CR 607.2d: Koh, the Face Stealer's chosen card). It walks
+/// each snapshot with the id walker retained events use, so both reach the
+/// same ids. Callers walk the sub/else chain.
+fn redact_node_carried_objects(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    is_hidden: &impl Fn(ObjectId) -> bool,
 ) {
-    crate::types::events::visit_cost_paid_object_snapshot_object_ids(snapshot, &mut |id| {
-        redact_object_id(id, source_id)
+    use crate::types::ability::CostPaidObjectRecord;
+    let mut redact = |id: &mut ObjectId| {
+        if is_hidden(*id) {
+            *id = ObjectId(0);
+        }
+    };
+    for snapshot in ability
+        .effect_context_object
+        .iter_mut()
+        .chain(ability.cost_paid_object.iter_mut())
+        .chain(ability.amassed_army_object.iter_mut())
+    {
+        crate::types::events::visit_cost_paid_object_snapshot_object_ids(snapshot, &mut redact);
+    }
+    for record in ability.cost_paid_objects.iter_mut() {
+        match record {
+            CostPaidObjectRecord::Captured(snapshot) => {
+                crate::types::events::visit_cost_paid_object_snapshot_object_ids(
+                    snapshot,
+                    &mut redact,
+                );
+            }
+            CostPaidObjectRecord::MembershipOnly(id) => redact(id),
+        }
+    }
+}
+
+/// Read-only twin of the per-node half of `redact_ability_payment`: does one
+/// ability node carry a hidden object (`redact_node_carried_objects`, by the
+/// same id walk, last known information included), keep a creation look-back
+/// event that names a hidden card, or name a hidden card as its granter, as the
+/// granter its references are bound to, in the lineage stamps of a definition
+/// nested in its effect (`redact_hidden_granter_references`), or as the granter
+/// of an additional or alternative cost paid for it?
+fn ability_node_names_hidden_reference(
+    ability: &crate::types::ability::ResolvedAbility,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_card_ids: &HashSet<CardId>,
+) -> bool {
+    use crate::types::ability::CostPaidObjectRecord;
+    let mut carries_hidden = false;
+    let mut observe = |id: &mut ObjectId| carries_hidden |= hidden_ids.contains(id);
+    for snapshot in ability
+        .effect_context_object
+        .iter()
+        .chain(ability.cost_paid_object.iter())
+        .chain(ability.amassed_army_object.iter())
+        .chain(
+            ability
+                .cost_paid_objects
+                .iter()
+                .filter_map(|record| match record {
+                    CostPaidObjectRecord::Captured(snapshot) => Some(snapshot),
+                    CostPaidObjectRecord::MembershipOnly(_) => None,
+                }),
+        )
+    {
+        crate::types::events::visit_cost_paid_object_snapshot_object_ids(
+            &mut snapshot.clone(),
+            &mut observe,
+        );
+    }
+    carries_hidden |= ability.cost_paid_objects.iter().any(|record| match record {
+        CostPaidObjectRecord::MembershipOnly(id) => hidden_ids.contains(id),
+        CostPaidObjectRecord::Captured(_) => false,
     });
+    let lookback_names_hidden = ability
+        .context
+        .creation_lookback_event
+        .as_deref()
+        .is_some_and(|event| {
+            let mut redacted = event.clone();
+            redact_hidden_event_object_ids(&mut redacted, hidden_ids, hidden_card_ids);
+            redacted != *event
+        });
+    let mut names_hidden_granter = ability
+        .context
+        .granting_object
+        .is_some_and(|granter| hidden_ids.contains(&granter.object_id));
+    for_each_bound_granter(ability, &mut |granter| {
+        names_hidden_granter |= hidden_ids.contains(&granter);
+    });
+    granter_symbols::each_node_in_effect(&ability.effect, &mut |node| {
+        names_hidden_granter |= lineage_node_names_hidden(node, hidden_ids);
+    });
+    let names_hidden_cost_granter = additional_cost_grant_sources_name_hidden(
+        &ability.context.additional_cost_payments,
+        hidden_ids,
+    ) || ability
+        .context
+        .alt_cost_grant_source
+        .is_some_and(|id| hidden_ids.contains(&id));
+    carries_hidden || lookback_names_hidden || names_hidden_granter || names_hidden_cost_granter
 }
 
 /// CR 400.2: a retained event keeps its public record of what happened, but
@@ -7081,11 +8210,9 @@ fn redact_object_snapshot_source(
 fn redact_event_object_id(event: &mut GameEvent, source_id: ObjectId) {
     // A creation look-back event is a battlefield departure (CR 603.7): its
     // only card id is its record's own, which goes with the source's record.
-    event.for_each_object_id_mut(
-        RecordIdReach::Whole,
-        &mut |id| redact_object_id(id, source_id),
-        &mut |subject| redact_hidden_event_subject(subject, &|id| id == source_id, &|_| false),
-    );
+    redact_event_ids(event, RecordIdReach::Whole, &|id| id == source_id, &|_| {
+        false
+    });
 }
 
 /// CR 400.2: a retained trigger event keeps its public record of what happened,
@@ -7101,19 +8228,58 @@ fn redact_hidden_event_object_ids(
     hidden_ids: &HashSet<ObjectId>,
     hidden_card_ids: &HashSet<CardId>,
 ) {
-    event.for_each_object_id_mut(
+    redact_event_ids(
+        event,
         RecordIdReach::ExceptPaymentAndLinkedExile,
+        &|id| hidden_ids.contains(&id),
+        &|card| hidden_card_ids.contains(&card),
+    );
+}
+
+/// CR 400.2: the single id redaction of one event, wherever it is carried: it
+/// names no card `is_hidden` picks by any id it carries, as far as `reach`
+/// goes, nor by its card id or the journal coordinates of its record
+/// (`redact_hidden_event_subject`), nor (CR 201.5a + CR 602.1a) as the granter
+/// an activation's bound cost names ("Remove all aim counters from Hankyu"),
+/// which reads unbound again, as it was written.
+fn redact_event_ids(
+    event: &mut GameEvent,
+    reach: RecordIdReach,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+    is_hidden_card: &impl Fn(CardId) -> bool,
+) {
+    event.for_each_object_id_mut(
+        reach,
         &mut |id| {
-            if hidden_ids.contains(id) {
+            if is_hidden(*id) {
                 *id = ObjectId(0);
             }
         },
-        &mut |subject| {
-            redact_hidden_event_subject(subject, &|id| hidden_ids.contains(&id), &|card| {
-                hidden_card_ids.contains(&card)
-            })
-        },
+        &mut |subject| redact_hidden_event_subject(subject, is_hidden, is_hidden_card),
     );
+    unbind_hidden_activation_cost_granters(event, is_hidden);
+}
+
+/// CR 201.5a + CR 602.1a: an activation event keeps its bound cost, but no
+/// reference in it stays bound to a hidden granter; nor does one in an
+/// activation an observer's firing nests as its cause.
+fn unbind_hidden_activation_cost_granters(
+    event: &mut GameEvent,
+    is_hidden: &impl Fn(ObjectId) -> bool,
+) {
+    if let GameEvent::AbilityActivated {
+        activation_cost: crate::types::events::BoundActivationCost::Cost(cost),
+        ..
+    } = event
+    {
+        granter_symbols_mut::cost_fields(cost, &mut |symbol| {
+            unbind_hidden_granter_symbol(symbol, is_hidden)
+        });
+    } else if let GameEvent::AbilityTriggered { causes, .. } = event {
+        for cause in causes {
+            unbind_hidden_activation_cost_granters(cause, is_hidden);
+        }
+    }
 }
 
 /// CR 400.2 + CR 707.10 + CR 111.13: a copy of a spell has no spell card
@@ -7855,14 +9021,41 @@ fn project_stack_source_names(
                         ability,
                     ))
                 .then_some(ProjectedStackSourceName::Nameless),
-                StackEntryKind::Spell { .. }
-                | StackEntryKind::KeywordAction { .. }
-                | StackEntryKind::CombatDamage { .. } => None,
+                StackEntryKind::KeywordAction { action } => {
+                    projected_keyword_action_source_name(state, action)
+                }
+                StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => None,
             }?;
             Some((entry.id, name))
         })
         .collect();
     (!names.is_empty()).then_some(names)
+}
+
+/// CR 113.7a + CR 405.1 + CR 702.6a / CR 702.122a / CR 702.171a / CR 702.184a:
+/// an equip, crew, saddle or station ability is an activated ability of the
+/// permanent it acts for, and its row is named by that card. After the card
+/// moved to a hand or library it is a new object (CR 400.7), so the ability
+/// keeps the name the permanent had as it left the battlefield, read from the
+/// exit LKI of the incarnation the action pinned: the face it was on
+/// (CR 712.8a: in a hand or library a double-faced card has only its front
+/// face's characteristics), the name it copied (CR 707.2), and no name at all
+/// if it was face down (CR 708.2a). An incarnation that left no record names
+/// nothing.
+fn projected_keyword_action_source_name(
+    state: &GameState,
+    action: &crate::types::ability::KeywordAction,
+) -> Option<ProjectedStackSourceName> {
+    let pin = action.source();
+    let source = state.objects.get(&pin.object_id)?;
+    if !matches!(source.zone, Zone::Hand | Zone::Library) || source.incarnation == pin.incarnation {
+        return None;
+    }
+    match crate::game::triggers::incarnation_display_name(state, pin.object_id, pin.incarnation) {
+        StackSourceName::Named(name) => Some(ProjectedStackSourceName::Named(name.to_string())),
+        StackSourceName::Nameless => Some(ProjectedStackSourceName::Nameless),
+        StackSourceName::Unrecorded => None,
+    }
 }
 
 /// The name an activated ability keeps after its face-up source moved to a
@@ -7890,6 +9083,214 @@ fn projected_activated_ability_source_name(
     }
 }
 
+/// CR 201.5a + CR 400.2 + CR 613.1f: one definition list of an object names no
+/// hidden card as a granter (`redact_hidden_granter_node` over every node). The
+/// read-only pre-pass leaves a list that names none shared, without a copy.
+fn redact_hidden_granters_in_definitions<T: Clone>(
+    definitions: &mut Arc<Vec<T>>,
+    hidden_ids: &HashSet<ObjectId>,
+    node: for<'a> fn(&'a T) -> DefinitionNode<'a>,
+    node_mut: for<'a> fn(&'a mut T) -> DefinitionNodeMut<'a>,
+) {
+    if definitions_name_hidden_granter(definitions, hidden_ids, node) {
+        for def in Arc::make_mut(definitions) {
+            granter_symbols_mut::each_node(node_mut(def), &mut |node| {
+                redact_hidden_granter_node(node, hidden_ids);
+            });
+        }
+    }
+}
+
+/// Read-only twin of `redact_hidden_granters_in_definitions`.
+fn definitions_name_hidden_granter<T>(
+    definitions: &[T],
+    hidden_ids: &HashSet<ObjectId>,
+    node: for<'a> fn(&'a T) -> DefinitionNode<'a>,
+) -> bool {
+    definitions.iter().any(|def| {
+        let mut names_hidden = false;
+        granter_symbols::each_node(node(def), &mut |node| {
+            names_hidden |= granter_node_names_hidden(node, hidden_ids);
+        });
+        names_hidden
+    })
+}
+
+/// CR 702.171c + CR 702.51a + CR 400.7: the creatures that saddled a permanent
+/// or convoked it, the source of the ability it entered with, the permanents
+/// that granted an additional cost paid for it or a casualty that applied to
+/// it, the object it will be exiled with and the prepared permanent it was
+/// copied from are named by id; one now hidden from this viewer names no
+/// object, so the projection lists it nowhere. CR 201.5a + CR 400.2 +
+/// CR 613.1f: no definition list of the object names a hidden card as a
+/// granter, a trigger entry's expanded-grant provider included
+/// (`redact_hidden_granters_in_definitions`,
+/// `redact_trigger_entries_hidden_members`). The same walk serves a live object
+/// and a departed spell's object.
+fn redact_object_payers_and_definitions(
+    object: &mut crate::game::game_object::GameObject,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    object.saddled_by.retain(|id| !hidden_ids.contains(id));
+    object
+        .convoked_creatures
+        .retain(|id| !hidden_ids.contains(id));
+    if object
+        .entered_via_ability_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        object.entered_via_ability_source = None;
+    }
+    // CR 702.153b + CR 611.3b: the permanents that granted an additional cost
+    // paid for it, or whose casualty grant applied to it.
+    redact_additional_cost_grant_sources(&mut object.additional_cost_payments, hidden_ids);
+    object
+        .cast_casualty_grant_sources
+        .retain(|id| !hidden_ids.contains(id));
+    // CR 614.1a + CR 607.2b: the object whose ability will exile it "instead"
+    // as it resolves, linked to that exile.
+    if object
+        .exile_from_stack_linked_source
+        .is_some_and(|source| hidden_ids.contains(&source.object_id))
+    {
+        object.exile_from_stack_linked_source = None;
+    }
+    // CR 722.3c: the prepared permanent a prepare-spell copy was created from.
+    if object
+        .prepared_copy_source
+        .is_some_and(|id| hidden_ids.contains(&id))
+    {
+        object.prepared_copy_source = None;
+    }
+    for abilities in [&mut object.abilities, &mut object.base_abilities] {
+        redact_hidden_granters_in_definitions(
+            abilities,
+            hidden_ids,
+            |def| DefinitionNode::Ability(def),
+            |def| DefinitionNodeMut::Ability(def),
+        );
+    }
+    if trigger_entries_name_hidden_member(&object.trigger_definitions.0, hidden_ids) {
+        redact_trigger_entries_hidden_members(
+            Arc::make_mut(&mut object.trigger_definitions.0).as_mut_slice(),
+            hidden_ids,
+        );
+    }
+    redact_hidden_granters_in_definitions(
+        &mut object.base_trigger_definitions,
+        hidden_ids,
+        |def| DefinitionNode::Trigger(def),
+        |def| DefinitionNodeMut::Trigger(def),
+    );
+    for statics in [
+        &mut object.static_definitions.0,
+        &mut object.base_static_definitions,
+    ] {
+        redact_hidden_granters_in_definitions(
+            statics,
+            hidden_ids,
+            |def| DefinitionNode::Static(def),
+            |def| DefinitionNodeMut::Static(def),
+        );
+    }
+    for replacements in [
+        &mut object.replacement_definitions.0,
+        &mut object.base_replacement_definitions,
+    ] {
+        redact_hidden_granters_in_definitions(
+            replacements,
+            hidden_ids,
+            |def| DefinitionNode::Replacement(def),
+            |def| DefinitionNodeMut::Replacement(def),
+        );
+    }
+}
+
+/// Read-only twin of `redact_object_payers_and_definitions`.
+fn object_payers_or_definitions_name_hidden(
+    object: &crate::game::game_object::GameObject,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    object
+        .saddled_by
+        .iter()
+        .chain(&object.convoked_creatures)
+        .chain(&object.entered_via_ability_source)
+        .chain(&object.cast_casualty_grant_sources)
+        .chain(&object.prepared_copy_source)
+        .any(|id| hidden_ids.contains(id))
+        || additional_cost_grant_sources_name_hidden(&object.additional_cost_payments, hidden_ids)
+        || object
+            .exile_from_stack_linked_source
+            .is_some_and(|source| hidden_ids.contains(&source.object_id))
+        || [&object.abilities, &object.base_abilities]
+            .into_iter()
+            .any(|abilities| {
+                definitions_name_hidden_granter(abilities, hidden_ids, |def| {
+                    DefinitionNode::Ability(def)
+                })
+            })
+        || trigger_entries_name_hidden_member(&object.trigger_definitions.0, hidden_ids)
+        || definitions_name_hidden_granter(&object.base_trigger_definitions, hidden_ids, |def| {
+            DefinitionNode::Trigger(def)
+        })
+        || [
+            &object.static_definitions.0,
+            &object.base_static_definitions,
+        ]
+        .into_iter()
+        .any(|statics| {
+            definitions_name_hidden_granter(statics, hidden_ids, |def| DefinitionNode::Static(def))
+        })
+        || [
+            &object.replacement_definitions.0,
+            &object.base_replacement_definitions,
+        ]
+        .into_iter()
+        .any(|replacements| {
+            definitions_name_hidden_granter(replacements, hidden_ids, |def| {
+                DefinitionNode::Replacement(def)
+            })
+        })
+}
+
+/// CR 400.2 + CR 608.2h: a public object's last known information keeps its
+/// characteristics, but names no hidden card as an attachment or a chosen card.
+/// A read-only pass selects the entries that do; only those are taken mutably,
+/// so no other entry of the shared maps is copied.
+fn redact_public_lki_hidden_members(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
+    let cache_to_redact: Vec<ObjectId> = state
+        .lki_cache
+        .iter()
+        .filter(|(_, lki)| lki_names_hidden_member(lki, hidden_ids))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in cache_to_redact {
+        if let Some(lki) = state.lki_cache.get_mut(&id) {
+            redact_lki_hidden_members(lki, hidden_ids);
+        }
+    }
+    let incarnations_to_redact: Vec<(ObjectId, u64)> = state
+        .lki_by_incarnation
+        .iter()
+        .flat_map(|(id, incarnations)| {
+            incarnations
+                .iter()
+                .filter(|(_, lki)| lki_names_hidden_member(lki, hidden_ids))
+                .map(move |(incarnation, _)| (*id, *incarnation))
+        })
+        .collect();
+    for (id, incarnation) in incarnations_to_redact {
+        if let Some(lki) = state
+            .lki_by_incarnation
+            .get_mut(&id)
+            .and_then(|incarnations| incarnations.get_mut(&incarnation))
+        {
+            redact_lki_hidden_members(lki, hidden_ids);
+        }
+    }
+}
+
 /// Projection only: authoritative state keeps the full records the engine reads for
 /// look-back (CR 608.2h, CR 603.10a).
 fn redact_hidden_identity_side_tables(
@@ -7909,6 +9310,7 @@ fn redact_hidden_identity_side_tables(
         state.departed_stack_spells.remove(id);
         state.linked_exile_lki.remove(id);
     }
+    redact_public_lki_hidden_members(state, hidden_ids);
     // CR 400.2 + CR 613.1f: a layer-6 grant stamps the provider's incarnation
     // onto the recipient's live definition (`granting_object`, pushed into
     // `grant_chain` on re-donation). A face-down battlefield provider matches
@@ -7922,23 +9324,33 @@ fn redact_hidden_identity_side_tables(
     // `stamp_granter` uses): the head stamp is the layer-6 write site, and
     // nested ability nodes carry stamps on a granted whole-body re-donation.
     // `base_abilities` is walked too — printed defs carry no stamps, so the
-    // pre-pass short-circuits without cloning.
+    // pre-pass short-circuits without cloning. CR 201.5a: a reference bound to
+    // a hidden granter reads unbound again in the same walk. Trigger, static and
+    // replacement definitions take the same walk: a granted trigger, static or
+    // replacement is stamped as an ability is, and a token's static names the
+    // object that created it (CR 111.3: "the number of slime counters on Gutter
+    // Grime").
+    //
+    // A trigger entry's expanded-grant provider is a granter too. The creatures
+    // that saddled or convoked an object take the same walk
+    // (`redact_object_payers_and_definitions`).
     for (_, object) in state.objects.iter_mut() {
-        for abilities in [&mut object.abilities, &mut object.base_abilities] {
-            if abilities.iter().any(|def| {
-                let mut names_hidden = false;
-                granter_symbols::each_node(DefinitionNode::Ability(def), &mut |node| {
-                    names_hidden |= lineage_node_names_hidden(node, hidden_ids);
-                });
-                names_hidden
-            }) {
-                for def in Arc::make_mut(abilities) {
-                    granter_symbols_mut::each_node(DefinitionNodeMut::Ability(def), &mut |node| {
-                        redact_granter_lineage_node(node, hidden_ids);
-                    });
-                }
-            }
-        }
+        redact_object_payers_and_definitions(object, hidden_ids);
+    }
+    // CR 702.122b + CR 702.122c + CR 602.5b + CR 400.7: the crew ledgers pin
+    // each Vehicle and each creature that crewed one to the incarnation it had
+    // then. A record naming a card now hidden from this viewer pairs that card
+    // with its public past, and can answer no question about a live object, so
+    // the projection drops it.
+    state.crew_history_this_turn.retain(|pair| {
+        !hidden_ids.contains(&pair.vehicle.object_id)
+            && !hidden_ids.contains(&pair.crewer.object_id)
+    });
+    for vehicles in [
+        &mut state.crew_activated_this_turn,
+        &mut state.crew_resolved_this_turn,
+    ] {
+        vehicles.retain(|vehicle| !hidden_ids.contains(&vehicle.object_id));
     }
     // CR 400.2 + CR 613.1f: transient continuous effects snapshot donor
     // abilities verbatim (`snapshot_granted_modifications`), so a TCE holds a
@@ -7958,7 +9370,7 @@ fn redact_hidden_identity_side_tables(
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Ability(definition),
                         &mut |node| {
-                            redact_granter_lineage_node(node, hidden_ids);
+                            redact_hidden_granter_node(node, hidden_ids);
                         },
                     );
                 }
@@ -7966,7 +9378,7 @@ fn redact_hidden_identity_side_tables(
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Trigger(trigger),
                         &mut |node| {
-                            redact_granter_lineage_node(node, hidden_ids);
+                            redact_hidden_granter_node(node, hidden_ids);
                         },
                     );
                 }
@@ -7976,7 +9388,7 @@ fn redact_hidden_identity_side_tables(
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Static(definition),
                         &mut |node| {
-                            redact_granter_lineage_node(node, hidden_ids);
+                            redact_hidden_granter_node(node, hidden_ids);
                         },
                     );
                 }
@@ -7984,7 +9396,7 @@ fn redact_hidden_identity_side_tables(
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Replacement(replacement),
                         &mut |node| {
-                            redact_granter_lineage_node(node, hidden_ids);
+                            redact_hidden_granter_node(node, hidden_ids);
                         },
                     );
                 }
@@ -8005,7 +9417,9 @@ fn redact_hidden_identity_side_tables(
         .retain(|_, entry| !hidden_ids.contains(&entry.source_id));
     // CR 601.2h + CR 400.2: only public-id departed spells remain; each keeps its entry and
     // object, and loses the last-known identity of any hidden mana source that paid for it,
-    // and a copy the card id of the hidden card it copied (CR 707.10).
+    // a copy the card id of the hidden card it copied (CR 707.10), its object every
+    // hidden creature that convoked it and hidden granter its definitions name, and its
+    // ability every hidden card it targeted.
     // A read-only pass selects the incarnations that name a hidden source; only those are
     // taken mutably, so this pass does not force a copy of any other departed spell.
     let departed_to_redact: Vec<(ObjectId, u64)> = state
@@ -8019,12 +9433,17 @@ fn redact_hidden_identity_side_tables(
                         &departed.object.mana_spent_source_snapshots,
                         hidden_ids,
                     ) || hidden_card_ids.contains(&departed.object.card_id)
+                        || matches!(
+                            &departed.entry.kind,
+                            StackEntryKind::Spell { card_id, .. } if hidden_card_ids.contains(card_id)
+                        )
+                        || object_payers_or_definitions_name_hidden(&departed.object, hidden_ids)
                         || departed.entry.ability().is_some_and(|ability| {
                             ability_payment_names_hidden_source(
                                 ability,
                                 hidden_ids,
                                 hidden_card_ids,
-                            )
+                            ) || ability_targets_name_hidden(ability, hidden_ids)
                         })
                 })
                 .map(move |(incarnation, _)| (*id, *incarnation))
@@ -8043,11 +9462,16 @@ fn redact_hidden_identity_side_tables(
             // CR 707.10: a departed copy of a spell drops the card id of the card it
             // copied once that card is hidden.
             redact_hidden_card_id(&mut departed.object.card_id, hidden_card_ids);
+            // CR 702.51a + CR 400.2: a creature that convoked the departed spell, and
+            // a granter its definitions name, now hidden, names no object.
+            redact_object_payers_and_definitions(&mut departed.object, hidden_ids);
             if let StackEntryKind::Spell { card_id, .. } = &mut departed.entry.kind {
                 redact_hidden_card_id(card_id, hidden_card_ids);
             }
             if let Some(ability) = departed.entry.ability_mut() {
                 redact_ability_payment(ability, hidden_ids, hidden_card_ids);
+                // CR 115.1 + CR 400.7: a target it chose that is now a hidden card.
+                redact_hidden_ability_targets(ability, hidden_ids);
             }
         }
     }
@@ -8077,7 +9501,21 @@ fn redact_hidden_identity_side_tables(
             {
                 redact_spell_cast_record(record);
             }
+            // CR 722.3c + CR 400.2: a public spell's record names no hidden card
+            // as the prepared permanent its copy came from.
+            if record
+                .prepared_copy_source
+                .is_some_and(|id| hidden_ids.contains(&id))
+            {
+                record.prepared_copy_source = None;
+            }
         }
+    }
+    // CR 702.153b + CR 601.2b + CR 400.2: a spell's paid-cost snapshot keeps
+    // its additional-cost payment count and entries, but names no hidden card as
+    // the permanent that granted one of those costs.
+    for paid in state.stack_paid_facts.values_mut() {
+        redact_additional_cost_grant_sources(&mut paid.additional_cost_payments, hidden_ids);
     }
 
     for record in state.battlefield_entries_this_turn.iter_mut() {
@@ -8186,8 +9624,9 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
 /// the spell was cast. Only the name and the id link that ties the record to the now-hidden
 /// object are cleared; with no id the record is an anonymous history entry. A same-id record
 /// for a hidden object denotes a prior object, so clearing the link never changes an
-/// own-cast exclusion for a spell still on the stack. `prepared_copy_source` is an id-only
-/// link (no name, characteristics or LKI) and is kept; stable-id tracking is out of scope.
+/// own-cast exclusion for a spell still on the stack. `prepared_copy_source` names the
+/// prepared permanent, not this object; the caller clears it whenever that permanent is
+/// hidden.
 fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastRecord) {
     let crate::types::game_state::SpellCastRecord {
         linked_exile: _,
@@ -8205,7 +9644,6 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         cast_variant: _,
         was_kicked: _,
         spell_object_id,
-        // An id-only link kept as-is; stable-id tracking is out of scope.
         prepared_copy_source: _,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();
@@ -8860,6 +10298,91 @@ mod tests {
             assert_eq!(filtered.priority_windows_opened, 0, "{viewer:?}");
         }
         assert_eq!(state.priority_windows_opened, 12);
+    }
+
+    /// CR 201.5a + CR 400.2 + CR 613.1f: a trigger or replacement definition
+    /// stamped with the object that granted it names that object in no
+    /// projection once it is a card the viewer can't identify, in the live
+    /// list or the base list. A definition a public object granted keeps its
+    /// stamp, and the authoritative state keeps both.
+    #[test]
+    fn side_tables_drop_hidden_granter_stamps_from_triggers_and_replacements() {
+        use crate::types::ability::TriggerDefinition;
+        use crate::types::triggers::TriggerMode;
+        let mut state = GameState::new_two_player(42);
+        let holder = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grant Holder".to_string(),
+            Zone::Battlefield,
+        );
+        let hidden = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Hidden Granter".to_string(),
+            Zone::Hand,
+        );
+        let public = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Public Granter".to_string(),
+            Zone::Battlefield,
+        );
+        let stamps = [hidden, public]
+            .map(|id| Some(ObjectIncarnationRef::of(id, state.objects[&id].incarnation)));
+        let object = state.objects.get_mut(&holder).expect("the holder exists");
+        for stamp in stamps {
+            let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
+            trigger.granting_object = stamp;
+            object.push_printed_trigger(trigger);
+            let mut replacement = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+            replacement.granting_object = stamp;
+            Arc::make_mut(&mut object.replacement_definitions.0).push(replacement.clone());
+            Arc::make_mut(&mut object.base_replacement_definitions).push(replacement);
+        }
+        let granters = |state: &GameState| {
+            let object = &state.objects[&holder];
+            [
+                object
+                    .trigger_definitions
+                    .0
+                    .iter()
+                    .map(|entry| entry.definition.granting_object)
+                    .collect::<Vec<_>>(),
+                object
+                    .base_trigger_definitions
+                    .iter()
+                    .map(|def| def.granting_object)
+                    .collect(),
+                object
+                    .replacement_definitions
+                    .0
+                    .iter()
+                    .map(|def| def.granting_object)
+                    .collect(),
+                object
+                    .base_replacement_definitions
+                    .iter()
+                    .map(|def| def.granting_object)
+                    .collect(),
+            ]
+        };
+
+        let mut projected = state.clone();
+        redact_hidden_identity_side_tables(
+            &mut projected,
+            &HashSet::from([hidden]),
+            &HashSet::from([hidden]),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            granters(&projected),
+            std::array::from_fn(|_| vec![None, stamps[1]])
+        );
+        assert_eq!(granters(&state), std::array::from_fn(|_| stamps.to_vec()));
     }
 
     /// CR 400.2 + CR 401.2: the trigger-limit ledgers are keyed by stable ObjectIds — a
@@ -22129,5 +23652,82 @@ mod tests {
         };
         assert_eq!(parked(P0), Some((token, source)));
         assert_eq!(parked(P1), Some((token, ObjectId(0))));
+    }
+
+    /// CR 201.5a + CR 400.2: every cost a paused cast carries reads a reference
+    /// bound to a granter now hidden from the viewer as unbound again, and keeps
+    /// one bound to a public granter.
+    #[test]
+    fn paused_cast_cost_carriers_unbind_hidden_granters() {
+        use crate::types::ability::{AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin};
+        use crate::types::casting_costs::{ActivationCostLock, ActivationCostSnapshot};
+        use crate::types::game_state::DeferredLifeGainCost;
+        let (hidden, public) = (ObjectId(500), ObjectId(501));
+        let return_granter = |bound: Option<ObjectId>| AbilityCost::ReturnToHand {
+            count: 1,
+            filter: Some(TargetFilter::GrantingObject {
+                bound: bound.map(|object_id| ObjectIncarnationRef {
+                    object_id,
+                    incarnation: 0,
+                }),
+            }),
+            from_zone: None,
+        };
+        let costs = |hidden_bound: Option<ObjectId>| AbilityCost::Composite {
+            costs: vec![return_granter(hidden_bound), return_granter(Some(public))],
+        };
+        let mut pending = dummy_pending_cast(ObjectId(10), CardId(1), P0);
+        pending.activation_cost_snapshot = Some(Box::new(ActivationCostSnapshot {
+            base_cost: costs(Some(hidden)),
+            defined_x: None,
+            raise_total: 0,
+            reductions: Vec::new(),
+            mana_carrier: Default::default(),
+            settlement_tail: None,
+            lock: ActivationCostLock::Open {
+                point: Default::default(),
+            },
+        }));
+        pending.additional_cost_flow = Some(AdditionalCost::Choice(vec![costs(Some(hidden))]));
+        pending.additional_cost_queue = vec![AdditionalCostInstance::new(
+            AdditionalCostOrigin::Kicker,
+            AdditionalCost::Required(costs(Some(hidden))),
+        )];
+        pending.deferred_life_gain_cost = Some(DeferredLifeGainCost::Unpaid {
+            cost: Box::new(costs(Some(hidden))),
+        });
+
+        redact_pending_cast_payment(
+            &mut pending,
+            &HashSet::from([hidden]),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+
+        assert_eq!(
+            pending
+                .activation_cost_snapshot
+                .as_ref()
+                .map(|s| &s.base_cost),
+            Some(&costs(None)),
+            "activation cost snapshot"
+        );
+        assert_eq!(
+            pending.additional_cost_flow,
+            Some(AdditionalCost::Choice(vec![costs(None)])),
+            "additional cost flow"
+        );
+        assert_eq!(
+            pending.additional_cost_queue[0].cost,
+            AdditionalCost::Required(costs(None)),
+            "additional cost queue"
+        );
+        assert_eq!(
+            pending.deferred_life_gain_cost,
+            Some(DeferredLifeGainCost::Unpaid {
+                cost: Box::new(costs(None)),
+            }),
+            "deferred life-gain cost"
+        );
     }
 }

@@ -2043,11 +2043,33 @@ fn decision_subject(state: &GameState) -> Option<String> {
                 .first()
                 .and_then(|candidate| known_name(state, candidate.source_id))
         }
-        // Decisions that record no spell, ability or object asking for them:
-        // turn structure, game setup and combat declarations, choices a game
-        // rule asks for (the legend rule, a commander's zone), and choices
-        // whose prompt holds only the objects it moves or offers (scry,
-        // surveil, search, top or bottom, entering attacking or blocking).
+        // CR 608.2c: these prompts hold only the cards they move or offer, and
+        // an instruction of the spell or ability resolving asks for them (Opt's
+        // "Scry 1", Consider's "Surveil 1"), so that spell or ability names
+        // them. Asked for outside a resolution (a draw replaced in the draw
+        // step), nothing is resolving and they name nothing.
+        WaitingFor::ScryChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. } => {
+            return state
+                .resolving_stack_entry
+                .as_ref()
+                .and_then(|entry| resolving_source_name(state, entry.source_id))
+        }
+        // Decisions this rendering gives no subject: turn structure, game
+        // setup and combat declarations, choices a game rule asks for (the
+        // legend rule, a commander's zone), and choices whose prompt holds
+        // only the objects it moves or offers (entering attacking or
+        // blocking). Some of these can be asked for while a spell or ability
+        // resolves (keeping a coin flip or die roll, a damage source, a
+        // dungeon room, a Ring-bearer, a behold choice); their prompt doesn't
+        // record what is asking, and none is named for them here.
         WaitingFor::Priority { .. }
         | WaitingFor::ResolveAllConsent { .. }
         | WaitingFor::ResolveAllReady { .. }
@@ -2078,16 +2100,11 @@ fn decision_subject(state: &GameState) -> Option<String> {
         | WaitingFor::ReplacementDecisionOrder { .. }
         | WaitingFor::EntryControllerChoice { .. }
         | WaitingFor::OrderTriggers { .. }
-        | WaitingFor::LibraryTopArrangement { .. }
-        | WaitingFor::ScryChoice { .. }
         | WaitingFor::ArrangePlanarDeckTopChoice { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::CoinFlipKeepChoice { .. }
         | WaitingFor::DieKeepChoice { .. }
-        | WaitingFor::SurveilChoice { .. }
-        | WaitingFor::SearchChoice { .. }
         | WaitingFor::BeholdChoice { .. }
-        | WaitingFor::LearnChoice { .. }
         | WaitingFor::BetweenGamesSideboard { .. }
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
@@ -2101,13 +2118,9 @@ fn decision_subject(state: &GameState) -> Option<String> {
         | WaitingFor::ChooseRingBearer { .. }
         | WaitingFor::ChooseDungeon { .. }
         | WaitingFor::ChooseDungeonRoom { .. }
-        | WaitingFor::TopOrBottomChoice { .. }
-        | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::CompanionReveal { .. }
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
-        | WaitingFor::ProliferateChoice { .. }
-        | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
         | WaitingFor::RetargetChoice { .. }
         | WaitingFor::CombatTaxPayment { .. } => return None,
@@ -2547,6 +2560,21 @@ mod tests {
             decision_subject(&state).as_deref(),
             Some("a triggered ability: When this token dies, it deals 1 damage to any target.")
         );
+    }
+
+    /// CR 608.2c: a scry asked for while nothing is resolving belongs to no
+    /// spell or ability, and names none.
+    #[test]
+    fn a_scry_outside_a_resolution_names_nothing() {
+        use engine::types::game_state::WaitingFor;
+        use engine::types::player::PlayerId;
+
+        let mut state = empty_state();
+        state.waiting_for = WaitingFor::ScryChoice {
+            player: PlayerId(0),
+            cards: Vec::new(),
+        };
+        assert_eq!(decision_subject(&state), None);
     }
 
     /// CR 601.2b + CR 702.157a: a repeatable optional cost says which cost,

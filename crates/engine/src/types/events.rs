@@ -2979,6 +2979,198 @@ impl GameEvent {
         }
     }
 
+    /// CR 608.2 + CR 608.2n: the objects this event records as the source of a
+    /// spell or ability that resolved, or as an object paid for one: the
+    /// resolution itself, a Saga chapter ability's Saga (CR 714.2b), the
+    /// permanent a crew, saddle or station ability acted for and the creatures
+    /// tapped to pay for it (CR 702.122a / CR 702.171a / CR 702.184a), and the
+    /// source of a choice, vote or result its resolution recorded. Such an
+    /// event can complete a resolution that paused for a choice, in a later
+    /// batch, after the ability has left the stack.
+    pub(crate) fn for_each_resolution_object_id(&self, visit: &mut impl FnMut(ObjectId)) {
+        match self {
+            Self::EffectResolved { source_id, .. }
+            | Self::VoteCast { source_id, .. }
+            | Self::VoteResolved { source_id, .. }
+            | Self::ArmyAmassed { source_id, .. }
+            | Self::TokenCreated { source_id, .. }
+            | Self::CascadeMissed { source_id, .. }
+            | Self::Firebend { source_id, .. }
+            | Self::Airbend { source_id, .. }
+            | Self::Earthbend { source_id, .. }
+            | Self::Waterbend { source_id, .. } => visit(*source_id),
+            Self::CardNamed { source_id, .. } | Self::CardPredicateGuessMade { source_id, .. } => {
+                source_id.iter().copied().for_each(visit);
+            }
+            Self::SagaChapterAbilityResolved { saga, .. } => {
+                visit(saga.identity.reference.object_id);
+            }
+            Self::VehicleCrewed {
+                vehicle_id: permanent,
+                source,
+                creatures,
+            }
+            | Self::Saddled {
+                mount_id: permanent,
+                source,
+                creatures,
+            } => {
+                permanent
+                    .iter()
+                    .chain(source.iter().map(|pin| &pin.object_id))
+                    .chain(creatures.iter())
+                    .copied()
+                    .for_each(visit);
+            }
+            Self::Stationed {
+                spacecraft_id,
+                creature_id,
+                counters_added: _,
+            } => {
+                visit(*spacecraft_id);
+                visit(*creature_id);
+            }
+            Self::GameStarted
+            | Self::LibraryPileDisclosed(_)
+            | Self::HiddenSearchViewed { .. }
+            | Self::TurnStarted { .. }
+            | Self::ExtraTurnCreated { .. }
+            | Self::PhaseChanged { .. }
+            | Self::PhaseChangedFor { .. }
+            | Self::PriorityPassed { .. }
+            | Self::SpellCast { .. }
+            | Self::Mutated { .. }
+            | Self::Augmented { .. }
+            | Self::Melded { .. }
+            | Self::SpellCopied { .. }
+            | Self::XValueChosen { .. }
+            | Self::AbilityActivated { .. }
+            | Self::ZoneChanged { .. }
+            | Self::LifeChanged { .. }
+            | Self::ManaAdded { .. }
+            | Self::TappedForMana { .. }
+            | Self::ManaAbilityProduced { .. }
+            | Self::ManaPoolEmptied { .. }
+            | Self::ManaBurn { .. }
+            | Self::ManaRecolored { .. }
+            | Self::PermanentTapped { .. }
+            | Self::CreatureExerted { .. }
+            | Self::CreatureEnlisted { .. }
+            | Self::Explored { .. }
+            | Self::Foretold { .. }
+            | Self::BecameForetold { .. }
+            | Self::PlayerLost { .. }
+            | Self::MulliganStarted
+            | Self::CardsDrawn { .. }
+            | Self::CardDrawn { .. }
+            | Self::PermanentUntapped { .. }
+            | Self::PermanentPhasedOut { .. }
+            | Self::PermanentPhasedIn { .. }
+            | Self::PlayerPhasedOut { .. }
+            | Self::PlayerPhasedIn { .. }
+            | Self::LandPlayed { .. }
+            | Self::StackPushed { .. }
+            | Self::AbilityTriggered { .. }
+            | Self::StackResolved { .. }
+            | Self::Discarded { .. }
+            | Self::Milled { .. }
+            | Self::DamageCleared { .. }
+            | Self::GameOver { .. }
+            | Self::ResolutionHalted { .. }
+            | Self::ShortcutRepetition { .. }
+            | Self::DamageDealt { .. }
+            | Self::DamagePrevented { .. }
+            | Self::SpellCountered { .. }
+            | Self::SpellCastCancelled { .. }
+            | Self::CounterAdded { .. }
+            | Self::ObjectIntensified { .. }
+            | Self::Evolved { .. }
+            | Self::UnTellPerformed { .. }
+            | Self::PhraseSaid { .. }
+            | Self::GotchaSaid { .. }
+            | Self::ObjectTouched { .. }
+            | Self::CounterRemoved { .. }
+            | Self::ObjectConjured { .. }
+            | Self::CardCopyCreated { .. }
+            | Self::CreatureDestroyed { .. }
+            | Self::PermanentSacrificed { .. }
+            | Self::ControllerChanged { .. }
+            | Self::Attached { .. }
+            | Self::Unattached { .. }
+            | Self::ContinuousEffectEnded { .. }
+            | Self::AttackersDeclared { .. }
+            | Self::BlockersDeclared { .. }
+            | Self::AttackerBecameBlocked { .. }
+            | Self::AttackerBecameBlockedByFilteredBlocker { .. }
+            | Self::CombatTaxPaid { .. }
+            | Self::CombatTaxDeclined { .. }
+            | Self::BecomesTarget { .. }
+            | Self::ReplacementApplied { .. }
+            | Self::Transformed { .. }
+            | Self::Flipped { .. }
+            | Self::Specialized { .. }
+            | Self::DayNightChanged { .. }
+            | Self::TurnedFaceUp { .. }
+            | Self::TurnedFaceDown { .. }
+            | Self::CardsRevealed { .. }
+            | Self::ChosenNumbersRevealed { .. }
+            | Self::CombatDamageDealtToPlayer { .. }
+            | Self::PlayerEliminated { .. }
+            | Self::CrimeCommitted { .. }
+            | Self::Cycled { .. }
+            | Self::PlayerPerformedAction { .. }
+            | Self::FaceDilemmaPlaced { .. }
+            | Self::Regenerated { .. }
+            | Self::CreatureSuspected { .. }
+            | Self::CreatureNoLongerSuspected { .. }
+            | Self::Detained { .. }
+            | Self::BecamePrepared { .. }
+            | Self::BecameUnprepared { .. }
+            | Self::CaseSolved { .. }
+            | Self::ClassLevelGained { .. }
+            | Self::MonarchChanged { .. }
+            | Self::CityBlessingGained { .. }
+            | Self::EnduringStoryGained { .. }
+            | Self::DieRolled { .. }
+            | Self::DieRollIgnored { .. }
+            | Self::StartingPlayerContest { .. }
+            | Self::CoinFlipped { .. }
+            | Self::RingTemptsYou { .. }
+            | Self::RoomEntered { .. }
+            | Self::RoomDoorUnlocked { .. }
+            | Self::BecomesPlotted { .. }
+            | Self::DungeonCompleted { .. }
+            | Self::Planeswalked { .. }
+            | Self::ChaosEnsued { .. }
+            | Self::PlanarDieRolled { .. }
+            | Self::SchemeSetInMotion { .. }
+            | Self::SchemeAbandoned { .. }
+            | Self::InitiativeTaken { .. }
+            | Self::AttractionOpened { .. }
+            | Self::ContraptionAssembled { .. }
+            | Self::StickerPlaced { .. }
+            | Self::AttractionsRolledToVisit { .. }
+            | Self::AttractionVisited { .. }
+            | Self::ContraptionCranked { .. }
+            | Self::CompanionRevealed { .. }
+            | Self::CompanionMovedToHand { .. }
+            | Self::NinjutsuActivated { .. }
+            | Self::KeywordAbilityActivated { .. }
+            | Self::CreatureExploited { .. }
+            | Self::EnergyChanged { .. }
+            | Self::SpeedChanged { .. }
+            | Self::PlayerCounterChanged { .. }
+            | Self::ManaExpended { .. }
+            | Self::PhysicalContestStarted { .. }
+            | Self::PhysicalContestResolved { .. }
+            | Self::Clash { .. }
+            | Self::PowerToughnessChanged { .. }
+            | Self::DebugActionUsed { .. }
+            | Self::DebugPermissionGranted { .. }
+            | Self::DebugPermissionRevoked { .. } => {}
+        }
+    }
+
     /// CR 400.7 + CR 702.26b + CR 702.26d: the original permanent can phase
     /// back in before a payer trigger resolves. A new incarnation never qualifies.
     pub(crate) fn crew_or_saddle_recipient(
@@ -4136,7 +4328,10 @@ pub(crate) fn visit_trigger_definition_ref_object_ids(
     visit_trigger_definition_occurrence_ref_object_ids(occurrence, f);
 }
 
-fn visit_trigger_definition_occurrence_ref_object_ids(
+/// Every object id an occurrence names: an expanded grant's provider, at each
+/// level. Its read-only counterpart is
+/// `TriggerDefinitionOccurrenceRef::for_each_incarnation`.
+pub(crate) fn visit_trigger_definition_occurrence_ref_object_ids(
     occurrence: &mut TriggerDefinitionOccurrenceRef,
     f: &mut impl FnMut(&mut ObjectId),
 ) {

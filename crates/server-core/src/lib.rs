@@ -46,7 +46,9 @@ pub use draft_wire_guard::{
     guard_join_draft_with_password, guard_reconnect_draft,
 };
 pub use emote_guard::guard_emote;
-pub use filter::{filter_events_for_player, filter_state_for_player};
+pub use filter::{
+    filter_events_for_player, filter_log_entries_for_player, filter_state_for_player,
+};
 pub use game_log::{GameFileCache, Stream as GameLogStream};
 pub use game_reconnect_guard::guard_game_reconnect;
 pub use game_state_snapshot_wire_guard::{

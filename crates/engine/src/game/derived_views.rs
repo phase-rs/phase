@@ -5223,9 +5223,44 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
                 },
             }
         }
+        // CR 113.7a + CR 405.1 + CR 400.7: an equip, crew, saddle or station
+        // ability is named by the incarnation of the permanent it acts for that
+        // it was activated from, live or last known (see
+        // `stack_entry_pinned_source_name`), for its controller as for anyone
+        // else: a modal double-faced card's battlefield face, the name a copy
+        // had, or no name for a face-down permanent (CR 708.2a). The row takes
+        // the live printing only while that incarnation is still on the
+        // battlefield under that name. A pin from before incarnations were
+        // recorded reads its live source.
+        StackEntryKind::KeywordAction { action } => {
+            let pin = action.source();
+            let pinned_live = live.filter(|object| object.incarnation == pin.incarnation);
+            match crate::game::triggers::stack_entry_pinned_source_name(
+                state,
+                entry,
+                entry.source_id,
+            ) {
+                StackSourceName::Named(name) => match pinned_live {
+                    Some(object) if object.name == name => {
+                        let (printing, printed_ref) = live_art(object);
+                        (name.to_string(), printing, printed_ref)
+                    }
+                    Some(_) | None => (name.to_string(), DisplayOnly::default(), None),
+                },
+                StackSourceName::Nameless => (String::new(), DisplayOnly::default(), None),
+                StackSourceName::Unrecorded => match live {
+                    Some(object)
+                        if pin.incarnation == crate::types::identifiers::LEGACY_INCARNATION =>
+                    {
+                        let (printing, printed_ref) = live_art(object);
+                        (object.name.clone(), printing, printed_ref)
+                    }
+                    Some(_) | None => ("Unknown".to_string(), DisplayOnly::default(), None),
+                },
+            }
+        }
         StackEntryKind::TriggeredAbility { .. }
         | StackEntryKind::Spell { .. }
-        | StackEntryKind::KeywordAction { .. }
         | StackEntryKind::CombatDamage { .. } => match live {
             Some(object) => {
                 let (printing, printed_ref) = live_art(object);

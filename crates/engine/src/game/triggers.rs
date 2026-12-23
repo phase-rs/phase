@@ -13875,9 +13875,10 @@ pub fn constructing_trigger_source_name(
 /// pinned its source's incarnation as it was announced (CR 602.2a), so its
 /// name is that incarnation's, live or last known (CR 400.7 + CR 608.2h),
 /// even after the source changed zones (see
-/// [`activated_ability_incarnation_name`]). In a viewer projection whose
-/// source is now a hidden card, that name, or the source's lack of one, is
-/// the one the projection kept for the entry (CR 405.1).
+/// [`activated_ability_incarnation_name`]); an equip, crew, saddle or station
+/// ability is named by the incarnation its keyword action pinned. In a viewer
+/// projection whose source is now a hidden card, that name, or the source's
+/// lack of one, is the one the projection kept for the entry (CR 405.1).
 pub(crate) fn stack_entry_pinned_source_name<'a>(
     state: &'a GameState,
     entry: &'a StackEntry,
@@ -13906,9 +13907,21 @@ pub(crate) fn stack_entry_pinned_source_name<'a>(
                 StackSourceName::Unrecorded => projected_stack_source_name(state, entry.id),
             }
         }
-        StackEntryKind::Spell { .. }
-        | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => StackSourceName::Unrecorded,
+        // CR 113.7a + CR 400.7 + CR 602.2a: an equip, crew, saddle or station
+        // ability is an activated ability of the permanent it acts for, pinned
+        // to the incarnation it was activated from, so it is named as that
+        // incarnation was, live or last known: the face it was on, the name it
+        // copied, or no name while it was face down (CR 708.2a).
+        StackEntryKind::KeywordAction { action } => {
+            let pin = action.source();
+            match incarnation_display_name(state, pin.object_id, pin.incarnation) {
+                name @ (StackSourceName::Named(_) | StackSourceName::Nameless) => name,
+                StackSourceName::Unrecorded => projected_stack_source_name(state, entry.id),
+            }
+        }
+        StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => {
+            StackSourceName::Unrecorded
+        }
     }
 }
 

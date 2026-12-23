@@ -1,7 +1,9 @@
 use engine::game::filter_events_for_viewer;
+use engine::game::filter_log_entries_for_viewer;
 use engine::game::filter_state_for_viewer;
 use engine::types::events::GameEvent;
 use engine::types::game_state::GameState;
+use engine::types::log::GameLogEntry;
 use engine::types::player::PlayerId;
 
 /// Returns a filtered copy of the game state for the given player.
@@ -17,6 +19,16 @@ pub fn filter_events_for_player(
     viewer: PlayerId,
 ) -> Vec<GameEvent> {
     filter_events_for_viewer(events, state, viewer)
+}
+
+/// Returns the viewer-safe game log for wire broadcast: no card name links to a
+/// card the viewer can't see.
+pub fn filter_log_entries_for_player(
+    entries: &[GameLogEntry],
+    state: &GameState,
+    viewer: PlayerId,
+) -> Vec<GameLogEntry> {
+    filter_log_entries_for_viewer(entries, state, viewer)
 }
 
 #[cfg(test)]

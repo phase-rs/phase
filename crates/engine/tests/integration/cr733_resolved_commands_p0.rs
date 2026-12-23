@@ -248,7 +248,7 @@ fn authority_matrix() -> Value {
             "classification": "out_of_closure_clone",
             "clone_site_ids": [
                 "crates/engine/src/analysis/repetition_delta.rs:540:compare:destructure",
-                "crates/engine/src/game/visibility.rs:2772:filter_state_for_scope:assign"
+                "crates/engine/src/game/visibility.rs:2888:filter_state_for_scope:assign"
             ],
             "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
             "reason": "Display-only source names for a viewer projection's stack entries. The reachable census sites are the assignment in filter_state_for_scope, which writes the local filtered clone and returns it by value, so it never mutates canonical state, and the repetition comparator's destructure of its own clones. The two non-reachable sites in game_state.rs are compile-time totality guards that destructure the field. It is not a P0 closure mutation authority and P2 must not reroute it."
@@ -259,7 +259,7 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!({
             "field": "viewer_serialization",
             "classification": "out_of_closure_clone",
-            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1895:filter_state_for_scope:assign"],
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:2006:filter_state_for_scope:assign"],
             "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
             "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
         }));

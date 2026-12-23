@@ -9971,28 +9971,15 @@ fn expand_granted_activated_abilities(
                 // CR 201.5a: bind ONLY unbound granter symbols to the
                 // provider incarnation. Printed donors can carry unbound
                 // `GrantingObject` symbols (e.g. by-name self costs); those
-                // are dead until bound. Deliberately NOT the raw
-                // `granter_symbols_mut::bind` — its `Scope` arm overwrites
-                // unconditionally. `Caster` symbols are untouched.
+                // are dead until bound. `bind` keeps a bound symbol's granter
+                // and leaves `Caster` symbols untouched.
                 granter_symbols_mut::each_node(
                     DefinitionNodeMut::Ability(&mut donated),
                     &mut |node| {
-                        granter_symbols_mut::node_fields(node, &mut |symbol| match symbol {
-                            granter_symbols_mut::Symbol::Filter(bound) => {
-                                bound.get_or_insert(provider_stamp);
-                            }
-                            granter_symbols_mut::Symbol::Scope(scope) => {
-                                if matches!(
-                                    scope,
-                                    crate::types::ability::ObjectScope::GrantingObject
-                                ) {
-                                    *scope = crate::types::ability::ObjectScope::SpecificObject {
-                                        object: provider_stamp,
-                                    };
-                                }
-                            }
-                            granter_symbols_mut::Symbol::Caster(_) => {}
-                        })
+                        granter_symbols_mut::node_fields(
+                            node,
+                            &mut granter_symbols_mut::bind(provider_stamp),
+                        )
                     },
                 );
                 let modification = ContinuousModification::GrantAbility {
@@ -23140,44 +23127,87 @@ mod tests {
         );
     }
 
-    /// CR 613.8a: the dependency preview applies one effect's layer-4
-    /// modifications to read the state, then restores each recipient, so how
-    /// the recipient's creature types settled does not leak out of it.
+    /// CR 613.8a + CR 205.3m: printed Maskwood Nexus makes Grizzly Bears every
+    /// creature type, and printed Life and Limb applies to "all Forests and all
+    /// Saprolings". As layer 4 starts, the live dependency check previews the
+    /// Nexus's grant on the Bears to ask whether it changes what Life and Limb
+    /// applies to. It does (the Bears become a Saproling), so Life and Limb
+    /// waits for the grant; and once the preview is read, the Bears' creature
+    /// types settle as they stood before it.
     #[test]
     fn a_type_effect_preview_restores_how_creature_types_settled() {
-        let mut state = setup();
-        state.all_creature_types = vec!["Bear".to_string(), "Elf".to_string()];
-        let bear = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
-        let grant = StaticDefinition::continuous()
-            .affected(TargetFilter::SelfRef)
-            .modifications(vec![ContinuousModification::AddAllCreatureTypes]);
-        state
-            .objects
-            .get_mut(&bear)
-            .unwrap()
-            .static_definitions
-            .push(grant);
-        let effect = collect_shared_active_continuous_effects(&state)
-            .into_iter()
-            .find(|effect| effect.modification == ContinuousModification::AddAllCreatureTypes)
-            .expect("the grant is a live effect");
-        assert_eq!(
-            state.objects[&bear].creature_type_grant,
-            CreatureTypeGrant::Unchanged
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let nexus = scenario.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let life_and_limb = scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.all_creature_types = vec!["Bear".to_string(), "Saproling".to_string()];
+        state.layers_dirty.mark_full();
+        evaluate_layers(state);
+        assert!(
+            state.objects[&bears].creature_type_grant == CreatureTypeGrant::Every
+                && state.objects[&bears]
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Forest"),
+            "reach guard: the Nexus makes the Bears a Saproling, so Life and Limb makes them a \
+             Forest"
         );
 
-        let previewed = read_with_type_effect_applied(&mut state, &[bear], &[&effect], |state| {
-            state.objects[&bear].creature_type_grant
-        });
+        // The Bears as layer 4 starts: their printed characteristics.
+        seed_live_characteristics_from_base(state.objects.get_mut(&bears).unwrap());
+        let settled = (
+            state.objects[&bears].card_types.clone(),
+            state.objects[&bears].creature_type_grant,
+        );
+        assert_eq!(settled.1, CreatureTypeGrant::Unchanged);
+        let effects_by_layer = gather_active_continuous_effects(state);
+        let type_effects: Vec<&ActiveContinuousEffect> = effects_by_layer
+            .iter()
+            .find(|(layer, _)| *layer == Layer::Type)
+            .map(|(_, bucket)| bucket.iter().collect())
+            .expect("reach guard: layer 4 has effects");
+        assert!(
+            needs_creature_type_grant_selection(state, &type_effects),
+            "reach guard: layer 4 orders the grant live"
+        );
+        let sorted = sorted_for_dependency_ordering(&type_effects);
+        let (members, _) = effect_nodes_with_index(&sorted, state);
+        let pending: Vec<usize> = (0..members.len()).collect();
+        let position_of = |source: ObjectId| {
+            members
+                .iter()
+                .position(|node| sorted[node[0]].source_id == source)
+                .unwrap_or_else(|| panic!("reach guard: {source:?} has a layer-4 effect"))
+        };
 
-        assert_eq!(
-            previewed,
-            CreatureTypeGrant::Every,
-            "reach guard: the preview applied the grant"
+        reset_creature_type_grant_preview_count();
+        let dependencies = live_creature_type_grant_dependencies(
+            state,
+            &sorted,
+            &members,
+            &pending,
+            None,
+            &HashSet::new(),
+            &StartedContinuousEffectSets::new(),
+        );
+
+        assert!(
+            creature_type_grant_preview_count() > 0
+                && dependencies.contains(&(position_of(life_and_limb), position_of(nexus))),
+            "reach guard: the preview found Life and Limb waiting for the grant, got \
+             {dependencies:?}"
         );
         assert_eq!(
-            state.objects[&bear].creature_type_grant,
-            CreatureTypeGrant::Unchanged
+            (
+                state.objects[&bears].card_types.clone(),
+                state.objects[&bears].creature_type_grant,
+            ),
+            settled
         );
     }
 

@@ -3358,6 +3358,17 @@ impl KeywordAction {
         }
     }
 
+    /// CR 400.7: the permanent whose ability this keyword action is, pinned
+    /// to the incarnation it was activated from.
+    pub(crate) fn source(&self) -> ObjectIncarnationRef {
+        match self {
+            Self::Equip { equipment, .. } => *equipment,
+            Self::Crew { source, .. }
+            | Self::Saddle { source, .. }
+            | Self::Station { source, .. } => *source,
+        }
+    }
+
     /// CR 115.1e + CR 702.6a: the targets chosen for this keyword action; only
     /// equip targets (crew, saddle and station target nothing).
     pub fn targets(&self) -> Vec<TargetRef> {

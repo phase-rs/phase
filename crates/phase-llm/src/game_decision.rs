@@ -7393,6 +7393,549 @@ mod tests {
         }
     }
 
+    /// Bonesplitter, Disperse, Opt, Consider and Viscera Seer, verbatim Oracle
+    /// text.
+    const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+    const DISPERSE: &str = "Return target nonland permanent to its owner's hand.";
+    const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card \
+        on the bottom.)\nDraw a card.";
+    const CONSIDER: &str = "Surveil 1. (Look at the top card of your library. You may put it \
+        into your graveyard.)\nDraw a card.";
+    const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1. (Look at the top card of your \
+        library. You may put that card on the bottom.)";
+
+    /// Passes priority until `prompt` matches, at most four times.
+    fn pass_until_prompt(
+        runner: &mut engine::game::scenario::GameRunner,
+        prompt: fn(&WaitingFor) -> bool,
+    ) {
+        for _ in 0..4 {
+            if prompt(&runner.state().waiting_for) {
+                return;
+            }
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the stack resolves");
+        }
+        assert!(
+            prompt(&runner.state().waiting_for),
+            "reach guard: the expected prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// CR 113.7a + CR 400.2 + CR 405.1 + CR 702.6a: Bonesplitter's equip is on
+    /// the stack when Player 1's Disperse returns Bonesplitter to its owner's
+    /// hand. The hand is a hidden zone, so the card is a hidden card to Player
+    /// 1, but the equip on the stack is still Bonesplitter's.
+    #[test]
+    fn a_bounced_equipments_equip_still_names_it_on_the_stack() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(PlayerId(0), ManaColor::Red);
+        let bonesplitter = scenario
+            .add_artifact_from_oracle(PlayerId(0), "Bonesplitter", "")
+            .with_subtypes(vec!["Equipment"])
+            .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
+            .id();
+        let bears = scenario
+            .add_creature(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let disperse = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A second response keeps Player 1's priority a real choice.
+        scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0));
+        let mut runner = scenario.build();
+        let equip = GameAction::Equip {
+            equipment_id: bonesplitter,
+            target_id: bears,
+        };
+        runner.act(equip.clone()).expect("announce equip");
+        for _ in 0..4 {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => break,
+                WaitingFor::EquipTarget { .. } => equip.clone(),
+                WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+                ref other => panic!("reach guard: an equip prompt, got {other:?}"),
+            };
+            runner.act(action).expect("the equip proceeds");
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(disperse).target_object(bonesplitter).commit();
+        runner.resolve_top();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        let state = runner.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(1)
+                }
+            ) && state.objects[&bonesplitter].zone == Zone::Hand
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == bonesplitter
+                        && matches!(
+                            entry.kind,
+                            engine::types::game_state::StackEntryKind::KeywordAction { .. }
+                        )
+                }),
+            "reach guard: Player 1 holds priority over the equip of Bonesplitter, now in a \
+             hand, got {:?}",
+            state.waiting_for
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(1));
+        assert!(
+            prompt.contains("Activated ability of Bonesplitter"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Activated ability of unknown"), "{prompt}");
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+        assert_no_stack_link_to(state, PlayerId(1), bonesplitter);
+    }
+
+    /// Player 0's live prompt while it holds priority over the stack's top
+    /// entry, a keyword action of `source`, then Player 1's once Player 0
+    /// passes. Neither names a hidden card, but for a face-down `source` in its
+    /// battlefield listing, and while `source` is in a hand Player 1's
+    /// projection pairs the action with no card there.
+    fn prompts_over_keyword_action(
+        runner: &mut engine::game::scenario::GameRunner,
+        source: ObjectId,
+    ) -> [String; 2] {
+        [PlayerId(0), PlayerId(1)].map(|player| {
+            if player == PlayerId(1) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass to Player 1");
+            }
+            let state = runner.state();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player: holder } if holder == player)
+                    && state.stack.back().is_some_and(|entry| {
+                        entry.source_id == source
+                            && matches!(
+                                entry.kind,
+                                engine::types::game_state::StackEntryKind::KeywordAction { .. }
+                            )
+                    }),
+                "reach guard: {player:?} holds priority over a keyword action of {source:?}, \
+                 got {:?}",
+                state.waiting_for
+            );
+            let prompt = live_decision_prompt(state, player);
+            // A face-down permanent is listed as a hidden card; no ability is.
+            let shown_hidden = if state.objects[&source].face_down {
+                "ability of Hidden Card"
+            } else {
+                "Hidden Card"
+            };
+            assert!(!prompt.contains(shown_hidden), "{player:?}: {prompt}");
+            if player == PlayerId(1) && state.objects[&source].zone == Zone::Hand {
+                assert_no_stack_link_to(state, player, source);
+            }
+            prompt
+        })
+    }
+
+    /// Printed Halvar, God of Battle cast as its back face, Sword of the
+    /// Realms, with Grizzly Bears, a response in each hand that keeps each
+    /// player's priority a real choice, and the cards `removal` gives Player 1. Equips
+    /// the Bears, casts the removal spell `removal` returns at the Sword while
+    /// the equip is on the stack, and returns the runner and the Sword.
+    fn sword_of_the_realms_removed_by(
+        removal: impl FnOnce(
+            &mut engine::game::scenario::GameScenario,
+            &engine::database::CardDatabase,
+        ) -> ObjectId,
+    ) -> (engine::game::scenario::GameRunner, ObjectId) {
+        use engine::database::CardDatabase;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let db = CardDatabase::from_integration_fixture_cached()
+            .expect("integration card fixture must load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::White);
+        }
+        let sword = scenario.add_real_card(PlayerId(0), "Halvar, God of Battle", Zone::Hand, &db);
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, &db);
+        let spell = removal(&mut scenario, &db);
+        // A response in each hand keeps each player's priority a real choice.
+        for player in [PlayerId(0), PlayerId(1)] {
+            scenario
+                .add_spell_to_hand_from_oracle(player, "Disperse", true, DISPERSE)
+                .with_mana_cost(ManaCost::generic(0));
+        }
+        let mut runner = scenario.build();
+        runner.cast(sword).modal_back_face(true).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&sword].name,
+            "Sword of the Realms",
+            "reach guard: the back face is on the battlefield"
+        );
+        equip_announced(&mut runner, sword, bears);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(spell).target_object(sword).commit();
+        runner.resolve_top();
+        (runner, sword)
+    }
+
+    /// Announces `equipment`'s equip onto `creature` and pays for it.
+    fn equip_announced(
+        runner: &mut engine::game::scenario::GameRunner,
+        equipment: ObjectId,
+        creature: ObjectId,
+    ) {
+        let equip = GameAction::Equip {
+            equipment_id: equipment,
+            target_id: creature,
+        };
+        runner.act(equip.clone()).expect("announce equip");
+        for _ in 0..4 {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => return,
+                WaitingFor::EquipTarget { .. } => equip.clone(),
+                WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+                ref other => panic!("reach guard: an equip prompt, got {other:?}"),
+            };
+            runner.act(action).expect("the equip proceeds");
+        }
+        panic!(
+            "reach guard: the equip is on the stack, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// CR 400.7 + CR 702.6a + CR 712.8a: printed Halvar, God of Battle is cast
+    /// as its back face, Sword of the Realms, which equips Grizzly Bears; Player
+    /// 1's Disperse returns it to its owner's hand while the equip is on the
+    /// stack. In that hand it is Halvar again, but the equip is Sword of the
+    /// Realms's, the name it had as it left the battlefield, in both players'
+    /// prompts.
+    #[test]
+    fn a_bounced_modal_equipments_equip_keeps_its_battlefield_name() {
+        use engine::types::mana::ManaCost;
+
+        let (mut runner, sword) = sword_of_the_realms_removed_by(|scenario, _| {
+            scenario
+                .add_spell_to_hand_from_oracle(PlayerId(1), "Disperse", true, DISPERSE)
+                .with_mana_cost(ManaCost::generic(0))
+                .id()
+        });
+        assert_eq!(
+            (
+                runner.state().objects[&sword].zone,
+                runner.state().objects[&sword].name.as_str()
+            ),
+            (Zone::Hand, "Halvar, God of Battle")
+        );
+
+        for prompt in prompts_over_keyword_action(&mut runner, sword) {
+            assert!(
+                prompt.contains("Activated ability of Sword of the Realms"),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("Activated ability of Halvar"), "{prompt}");
+        }
+    }
+
+    /// CR 400.7 + CR 702.6a + CR 712.8a: as above, but Player 1's printed
+    /// Disenchant destroys Sword of the Realms while its equip is on the stack.
+    /// In the graveyard it is Halvar, God of Battle again, but the equip is
+    /// still Sword of the Realms's in both players' prompts.
+    #[test]
+    fn a_destroyed_modal_equipments_equip_keeps_its_battlefield_name() {
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::mana::ManaColor;
+
+        let (mut runner, sword) = sword_of_the_realms_removed_by(|scenario, db| {
+            for _ in 0..2 {
+                scenario.add_basic_land(PlayerId(1), ManaColor::White);
+            }
+            scenario.add_real_card(PlayerId(1), "Disenchant", Zone::Hand, db)
+        });
+        assert_eq!(
+            (
+                runner.state().objects[&sword].zone,
+                runner.state().objects[&sword].name.as_str()
+            ),
+            (Zone::Graveyard, "Halvar, God of Battle")
+        );
+
+        for prompt in prompts_over_keyword_action(&mut runner, sword) {
+            assert!(
+                prompt.contains("Activated ability of Sword of the Realms"),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("Activated ability of Halvar"), "{prompt}");
+        }
+    }
+
+    /// CR 400.7 + CR 707.2: printed Sculpting Steel enters as a copy of printed
+    /// Bonesplitter and equips Grizzly Bears; Player 1's Disperse returns it to
+    /// its owner's hand while the equip is on the stack. In that hand it is
+    /// Sculpting Steel again, but the equip is the copy's, named Bonesplitter
+    /// as it left the battlefield, in both players' prompts.
+    #[test]
+    fn a_bounced_copy_equipments_equip_keeps_its_copied_name() {
+        use engine::database::CardDatabase;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let db = CardDatabase::from_integration_fixture_cached()
+            .expect("integration card fixture must load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::White);
+        }
+        let bonesplitter =
+            scenario.add_real_card(PlayerId(0), "Bonesplitter", Zone::Battlefield, &db);
+        let steel = scenario.add_real_card(PlayerId(0), "Sculpting Steel", Zone::Hand, &db);
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, &db);
+        let disperse = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A response in each hand keeps each player's priority a real choice.
+        for player in [PlayerId(0), PlayerId(1)] {
+            scenario
+                .add_spell_to_hand_from_oracle(player, "Disperse", true, DISPERSE)
+                .with_mana_cost(ManaCost::generic(0));
+        }
+        let mut runner = scenario.build();
+        runner
+            .cast(steel)
+            .replacement_choice(0)
+            .copy_target(bonesplitter)
+            .resolve();
+        assert_eq!(
+            runner.state().objects[&steel].name,
+            "Bonesplitter",
+            "reach guard: Sculpting Steel entered as a copy of Bonesplitter"
+        );
+        equip_announced(&mut runner, steel, bears);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to Player 1");
+        runner.cast(disperse).target_object(steel).commit();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&steel].name, "Sculpting Steel");
+
+        for prompt in prompts_over_keyword_action(&mut runner, steel) {
+            assert!(
+                prompt.contains("Activated ability of Bonesplitter"),
+                "{prompt}"
+            );
+            assert!(
+                !prompt.contains("Activated ability of Sculpting Steel"),
+                "{prompt}"
+            );
+        }
+    }
+
+    /// CR 708.2 + CR 400.7 + CR 702.122a: printed Smuggler's Copter, crewed
+    /// by Grizzly Bears, is an artifact creature; crewed again by Hill Giant,
+    /// its crew ability is on the stack when printed Cyber Conversion turns it
+    /// face down, and Player 1's Disperse then returns it to its owner's hand
+    /// face up. The ability's source has no name while face down and had none
+    /// as it left the battlefield, so both players' prompts read the ability
+    /// as an unknown source's, both times, and never name the card.
+    #[test]
+    fn a_crewed_vehicle_turned_face_down_and_bounced_names_no_card() {
+        use engine::database::CardDatabase;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::mana::{ManaColor, ManaCost};
+
+        let db = CardDatabase::from_integration_fixture_cached()
+            .expect("integration card fixture must load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..2 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let copter =
+            scenario.add_real_card(PlayerId(0), "Smuggler's Copter", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, &db);
+        let giant = scenario.add_real_card(PlayerId(0), "Hill Giant", Zone::Battlefield, &db);
+        let conversion = scenario.add_real_card(PlayerId(0), "Cyber Conversion", Zone::Hand, &db);
+        let disperse = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(1), "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        // A response in each hand keeps each player's priority a real choice.
+        for player in [PlayerId(0), PlayerId(1)] {
+            scenario
+                .add_spell_to_hand_from_oracle(player, "Disperse", true, DISPERSE)
+                .with_mana_cost(ManaCost::generic(0));
+        }
+        let mut runner = scenario.build();
+        for creature in [bears, giant] {
+            for creature_ids in [vec![], vec![creature]] {
+                runner
+                    .act(GameAction::CrewVehicle {
+                        vehicle_id: copter,
+                        creature_ids,
+                    })
+                    .expect("the creature crews the Copter");
+            }
+            if creature == bears {
+                runner.resolve_top();
+            }
+        }
+        runner.cast(conversion).target_object(copter).commit();
+        runner.resolve_top();
+        assert!(
+            runner.state().objects[&copter].face_down,
+            "reach guard: the Copter is face down"
+        );
+        let face_down = prompts_over_keyword_action(&mut runner, copter);
+        runner.cast(disperse).target_object(copter).commit();
+        runner.resolve_top();
+        assert!(
+            runner.state().objects[&copter].zone == Zone::Hand
+                && !runner.state().objects[&copter].face_down,
+            "reach guard: the Copter is face up in its owner's hand"
+        );
+        let bounced = prompts_over_keyword_action(&mut runner, copter);
+
+        for prompt in face_down.iter().chain(&bounced) {
+            assert!(prompt.contains("Activated ability of unknown"), "{prompt}");
+            assert!(
+                !prompt.contains("Activated ability of Smuggler's Copter"),
+                "{prompt}"
+            );
+        }
+    }
+
+    /// Casts `name`, a spell whose resolution asks its controller for
+    /// `prompt`, and returns that decision's live prompt.
+    fn resolving_spell_prompt(name: &str, oracle: &str, prompt: fn(&WaitingFor) -> bool) -> String {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+        }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), name, true, oracle)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        pass_until_prompt(&mut runner, prompt);
+        let state = runner.state();
+        assert!(
+            state
+                .resolving_stack_entry
+                .as_ref()
+                .is_some_and(|entry| entry.id == spell),
+            "reach guard: {name} is resolving"
+        );
+        live_decision_prompt(state, PlayerId(0))
+    }
+
+    /// CR 608.2c + CR 701.22a + CR 701.25a: Opt's "Scry 1" and Consider's
+    /// "Surveil 1" ask their controller to look at the top card of a library
+    /// as the spell resolves, so the decision names the spell asking for it.
+    #[test]
+    fn a_scry_or_surveil_names_the_spell_that_asks_for_it() {
+        let scry = resolving_spell_prompt("Opt", OPT, |waiting_for| {
+            matches!(waiting_for, WaitingFor::ScryChoice { .. })
+        });
+        assert!(scry.contains("Scry Choice for Opt"), "{scry}");
+        let surveil = resolving_spell_prompt("Consider", CONSIDER, |waiting_for| {
+            matches!(waiting_for, WaitingFor::SurveilChoice { .. })
+        });
+        assert!(surveil.contains("Surveil Choice for Consider"), "{surveil}");
+    }
+
+    /// CR 113.7a + CR 400.2 + CR 608.2c + CR 701.22a: Viscera Seer sacrifices
+    /// itself to scry, and Memory's Journey shuffles it from the graveyard into
+    /// its owner's library before the ability resolves. Nobody can see that
+    /// library, but the ability on the stack is still Viscera Seer's, so the
+    /// scry it asks for names Viscera Seer, and names no card in the library.
+    #[test]
+    fn a_scry_names_its_source_after_it_is_shuffled_into_a_library() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(PlayerId(0), "Island");
+        }
+        let seer = scenario
+            .add_creature_from_oracle(PlayerId(0), "Viscera Seer", 1, 1, VISCERA_SEER)
+            .with_subtypes(vec!["Vampire", "Wizard"])
+            .id();
+        let journey = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), "Memory's Journey", true, MEMORYS_JOURNEY)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: seer,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("Viscera Seer activates");
+        if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+            runner
+                .act(GameAction::SelectCards { cards: vec![seer] })
+                .expect("Viscera Seer sacrifices itself");
+        }
+        runner
+            .cast(journey)
+            .target_player(PlayerId(0))
+            .target_object(seer)
+            .commit();
+        runner.resolve_top();
+        pass_until_prompt(&mut runner, |waiting_for| {
+            matches!(waiting_for, WaitingFor::ScryChoice { .. })
+        });
+        let state = runner.state();
+        assert!(
+            state.objects[&seer].zone == Zone::Library
+                && state
+                    .resolving_stack_entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.source_id == seer),
+            "reach guard: Viscera Seer's ability resolves with the Seer in a library"
+        );
+
+        let prompt = live_decision_prompt(state, PlayerId(0));
+        assert!(prompt.contains("Scry Choice for Viscera Seer"), "{prompt}");
+        assert!(!prompt.contains("Hidden Card"), "{prompt}");
+        assert!(!prompt.contains(&format!("object #{}", seer.0)), "{prompt}");
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            assert_no_stack_link_to(state, viewer, seer);
+        }
+    }
+
     /// Willbender and Quicksilver Dagger, verbatim Oracle text.
     const WILLBENDER: &str = "Morph {1}{U} (You may cast this card face down as a 2/2 creature \
         for {3}. Turn it face up any time for its morph cost.)\n\

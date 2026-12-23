@@ -325,5 +325,7 @@ pub use printed_cards::{
 pub use public_state::finalize_public_state;
 pub use replay::{reconstruct_initial_state, ReplayError, ReplayPlayer};
 pub use triggers::process_triggers;
-pub use visibility::{filter_events_for_viewer, filter_state_for_viewer};
+pub use visibility::{
+    filter_events_for_viewer, filter_log_entries_for_viewer, filter_state_for_viewer,
+};
 pub use zones::create_object;

@@ -1264,6 +1264,18 @@ pub enum DefinitionNodeMut<'a> {
     Replacement(&'a mut ReplacementDefinition),
 }
 
+impl DefinitionNodeMut<'_> {
+    /// The same node for a shorter borrow, so two walks can visit it in turn.
+    pub fn reborrow(&mut self) -> DefinitionNodeMut<'_> {
+        match self {
+            Self::Ability(def) => DefinitionNodeMut::Ability(def),
+            Self::Trigger(def) => DefinitionNodeMut::Trigger(def),
+            Self::Static(def) => DefinitionNodeMut::Static(def),
+            Self::Replacement(def) => DefinitionNodeMut::Replacement(def),
+        }
+    }
+}
+
 /// The exclusive walk: visits every definition node the shared walk descends.
 pub mod nodes_mut {
     use super::*;
@@ -1278,6 +1290,7 @@ macro_rules! visit_each_node_ref {
 }
 
 /// A definition node surfaced by the shared node walk.
+#[derive(Clone, Copy)]
 pub enum DefinitionNode<'a> {
     Ability(&'a AbilityDefinition),
     Trigger(&'a TriggerDefinition),
@@ -1299,10 +1312,10 @@ pub mod nodes {
 macro_rules! define_granter_walk {
     ([$($mut_:tt)?]; $Node:ident; $nodes:ident) => {
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, ActivationRestriction, BlightCount, CardTypeSetSource,
-    ContinuousModification, Duration, Effect, FilterProp, ObjectScope, ParsedCondition,
-    PerpetualModification, PlayerFilter, PtValue, QuantityExpr, QuantityRef, ReplacementCondition,
-    StaticCondition, TargetFilter, TriggerCondition,
+    AbilityCondition, AbilityCost, ActivationRestriction, AdditionalCost, BlightCount,
+    CardTypeSetSource, ContinuousModification, Duration, Effect, FilterProp, ObjectScope,
+    ParsedCondition, PerpetualModification, PlayerFilter, PtValue, QuantityExpr, QuantityRef,
+    ReplacementCondition, StaticCondition, TargetFilter, TriggerCondition,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::keywords::{Keyword, ReplicateCost};
@@ -1416,6 +1429,63 @@ pub fn node_fields(node: $Node<'_>, v: &mut impl FnMut(Symbol<'_>)) {
             }
         }
     }
+}
+
+/// CR 201.5a: visits the symbols a node of a resolved ability keeps from the
+/// definition node it was built from: its effect, condition and duration
+/// ([`node_fields`] without the cost and restrictions, which activation
+/// consumed). Nested definition nodes are not entered; [`each_node_in_effect`]
+/// covers them.
+pub fn resolved_node_fields(
+    e: &$($mut_)? Effect,
+    condition: Option<&$($mut_)? AbilityCondition>,
+    d: Option<&$($mut_)? Duration>,
+    v: &mut impl FnMut(Symbol<'_>),
+) {
+    effect(e, v);
+    if let Some(condition) = condition {
+        ability_condition(condition, v);
+    }
+    if let Some(d) = d {
+        duration(d, v);
+    }
+}
+
+/// CR 201.5a + CR 602.1a: visits the symbols in an activation cost bound
+/// before payment, the cost an activated ability's event keeps.
+pub fn cost_fields(cost: &$($mut_)? AbilityCost, v: &mut impl FnMut(Symbol<'_>)) {
+    ability_cost(cost, v);
+}
+
+/// CR 201.5a + CR 601.2b: visits the symbols in every cost an additional-cost
+/// declaration offers or requires.
+pub fn additional_cost_fields(cost: &$($mut_)? AdditionalCost, v: &mut impl FnMut(Symbol<'_>)) {
+    match cost {
+        AdditionalCost::Optional { cost, .. } | AdditionalCost::Required(cost) => {
+            ability_cost(cost, v);
+        }
+        AdditionalCost::Kicker { costs, .. } | AdditionalCost::Choice(costs) => {
+            for cost in costs {
+                ability_cost(cost, v);
+            }
+        }
+    }
+}
+
+/// CR 201.5a + CR 601.2h: visits the symbols in a cost's filter kept apart
+/// from its cost, as a deferred sacrifice keeps the filter it was selected by.
+pub fn filter_fields(f: &$($mut_)? TargetFilter, v: &mut impl FnMut(Symbol<'_>)) {
+    filter(f, v);
+}
+
+/// [`each_node`] over the definition nodes nested in an effect.
+pub fn each_node_in_effect(e: &$($mut_)? Effect, v: &mut impl FnMut($Node<'_>)) {
+    if let Effect::BecomeCopy { additional_modifications, .. } = e {
+        for m in additional_modifications {
+            each_node_in(m, v);
+        }
+    }
+    let _ = $nodes::visit_effect(e, &mut |node| on_node(node, &mut *v));
 }
 
 fn effect(e: &$($mut_)? Effect, v: &mut impl FnMut(Symbol<'_>)) {
@@ -1796,8 +1866,13 @@ fn quantity_ref(r: &$($mut_)? QuantityRef, v: &mut impl FnMut(Symbol<'_>)) {
     }
 }
 
+// A bound scope (`SpecificObject`) is still a granter position: a viewer
+// projection unbinds one that names a hidden card.
 fn object_scope(scope: &$($mut_)? ObjectScope, v: &mut impl FnMut(Symbol<'_>)) {
-    if matches!(scope, ObjectScope::GrantingObject) {
+    if matches!(
+        scope,
+        ObjectScope::GrantingObject | ObjectScope::SpecificObject { .. }
+    ) {
         v(Symbol::Scope(scope));
     }
 }
@@ -1840,13 +1915,18 @@ pub mod granter_symbols_mut {
     define_granter_walk!([mut]; DefinitionNodeMut; nodes_mut);
 
     /// CR 201.5a + CR 400.7: binds a symbol to `granter` — a scope to that incarnation
-    /// whether current or not, a filter to match that incarnation and no later one.
+    /// whether current or not, a filter to match that incarnation and no later one. A
+    /// symbol already bound keeps the granter it names.
     pub fn bind(granter: ObjectIncarnationRef) -> impl FnMut(Symbol<'_>) {
         move |symbol| match symbol {
             Symbol::Filter(bound) => {
                 bound.get_or_insert(granter);
             }
-            Symbol::Scope(scope) => *scope = ObjectScope::SpecificObject { object: granter },
+            Symbol::Scope(scope) => {
+                if matches!(scope, ObjectScope::GrantingObject) {
+                    *scope = ObjectScope::SpecificObject { object: granter };
+                }
+            }
             Symbol::Caster(_) => {}
         }
     }

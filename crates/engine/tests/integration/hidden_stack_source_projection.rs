@@ -9,17 +9,24 @@ use engine::game::combat::AttackTarget;
 use engine::game::derived_views::{derive_views, StackEntryDisplay};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::triggers::{resolving_stack_source_name, StackSourceName};
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::triggers::{
+    drain_order_triggers_with_identity, resolving_stack_source_name, StackSourceName,
+};
+use engine::game::visibility::{
+    filter_events_for_viewer, filter_log_entries_for_viewer, filter_state_for_viewer,
+};
 use engine::types::ability::{ChosenAttribute, CostPaidObjectRecord, KeywordAction, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, DistributionScope, GameState, ManaAbilityResume, ManaChoiceContext,
-    MayTriggerOrigin, StackEntryKind, WaitingFor, YieldScope, YieldTarget,
+    CastPaymentMode, DeferredSpellSacrifice, DistributionScope, GameState, ManaAbilityResume,
+    ManaChoiceContext, MayTriggerOrigin, PayCostKind, SpellCastRecord, StackEntryKind, WaitingFor,
+    YieldScope, YieldTarget,
 };
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::log::{GameLogEntry, LogSegment};
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -42,18 +49,59 @@ fn viewer_stack_row(state: &GameState, viewer: PlayerId, entry_id: ObjectId) -> 
         .unwrap_or_else(|| panic!("no stack row for {entry_id:?}"))
 }
 
+/// The keys under which the engine serializes an object id that is not
+/// spelled `*_id`, `*_ids` or `*_by`: a bare id, a `TargetRef::Object`, a
+/// source or object pin, a crew ledger's ends, the creatures paid for a
+/// crew, saddle or convoke, the cards delved for a paused cast, a paired
+/// creature, the source of the ability a permanent entered with, the cards a
+/// permanent exiled this turn, the objects that left or entered the
+/// battlefield with one, the granter of an additional or alternative cost or
+/// of a casualty, the object a spell will be exiled with, and the prepared
+/// permanent a prepare-spell copy came from or a cancelled cast restores. An
+/// object reference such as a granter, an attachment or an expanded grant's
+/// provider is spelled `object_id`.
+const OBJECT_ID_KEYS: [&str; 20] = [
+    "id",
+    "Object",
+    "source",
+    "object",
+    "vehicle",
+    "crewer",
+    "creatures",
+    "convoked_creatures",
+    "delved_cards",
+    "paired_with",
+    "entered_via_ability_source",
+    "cards_exiled_this_turn",
+    "grant_source",
+    "co_departed",
+    "co_entered",
+    "cast_casualty_grant_sources",
+    "alt_cost_grant_source",
+    "exile_from_stack_linked_source",
+    "prepared_copy_source",
+    "cancel_restore_prepared_source",
+];
+
+/// The tags under which an adjacently tagged enum serializes an object id as
+/// its `data`: what a permanent is attached to, and the planeswalker or battle
+/// a creature attacks.
+const OBJECT_DATA_TAGS: [&str; 3] = ["Object", "Planeswalker", "Battle"];
+
 /// The paths at which `value` names object `id`: under a key that carries
-/// object ids (`id`, `source`, `object`, `*_id`, `*_ids`, a
-/// `TargetRef::Object`) or as a map key. A card's `card_id` counts too: it is
-/// numbered with the card's object id as the card is loaded.
+/// object ids ([`OBJECT_ID_KEYS`], `*_id` other than `player_id`, `*_ids`,
+/// `*_by`), in any array under such a key, or as a map key. A card's
+/// `card_id` counts too: it is numbered with the card's object id as the card
+/// is loaded.
 fn object_id_links(value: &serde_json::Value, id: ObjectId) -> Vec<String> {
     fn walk(value: &serde_json::Value, id: u64, key: &str, path: &str, links: &mut Vec<String>) {
         use serde_json::Value;
         match value {
             Value::Number(number) => {
-                let names_object = matches!(key, "id" | "Object" | "source" | "object")
-                    || key.ends_with("_id")
-                    || key.ends_with("_ids");
+                let names_object = OBJECT_ID_KEYS.contains(&key)
+                    || (key.ends_with("_id") && key != "player_id")
+                    || key.ends_with("_ids")
+                    || key.ends_with("_by");
                 if names_object && number.as_u64() == Some(id) {
                     links.push(path.to_string());
                 }
@@ -64,12 +112,21 @@ fn object_id_links(value: &serde_json::Value, id: ObjectId) -> Vec<String> {
                 }
             }
             Value::Object(fields) => {
+                let tags_object = fields
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tag| OBJECT_DATA_TAGS.contains(&tag));
                 for (field, item) in fields {
                     let path = format!("{path}.{field}");
                     if field.parse::<u64>() == Ok(id) {
                         links.push(path.clone());
                     }
-                    walk(item, id, field, &path, links);
+                    let key = if tags_object && field == "data" {
+                        "Object"
+                    } else {
+                        field
+                    };
+                    walk(item, id, key, &path, links);
                 }
             }
             Value::Null | Value::Bool(_) | Value::String(_) => {}
@@ -99,9 +156,12 @@ fn zone_change_records(value: &serde_json::Value) -> Vec<&serde_json::Value> {
 }
 
 /// CR 400.2 + CR 401.2: none of the stack entries (their retained trigger
-/// events included), event batches, retained departed entries, prompts,
-/// parked resolutions, resolution state or stack rows in `viewer`'s
-/// projection names the hidden card `hidden`.
+/// events and paid-cost snapshots included), event batches, retained departed
+/// entries and spells, spell-cast histories, paused cast, prompts, parked
+/// resolutions, resolution state, stack rows or other objects' zone-change
+/// records in `viewer`'s projection names the hidden card
+/// `hidden`. The card's own records keep its id: the projection redacts them
+/// whole.
 fn assert_no_stack_link_to(state: &GameState, viewer: PlayerId, hidden: ObjectId) {
     // A `card_id` link is an id link only while the card id carries the
     // object's number.
@@ -119,6 +179,7 @@ fn assert_no_stack_link_to(state: &GameState, viewer: PlayerId, hidden: ObjectId
         "stack_trigger_event_batches",
         "departed_activated_abilities",
         "departed_triggered_abilities",
+        "departed_stack_spells",
         "waiting_for",
         "pending_trigger",
         "pending_trigger_event_batch",
@@ -136,52 +197,36 @@ fn assert_no_stack_link_to(state: &GameState, viewer: PlayerId, hidden: ObjectId
         "pending_resolution_completion",
         "pending_token_battlefield_entry",
         "resolution_source_relatch",
+        "crew_activated_this_turn",
+        "crew_resolved_this_turn",
+        "crew_history_this_turn",
+        "lki_cache",
+        "stack_paid_facts",
+        "pending_cast",
     ]
     .map(|carrier| (carrier, game.get(carrier).cloned().unwrap_or_default()));
-    // The projected journal keeps the hidden card's entries under its id, so a
-    // retained record must not carry the coordinates that locate one of them.
-    let hidden_journal_entries: Vec<(u64, u64)> = projected
-        .zone_changes_this_turn
-        .iter()
-        .filter(|record| record.object_id == hidden)
-        .map(|record| {
-            (
-                u64::from(record.recorded_turn_number),
-                record.turn_zone_change_index as u64,
-            )
-        })
-        .collect();
-    assert!(
-        !hidden_journal_entries.is_empty(),
-        "reach guard: the journal records {hidden:?}'s zone changes"
-    );
-    for (carrier, value) in carriers.into_iter().chain([(
-        "stack rows",
-        serde_json::to_value(&rows).expect("the stack rows serialize"),
-    )]) {
-        let links = object_id_links(&value, hidden);
-        assert!(
-            links.is_empty(),
-            "{viewer:?}: {carrier} names {hidden:?} at {links:?}"
-        );
-        for record in zone_change_records(&value) {
-            let coordinates = (
-                record["recorded_turn_number"].as_u64().unwrap_or_default(),
-                record["turn_zone_change_index"]
-                    .as_u64()
-                    .unwrap_or_default(),
-            );
-            assert!(
-                !hidden_journal_entries.contains(&coordinates),
-                "{viewer:?}: {carrier} locates {hidden:?}'s journal entry {coordinates:?}"
-            );
-            if record["object_id"].as_u64() == Some(0) {
-                assert!(
-                    record["entered_incarnation"].is_null(),
-                    "{viewer:?}: {carrier} keeps a redacted record's entered incarnation"
-                );
-            }
-        }
+    let journal_entries = journal_entries_of(&projected, hidden);
+    for (carrier, value) in carriers.into_iter().chain([
+        (
+            "stack rows",
+            serde_json::to_value(&rows).expect("the stack rows serialize"),
+        ),
+        ("payers", object_payers(&game)),
+        (
+            "spells_cast_this_turn_by_player",
+            player_keyed_values(&game["spells_cast_this_turn_by_player"]),
+        ),
+        (
+            "spells_cast_this_game_by_player",
+            player_keyed_values(&game["spells_cast_this_game_by_player"]),
+        ),
+        ("lki_by_incarnation", lki_by_incarnation(&game)),
+        (
+            "public zone_changes_this_turn",
+            public_zone_changes(&game, hidden),
+        ),
+    ]) {
+        assert_value_names_no_hidden_card(&value, viewer, carrier, hidden, &journal_entries);
     }
     assert!(
         projected
@@ -195,6 +240,286 @@ fn assert_no_stack_link_to(state: &GameState, viewer: PlayerId, hidden: ObjectId
             .is_none_or(|(source, _)| source != hidden),
         "{viewer:?}: turn_up_paid_cost_source names {hidden:?}"
     );
+}
+
+/// The values of `map`, serialized keyed by player: a player key is no object
+/// id.
+fn player_keyed_values(map: &serde_json::Value) -> serde_json::Value {
+    map.as_object()
+        .map(|players| serde_json::Value::Array(players.values().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// The serialized journal records of every object but `hidden`.
+fn public_zone_changes(game: &serde_json::Value, hidden: ObjectId) -> serde_json::Value {
+    game["zone_changes_this_turn"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["object_id"].as_u64() != Some(hidden.0))
+        .cloned()
+        .collect()
+}
+
+/// What each serialized object names besides itself: the creatures that
+/// saddled or convoked it, the granters of the additional costs paid for it
+/// and of the casualty that applied to it, the object it will be exiled with,
+/// the source of the ability it entered with, and the prepared permanent it
+/// was copied from. The objects' own ids stay out: a hidden card keeps its
+/// object entry.
+fn object_payers(game: &serde_json::Value) -> serde_json::Value {
+    game["objects"]
+        .as_object()
+        .expect("objects serialize as a map")
+        .values()
+        .map(|object| {
+            serde_json::json!({
+                "saddled_by": object["saddled_by"],
+                "convoked_creatures": object["convoked_creatures"],
+                "additional_cost_payments": object["additional_cost_payments"],
+                "cast_casualty_grant_sources": object["cast_casualty_grant_sources"],
+                "exile_from_stack_linked_source": object["exile_from_stack_linked_source"],
+                "entered_via_ability_source": object["entered_via_ability_source"],
+                "prepared_copy_source": object["prepared_copy_source"],
+            })
+        })
+        .collect()
+}
+
+/// Each object's last known information by incarnation, keyed by the object.
+/// The incarnation numbers that key each object's entries stay out: they are
+/// no object ids.
+fn lki_by_incarnation(game: &serde_json::Value) -> serde_json::Value {
+    game["lki_by_incarnation"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(object, incarnations)| {
+            let snapshots = incarnations
+                .as_object()
+                .into_iter()
+                .flat_map(|incarnations| incarnations.values().cloned())
+                .collect();
+            (object.clone(), serde_json::Value::Array(snapshots))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The journal coordinates of `hidden`'s zone changes this turn. A projected
+/// journal keeps them under the card's id, so a retained record must not carry
+/// them.
+fn journal_entries_of(state: &GameState, hidden: ObjectId) -> Vec<(u64, u64)> {
+    let entries: Vec<(u64, u64)> = state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|record| record.object_id == hidden)
+        .map(|record| {
+            (
+                u64::from(record.recorded_turn_number),
+                record.turn_zone_change_index as u64,
+            )
+        })
+        .collect();
+    assert!(
+        !entries.is_empty(),
+        "reach guard: the journal records {hidden:?}'s zone changes"
+    );
+    entries
+}
+
+/// CR 400.2 + CR 401.2: `value`, one of `viewer`'s carriers, names the hidden
+/// card `hidden` by no object id, card id or journal coordinate.
+fn assert_value_names_no_hidden_card(
+    value: &serde_json::Value,
+    viewer: PlayerId,
+    carrier: &str,
+    hidden: ObjectId,
+    journal_entries: &[(u64, u64)],
+) {
+    let links = object_id_links(value, hidden);
+    assert!(
+        links.is_empty(),
+        "{viewer:?}: {carrier} names {hidden:?} at {links:?}"
+    );
+    for record in zone_change_records(value) {
+        let coordinates = (
+            record["recorded_turn_number"].as_u64().unwrap_or_default(),
+            record["turn_zone_change_index"]
+                .as_u64()
+                .unwrap_or_default(),
+        );
+        assert!(
+            !journal_entries.contains(&coordinates),
+            "{viewer:?}: {carrier} locates {hidden:?}'s journal entry {coordinates:?}"
+        );
+        if record["object_id"].as_u64() == Some(0) {
+            assert!(
+                record["entered_incarnation"].is_null(),
+                "{viewer:?}: {carrier} keeps a redacted record's entered incarnation"
+            );
+        }
+    }
+}
+
+/// The events in `events` (serialized) that record `name`.
+fn events_naming(events: &serde_json::Value, name: &str) -> Vec<serde_json::Value> {
+    let quoted = format!("\"{name}\"");
+    events
+        .as_array()
+        .expect("events serialize as a list")
+        .iter()
+        .filter(|event| event.to_string().contains(&quoted))
+        .cloned()
+        .collect()
+}
+
+/// CR 400.2 + CR 401.2: `viewer`'s copy of `events`, filtered as the server
+/// sends it, still records what happened to `name`, but no event in it names
+/// the hidden card `hidden` by an object id, card id or journal coordinate:
+/// not the record of the move, nor an unattachment, an activation or any
+/// other event of the batch.
+fn assert_no_event_link_to(
+    state: &GameState,
+    events: &[GameEvent],
+    viewer: PlayerId,
+    hidden: ObjectId,
+    name: &str,
+) {
+    let raw = serde_json::to_value(events).expect("the events serialize");
+    assert!(
+        events_naming(&raw, name)
+            .iter()
+            .any(|event| !object_id_links(event, hidden).is_empty()),
+        "reach guard: a raw event pairs {name} with {hidden:?}"
+    );
+    let filtered = serde_json::to_value(filter_events_for_viewer(events, state, viewer))
+        .expect("the filtered events serialize");
+    assert!(
+        !events_naming(&filtered, name).is_empty(),
+        "{viewer:?}: the filtered events still record {name}"
+    );
+    let journal_entries = journal_entries_of(state, hidden);
+    for event in filtered.as_array().expect("events serialize as a list") {
+        assert_value_names_no_hidden_card(event, viewer, "events", hidden, &journal_entries);
+    }
+}
+
+/// A wire viewer holding no seat.
+const SPECTATOR: PlayerId = PlayerId(u8::MAX);
+
+/// What one action raised, with the state it left: what the server filters
+/// for each viewer.
+struct Batch {
+    events: Vec<GameEvent>,
+    log: Vec<GameLogEntry>,
+    state: GameState,
+}
+
+/// Takes `action` and returns the batch it raised.
+fn act_batch(runner: &mut GameRunner, action: GameAction) -> Batch {
+    let result = runner.act(action).expect("the action applies");
+    Batch {
+        events: result.events,
+        log: result.log_entries,
+        state: runner.state().clone(),
+    }
+}
+
+/// Passes priority until the top of the stack resolves, and returns each
+/// batch that raised.
+fn resolve_top_in_batches(runner: &mut GameRunner) -> Vec<Batch> {
+    let before = runner.state().stack.len();
+    let mut batches = Vec::new();
+    for _ in 0..4 {
+        if runner.state().stack.len() < before {
+            break;
+        }
+        batches.push(act_batch(runner, GameAction::PassPriority));
+    }
+    assert!(
+        runner.state().stack.len() < before,
+        "reach guard: the top of the stack resolved, {:?}",
+        runner.state().waiting_for
+    );
+    batches
+}
+
+/// Passes priority until the top of the stack resolves, and returns the
+/// events that raised.
+fn resolve_top_with_events(runner: &mut GameRunner) -> Vec<GameEvent> {
+    resolve_top_in_batches(runner)
+        .into_iter()
+        .flat_map(|batch| batch.events)
+        .collect()
+}
+
+/// The object ids `log` links the card name `name` to.
+fn log_links(log: &[GameLogEntry], name: &str) -> Vec<ObjectId> {
+    log.iter()
+        .flat_map(|entry| &entry.segments)
+        .filter_map(|segment| match segment {
+            LogSegment::CardName {
+                name: card,
+                object_id,
+            } if card == name => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `viewer`'s copy of the batches' log, each batch filtered against the state
+/// it left, as the server sends it.
+fn viewer_log(batches: &[Batch], viewer: PlayerId) -> Vec<GameLogEntry> {
+    batches
+        .iter()
+        .flat_map(|batch| filter_log_entries_for_viewer(&batch.log, &batch.state, viewer))
+        .collect()
+}
+
+/// The batches' log, as the engine wrote it.
+fn raw_log(batches: &[Batch]) -> Vec<GameLogEntry> {
+    batches
+        .iter()
+        .flat_map(|batch| batch.log.iter().cloned())
+        .collect()
+}
+
+/// CR 400.2 + CR 401.2: `viewer`'s copy of the batches' log keeps every row,
+/// name and public link the engine wrote, and drops only the links to the
+/// hidden card `hidden`, which the raw log paired with `name`.
+fn assert_no_log_link_to(batches: &[Batch], viewer: PlayerId, hidden: ObjectId, name: &str) {
+    let mut expected = raw_log(batches);
+    assert!(
+        log_links(&expected, name).contains(&hidden),
+        "reach guard: the raw log links {name} to {hidden:?}"
+    );
+    for segment in expected
+        .iter_mut()
+        .flat_map(|entry| entry.segments.iter_mut())
+    {
+        if let LogSegment::CardName { object_id, .. } = segment {
+            if *object_id == hidden {
+                *object_id = ObjectId(0);
+            }
+        }
+    }
+    assert_eq!(
+        viewer_log(batches, viewer),
+        expected,
+        "{viewer:?}: the log drops only the links to {hidden:?}"
+    );
+}
+
+/// `viewer`, who can see `hidden`, receives the batches' log as the engine
+/// wrote it, links to `hidden` included.
+fn assert_log_keeps_link_to(batches: &[Batch], viewer: PlayerId, hidden: ObjectId, name: &str) {
+    let raw = raw_log(batches);
+    assert!(
+        log_links(&raw, name).contains(&hidden),
+        "reach guard: the raw log links {name} to {hidden:?}"
+    );
+    assert_eq!(viewer_log(batches, viewer), raw, "{viewer:?}");
 }
 
 /// Passes priority until `prompt` matches, at most `limit` times.
@@ -215,17 +540,20 @@ fn pass_until(runner: &mut GameRunner, limit: usize, prompt: fn(&WaitingFor) -> 
 }
 
 /// Answers an activation's announcement prompts (X, targets in order, a
-/// sacrifice) and pays its mana, until the ability is on the stack.
+/// sacrifice) and pays its mana, until the ability is on the stack. Returns
+/// the events the last answer raised: the batch that paid the costs and
+/// activated the ability.
 fn finish_activation(
     runner: &mut GameRunner,
     x: Option<u32>,
     targets: &[TargetRef],
     sacrifice: &[ObjectId],
-) {
+) -> Vec<GameEvent> {
     let mut targets = targets.iter();
+    let mut last_batch = Vec::new();
     for _ in 0..8 {
         let action = match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } => return,
+            WaitingFor::Priority { .. } => return last_batch,
             WaitingFor::ChooseXValue { .. } => GameAction::ChooseX {
                 value: x.expect("the activation announces X"),
             },
@@ -238,7 +566,7 @@ fn finish_activation(
             WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
             other => panic!("reach guard: an activation prompt, got {other:?}"),
         };
-        runner.act(action).expect("the activation proceeds");
+        last_batch = runner.act(action).expect("the activation proceeds").events;
     }
     panic!(
         "reach guard: the activation reaches the stack, got {:?}",
@@ -272,12 +600,13 @@ const CONUNDRUM_SPHINX: &str = "Flying\nWhenever this creature attacks, each pla
     doesn't, that player puts it on the bottom of their library.";
 
 /// Casts `creature` with an enters trigger and lets the trigger reach the
-/// stack, then returns the creature to its owner's hand with Unsummon.
+/// stack, then returns the creature to its owner's hand with Unsummon, and
+/// returns the events Unsummon's resolution raised.
 fn bounce_creature_over_its_enters_trigger(
     runner: &mut GameRunner,
     creature: ObjectId,
     unsummon: ObjectId,
-) {
+) -> Vec<GameEvent> {
     runner.cast(creature).commit();
     for seat in ["Player 0", "Player 1"] {
         runner
@@ -291,12 +620,13 @@ fn bounce_creature_over_its_enters_trigger(
         runner.state().waiting_for
     );
     runner.cast(unsummon).target_object(creature).commit();
-    runner.resolve_top();
+    let events = resolve_top_with_events(runner);
     assert_eq!(
         runner.state().objects[&creature].zone,
         Zone::Hand,
         "reach guard: the creature is in its owner's hand"
     );
+    events
 }
 
 /// [`bounce_creature_over_its_enters_trigger`], then passes until the trigger
@@ -307,7 +637,7 @@ fn bounce_creature_with_its_enters_trigger_on_the_stack(
     unsummon: ObjectId,
     resolution_prompt: fn(&WaitingFor) -> bool,
 ) {
-    bounce_creature_over_its_enters_trigger(runner, creature, unsummon);
+    let _ = bounce_creature_over_its_enters_trigger(runner, creature, unsummon);
     pass_until(runner, 4, resolution_prompt);
 }
 
@@ -331,17 +661,24 @@ fn gravedigger_scenario() -> (GameScenario, ObjectId, ObjectId) {
 /// after Unsummon returned Gravedigger to its owner's hand. The opponent still
 /// reads the name the trigger was put on the stack with, and neither the
 /// prompt, the key its answer is remembered by, nor the enters event the
-/// trigger retained pairs that name with the card now in the hand.
+/// trigger retained pairs that name with the card now in the hand. Nor do the
+/// events Unsummon raised, as the opponent receives them: they record
+/// Gravedigger leaving the battlefield by name only.
 #[test]
 fn an_optional_trigger_of_a_bounced_source_names_no_hidden_card() {
     let (scenario, gravedigger, unsummon) = gravedigger_scenario();
     let mut runner = scenario.build();
-    bounce_creature_with_its_enters_trigger_on_the_stack(
-        &mut runner,
+    let bounce_events = bounce_creature_over_its_enters_trigger(&mut runner, gravedigger, unsummon);
+    assert_no_event_link_to(
+        runner.state(),
+        &bounce_events,
+        P1,
         gravedigger,
-        unsummon,
-        |waiting_for| matches!(waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+        "Gravedigger",
     );
+    pass_until(&mut runner, 4, |waiting_for| {
+        matches!(waiting_for, WaitingFor::OptionalEffectChoice { .. })
+    });
     let state = runner.state();
     assert!(
         matches!(
@@ -472,9 +809,13 @@ fn a_named_choice_of_a_bounced_source_names_no_hidden_card() {
     );
     runner.cast(unsummon).target_object(sphinx).commit();
     runner.resolve_top();
-    pass_until(&mut runner, 4, |waiting_for| {
-        matches!(waiting_for, WaitingFor::NamedChoice { .. })
-    });
+    let mut resolution_batches = Vec::new();
+    for _ in 0..4 {
+        if matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }) {
+            break;
+        }
+        resolution_batches.push(act_batch(&mut runner, GameAction::PassPriority));
+    }
     let state = runner.state();
     assert_eq!(
         state.objects[&sphinx].zone,
@@ -517,6 +858,49 @@ fn a_named_choice_of_a_bounced_source_names_no_hidden_card() {
         (ObjectId(0), "Conundrum Sphinx")
     );
     assert_no_stack_link_to(state, P1, sphinx);
+
+    // CR 608.2: the trigger starts resolving in a batch that records no move
+    // of the Sphinx, and it is still resolving as that batch is filtered. The
+    // raw batch names the Sphinx as the source of what resolved, events and
+    // log alike, but neither the opponent's nor a spectator's copy links that
+    // name to the card in the hand.
+    let raw_events = serde_json::to_value(
+        resolution_batches
+            .iter()
+            .flat_map(|batch| &batch.events)
+            .collect::<Vec<_>>(),
+    )
+    .expect("the events serialize");
+    assert!(
+        !object_id_links(&raw_events, sphinx).is_empty()
+            && resolution_batches
+                .iter()
+                .flat_map(|batch| &batch.events)
+                .all(|event| !matches!(
+                    event,
+                    GameEvent::ZoneChanged { object_id, .. } if *object_id == sphinx
+                )),
+        "reach guard: the raw resolution names the Sphinx and records no move of it"
+    );
+    let journal_entries = journal_entries_of(state, sphinx);
+    for viewer in [P1, SPECTATOR] {
+        for batch in &resolution_batches {
+            let events = serde_json::to_value(filter_events_for_viewer(
+                &batch.events,
+                &batch.state,
+                viewer,
+            ))
+            .expect("the filtered events serialize");
+            assert_value_names_no_hidden_card(
+                &events,
+                viewer,
+                "resolution events",
+                sphinx,
+                &journal_entries,
+            );
+        }
+        assert_no_log_link_to(&resolution_batches, viewer, sphinx, "Conundrum Sphinx");
+    }
 }
 
 /// Mother of Runes, verbatim Oracle text.
@@ -806,7 +1190,7 @@ fn a_bounced_equipments_equip_keeps_its_target_and_drops_its_source() {
     finish_activation(&mut runner, None, &[], &[]);
     let entry = top_entry_from(runner.state(), bonesplitter);
     runner.cast(disperse).target_object(bonesplitter).commit();
-    runner.resolve_top();
+    let disperse_batches = resolve_top_in_batches(&mut runner);
     let state = runner.state();
     assert!(
         state.objects[&bonesplitter].zone == Zone::Hand
@@ -837,7 +1221,225 @@ fn a_bounced_equipments_equip_keeps_its_target_and_drops_its_source() {
         .map(|target| target.label.as_str())
         .collect();
     assert_eq!(labels, vec!["Grizzly Bears"]);
+    assert_eq!(row.source_name, "Bonesplitter");
     assert_no_stack_link_to(state, P1, bonesplitter);
+    // CR 400.2: the log of the bounce still names Bonesplitter, but links it
+    // to no card in the hand for the opponent or a spectator; its owner, who
+    // sees that hand, keeps the link.
+    for viewer in [P1, SPECTATOR] {
+        assert_no_log_link_to(&disperse_batches, viewer, bonesplitter, "Bonesplitter");
+    }
+    assert_log_keeps_link_to(&disperse_batches, P0, bonesplitter, "Bonesplitter");
+
+    // CR 608.2 + CR 702.6a: the equip then resolves with Bonesplitter still in
+    // the hand. By the time that batch is filtered the equip has left the
+    // stack, so nothing on it names Bonesplitter any more, but the raw batch
+    // still records the equip resolving with Bonesplitter as its source. Neither
+    // the opponent's nor a spectator's copy, events or log, links that to the
+    // card in the hand; its owner's keeps the link.
+    let equip_batches = resolve_top_in_batches(&mut runner);
+    let resolved = runner.state();
+    assert!(
+        resolved.objects[&bonesplitter].zone == Zone::Hand
+            && resolved.stack.is_empty()
+            && resolved.resolving_stack_entry.is_none()
+            && equip_batches
+                .iter()
+                .flat_map(|batch| &batch.events)
+                .any(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved { source_id, .. } if *source_id == bonesplitter
+                ))
+            && equip_batches
+                .iter()
+                .flat_map(|batch| &batch.events)
+                .all(|event| !matches!(
+                    event,
+                    GameEvent::ZoneChanged { object_id, .. } if *object_id == bonesplitter
+                )),
+        "reach guard: the equip resolved off the stack, naming Bonesplitter as its source and \
+         recording no move of it"
+    );
+    let journal_entries = journal_entries_of(resolved, bonesplitter);
+    for viewer in [P1, SPECTATOR] {
+        for batch in &equip_batches {
+            let events = serde_json::to_value(filter_events_for_viewer(
+                &batch.events,
+                &batch.state,
+                viewer,
+            ))
+            .expect("the filtered events serialize");
+            assert_value_names_no_hidden_card(
+                &events,
+                viewer,
+                "equip resolution events",
+                bonesplitter,
+                &journal_entries,
+            );
+        }
+        assert_no_log_link_to(&equip_batches, viewer, bonesplitter, "Bonesplitter");
+    }
+    assert_log_keeps_link_to(&equip_batches, P0, bonesplitter, "Bonesplitter");
+}
+
+/// CR 400.2 + CR 702.122a: printed Smuggler's Copter is crewed by Grizzly
+/// Bears, and Disperse returns the Copter to its owner's hand while the crew
+/// ability is on the stack. The opponent's row still names the crew ability
+/// as Smuggler's Copter's, and it names no card in that hand.
+#[test]
+fn a_bounced_vehicles_crew_keeps_its_name_and_drops_its_source() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let copter = scenario.add_real_card(P0, "Smuggler's Copter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    for creature_ids in [vec![], vec![bears]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: copter,
+                creature_ids,
+            })
+            .expect("the Bears crew the Copter");
+    }
+    let entry = top_entry_from(runner.state(), copter);
+    runner.cast(disperse).target_object(copter).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        state.objects[&copter].zone == Zone::Hand
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: the Copter is in its owner's hand with its crew on the stack"
+    );
+
+    let projected = filter_state_for_viewer(state, P1);
+    assert!(
+        projected.stack.iter().any(|stacked| stacked.id == entry
+            && matches!(
+                &stacked.kind,
+                StackEntryKind::KeywordAction {
+                    action: KeywordAction::Crew { .. },
+                }
+            )),
+        "the crew stays on the opponent's stack"
+    );
+    assert_eq!(
+        viewer_stack_row(state, P1, entry).source_name,
+        "Smuggler's Copter"
+    );
+    assert_no_stack_link_to(state, P1, copter);
+}
+
+/// CR 201.5a + CR 400.2 + CR 702.6a: printed Hankyu, equipped to Grizzly
+/// Bears, grants the Bears "{T}: Put an aim counter on Hankyu". The Bears
+/// activate it, and Disperse returns Hankyu to its owner's hand before it
+/// resolves. The ability stays public, as the Bears' ability that reads
+/// "Put an aim counter on Hankyu", but the opponent's projection and the
+/// events Disperse raised name no Hankyu in that hand: not as the ability's
+/// granter, nor as the object its "Hankyu" is bound to.
+#[test]
+fn a_granted_ability_names_no_bounced_granter() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let hankyu = scenario.add_real_card(P0, "Hankyu", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    let equip = GameAction::Equip {
+        equipment_id: hankyu,
+        target_id: bears,
+    };
+    runner.act(equip.clone()).expect("announce equip");
+    if matches!(runner.state().waiting_for, WaitingFor::EquipTarget { .. }) {
+        runner.act(equip).expect("choose the equip target");
+    }
+    finish_activation(&mut runner, None, &[], &[]);
+    runner.resolve_top();
+    let aim = runner.state().objects[&bears]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains("Put an aim counter on Hankyu"))
+        })
+        .expect("reach guard: Hankyu grants the Bears its aim ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bears,
+            ability_index: aim,
+            payment_mode: Default::default(),
+        })
+        .expect("the Bears activate Hankyu's aim ability");
+    finish_activation(&mut runner, None, &[], &[]);
+    let entry = top_entry_from(runner.state(), bears);
+    let granted = runner
+        .state()
+        .stack
+        .back()
+        .and_then(|stacked| stacked.ability())
+        .expect("reach guard: the aim ability is on the stack");
+    assert!(
+        granted
+            .context
+            .granting_object
+            .is_some_and(|granter| granter.object_id == hankyu)
+            && !object_id_links(
+                &serde_json::to_value(&granted.effect).expect("the effect serializes"),
+                hankyu,
+            )
+            .is_empty(),
+        "reach guard: the aim ability names Hankyu as its granter and as its counter's object"
+    );
+    runner.cast(disperse).target_object(hankyu).commit();
+    let disperse_batches = resolve_top_in_batches(&mut runner);
+    let disperse_events: Vec<GameEvent> = disperse_batches
+        .iter()
+        .flat_map(|batch| batch.events.iter().cloned())
+        .collect();
+    let state = runner.state();
+    assert!(
+        state.objects[&hankyu].zone == Zone::Hand
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: Hankyu is in its owner's hand with the aim ability on the stack"
+    );
+
+    let projected = filter_state_for_viewer(state, P1);
+    let ability = projected
+        .stack
+        .iter()
+        .find(|stacked| stacked.id == entry)
+        .and_then(|stacked| stacked.ability())
+        .expect("the aim ability stays on the opponent's stack");
+    assert_eq!(ability.source_id, bears);
+    assert_eq!(ability.context.granting_object, None);
+    let row = viewer_stack_row(state, P1, entry);
+    assert_eq!(row.source_name, "Grizzly Bears");
+    assert!(
+        row.ability_description
+            .as_deref()
+            .is_some_and(|text| text.contains("Put an aim counter on Hankyu")),
+        "the ability's text stays public, got {:?}",
+        row.ability_description
+    );
+    assert_no_stack_link_to(state, P1, hankyu);
+    assert_no_event_link_to(state, &disperse_events, P1, hankyu, "Hankyu");
+    for viewer in [P1, SPECTATOR] {
+        assert_no_log_link_to(&disperse_batches, viewer, hankyu, "Hankyu");
+    }
+    assert_log_keeps_link_to(&disperse_batches, P0, hankyu, "Hankyu");
 }
 
 /// Inferno Titan, verbatim Oracle text.
@@ -933,7 +1535,8 @@ const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1. (Look at the top card 
 /// library while the scry is on the stack. Neither player can see that
 /// library, so both still read the ability as Viscera Seer's, and neither
 /// projection pairs the ability, or the creature it records as sacrificed,
-/// with the card in the library.
+/// with the card in the library. Nor do the events Memory's Journey raised, as
+/// each player receives them: they record Viscera Seer's move by name only.
 #[test]
 fn a_sacrificed_source_shuffled_away_is_paired_with_nothing() {
     let mut scenario = GameScenario::new();
@@ -969,7 +1572,11 @@ fn a_sacrificed_source_shuffled_away_is_paired_with_nothing() {
         .target_player(P0)
         .target_object(seer)
         .commit();
-    runner.resolve_top();
+    let journey_batches = resolve_top_in_batches(&mut runner);
+    let journey_events: Vec<GameEvent> = journey_batches
+        .iter()
+        .flat_map(|batch| batch.events.iter().cloned())
+        .collect();
     let state = runner.state();
     assert!(
         state.objects[&seer].zone == Zone::Library
@@ -989,6 +1596,84 @@ fn a_sacrificed_source_shuffled_away_is_paired_with_nothing() {
             "{viewer:?}"
         );
         assert_no_stack_link_to(state, viewer, seer);
+        assert_no_event_link_to(state, &journey_events, viewer, seer, "Viscera Seer");
+    }
+    for viewer in [P0, P1, SPECTATOR] {
+        assert_no_log_link_to(&journey_batches, viewer, seer, "Viscera Seer");
+    }
+    let journal_entries = journal_entries_of(state, seer);
+
+    // CR 608.2 + CR 701.22a: the scry resolves in later batches, with the Seer
+    // already in the library and no move of it left to record: the batch that
+    // starts resolving it and asks for the scry, and the one that answers it
+    // and finishes the ability. The raw batch that asks names the Seer as the
+    // scry's source, but no viewer's copy of any of those batches, events or
+    // log, pairs it with the card in the library.
+    let mut later = Vec::new();
+    for _ in 0..4 {
+        if matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. }) {
+            break;
+        }
+        later.push(act_batch(&mut runner, GameAction::PassPriority));
+    }
+    let WaitingFor::ScryChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "reach guard: the scry asks for its choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let scried = cards.clone();
+    assert!(
+        !scried.contains(&seer),
+        "reach guard: the scry looks at a card other than the Seer"
+    );
+    later.push(act_batch(
+        &mut runner,
+        GameAction::SelectCards { cards: scried },
+    ));
+    let finished = runner.state();
+    assert!(
+        finished.objects[&seer].zone == Zone::Library
+            && finished.resolving_stack_entry.is_none()
+            && finished.stack.iter().all(|stacked| stacked.id != entry),
+        "reach guard: the scry finished resolving with the Seer in the library"
+    );
+    assert!(
+        later
+            .iter()
+            .flat_map(|batch| &batch.events)
+            .any(|event| matches!(
+                event,
+                GameEvent::EffectResolved { source_id, .. } if *source_id == seer
+            )),
+        "reach guard: a raw later batch names the Seer as the scry's source"
+    );
+    for viewer in [P0, P1, SPECTATOR] {
+        for (index, batch) in later.iter().enumerate() {
+            let events = serde_json::to_value(filter_events_for_viewer(
+                &batch.events,
+                &batch.state,
+                viewer,
+            ))
+            .expect("the filtered events serialize");
+            assert_value_names_no_hidden_card(
+                &events,
+                viewer,
+                &format!("later batch {index} events"),
+                seer,
+                &journal_entries,
+            );
+            let log = filter_log_entries_for_viewer(&batch.log, &batch.state, viewer);
+            assert!(
+                !log.iter()
+                    .flat_map(|entry| &entry.segments)
+                    .any(|segment| matches!(
+                        segment,
+                        LogSegment::CardName { object_id, .. } if *object_id == seer
+                    )),
+                "{viewer:?}: later batch {index} log links {seer:?}: {log:?}"
+            );
+        }
     }
 }
 
@@ -1713,8 +2398,8 @@ fn an_unless_payment_parked_behind_a_mana_ability_names_no_hidden_card() {
 /// CR 400.2 + CR 702.6a: Bonesplitter's equip is on the stack, targeting
 /// Grizzly Bears, when Unsummon returns the Bears to their owner's hand. The
 /// equip and Bonesplitter stay public, but its declared target, now a card in
-/// that hand, is linked by no id in the opponent's projection or stack row;
-/// the Bears' owner still sees the target.
+/// that hand, is linked by no id in the opponent's projection, stack row or
+/// copy of the events Unsummon raised; the Bears' owner still sees the target.
 #[test]
 fn an_equip_whose_target_was_bounced_names_no_hidden_card() {
     let mut scenario = GameScenario::new();
@@ -1742,7 +2427,7 @@ fn an_equip_whose_target_was_bounced_names_no_hidden_card() {
     finish_activation(&mut runner, None, &[], &[]);
     let entry = top_entry_from(runner.state(), bonesplitter);
     runner.cast(unsummon).target_object(bears).commit();
-    runner.resolve_top();
+    let unsummon_events = resolve_top_with_events(&mut runner);
     let state = runner.state();
     assert!(
         state.objects[&bears].zone == Zone::Hand
@@ -1772,6 +2457,7 @@ fn an_equip_whose_target_was_bounced_names_no_hidden_card() {
     assert_eq!(equip_ids(P0), (bonesplitter, bears));
     assert_eq!(equip_ids(P1), (bonesplitter, ObjectId(0)));
     assert_no_stack_link_to(state, P1, bears);
+    assert_no_event_link_to(state, &unsummon_events, P1, bears, "Grizzly Bears");
 }
 
 /// Skullclamp and Llanowar Elves, verbatim Oracle text.
@@ -2896,4 +3582,2222 @@ fn a_copy_tokens_trigger_names_no_remanded_card() {
         "the opponent's journal names Gravedigger at {journal_links:?}"
     );
     assert_no_stack_link_to(state, P1, gravedigger);
+}
+
+/// Equips `equipment` to `creature` and resolves the equip.
+fn equip_and_resolve(runner: &mut GameRunner, equipment: ObjectId, creature: ObjectId) {
+    let equip = GameAction::Equip {
+        equipment_id: equipment,
+        target_id: creature,
+    };
+    runner.act(equip.clone()).expect("announce equip");
+    if matches!(runner.state().waiting_for, WaitingFor::EquipTarget { .. }) {
+        runner.act(equip).expect("choose the equip target");
+    }
+    finish_activation(runner, None, &[], &[]);
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        Some(creature.into()),
+        "reach guard: the equipment is attached"
+    );
+}
+
+/// The index of `holder`'s ability whose text contains `text`.
+fn ability_index(state: &GameState, holder: ObjectId, text: &str) -> usize {
+    state.objects[&holder]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability
+                .description
+                .as_deref()
+                .is_some_and(|description| description.contains(text))
+        })
+        .unwrap_or_else(|| panic!("reach guard: {holder:?} has an ability reading {text:?}"))
+}
+
+/// CR 400.2 + CR 702.122a: printed Smuggler's Copter is crewed by Grizzly
+/// Bears, and Unsummon returns the Bears to their owner's hand while the crew
+/// ability is on the stack. The crew ability stays public, but neither the
+/// opponent's projection nor its copy of the events Unsummon raised pairs the
+/// creature paid for it with the card in that hand.
+#[test]
+fn a_crew_whose_paid_creature_was_bounced_names_no_hidden_card() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let copter = scenario.add_real_card(P0, "Smuggler's Copter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    for creature_ids in [vec![], vec![bears]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: copter,
+                creature_ids,
+            })
+            .expect("the Bears crew the Copter");
+    }
+    let entry = top_entry_from(runner.state(), copter);
+    runner.cast(unsummon).target_object(bears).commit();
+    let unsummon_events = resolve_top_with_events(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.objects[&bears].zone == Zone::Hand
+            && state.stack.back().is_some_and(|top| top.id == entry
+                && matches!(
+                    &top.kind,
+                    StackEntryKind::KeywordAction {
+                        action: KeywordAction::Crew { paid_creature_ids, .. },
+                    } if paid_creature_ids == &vec![bears]
+                )),
+        "reach guard: the Bears paid for the crew on the stack and are in their owner's hand"
+    );
+
+    assert_eq!(
+        viewer_stack_row(state, P1, entry).source_name,
+        "Smuggler's Copter"
+    );
+    assert_no_stack_link_to(state, P1, bears);
+    assert_no_event_link_to(state, &unsummon_events, P1, bears, "Grizzly Bears");
+}
+
+/// CR 201.5a + CR 400.2: printed Hankyu, equipped to Grizzly Bears, grants the
+/// Bears "{T}: Put an aim counter on Hankyu", and printed Marvin, Murderous
+/// Mimic has the Bears' activated abilities. Marvin activates it, and Disperse
+/// returns Hankyu to its owner's hand before it resolves. Marvin's ability was
+/// granted through the Bears, but its "Hankyu" is bound to Hankyu, so neither
+/// the opponent's projection nor its copy of the events Disperse raised names
+/// the card in that hand.
+#[test]
+fn a_twice_granted_ability_names_no_bounced_granter() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let hankyu = scenario.add_real_card(P0, "Hankyu", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let marvin = scenario.add_real_card(P0, "Marvin, Murderous Mimic", Zone::Battlefield, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    equip_and_resolve(&mut runner, hankyu, bears);
+    let aim = ability_index(runner.state(), marvin, "Put an aim counter on Hankyu");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: marvin,
+            ability_index: aim,
+            payment_mode: Default::default(),
+        })
+        .expect("Marvin activates the Bears' aim ability");
+    finish_activation(&mut runner, None, &[], &[]);
+    let entry = top_entry_from(runner.state(), marvin);
+    let granted = runner
+        .state()
+        .stack
+        .back()
+        .and_then(|stacked| stacked.ability())
+        .expect("reach guard: the aim ability is on the stack");
+    assert!(
+        granted
+            .context
+            .granting_object
+            .is_none_or(|granter| granter.object_id != hankyu)
+            && !object_id_links(
+                &serde_json::to_value(&granted.effect).expect("the effect serializes"),
+                hankyu,
+            )
+            .is_empty(),
+        "reach guard: Marvin's aim ability names Hankyu only as its counter's object, got {:?}",
+        granted.context.granting_object
+    );
+    runner.cast(disperse).target_object(hankyu).commit();
+    let disperse_events = resolve_top_with_events(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.objects[&hankyu].zone == Zone::Hand
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: Hankyu is in its owner's hand with Marvin's aim ability on the stack"
+    );
+
+    assert_eq!(
+        viewer_stack_row(state, P1, entry).source_name,
+        "Marvin, Murderous Mimic"
+    );
+    assert_no_stack_link_to(state, P1, hankyu);
+    assert_no_event_link_to(state, &disperse_events, P1, hankyu, "Hankyu");
+}
+
+/// The batch among `batches` that records an activation of `source`.
+fn activation_batch(batches: Vec<Vec<GameEvent>>, source: ObjectId) -> Vec<GameEvent> {
+    batches
+        .into_iter()
+        .find(|batch| {
+            batch.iter().any(|event| {
+                matches!(event, GameEvent::AbilityActivated { source_id, .. } if *source_id == source)
+            })
+        })
+        .unwrap_or_else(|| panic!("reach guard: a batch records {source:?}'s activation"))
+}
+
+/// CR 113.7a + CR 400.2 + CR 401.2: printed Timestream Navigator, with the
+/// city's blessing, puts itself on the bottom of its owner's library to
+/// activate. Nobody can see that library, so neither player's projection, nor
+/// its copy of the events the activation raised, pairs the ability or its
+/// activation with the card in it: not the record of the move, nor the
+/// activation's source and the last known information it kept.
+#[test]
+fn a_source_put_on_the_bottom_to_activate_is_paired_with_nothing() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Upkeep);
+    for _ in 0..3 {
+        scenario.add_card_to_library_top(P0, "Island");
+    }
+    for _ in 0..10 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let navigator = scenario.add_real_card(P0, "Timestream Navigator", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    // CR 702.131b: ten permanents give the city's blessing; the engine grants
+    // it as it checks state-based actions on the way to the main phase.
+    runner.advance_to_phase(Phase::PreCombatMain);
+    let index = ability_index(runner.state(), navigator, "Take an extra turn");
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: navigator,
+            ability_index: index,
+            payment_mode: Default::default(),
+        })
+        .expect("Timestream Navigator activates")
+        .events;
+    let paid = finish_activation(&mut runner, None, &[], &[]);
+    let activation_events = activation_batch(vec![announced, paid], navigator);
+    let entry = top_entry_from(runner.state(), navigator);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&navigator].zone,
+        Zone::Library,
+        "reach guard: Timestream Navigator is on the bottom of its owner's library"
+    );
+
+    for viewer in [P0, P1] {
+        assert_eq!(
+            viewer_stack_row(state, viewer, entry).source_name,
+            "Timestream Navigator",
+            "{viewer:?}"
+        );
+        assert_no_stack_link_to(state, viewer, navigator);
+        assert_no_event_link_to(
+            state,
+            &activation_events,
+            viewer,
+            navigator,
+            "Timestream Navigator",
+        );
+    }
+}
+
+/// CR 113.7a + CR 400.2: printed Recurring Nightmare returns itself to its
+/// owner's hand and sacrifices Grizzly Bears to activate. The opponent can't
+/// see that hand, so neither its projection nor its copy of the events the
+/// activation raised pairs the ability or its activation with the card in it.
+#[test]
+fn a_source_returned_to_hand_to_activate_is_paired_with_nothing() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nightmare = scenario.add_real_card(P0, "Recurring Nightmare", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let announced = runner
+        .act(GameAction::ActivateAbility {
+            source_id: nightmare,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("Recurring Nightmare activates")
+        .events;
+    let paid = finish_activation(&mut runner, None, &[TargetRef::Object(elves)], &[bears]);
+    let activation_events = activation_batch(vec![announced, paid], nightmare);
+    let entry = top_entry_from(runner.state(), nightmare);
+    let state = runner.state();
+    assert!(
+        state.objects[&nightmare].zone == Zone::Hand
+            && state.objects[&bears].zone == Zone::Graveyard,
+        "reach guard: Recurring Nightmare is in its owner's hand and the Bears were sacrificed"
+    );
+
+    assert_eq!(
+        viewer_stack_row(state, P1, entry).source_name,
+        "Recurring Nightmare"
+    );
+    assert_no_stack_link_to(state, P1, nightmare);
+    assert_no_event_link_to(
+        state,
+        &activation_events,
+        P1,
+        nightmare,
+        "Recurring Nightmare",
+    );
+}
+
+/// CR 400.2 + CR 602.2a + CR 608.2h: Viscera Seer sacrifices Grizzly Bears to
+/// scry, and Memory's Journey shuffles the Bears from the graveyard into their
+/// owner's library while the scry is on the stack. The scry stays Viscera
+/// Seer's, a public source, but neither player's projection nor its copy of
+/// the events Memory's Journey raised pairs the ability, or the creature it
+/// records as sacrificed, with the card in the library.
+#[test]
+fn a_sacrificed_creature_shuffled_away_is_paired_with_nothing() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_card_to_library_top(P0, "Island");
+    }
+    let seer = scenario
+        .add_creature_from_oracle(P0, "Viscera Seer", 1, 1, VISCERA_SEER)
+        .with_subtypes(vec!["Vampire", "Wizard"])
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let journey = scenario
+        .add_spell_to_hand_from_oracle(P0, "Memory's Journey", true, MEMORYS_JOURNEY)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("Viscera Seer activates");
+    finish_activation(&mut runner, None, &[], &[bears]);
+    let entry = top_entry_from(runner.state(), seer);
+    runner
+        .cast(journey)
+        .target_player(P0)
+        .target_object(bears)
+        .commit();
+    let journey_events = resolve_top_with_events(&mut runner);
+    let state = runner.state();
+    let ability = state
+        .stack
+        .iter()
+        .find(|stacked| stacked.id == entry)
+        .and_then(|stacked| stacked.ability())
+        .expect("reach guard: the scry is on the stack");
+    assert!(
+        state.objects[&bears].zone == Zone::Library
+            && state.objects[&seer].zone == Zone::Battlefield
+            && ability
+                .cost_paid_objects
+                .iter()
+                .any(|paid| paid.object_id() == bears),
+        "reach guard: the scry records the sacrificed Bears, now in a library"
+    );
+
+    for viewer in [P0, P1] {
+        let projected = filter_state_for_viewer(state, viewer);
+        let ability = projected
+            .stack
+            .iter()
+            .find(|stacked| stacked.id == entry)
+            .and_then(|stacked| stacked.ability())
+            .expect("the scry stays on the stack");
+        assert_eq!(ability.source_id, seer, "{viewer:?}");
+        assert_eq!(
+            viewer_stack_row(state, viewer, entry).source_name,
+            "Viscera Seer",
+            "{viewer:?}"
+        );
+        assert_no_stack_link_to(state, viewer, bears);
+        assert_no_event_link_to(state, &journey_events, viewer, bears, "Grizzly Bears");
+    }
+}
+
+/// CR 201.5a + CR 400.2 + CR 602.1a: printed Hankyu, equipped to Grizzly Bears,
+/// grants the Bears "{T}, Remove all aim counters from Hankyu: ...". The Bears
+/// activate it, so the opponent's printed Harsh Mentor triggers, keeping the
+/// activation event with its bound cost; then Disperse returns Hankyu to its
+/// owner's hand. Harsh Mentor's trigger stays on the stack, but neither its
+/// retained event's cost, nor anything else in the opponent's projection or its
+/// copy of the events Disperse raised, names the card in that hand.
+#[test]
+fn a_triggering_activations_cost_names_no_bounced_granter() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let hankyu = scenario.add_real_card(P0, "Hankyu", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let mentor = scenario.add_real_card(P1, "Harsh Mentor", Zone::Battlefield, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    equip_and_resolve(&mut runner, hankyu, bears);
+    let fire = ability_index(runner.state(), bears, "Remove all aim counters from Hankyu");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bears,
+            ability_index: fire,
+            payment_mode: Default::default(),
+        })
+        .expect("the Bears activate Hankyu's fire ability");
+    finish_activation(&mut runner, None, &[TargetRef::Player(P1)], &[]);
+    let trigger = top_entry_from(runner.state(), mentor);
+    let retained_cost_names_hankyu = |state: &GameState| {
+        state.stack.iter().any(|stacked| {
+            stacked.id == trigger
+                && matches!(
+                    &stacked.kind,
+                    StackEntryKind::TriggeredAbility {
+                        trigger_event: Some(GameEvent::AbilityActivated { activation_cost, .. }),
+                        ..
+                    } if !object_id_links(
+                        &serde_json::to_value(activation_cost).expect("the cost serializes"),
+                        hankyu,
+                    )
+                    .is_empty()
+                )
+        })
+    };
+    assert!(
+        retained_cost_names_hankyu(runner.state()),
+        "reach guard: Harsh Mentor's trigger keeps the activation, whose cost is bound to Hankyu"
+    );
+    runner.cast(disperse).target_object(hankyu).commit();
+    let disperse_events = resolve_top_with_events(&mut runner);
+    let state = runner.state();
+    assert!(
+        state.objects[&hankyu].zone == Zone::Hand
+            && state.stack.iter().any(|stacked| stacked.id == trigger),
+        "reach guard: Hankyu is in its owner's hand with Harsh Mentor's trigger on the stack"
+    );
+
+    assert!(!retained_cost_names_hankyu(&filter_state_for_viewer(
+        state, P1
+    )));
+    assert_no_stack_link_to(state, P1, hankyu);
+    assert_no_event_link_to(state, &disperse_events, P1, hankyu, "Hankyu");
+}
+
+/// CR 400.7 + CR 712.8a + CR 113.7a: printed Halvar, God of Battle is cast as
+/// its back face, Sword of the Realms, which equips Grizzly Bears; Disperse
+/// returns it to its owner's hand while the equip is on the stack. In that hand
+/// it has only its front face's characteristics, but the equip is Sword of the
+/// Realms's, the name it had as it left the battlefield, so every viewer's row
+/// reads that name, its owner's included, and the opponent's and a
+/// spectator's projections name no card in that hand.
+#[test]
+fn a_bounced_modal_equipments_equip_keeps_its_battlefield_name() {
+    let (mut runner, sword, bears, disperse) = sword_of_the_realms_and(|scenario, _| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id()
+    });
+    removed_equip_keeps_its_name(
+        &mut runner,
+        sword,
+        bears,
+        disperse,
+        Zone::Hand,
+        "Sword of the Realms",
+    );
+}
+
+/// CR 400.7 + CR 712.8a + CR 113.7a: as above, but printed Disenchant destroys
+/// Sword of the Realms while its equip is on the stack. In the graveyard the
+/// card is Halvar, God of Battle again, and every viewer can see it there, but
+/// the equip is still Sword of the Realms's.
+#[test]
+fn a_destroyed_modal_equipments_equip_keeps_its_battlefield_name() {
+    let (mut runner, sword, bears, disenchant) = sword_of_the_realms_and(|scenario, db| {
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::White);
+        }
+        scenario.add_real_card(P0, "Disenchant", Zone::Hand, db)
+    });
+    removed_equip_keeps_its_name(
+        &mut runner,
+        sword,
+        bears,
+        disenchant,
+        Zone::Graveyard,
+        "Sword of the Realms",
+    );
+}
+
+/// Printed Halvar, God of Battle, cast as Sword of the Realms, with Grizzly
+/// Bears, the lands its equip needs, and the removal spell `removal` adds.
+/// Returns the runner, the Sword, the Bears and that spell.
+fn sword_of_the_realms_and(
+    removal: impl FnOnce(&mut GameScenario, &engine::database::CardDatabase) -> ObjectId,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let sword = scenario.add_real_card(P0, "Halvar, God of Battle", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let spell = removal(&mut scenario, db);
+    let mut runner = scenario.build();
+    runner.cast(sword).modal_back_face(true).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&sword].name,
+        "Sword of the Realms",
+        "reach guard: the back face is on the battlefield"
+    );
+    (runner, sword, bears, spell)
+}
+
+/// Equips `equipment` to `bears`, then casts `removal` at `equipment` while
+/// the equip is on the stack, which puts `equipment` into `destination`. Every
+/// viewer's row reads the equip as `name`'s, the name its source had as it
+/// left the battlefield, and when that is a hand the opponent's and a
+/// spectator's projections pair the equip with no card there.
+fn removed_equip_keeps_its_name(
+    runner: &mut GameRunner,
+    equipment: ObjectId,
+    bears: ObjectId,
+    removal: ObjectId,
+    destination: Zone,
+    name: &str,
+) {
+    let equip = GameAction::Equip {
+        equipment_id: equipment,
+        target_id: bears,
+    };
+    runner.act(equip.clone()).expect("announce equip");
+    if matches!(runner.state().waiting_for, WaitingFor::EquipTarget { .. }) {
+        runner.act(equip).expect("choose the equip target");
+    }
+    finish_activation(runner, None, &[], &[]);
+    let entry = top_entry_from(runner.state(), equipment);
+    runner.cast(removal).target_object(equipment).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        state.objects[&equipment].zone == destination
+            && state.objects[&equipment].name != name
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: the equipment is in its owner's {destination:?} under another name, with \
+         its equip on the stack"
+    );
+
+    for viewer in [P0, P1, SPECTATOR] {
+        assert_eq!(
+            viewer_stack_row(state, viewer, entry).source_name,
+            name,
+            "{viewer:?}"
+        );
+    }
+    if destination == Zone::Hand {
+        for viewer in [P1, SPECTATOR] {
+            assert_no_stack_link_to(state, viewer, equipment);
+        }
+    }
+}
+
+/// CR 400.7 + CR 707.2: printed Sculpting Steel enters as a copy of printed
+/// Bonesplitter and equips Grizzly Bears; Disperse returns it to its owner's
+/// hand while the equip is on the stack. In that hand it is Sculpting Steel
+/// again, but the equip is the copy's, named Bonesplitter as it left the
+/// battlefield, so every viewer's row reads that name and the opponent's and
+/// a spectator's projections name no card in that hand.
+#[test]
+fn a_bounced_copy_equipments_equip_keeps_its_copied_name() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    let steel = scenario.add_real_card(P0, "Sculpting Steel", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner
+        .cast(steel)
+        .replacement_choice(0)
+        .copy_target(bonesplitter)
+        .resolve();
+    assert!(
+        runner.state().objects[&steel].zone == Zone::Battlefield
+            && runner.state().objects[&steel].name == "Bonesplitter",
+        "reach guard: Sculpting Steel entered as a copy of Bonesplitter"
+    );
+    removed_equip_keeps_its_name(
+        &mut runner,
+        steel,
+        bears,
+        disperse,
+        Zone::Hand,
+        "Bonesplitter",
+    );
+}
+
+/// CR 708.2 + CR 400.7 + CR 702.122a: printed Smuggler's Copter, crewed by
+/// Grizzly Bears, is an artifact creature; crewed again by Hill Giant, its
+/// crew ability is on the stack when printed Cyber Conversion turns it face
+/// down, and Disperse then returns it to its owner's hand face up. The
+/// ability's source has no name while face down and had none as it left the
+/// battlefield, so no viewer's row names a card, never "Smuggler's Copter"
+/// nor a hidden card, and the opponent's and a spectator's projections name no
+/// card in that hand.
+#[test]
+fn a_crewed_vehicle_turned_face_down_and_bounced_names_nothing() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let copter = scenario.add_real_card(P0, "Smuggler's Copter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let conversion = scenario.add_real_card(P0, "Cyber Conversion", Zone::Hand, db);
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    pay_with(&mut runner, crew, copter, bears);
+    runner.resolve_top();
+    pay_with(&mut runner, crew, copter, giant);
+    let entry = top_entry_from(runner.state(), copter);
+    runner.cast(conversion).target_object(copter).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        state.objects[&copter].face_down
+            && state.objects[&copter].zone == Zone::Battlefield
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: the Copter is face down with its second crew on the stack"
+    );
+    for viewer in [P0, P1, SPECTATOR] {
+        assert_eq!(
+            viewer_stack_row(state, viewer, entry).source_name,
+            "",
+            "{viewer:?}: face down"
+        );
+    }
+
+    runner.cast(disperse).target_object(copter).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        state.objects[&copter].zone == Zone::Hand
+            && !state.objects[&copter].face_down
+            && state.objects[&copter].name == "Smuggler's Copter"
+            && state.stack.back().is_some_and(|top| top.id == entry),
+        "reach guard: the Copter is face up in its owner's hand with its crew on the stack"
+    );
+    for viewer in [P0, P1, SPECTATOR] {
+        assert_eq!(
+            viewer_stack_row(state, viewer, entry).source_name,
+            "",
+            "{viewer:?}: bounced"
+        );
+    }
+    for viewer in [P1, SPECTATOR] {
+        assert_no_stack_link_to(state, viewer, copter);
+    }
+}
+
+/// Announces `activate` for `source`, then pays it with `payer`.
+fn pay_with(
+    runner: &mut GameRunner,
+    activate: fn(ObjectId, Option<ObjectId>) -> GameAction,
+    source: ObjectId,
+    payer: ObjectId,
+) {
+    for creature in [None, Some(payer)] {
+        runner
+            .act(activate(source, creature))
+            .expect("the payer is tapped for the ability");
+    }
+}
+
+fn crew(vehicle: ObjectId, creature: Option<ObjectId>) -> GameAction {
+    GameAction::CrewVehicle {
+        vehicle_id: vehicle,
+        creature_ids: creature.into_iter().collect(),
+    }
+}
+
+fn saddle(mount: ObjectId, creature: Option<ObjectId>) -> GameAction {
+    GameAction::SaddleMount {
+        mount_id: mount,
+        creature_ids: creature.into_iter().collect(),
+    }
+}
+
+fn station(spacecraft: ObjectId, creature: Option<ObjectId>) -> GameAction {
+    GameAction::ActivateStation {
+        spacecraft_id: spacecraft,
+        creature_id: creature,
+    }
+}
+
+/// A printed card whose keyword ability is paid for by tapping a creature, a
+/// creature that can pay it, and the action that activates it.
+type PaidKeyword = (
+    &'static str,
+    &'static str,
+    fn(ObjectId, Option<ObjectId>) -> GameAction,
+);
+
+/// The printed cards whose keyword ability is paid for by tapping a creature.
+const PAID_KEYWORDS: [PaidKeyword; 3] = [
+    ("Smuggler's Copter", "Grizzly Bears", crew),
+    ("Caustic Bronco", "Hill Giant", saddle),
+    ("Exploration Broodship", "Grizzly Bears", station),
+];
+
+/// The creatures `event` records as paid for a crew, saddle or station
+/// ability.
+fn paid_creatures(event: &GameEvent) -> Option<Vec<ObjectId>> {
+    match event {
+        GameEvent::VehicleCrewed { creatures, .. } | GameEvent::Saddled { creatures, .. } => {
+            Some(creatures.clone())
+        }
+        GameEvent::Stationed { creature_id, .. } => Some(vec![*creature_id]),
+        _ => None,
+    }
+}
+
+/// CR 608.2 + CR 702.122a + CR 702.171a + CR 702.184a: printed Smuggler's
+/// Copter's crew, Caustic Bronco's saddle and Exploration Broodship's station
+/// are each paid for by tapping a creature, and Unsummon returns that creature
+/// to its owner's hand before the ability resolves. The batch that resolves
+/// the ability still records which permanent was crewed, saddled or stationed,
+/// but the opponent's and a spectator's copies of it record the creature paid
+/// for it as no object, and name the card in that hand nowhere; its owner's
+/// copy keeps it.
+#[test]
+fn a_resolved_crew_saddle_or_station_names_no_bounced_payer() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    for (source_name, payer_name, activate) in PAID_KEYWORDS {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_real_card(P0, source_name, Zone::Battlefield, db);
+        let payer = scenario.add_real_card(P0, payer_name, Zone::Battlefield, db);
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        pay_with(&mut runner, activate, source, payer);
+        top_entry_from(runner.state(), source);
+        runner.cast(unsummon).target_object(payer).commit();
+        runner.resolve_top();
+        let batches = resolve_top_in_batches(&mut runner);
+        let raw_records: Vec<Vec<ObjectId>> = batches
+            .iter()
+            .flat_map(|batch| batch.events.iter().filter_map(paid_creatures))
+            .collect();
+        assert!(
+            runner.state().objects[&payer].zone == Zone::Hand && raw_records == vec![vec![payer]],
+            "reach guard: {source_name}'s ability resolved recording {payer_name}, now in its \
+             owner's hand, got {raw_records:?}"
+        );
+
+        let journal_entries = journal_entries_of(runner.state(), payer);
+        for viewer in [P0, P1, SPECTATOR] {
+            let mut records = Vec::new();
+            for batch in &batches {
+                let filtered = filter_events_for_viewer(&batch.events, &batch.state, viewer);
+                records.extend(filtered.iter().filter_map(paid_creatures));
+                if viewer != P0 {
+                    assert_value_names_no_hidden_card(
+                        &serde_json::to_value(&filtered).expect("the filtered events serialize"),
+                        viewer,
+                        source_name,
+                        payer,
+                        &journal_entries,
+                    );
+                }
+            }
+            let expected = if viewer == P0 { payer } else { ObjectId(0) };
+            assert_eq!(
+                records,
+                vec![vec![expected]],
+                "{viewer:?}: {source_name}'s resolution records its payer"
+            );
+        }
+    }
+}
+
+/// CR 702.122b + CR 702.171c + CR 400.7: printed Smuggler's Copter is crewed
+/// by Grizzly Bears and printed Caustic Bronco saddled by Hill Giant, and the
+/// abilities resolve. Then Disperse returns one of the permanents to its
+/// owner's hand: the Bears, the Copter they crewed, or the Giant. The game
+/// still knows this turn's crews and saddles, but the opponent's and a
+/// spectator's projections name the card in that hand in no crew record,
+/// saddle or other ledger; its owner's keeps it.
+#[test]
+fn a_crew_or_saddle_record_names_no_bounced_card() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let [crew_case, saddle_case, _] = PAID_KEYWORDS;
+    for (case, bounce_source) in [(crew_case, false), (crew_case, true), (saddle_case, false)] {
+        let (source_name, payer_name, activate) = case;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_real_card(P0, source_name, Zone::Battlefield, db);
+        let payer = scenario.add_real_card(P0, payer_name, Zone::Battlefield, db);
+        let disperse = scenario
+            .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        pay_with(&mut runner, activate, source, payer);
+        runner.resolve_top();
+        let bounced = if bounce_source { source } else { payer };
+        runner.cast(disperse).target_object(bounced).commit();
+        runner.resolve_top();
+        let state = runner.state();
+        let ledgers = |projected: &GameState| {
+            let game = serde_json::to_value(projected).expect("the projection serializes");
+            object_id_links(
+                &serde_json::json!([
+                    game["crew_activated_this_turn"],
+                    game["crew_resolved_this_turn"],
+                    game["crew_history_this_turn"],
+                    object_payers(&game),
+                ]),
+                bounced,
+            )
+        };
+        assert!(
+            state.objects[&bounced].zone == Zone::Hand && !ledgers(state).is_empty(),
+            "reach guard: the {source_name} records name {bounced:?}, now in its owner's hand"
+        );
+
+        assert_eq!(
+            ledgers(&filter_state_for_viewer(state, P0)),
+            ledgers(state),
+            "P0 keeps {source_name}'s records"
+        );
+        for viewer in [P1, SPECTATOR] {
+            assert_no_stack_link_to(state, viewer, bounced);
+        }
+    }
+}
+
+/// Medomai's Prophecy, verbatim Oracle text.
+const MEDOMAIS_PROPHECY: &str = "(As this Saga enters and after your draw step, add a lore \
+    counter. Sacrifice after IV.)\nI \u{2014} Scry 2.\nII \u{2014} Choose a card name.\nIII \
+    \u{2014} When you cast a spell with the chosen name for the first time this turn, draw two \
+    cards.\nIV \u{2014} Look at the top card of each player's library.";
+
+/// CR 714.2b + CR 608.2 + CR 400.2: Medomai's Prophecy's chapter I (scry 2)
+/// and chapter II (choose a card name) each trigger after the draw step, and
+/// Disperse returns the Saga to its owner's hand before the chapter ability
+/// resolves. The ability then pauses for its controller's choice, and the
+/// batch that completes it records the chapter resolving from that Saga. The
+/// opponent's and a spectator's copies of every batch name the card in that
+/// hand nowhere; its owner's copy keeps the link.
+#[test]
+fn a_paused_chapter_of_a_bounced_saga_names_no_hidden_card() {
+    for prior_lore in [0, 1] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Forest"; 4]);
+        let saga = scenario
+            .add_enchantment_from_oracle(P0, "Medomai's Prophecy", "")
+            .with_subtypes(vec!["Saga"])
+            .from_oracle_text(MEDOMAIS_PROPHECY)
+            .id();
+        let disperse = scenario
+            .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.all_card_names = std::sync::Arc::from(["Disperse".to_string()]);
+        if prior_lore > 0 {
+            state
+                .objects
+                .get_mut(&saga)
+                .expect("the Saga exists")
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, prior_lore);
+        }
+        state.turn_number = 2;
+        state.active_player = P0;
+        state.phase = Phase::Upkeep;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        runner.advance_to_phase(Phase::PreCombatMain);
+        top_entry_from(runner.state(), saga);
+        runner.cast(disperse).target_object(saga).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&saga].zone,
+            Zone::Hand,
+            "reach guard: the Saga is in its owner's hand"
+        );
+
+        let mut batches = Vec::new();
+        for _ in 0..4 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::ScryChoice { cards, .. } => GameAction::SelectCards {
+                    cards: cards.clone(),
+                },
+                WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
+                    choice: "Disperse".to_string(),
+                },
+                other => panic!("reach guard: a chapter prompt, got {other:?}"),
+            };
+            batches.push(act_batch(&mut runner, action));
+        }
+        let completion = batches
+            .iter()
+            .find(|batch| {
+                batch
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, GameEvent::SagaChapterAbilityResolved { .. }))
+            })
+            .expect("reach guard: a batch completes the chapter ability");
+        assert!(
+            runner.state().stack.is_empty() && !completion.events.iter().any(|event| {
+                matches!(event, GameEvent::EffectResolved { source_id, .. } if *source_id == saga)
+            })
+                && !object_id_links(
+                    &serde_json::to_value(&completion.events).expect("the events serialize"),
+                    saga
+                )
+                .is_empty(),
+            "reach guard: chapter {} completed in a batch of its own that names the Saga",
+            prior_lore + 1
+        );
+
+        let journal_entries = journal_entries_of(runner.state(), saga);
+        for batch in &batches {
+            for viewer in [P1, SPECTATOR] {
+                assert_value_names_no_hidden_card(
+                    &serde_json::to_value(filter_events_for_viewer(
+                        &batch.events,
+                        &batch.state,
+                        viewer,
+                    ))
+                    .expect("the filtered events serialize"),
+                    viewer,
+                    "chapter events",
+                    saga,
+                    &journal_entries,
+                );
+            }
+        }
+        assert_eq!(
+            filter_events_for_viewer(&completion.events, &completion.state, P0),
+            completion.events,
+            "P0 receives the completing batch as the engine raised it"
+        );
+    }
+}
+
+/// CR 111.3 + CR 201.5a + CR 400.2: printed Gutter Grime makes an Ooze token
+/// "with power and toughness each equal to the number of slime counters on
+/// Gutter Grime" when Grizzly Bears die, and Disperse then returns Gutter
+/// Grime to its owner's hand. The token's ability still names Gutter Grime,
+/// but the opponent's and a spectator's projections of the token pair it with
+/// no card in that hand; its owner's projection keeps the link. Printed
+/// Glorious Anthem keeps the Ooze alive once its count is gone.
+#[test]
+fn a_tokens_ability_names_no_bounced_creator() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let grime = scenario.add_real_card(P0, "Gutter Grime", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(murder).target_object(bears).commit();
+    runner.advance_until_stack_empty();
+    let ooze = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].is_token)
+        .expect("reach guard: Gutter Grime made an Ooze");
+    runner.cast(disperse).target_object(grime).commit();
+    runner.resolve_top();
+    let definitions = |state: &GameState| {
+        let token = serde_json::to_value(&state.objects[&ooze]).expect("the token serializes");
+        object_id_links(
+            &serde_json::json!([
+                token["static_definitions"],
+                token["base_static_definitions"],
+            ]),
+            grime,
+        )
+    };
+    assert!(
+        runner.state().objects[&grime].zone == Zone::Hand
+            && runner.state().objects[&ooze].zone == Zone::Battlefield
+            && !definitions(runner.state()).is_empty(),
+        "reach guard: the Ooze's ability names Gutter Grime, now in its owner's hand"
+    );
+
+    assert_eq!(
+        definitions(&filter_state_for_viewer(runner.state(), P0)),
+        definitions(runner.state()),
+        "P0 keeps the Ooze's link to Gutter Grime"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_eq!(
+            definitions(&filter_state_for_viewer(runner.state(), viewer)),
+            Vec::<String>::new(),
+            "{viewer:?}"
+        );
+    }
+}
+
+/// Activates printed Brightling's "{W}: Return this creature to its owner's
+/// hand." and lets it resolve.
+fn return_brightling_to_hand(runner: &mut GameRunner, brightling: ObjectId) {
+    let index = ability_index(runner.state(), brightling, "to its owner's hand");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: brightling,
+            ability_index: index,
+            payment_mode: Default::default(),
+        })
+        .expect("Brightling activates");
+    finish_activation(runner, None, &[], &[]);
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&brightling].zone,
+        Zone::Hand,
+        "reach guard: Brightling is in its owner's hand"
+    );
+}
+
+/// The creatures `state` records as having convoked the departed spell
+/// `spell`.
+fn departed_convokers(state: &GameState, spell: ObjectId) -> Vec<ObjectId> {
+    state
+        .departed_stack_spells
+        .get(&spell)
+        .into_iter()
+        .flat_map(|incarnations| incarnations.values())
+        .flat_map(|departed| departed.object.convoked_creatures.iter().copied())
+        .collect()
+}
+
+/// `spell`, countered, is retained as a departed spell convoked by `convoker`,
+/// now in its owner's hand. The opponent's and a spectator's projections name
+/// that card nowhere, its departed spell included; its owner's keeps the
+/// convoker.
+fn assert_departed_convoker_hidden(state: &GameState, spell: ObjectId, convoker: ObjectId) {
+    assert!(
+        state.objects[&spell].zone == Zone::Graveyard
+            && state.objects[&convoker].zone == Zone::Hand
+            && departed_convokers(state, spell).contains(&convoker),
+        "reach guard: the countered spell is retained as convoked by {convoker:?}, now in its \
+         owner's hand"
+    );
+    assert!(
+        departed_convokers(&filter_state_for_viewer(state, P0), spell).contains(&convoker),
+        "P0 keeps the departed spell's convoker"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_no_stack_link_to(state, viewer, convoker);
+    }
+}
+
+/// CR 702.51a + CR 701.6a + CR 400.2: printed Chord of Calling, with X of 1,
+/// is cast convoking printed Brightling, which then returns itself to its
+/// owner's hand with its printed ability, and Counterspell counters Chord. The
+/// game retains Chord as a departed spell convoked by Brightling, but the
+/// opponent's and a spectator's projections name the card in that hand
+/// nowhere; its owner's keeps it.
+#[test]
+fn a_countered_spell_names_no_convoker_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    scenario.add_basic_land(P0, ManaColor::White);
+    let chord = scenario.add_real_card(P0, "Chord of Calling", Zone::Hand, db);
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Battlefield, db);
+    let counterspell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Counterspell", true, COUNTERSPELL)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(chord).x(1).convoke_with(&[brightling]).commit();
+    return_brightling_to_hand(&mut runner, brightling);
+    runner.cast(counterspell).target_object(chord).commit();
+    runner.resolve_top();
+
+    assert_departed_convoker_hidden(runner.state(), chord, brightling);
+}
+
+/// CR 702.51a + CR 701.6a + CR 400.2: printed Sprout Swarm is cast convoking
+/// Grizzly Bears, and printed Cryptic Command both counters it and returns the
+/// Bears to their owner's hand. The game retains Sprout Swarm as a departed
+/// spell convoked by the Bears, but the opponent's and a spectator's
+/// projections name the card in that hand nowhere; its owner's keeps it.
+#[test]
+fn a_spell_countered_with_its_convoker_bounced_names_no_hidden_card() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let swarm = scenario.add_real_card(P0, "Sprout Swarm", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let command = scenario.add_real_card(P0, "Cryptic Command", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(swarm).convoke_with(&[bears]).commit();
+    runner
+        .cast(command)
+        .modes(&[0, 1])
+        .target_object(swarm)
+        .target_object(bears)
+        .commit();
+    runner.resolve_top();
+
+    assert_departed_convoker_hidden(runner.state(), swarm, bears);
+}
+
+/// The batch among `batches` that records `object` leaving the battlefield.
+fn departure_batch(batches: &[Batch], object: ObjectId) -> &Batch {
+    batches
+        .iter()
+        .find(|batch| {
+            batch.events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), .. }
+                        if *object_id == object
+                )
+            })
+        })
+        .unwrap_or_else(|| {
+            panic!("reach guard: a batch records {object:?} leaving the battlefield")
+        })
+}
+
+/// The creatures the record of `object`'s departure in `events` lists as
+/// having saddled and convoked it.
+fn departure_payers(events: &[GameEvent], object: ObjectId) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == object => record.trigger_source_context.as_ref(),
+            _ => None,
+        })
+        .flat_map(|context| context.saddled_by.iter().chain(&context.convoked_creatures))
+        .copied()
+        .collect()
+}
+
+/// Murder destroys `permanent`, which `payer` saddled or convoked before
+/// returning to its owner's hand. The batch that records the death keeps its
+/// public record of `name` for every viewer, but the opponent's and a
+/// spectator's copies name the card in that hand nowhere; its owner's copy
+/// keeps it.
+fn murder_records_no_hidden_payer(
+    runner: &mut GameRunner,
+    permanent: ObjectId,
+    payer: ObjectId,
+    murder: ObjectId,
+    name: &str,
+) {
+    runner.cast(murder).target_object(permanent).commit();
+    let batches = resolve_top_in_batches(runner);
+    let death = departure_batch(&batches, permanent);
+    assert!(
+        death.state.objects[&payer].zone == Zone::Hand
+            && departure_payers(&death.events, permanent).contains(&payer),
+        "reach guard: {name}'s death record names {payer:?}, now in its owner's hand"
+    );
+
+    let journal_entries = journal_entries_of(&death.state, payer);
+    for viewer in [P1, SPECTATOR] {
+        let filtered = filter_events_for_viewer(&death.events, &death.state, viewer);
+        assert!(
+            filtered.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, record, .. }
+                    if *object_id == permanent && record.name == name
+            )),
+            "{viewer:?}: the filtered batch keeps {name}'s death"
+        );
+        assert_value_names_no_hidden_card(
+            &serde_json::to_value(&filtered).expect("the filtered events serialize"),
+            viewer,
+            "death events",
+            payer,
+            &journal_entries,
+        );
+    }
+    assert!(
+        departure_payers(
+            &filter_events_for_viewer(&death.events, &death.state, P0),
+            permanent
+        )
+        .contains(&payer),
+        "P0 keeps {name}'s payer"
+    );
+}
+
+/// CR 702.171c + CR 400.2: printed Brightling saddles printed Caustic Bronco,
+/// then returns itself to its owner's hand with its printed ability, and Murder
+/// destroys the Bronco. Its death is public, but the opponent's and a
+/// spectator's copies of the batch that records it name the card in that hand
+/// nowhere, not as the creature that saddled it; its owner's copy keeps it.
+#[test]
+fn a_death_record_names_no_saddler_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let bronco = scenario.add_real_card(P0, "Caustic Bronco", Zone::Battlefield, db);
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Battlefield, db);
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    pay_with(&mut runner, saddle, bronco, brightling);
+    runner.resolve_top();
+    return_brightling_to_hand(&mut runner, brightling);
+
+    murder_records_no_hidden_payer(&mut runner, bronco, brightling, murder, "Caustic Bronco");
+}
+
+/// CR 702.51a + CR 400.2: printed Venerated Loxodon is cast convoking printed
+/// Brightling, which gets its +1/+1 counter and then returns itself to its
+/// owner's hand with its printed ability, and Murder destroys the Loxodon. Its
+/// death is public, but the opponent's and a spectator's copies of the batch
+/// that records it name the card in that hand nowhere, not as a creature that
+/// convoked it; its owner's copy keeps it.
+#[test]
+fn a_death_record_names_no_convoker_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Battlefield, db);
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(loxodon).convoke_with(&[brightling]).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&brightling]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1),
+        "reach guard: the Loxodon's enters trigger put a counter on Brightling"
+    );
+    return_brightling_to_hand(&mut runner, brightling);
+
+    murder_records_no_hidden_payer(
+        &mut runner,
+        loxodon,
+        brightling,
+        murder,
+        "Venerated Loxodon",
+    );
+}
+
+/// The fields of the trigger-source context of `entry`'s ability that name
+/// `object`.
+fn trigger_source_fields_naming(
+    state: &GameState,
+    entry: ObjectId,
+    object: ObjectId,
+) -> std::collections::BTreeSet<String> {
+    let ability = state
+        .stack
+        .iter()
+        .find(|stacked| stacked.id == entry)
+        .and_then(|stacked| stacked.ability())
+        .expect("reach guard: the trigger is on the stack");
+    let context =
+        serde_json::to_value(&ability.trigger_source).expect("the source context serializes");
+    object_id_links(&context, object)
+        .iter()
+        .filter_map(|path| path.split(['.', '[']).nth(1).map(str::to_string))
+        .collect()
+}
+
+/// Grizzly Bears, granted an attack trigger by `granter_name` once `grant`
+/// has run, attack, and Disperse returns the granter to its owner's hand while
+/// that trigger is on the stack; when `attacker_zone` is the graveyard, Murder
+/// destroys the Bears first. The trigger's source context latched the granter,
+/// the trigger entry bound to it and `latched` besides, and the Bears' death
+/// record names it too, but the opponent's and a spectator's projections name
+/// the card in that hand nowhere; its owner's keeps every link. Returns the
+/// final state with the granter and the Bears.
+fn granted_trigger_names_no_bounced_granter(
+    granter_name: &str,
+    grant: fn(&mut GameRunner, ObjectId, ObjectId),
+    latched: &[&str],
+    attacker_zone: Zone,
+) -> (GameState, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let granter = scenario.add_real_card(P0, granter_name, Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disperse", true, DISPERSE)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    grant(&mut runner, granter, bears);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect("the Bears attack Player 1");
+    let entry = top_entry_from(runner.state(), bears);
+    let fields = trigger_source_fields_naming(runner.state(), entry, granter);
+    assert!(
+        ["granting_object", "trigger_entries"]
+            .iter()
+            .chain(latched)
+            .all(|field| fields.contains(*field)),
+        "reach guard: the Bears' trigger latched {granter_name} as its granter, in its trigger \
+         entries and in {latched:?}, got {fields:?}"
+    );
+    if attacker_zone == Zone::Graveyard {
+        runner.cast(murder).target_object(bears).commit();
+        runner.resolve_top();
+    }
+    runner.cast(disperse).target_object(granter).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        state.objects[&granter].zone == Zone::Hand
+            && state.objects[&bears].zone == attacker_zone
+            && state.stack.iter().any(|stacked| stacked.id == entry),
+        "reach guard: {granter_name} is in its owner's hand with the Bears' trigger on the stack"
+    );
+    let journal_links = |state: &GameState| {
+        let game = serde_json::to_value(state).expect("the state serializes");
+        object_id_links(&public_zone_changes(&game, granter), granter)
+    };
+    if attacker_zone == Zone::Graveyard {
+        assert!(
+            !journal_links(state).is_empty(),
+            "reach guard: the Bears' death record names {granter_name}"
+        );
+    }
+
+    let own = filter_state_for_viewer(state, P0);
+    assert_eq!(
+        trigger_source_fields_naming(&own, entry, granter),
+        trigger_source_fields_naming(state, entry, granter),
+        "P0 keeps the trigger's links to {granter_name}"
+    );
+    assert_eq!(
+        journal_links(&own),
+        journal_links(state),
+        "P0 keeps the journal's links to {granter_name}"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_no_stack_link_to(state, viewer, granter);
+    }
+    (state.clone(), granter, bears)
+}
+
+/// CR 201.5a + CR 613.1f + CR 400.2: printed Grothama, All-Devouring grants
+/// Grizzly Bears "Whenever this creature attacks, you may have it fight
+/// Grothama, All-Devouring." The Bears attack, and Disperse returns Grothama to
+/// its owner's hand before the trigger resolves, with the Bears still attacking
+/// or after Murder destroyed them.
+#[test]
+fn a_granted_attack_trigger_names_no_bounced_granter() {
+    for attacker_zone in [Zone::Battlefield, Zone::Graveyard] {
+        granted_trigger_names_no_bounced_granter(
+            "Grothama, All-Devouring",
+            |_, _, _| {},
+            &[],
+            attacker_zone,
+        );
+    }
+}
+
+/// CR 201.5a + CR 301.5 + CR 400.2: printed Spare Dagger, equipped to Grizzly
+/// Bears, grants them "Whenever this creature attacks, you may sacrifice Spare
+/// Dagger." The Bears attack, and Disperse returns Spare Dagger to its owner's
+/// hand before the trigger resolves, with the Bears still attacking or after
+/// Murder destroyed them. The trigger also latched the Bears' attachments, and
+/// once Murder destroyed them so did their last known information.
+#[test]
+fn an_equipment_granted_attack_trigger_names_no_bounced_equipment() {
+    for attacker_zone in [Zone::Battlefield, Zone::Graveyard] {
+        let (state, dagger, bears) = granted_trigger_names_no_bounced_granter(
+            "Spare Dagger",
+            equip_and_resolve,
+            &["attachments"],
+            attacker_zone,
+        );
+        if attacker_zone == Zone::Graveyard {
+            assert_lki_attachment_hidden(&state, bears, dagger);
+        }
+    }
+}
+
+/// Whether `creature`'s last known information in `state` lists `attachment`
+/// as attached to it: by object id, and by incarnation.
+fn lki_attachment_links(
+    state: &GameState,
+    creature: ObjectId,
+    attachment: ObjectId,
+) -> (bool, bool) {
+    let attached = |lki: &engine::types::game_state::LKISnapshot| {
+        lki.attachments
+            .iter()
+            .any(|attached| attached.object_id == attachment)
+    };
+    (
+        state.lki_cache.get(&creature).is_some_and(attached),
+        state
+            .lki_by_incarnation
+            .get(&creature)
+            .is_some_and(|incarnations| incarnations.values().any(attached)),
+    )
+}
+
+/// The public characteristics `creature`'s last known information in `state`
+/// records, by object id and by each incarnation: its name, power and
+/// toughness.
+fn public_lki(state: &GameState, creature: ObjectId) -> Vec<String> {
+    let characteristics = |lki: &engine::types::game_state::LKISnapshot| {
+        format!("{} {:?} {:?}", lki.name, lki.power, lki.toughness)
+    };
+    state
+        .lki_cache
+        .get(&creature)
+        .into_iter()
+        .chain(
+            state
+                .lki_by_incarnation
+                .get(&creature)
+                .into_iter()
+                .flat_map(|incarnations| incarnations.values()),
+        )
+        .map(characteristics)
+        .collect()
+}
+
+/// CR 400.2 + CR 608.2h: `creature` died with `attachment` attached, and
+/// `attachment` is now in its owner's hand. The game's last known information
+/// of `creature`, by id and by incarnation, lists the attachment, and so does
+/// P0's projection. The opponent's and a spectator's projections keep that
+/// last known information's name, power and toughness, but name the
+/// attachment nowhere.
+fn assert_lki_attachment_hidden(state: &GameState, creature: ObjectId, attachment: ObjectId) {
+    assert!(
+        state.objects[&attachment].zone == Zone::Hand
+            && lki_attachment_links(state, creature, attachment) == (true, true),
+        "reach guard: {creature:?}'s last known information lists {attachment:?}, now in its \
+         owner's hand"
+    );
+    let public = public_lki(state, creature);
+    assert!(
+        public.len() >= 2 && public.iter().all(|lki| lki.starts_with("Grizzly Bears ")),
+        "reach guard: the last known information records the Bears, got {public:?}"
+    );
+    assert_eq!(
+        lki_attachment_links(&filter_state_for_viewer(state, P0), creature, attachment),
+        (true, true),
+        "P0 keeps the attachment in the last known information"
+    );
+    for viewer in [P1, SPECTATOR] {
+        let projected = filter_state_for_viewer(state, viewer);
+        assert_eq!(
+            public_lki(&projected, creature),
+            public,
+            "{viewer:?} keeps the Bears' public last known information"
+        );
+        assert_eq!(
+            lki_attachment_links(&projected, creature, attachment),
+            (false, false),
+            "{viewer:?}: the last known information lists the hidden attachment"
+        );
+        assert_no_stack_link_to(state, viewer, attachment);
+    }
+}
+
+/// `hidden`, now a card in its owner's (P0's) hand, is named by the part of the
+/// serialized state `carrier` picks, and so is it in P0's projection; the
+/// opponent's and a spectator's projections name it nowhere.
+fn assert_carrier_link_hidden(
+    state: &GameState,
+    hidden: ObjectId,
+    what: &str,
+    carrier: impl Fn(&serde_json::Value) -> serde_json::Value,
+) {
+    let links = |state: &GameState| {
+        let game = serde_json::to_value(state).expect("the state serializes");
+        object_id_links(&carrier(&game), hidden)
+    };
+    assert!(
+        state.objects[&hidden].zone == Zone::Hand && !links(state).is_empty(),
+        "reach guard: {what} names {hidden:?}, now in its owner's hand"
+    );
+    assert_eq!(
+        links(&filter_state_for_viewer(state, P0)),
+        links(state),
+        "P0 keeps {what}'s links to {hidden:?}"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_no_stack_link_to(state, viewer, hidden);
+    }
+}
+
+/// `attacker` attacks Player 1 and `blocker` blocks it; combat damage is dealt.
+fn attack_and_block(runner: &mut GameRunner, attacker: ObjectId, blocker: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("the attacker attacks Player 1");
+    pass_until(runner, 8, |waiting| {
+        matches!(waiting, WaitingFor::DeclareBlockers { .. })
+    });
+    runner
+        .declare_blockers(&[(blocker, attacker)])
+        .expect("the blocker blocks");
+    runner.combat_damage();
+}
+
+/// The journal record of `object`'s most recent zone change this turn.
+fn last_zone_change(
+    state: &GameState,
+    object: ObjectId,
+) -> &engine::types::game_state::ZoneChangeRecord {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .rev()
+        .find(|record| record.object_id == object)
+        .unwrap_or_else(|| panic!("reach guard: the journal records {object:?}'s zone change"))
+}
+
+/// CR 509.1g + CR 510.1a + CR 704.5g + CR 400.2: printed Brightling attacks and
+/// Player 1's printed Grizzly Bears block it. Brightling survives the combat
+/// damage that kills the Bears, then returns itself to its owner's hand with
+/// its printed ability. The Bears' death record keeps its block pairing with
+/// Brightling, but the opponent's and a spectator's projections name the card
+/// in that hand nowhere; its owner's keeps it.
+#[test]
+fn a_death_record_names_no_blocked_creature_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    attack_and_block(&mut runner, brightling, bears);
+    assert!(
+        runner.state().objects[&bears].zone == Zone::Graveyard
+            && last_zone_change(runner.state(), bears)
+                .block_pairs
+                .iter()
+                .any(
+                    |pair| pair.blocker.object_id == bears && pair.attacker.object_id == brightling
+                ),
+        "reach guard: the Bears died blocking Brightling"
+    );
+    return_brightling_to_hand(&mut runner, brightling);
+
+    assert_carrier_link_hidden(
+        runner.state(),
+        brightling,
+        "the Bears' death record",
+        |game| public_zone_changes(game, brightling),
+    );
+}
+
+/// CR 701.21a + CR 603.10a + CR 603.3b + CR 400.2: printed Barter in Blood
+/// makes Player 0 sacrifice two printed Endless Cockroaches at once, and each
+/// one's dies trigger goes on the stack. The first trigger to resolve returns
+/// its Cockroaches to their owner's hand; the other trigger waits on the stack
+/// with the death record of its own Cockroaches, which keeps the Cockroaches
+/// that died with them, but the opponent's and a spectator's projections name
+/// the card in that hand nowhere; its owner's keeps it.
+#[test]
+fn a_death_record_names_no_creature_that_died_with_it_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let cockroaches =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Endless Cockroaches", Zone::Battlefield, db));
+    let barter = scenario.add_real_card(P0, "Barter in Blood", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(barter).commit();
+    pass_until(&mut runner, 8, |waiting| {
+        matches!(waiting, WaitingFor::OrderTriggers { .. })
+    });
+    drain_order_triggers_with_identity(runner.state_mut());
+    let waiting_death = |state: &GameState| {
+        state
+            .stack
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    trigger_event: Some(GameEvent::ZoneChanged { record, .. }),
+                    ..
+                } => Some((record.object_id, record.co_departed.clone())),
+                _ => None,
+            })
+            .expect("reach guard: a Cockroaches' trigger waits on the stack")
+    };
+    let first = runner
+        .state()
+        .stack
+        .back()
+        .map(|entry| entry.source_id)
+        .expect("reach guard: the Cockroaches' triggers are on the stack");
+    runner.resolve_top();
+    let state = runner.state();
+    let (waiting, died_with) = waiting_death(state);
+    assert!(
+        cockroaches.contains(&first) && waiting != first && died_with == [first],
+        "reach guard: the waiting trigger's death record names {first:?} as dying with it"
+    );
+
+    assert_carrier_link_hidden(state, first, "the waiting trigger's death record", |game| {
+        game["stack"].clone()
+    });
+}
+
+/// CR 603.6a + CR 400.2: printed Storm of Souls returns printed Grizzly Bears
+/// and printed Brightling from the graveyard to the battlefield at once, then
+/// Brightling returns itself to its owner's hand with its printed ability. The
+/// Bears' entry record keeps Brightling as entering with them, but the
+/// opponent's and a spectator's projections name the card in that hand
+/// nowhere; its owner's keeps it.
+#[test]
+fn an_entry_record_names_no_creature_that_entered_with_it_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..7 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Graveyard, db);
+    let storm = scenario.add_real_card(P0, "Storm of Souls", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(storm).commit();
+    runner.resolve_top();
+    assert!(
+        runner.state().objects[&brightling].zone == Zone::Battlefield
+            && last_zone_change(runner.state(), bears)
+                .co_entered
+                .contains(&brightling),
+        "reach guard: the Bears and Brightling entered together"
+    );
+    return_brightling_to_hand(&mut runner, brightling);
+
+    assert_carrier_link_hidden(
+        runner.state(),
+        brightling,
+        "the Bears' entry record",
+        |game| public_zone_changes(game, brightling),
+    );
+}
+
+/// CR 115.1 + CR 400.7 + CR 701.6a + CR 400.2: printed Murder targets printed
+/// Brightling, which returns itself to its owner's hand with its printed
+/// ability, and printed Counterspell counters Murder. The game retains Murder
+/// as a departed spell targeting Brightling, but the opponent's and a
+/// spectator's projections name the card in that hand nowhere; its owner's
+/// keeps the target.
+#[test]
+fn a_countered_spell_names_no_target_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for color in [ManaColor::Black; 3]
+        .into_iter()
+        .chain([ManaColor::Blue; 2])
+        .chain([ManaColor::White])
+    {
+        scenario.add_basic_land(P0, color);
+    }
+    let brightling = scenario.add_real_card(P0, "Brightling", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(murder).target_object(brightling).commit();
+    return_brightling_to_hand(&mut runner, brightling);
+    runner.cast(counterspell).target_object(murder).commit();
+    runner.resolve_top();
+    let departed_targets = |state: &GameState| -> Vec<TargetRef> {
+        state
+            .departed_stack_spells
+            .get(&murder)
+            .into_iter()
+            .flat_map(|incarnations| incarnations.values())
+            .filter_map(|departed| departed.entry.ability())
+            .flat_map(|ability| ability.targets.clone())
+            .collect()
+    };
+    assert!(
+        runner.state().objects[&murder].zone == Zone::Graveyard
+            && departed_targets(runner.state()).contains(&TargetRef::Object(brightling)),
+        "reach guard: the game retains Murder, countered, targeting Brightling"
+    );
+    assert!(
+        departed_targets(&filter_state_for_viewer(runner.state(), P0))
+            .contains(&TargetRef::Object(brightling)),
+        "P0 keeps the departed Murder's target"
+    );
+
+    assert_carrier_link_hidden(runner.state(), brightling, "the departed Murder", |game| {
+        game["departed_stack_spells"].clone()
+    });
+}
+
+/// Passes priority until the top of the stack is `entry`, keeping the
+/// targets of any copy made on the way.
+fn resolve_until_top_is(runner: &mut GameRunner, entry: ObjectId) {
+    for _ in 0..12 {
+        if matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }) {
+            runner
+                .act(GameAction::KeepAllCopyTargets)
+                .expect("keep the copy's targets");
+            continue;
+        }
+        if runner.state().stack.back().map(|top| top.id) == Some(entry) {
+            return;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the stack resolves");
+    }
+    panic!(
+        "reach guard: {entry:?} is on top of the stack, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Counterspell, cast by Player 0, counters `spell`.
+fn counter(runner: &mut GameRunner, counterspell: ObjectId, spell: ObjectId) {
+    runner.cast(counterspell).target_object(spell).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Graveyard,
+        "reach guard: {spell:?} is countered"
+    );
+}
+
+/// The paths of `spell`'s stack object, stack entry and departed spell, as
+/// serialized in `game`, that name an object as the granter of a cost or the
+/// source of a rider.
+fn spell_carriers(game: &serde_json::Value, spell: ObjectId) -> serde_json::Value {
+    let object = &game["objects"][spell.0.to_string()];
+    serde_json::json!({
+        "object": {
+            "additional_cost_payments": object["additional_cost_payments"],
+            "cast_casualty_grant_sources": object["cast_casualty_grant_sources"],
+            "exile_from_stack_linked_source": object["exile_from_stack_linked_source"],
+        },
+        "stack": game["stack"],
+        "departed_stack_spells": game["departed_stack_spells"][spell.0.to_string()],
+    })
+}
+
+/// CR 702.153a + CR 702.153b + CR 611.3b + CR 400.2: printed Disperse, the
+/// first instant Player 0 casts this turn, has casualty 2 from printed Anhelo,
+/// the Painter and is cast targeting Anhelo, sacrificing printed Grizzly Bears.
+/// The casualty copy returns Anhelo to its owner's hand while Disperse waits
+/// on the stack, and Counterspell then counters Disperse. Disperse records
+/// Anhelo as the granter of the casualty it paid, on the stack, in its paid-cost
+/// snapshot and departed, but the opponent's and a spectator's projections name
+/// the card in that hand nowhere and keep the payment; its owner's keeps it.
+#[test]
+fn a_spell_names_no_casualty_granter_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let anhelo = scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let disperse = scenario.add_real_card(P0, "Disperse", Zone::Hand, db);
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner
+        .cast(disperse)
+        .target_object(anhelo)
+        .accept_optional()
+        .sacrifice_with(&[bears])
+        .commit();
+    let names_anhelo = |state: &GameState| {
+        let object = &state.objects[&disperse];
+        let payment_granted = object
+            .additional_cost_payments
+            .iter()
+            .any(|payment| payment.grant_source == Some(anhelo));
+        let entry_granted = state
+            .stack
+            .iter()
+            .filter(|entry| entry.id == disperse)
+            .filter_map(|entry| entry.ability())
+            .any(|ability| {
+                ability
+                    .context
+                    .additional_cost_payments
+                    .iter()
+                    .any(|payment| payment.grant_source == Some(anhelo))
+            });
+        (
+            payment_granted,
+            object.cast_casualty_grant_sources.contains(&anhelo),
+            entry_granted,
+        )
+    };
+    assert_eq!(
+        (
+            runner.state().objects[&bears].zone,
+            names_anhelo(runner.state())
+        ),
+        (Zone::Graveyard, (true, true, true)),
+        "reach guard: Disperse paid Anhelo's casualty with the Bears"
+    );
+    resolve_until_top_is(&mut runner, disperse);
+    let state = runner.state();
+    assert_eq!(
+        names_anhelo(state),
+        (true, true, true),
+        "reach guard: Disperse waits on the stack, granted casualty by Anhelo"
+    );
+    assert_eq!(
+        names_anhelo(&filter_state_for_viewer(state, P0)),
+        (true, true, true),
+        "P0 keeps Disperse's casualty granter"
+    );
+    assert_carrier_link_hidden(state, anhelo, "Disperse on the stack", |game| {
+        spell_carriers(game, disperse)
+    });
+    let paid = &state.stack_paid_facts[&disperse];
+    assert_eq!(
+        (
+            paid.additional_cost_payment_count,
+            paid.additional_cost_payments
+                .first()
+                .and_then(|payment| payment.grant_source),
+        ),
+        (1, Some(anhelo)),
+        "reach guard: Disperse's paid-cost snapshot names Anhelo's casualty"
+    );
+    assert_eq!(
+        &filter_state_for_viewer(state, P0).stack_paid_facts[&disperse],
+        paid,
+        "P0 keeps Disperse's paid-cost snapshot"
+    );
+    let ungranted_payments: Vec<_> = paid
+        .additional_cost_payments
+        .iter()
+        .cloned()
+        .map(|mut payment| {
+            payment.grant_source = None;
+            payment
+        })
+        .collect();
+    for viewer in [P1, SPECTATOR] {
+        let projected = filter_state_for_viewer(state, viewer);
+        let projected_paid = &projected.stack_paid_facts[&disperse];
+        assert_eq!(
+            (
+                projected_paid.additional_cost_payment_count,
+                &projected_paid.additional_cost_payments,
+            ),
+            (1, &ungranted_payments),
+            "{viewer:?} keeps Disperse's casualty payment without its granter"
+        );
+    }
+
+    counter(&mut runner, counterspell, disperse);
+    assert_carrier_link_hidden(runner.state(), anhelo, "the departed Disperse", |game| {
+        game["departed_stack_spells"][disperse.0.to_string()].clone()
+    });
+}
+
+/// CR 118.9 + CR 601.2b + CR 400.2: printed Opt is cast for {0} with printed As
+/// Foretold's alternative cost, and printed Disperse returns As Foretold to
+/// its owner's hand while Opt waits on the stack; Counterspell then counters
+/// Opt. Opt records As Foretold as the granter of that cost, on the stack and
+/// departed, but the opponent's and a spectator's projections name the card in
+/// that hand nowhere; its owner's keeps it.
+#[test]
+fn a_spell_names_no_alternative_cost_granter_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island"; 3]);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let foretold = scenario.add_real_card(P0, "As Foretold", Zone::Battlefield, db);
+    scenario.with_counter(foretold, CounterType::Time, 1);
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let disperse = scenario.add_real_card(P0, "Disperse", Zone::Hand, db);
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(opt).accept_optional().commit();
+    let granted = |state: &GameState| {
+        state
+            .stack
+            .iter()
+            .filter(|entry| entry.id == opt)
+            .filter_map(|entry| entry.ability())
+            .any(|ability| ability.context.alt_cost_grant_source == Some(foretold))
+    };
+    assert!(
+        granted(runner.state()),
+        "reach guard: Opt was cast with As Foretold's alternative cost"
+    );
+    runner.cast(disperse).target_object(foretold).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(
+        granted(state) && granted(&filter_state_for_viewer(state, P0)),
+        "reach guard: Opt waits on the stack, and P0 keeps its alternative-cost granter"
+    );
+    assert_carrier_link_hidden(state, foretold, "Opt on the stack", |game| {
+        spell_carriers(game, opt)
+    });
+
+    counter(&mut runner, counterspell, opt);
+    assert_carrier_link_hidden(runner.state(), foretold, "the departed Opt", |game| {
+        game["departed_stack_spells"][opt.0.to_string()].clone()
+    });
+}
+
+/// CR 614.1a + CR 607.2b + CR 400.2: printed Rod of Absorption's trigger marks
+/// printed Opt to be exiled with Rod as it resolves, and printed Disperse
+/// returns Rod to its owner's hand while Opt waits on the stack; Counterspell
+/// then counters Opt. Opt records Rod as the object it would be exiled with,
+/// on the stack and departed, but the opponent's and a spectator's projections
+/// name the card in that hand nowhere; its owner's keeps it.
+#[test]
+fn a_spell_names_no_exile_rider_source_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island"; 3]);
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db);
+    let disperse = scenario.add_real_card(P0, "Disperse", Zone::Hand, db);
+    let counterspell = scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(opt).commit();
+    resolve_until_top_is(&mut runner, opt);
+    let linked = |state: &GameState| {
+        state.objects[&opt]
+            .exile_from_stack_linked_source
+            .is_some_and(|source| source.object_id == rod)
+    };
+    assert!(
+        linked(runner.state()),
+        "reach guard: Rod's trigger marked Opt to be exiled with Rod"
+    );
+    runner.cast(disperse).target_object(rod).commit();
+    resolve_until_top_is(&mut runner, opt);
+    let state = runner.state();
+    assert!(
+        state.objects[&rod].zone == Zone::Hand
+            && linked(state)
+            && linked(&filter_state_for_viewer(state, P0)),
+        "reach guard: Opt waits on the stack linked to Rod, and P0 keeps the link"
+    );
+    assert_carrier_link_hidden(state, rod, "Opt on the stack", |game| {
+        spell_carriers(game, opt)
+    });
+
+    counter(&mut runner, counterspell, opt);
+    assert_carrier_link_hidden(runner.state(), rod, "the departed Opt", |game| {
+        game["departed_stack_spells"][opt.0.to_string()].clone()
+    });
+}
+
+/// The records of `name` in `history`, as (name, spell object, prepared
+/// permanent the copy came from).
+fn cast_records_of(
+    history: Option<&im::Vector<SpellCastRecord>>,
+    name: &str,
+) -> Vec<(String, Option<ObjectId>, Option<ObjectId>)> {
+    history
+        .into_iter()
+        .flatten()
+        .filter(|record| record.name == name)
+        .map(|record| {
+            (
+                record.name.clone(),
+                record.spell_object_id,
+                record.prepared_copy_source,
+            )
+        })
+        .collect()
+}
+
+/// CR 722.3c + CR 400.2: printed Blazing Firesinger enters prepared, and
+/// Player 0 casts its Seething Song copy from exile; printed Disperse then
+/// returns Firesinger to its owner's hand while Seething Song waits on the
+/// stack. Seething Song names Firesinger as the prepared permanent it was
+/// copied from, on the stack and in this turn's and this game's spell-cast
+/// histories, but the opponent's and a spectator's projections keep the public
+/// spell and its records and name the card in that hand nowhere; its owner's
+/// keeps it.
+#[test]
+fn a_prepared_copy_names_no_prepared_permanent_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for color in [ManaColor::Red, ManaColor::Blue] {
+        for _ in 0..6 {
+            scenario.add_basic_land(P0, color);
+        }
+    }
+    let firesinger = scenario.add_real_card(P0, "Blazing Firesinger", Zone::Hand, db);
+    let disperse = scenario.add_real_card(P0, "Disperse", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(firesinger).commit();
+    runner.resolve_top();
+    assert!(
+        runner.state().objects[&firesinger].prepared.is_some(),
+        "reach guard: Firesinger enters prepared"
+    );
+    runner
+        .act(GameAction::CastPreparedCopy { source: firesinger })
+        .expect("the prepared Seething Song copy is castable");
+    let seething_song = runner
+        .state()
+        .stack
+        .back()
+        .expect("reach guard: Seething Song is on the stack")
+        .id;
+    runner.cast(disperse).target_object(firesinger).commit();
+    runner.resolve_top();
+    let state = runner.state();
+    assert_eq!(
+        (
+            state.objects[&firesinger].zone,
+            state.stack.back().map(|top| top.id),
+        ),
+        (Zone::Hand, Some(seething_song)),
+        "reach guard: Disperse returned Firesinger while Seething Song waits"
+    );
+    let song_links = |state: &GameState| {
+        (
+            state.objects[&seething_song].prepared_copy_source,
+            cast_records_of(
+                state.spells_cast_this_turn_by_player.get(&P0),
+                "Seething Song",
+            ),
+            cast_records_of(
+                state.spells_cast_this_game_by_player.get(&P0),
+                "Seething Song",
+            ),
+        )
+    };
+    let records = |source| vec![("Seething Song".to_string(), Some(seething_song), source)];
+    let copied_from_firesinger = (
+        Some(firesinger),
+        records(Some(firesinger)),
+        records(Some(firesinger)),
+    );
+    assert_eq!(
+        song_links(state),
+        copied_from_firesinger,
+        "reach guard: Seething Song and its cast records name Firesinger"
+    );
+    assert_eq!(
+        song_links(&filter_state_for_viewer(state, P0)),
+        copied_from_firesinger,
+        "P0 keeps Seething Song's prepared source"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_eq!(
+            song_links(&filter_state_for_viewer(state, viewer)),
+            (None, records(None), records(None)),
+            "{viewer:?} keeps Seething Song and its cast records without Firesinger"
+        );
+        assert_no_stack_link_to(state, viewer, firesinger);
+    }
+}
+
+/// Drives `step` from each cast prompt until the cast pauses in its mana
+/// payment window.
+fn announce_until_mana_payment(
+    runner: &mut GameRunner,
+    mut step: impl FnMut(&WaitingFor) -> GameAction,
+) {
+    for _ in 0..8 {
+        let waiting_for = runner.state().waiting_for.clone();
+        if matches!(waiting_for, WaitingFor::ManaPayment { .. }) {
+            return;
+        }
+        let action = step(&waiting_for);
+        runner
+            .act(action)
+            .expect("each cast prompt accepts its answer");
+    }
+    panic!("the cast never reached its mana payment window");
+}
+
+/// CR 702.153a + CR 601.2h + CR 400.2: printed Familiar's Ruse, cast with
+/// printed Silverquill, the Disputant's casualty 1 in manual payment, selects
+/// printed Grizzly Bears for the casualty and returns Silverquill to its
+/// owner's hand for its own additional cost, then pauses for mana. The Bears'
+/// sacrifice waits for the payment commit, recording Silverquill as the
+/// granter of the casualty it pays. Its owner's projection keeps that granter;
+/// the opponent's and a spectator's keep the sacrifice but name the card in
+/// that hand nowhere.
+#[test]
+fn a_paused_casts_deferred_sacrifice_names_no_granter_returned_to_hand() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for color in [ManaColor::Green, ManaColor::Blue] {
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, color);
+        }
+    }
+    let silverquill =
+        scenario.add_real_card(P0, "Silverquill, the Disputant", Zone::Battlefield, db);
+    let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let ruse = scenario.add_real_card(P0, "Familiar's Ruse", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(spell).commit();
+    let card_id = runner.state().objects[&ruse].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ruse,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("Familiar's Ruse is castable");
+    announce_until_mana_payment(&mut runner, |waiting_for| match waiting_for {
+        WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            ..
+        } => GameAction::SelectCards {
+            cards: vec![fodder],
+        },
+        WaitingFor::PayCost {
+            kind: PayCostKind::ReturnToHand,
+            ..
+        } => GameAction::SelectCards {
+            cards: vec![silverquill],
+        },
+        WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(spell)),
+        },
+        other => panic!("unexpected cast prompt {other:?}"),
+    });
+    let state = runner.state();
+    let deferred = |state: &GameState| {
+        state
+            .pending_cast
+            .as_ref()
+            .map(|pending| pending.deferred_sacrificed_permanents.clone())
+    };
+    let casualty_granter = |state: &GameState| {
+        deferred(state).and_then(|sacrifices| match sacrifices.as_slice() {
+            [DeferredSpellSacrifice::Selected {
+                object_id,
+                instance: Some(key),
+                ..
+            }] if *object_id == fodder => Some(key.grant_source),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (
+            state.objects[&silverquill].zone,
+            state.objects[&fodder].zone,
+            casualty_granter(state),
+        ),
+        (Zone::Hand, Zone::Battlefield, Some(Some(silverquill))),
+        "reach guard: the Bears' casualty sacrifice waits, granted by Silverquill in hand"
+    );
+    assert_eq!(
+        deferred(&filter_state_for_viewer(state, P0)),
+        deferred(state),
+        "P0 keeps the deferred sacrifice's casualty granter"
+    );
+    for viewer in [P1, SPECTATOR] {
+        assert_eq!(
+            casualty_granter(&filter_state_for_viewer(state, viewer)),
+            Some(None),
+            "{viewer:?} keeps the Bears' deferred sacrifice without its granter"
+        );
+        assert_no_stack_link_to(state, viewer, silverquill);
+    }
 }
