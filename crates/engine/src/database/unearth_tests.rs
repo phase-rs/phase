@@ -160,8 +160,8 @@ fn synthesize_unearth_builds_graveyard_activated_sorcery_chain() {
             target,
         } => {
             assert_eq!(
-                *target,
-                TargetFilter::SelfRef,
+                target.filter(),
+                Some(&TargetFilter::SelfRef),
                 "install on the returned card"
             );
             assert_eq!(replacement.event, ReplacementEvent::Moved);

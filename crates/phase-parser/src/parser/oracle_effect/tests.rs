@@ -2636,7 +2636,8 @@ fn targeted_player_conjunct_binds_through_a_target_only_head() {
                 &*body.effect,
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
-                        count: QuantityExpr::Fixed { value: 1 }
+                        count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                     ..
                 } | Effect::Choose {
@@ -16323,7 +16324,7 @@ fn forgotten_cellar_unlock_trigger_grants_casts_and_installs_the_redirect() {
     let redirect = execute.sub_ability.as_ref().expect("the redirect clause");
     let Effect::AddTargetReplacement {
         replacement,
-        target: TargetFilter::None,
+        target: ReplacementRecipient::Filter(TargetFilter::None),
     } = redirect.effect.as_ref()
     else {
         panic!("a resolution-installed replacement, got {redirect:?}");
@@ -17817,6 +17818,7 @@ fn effect_krark_full_flip_coin_ir_embeds_win_retarget() {
                 flips:
                     CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                 win_effect: Some(win),
                 ..
@@ -45709,7 +45711,11 @@ fn ral_zarek_coin_result_shell_preserves_singular_extra_turn_count() {
         AbilityKind::Activated,
     );
     let Effect::FlipCoins {
-        flips: CoinFlipRun::Exactly { count },
+        flips:
+            CoinFlipRun::Exactly {
+                count,
+                call: CoinFlipCall::FaceOnly,
+            },
         win_effect: Some(win_effect),
         lose_effect: None,
         ..
@@ -54249,7 +54255,10 @@ fn effect_next_time_source_combat_damage_doubles() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::TriggeringSource);
+    assert_eq!(
+        target,
+        ReplacementRecipient::Filter(TargetFilter::TriggeringSource)
+    );
     assert_eq!(
         replacement.damage_modification,
         Some(DamageModification::Double)
@@ -54282,7 +54291,10 @@ fn effect_triggered_damage_replacement_accepts_controlled_by_wording() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::TriggeringPlayer);
+    assert_eq!(
+        target,
+        ReplacementRecipient::Filter(TargetFilter::TriggeringPlayer)
+    );
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -54305,7 +54317,7 @@ fn effect_global_damage_modification_duration_shell_form_lifts() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert_eq!(
         replacement.damage_modification,
@@ -54330,7 +54342,7 @@ fn effect_global_damage_modification_in_clause_form_still_stamps_eot() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::DamageDone);
     assert!(matches!(
         replacement.damage_modification,
@@ -54375,7 +54387,7 @@ fn approach_my_molten_realm_full_oracle_parses_duration_bound_doubler() {
             replacement,
             target,
         } => {
-            assert_eq!(*target, TargetFilter::None);
+            assert_eq!(*target, ReplacementRecipient::Filter(TargetFilter::None));
             assert_eq!(replacement.event, ReplacementEvent::DamageDone);
             assert_eq!(
                 replacement.damage_modification,
@@ -54845,7 +54857,7 @@ fn effect_next_time_source_combat_damage_prevents() {
     else {
         panic!("expected AddTargetReplacement, got: {e:?}");
     };
-    assert_eq!(target, TargetFilter::TriggeringSource);
+    assert_eq!(target.filter(), Some(&TargetFilter::TriggeringSource));
     assert!(matches!(
         replacement.shield_kind,
         crate::types::ability::ShieldKind::Prevention { .. }
@@ -55068,13 +55080,13 @@ fn effect_flip_coin_branches_keep_next_time_replacements() {
     assert!(matches!(
         win.effect.as_ref(),
         Effect::AddTargetReplacement { replacement, target }
-            if *target == TargetFilter::TriggeringSource
+            if target.filter() == Some(&TargetFilter::TriggeringSource)
                 && replacement.damage_modification == Some(DamageModification::Double)
     ));
     assert!(matches!(
         lose.effect.as_ref(),
         Effect::AddTargetReplacement { replacement, target }
-            if *target == TargetFilter::TriggeringSource
+            if target.filter() == Some(&TargetFilter::TriggeringSource)
                 && matches!(
                     replacement.shield_kind,
                     crate::types::ability::ShieldKind::Prevention { .. }
@@ -63979,13 +63991,17 @@ fn ral_zarek_flip_five_coins_skip_turn_per_heads() {
         );
 
     let Effect::FlipCoins {
-        flips: CoinFlipRun::Exactly { count },
+        flips:
+            CoinFlipRun::Exactly {
+                count,
+                call: CoinFlipCall::FaceOnly,
+            },
         win_effect,
         lose_effect,
         ..
     } = &*def.effect
     else {
-        panic!("expected FlipCoins, got {:?}", def.effect);
+        panic!("expected face-only FlipCoins, got {:?}", def.effect);
     };
 
     assert_eq!(
@@ -64023,6 +64039,33 @@ fn ral_zarek_flip_five_coins_skip_turn_per_heads() {
     );
 }
 
+/// SHAPE: classify the flip, without claiming support for the face-dependent follow-ups.
+#[test]
+fn coin_face_reading_is_classified_before_later_clauses_are_lowered() {
+    use crate::parser::parse_oracle_text;
+
+    for (name, card_type, oracle, expected) in [
+        ("Two-Headed Giant", "Creature", "Whenever this creature attacks, flip two coins. If both coins come up heads, this creature gains double strike until end of turn. If both coins come up tails, this creature gains menace until end of turn.", Some(CoinFlipCall::FaceOnly)),
+        ("Odds", "Instant", "Flip a coin. If it comes up heads, counter target instant or sorcery spell. If it comes up tails, copy that spell and you may choose new targets for the copy.", Some(CoinFlipCall::FaceOnly)),
+        ("Goblin Assassin", "Creature", "Whenever this creature or another Goblin enters, each player flips a coin. Each player whose coin comes up tails sacrifices a creature of their choice.", Some(CoinFlipCall::FaceOnly)),
+        ("Rakdos, the Showstopper", "Creature", "Flying, trample\nWhen Rakdos enters, flip a coin for each creature that isn't a Demon, Devil, or Imp. Destroy each creature whose coin comes up tails.", Some(CoinFlipCall::FaceOnly)),
+        ("Mana Clash", "Sorcery", "You and target opponent each flip a coin. Mana Clash deals 1 damage to each player whose coin comes up tails. Repeat this process until both players' coins come up heads on the same flip.", Some(CoinFlipCall::FaceOnly)),
+        ("Molten Sentry", "Creature", "As this creature enters, flip a coin. If the coin comes up heads, this creature enters as a 5/2 creature with haste. If it comes up tails, this creature enters as a 2/5 creature with defender.", None),
+        ("Goblin Traprunner", "Creature", "Whenever this creature attacks, flip three coins. For each flip you win, create a 1/1 red Goblin creature token that's tapped and attacking.", Some(CoinFlipCall::Called)),
+    ] {
+        let parsed = parse_oracle_text(oracle, name, &[], &[card_type.into()], &[]);
+        let defs = parsed.abilities.iter().chain(
+            parsed.triggers.iter().filter_map(|trigger| trigger.execute.as_deref())
+        ).flat_map(|ability| std::iter::successors(Some(ability), |link| link.sub_ability.as_deref()));
+        let mut calls = defs.filter_map(|ability| match &*ability.effect {
+            Effect::FlipCoins { flips: CoinFlipRun::Exactly { call, .. }, .. } => Some(*call),
+            _ => None,
+        });
+        assert_eq!(calls.next(), expected, "{name}");
+        assert_eq!(calls.next(), None, "{name}: no extra executable coin run");
+    }
+}
+
 /// CR 705.1: "flip two coins" / "flips five coins" are recognized as
 /// `FlipCoins` with the correct count; no win/lose branch when no
 /// following clause consolidates with them.
@@ -64034,7 +64077,8 @@ fn flip_n_coins_emits_flip_coins_variant() {
             &*def.effect,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
-                    count: crate::types::ability::QuantityExpr::Fixed { value: 2 }
+                    count: crate::types::ability::QuantityExpr::Fixed { value: 2 },
+                    ..
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -64089,7 +64133,7 @@ fn single_flip_does_not_absorb_a_following_clause() {
     // Positive sibling: a multi-flip run absorbs its following clause.
     let def = parse_effect_chain("Flip two coins. Draw a card.", AbilityKind::Spell);
     let Effect::FlipCoins {
-        flips: CoinFlipRun::Exactly { count },
+        flips: CoinFlipRun::Exactly { count, .. },
         win_effect: Some(win),
         ..
     } = &*def.effect
@@ -64777,7 +64821,7 @@ fn when_next_cast_pronoun_pin_keeps_other_bindings() {
         matches!(
             &*effect.effect,
             Effect::AddTargetReplacement {
-                target: TargetFilter::None,
+                target: ReplacementRecipient::Filter(TargetFilter::None),
                 ..
             }
         ),
@@ -64837,8 +64881,8 @@ fn next_cast_counter_riders_install_the_pinned_entry_replacement() {
             );
         };
         assert_eq!(
-            target,
-            &TargetFilter::None,
+            target.filter(),
+            Some(&TargetFilter::None),
             "{card}: the install must be floating"
         );
         assert_eq!(
@@ -67869,7 +67913,7 @@ fn leave_battlefield_exile_rider_adds_replacement() {
             target,
         } = &*def.effect
         {
-            assert_eq!(*target, TargetFilter::Any);
+            assert_eq!(*target, ReplacementRecipient::Filter(TargetFilter::Any));
             return Some(replacement);
         }
         def.sub_ability.as_deref().and_then(find_added_replacement)
@@ -76764,8 +76808,8 @@ fn dont_blink_lifts_to_floating_zone_redirect_replacement() {
         panic!("expected AddTargetReplacement, got {:?}", ability.effect);
     };
     assert_eq!(
-        *target,
-        TargetFilter::None,
+        target.filter(),
+        Some(&TargetFilter::None),
         "global install uses target None"
     );
     assert_eq!(replacement.event, ReplacementEvent::ChangeZone);
@@ -78251,7 +78295,8 @@ fn unleash_the_flux_parses_repeat_while_lost_flip() {
             &*flip.effect,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
-                    count: QuantityExpr::Fixed { value: 1 }
+                    count: QuantityExpr::Fixed { value: 1 },
+                    ..
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -83804,7 +83849,7 @@ fn leave_battlefield_rider_accepts_tilde_selfref_6566() {
     else {
         panic!("expected AddTargetReplacement");
     };
-    assert_eq!(target, TargetFilter::Any);
+    assert_eq!(target, ReplacementRecipient::Filter(TargetFilter::Any));
     assert_eq!(replacement.event, ReplacementEvent::Moved);
     assert_eq!(replacement.valid_card, Some(TargetFilter::SelfRef));
     let exec = replacement.execute.expect("execute present");
@@ -83902,7 +83947,7 @@ fn leave_battlefield_exile_replacement_matches_6538_shape() {
         targeted,
         Effect::AddTargetReplacement {
             replacement: Box::new(expected),
-            target: TargetFilter::Any,
+            target: TargetFilter::Any.into(),
         }
     );
 }
@@ -91429,6 +91474,7 @@ fn counter_gate_rebind_reaches_flip_coin_and_flip_coins_both_branches() {
     let mut coins = Effect::FlipCoins {
         flips: CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 2 },
+            call: CoinFlipCall::Called,
         },
         win_effect: Some(Box::new(AbilityDefinition::new(
             AbilityKind::Spell,
@@ -119570,10 +119616,8 @@ fn assert_mass_damage_die_exile_shape(
     };
     assert_eq!(
         *target,
-        TargetFilter::TrackedSet {
-            id: TrackedSetId(0)
-        },
-        "{name}: the anaphor names the damaged set, not a declared target"
+        ReplacementRecipient::PriorDamageRecipients,
+        "{name}: the anaphor names this instruction's damage recipients"
     );
     assert_eq!(replacement.event, ReplacementEvent::Moved);
     assert_eq!(
@@ -119678,9 +119722,9 @@ fn die_exile_rider_valid_card(oracle: &str) -> Option<TargetFilter> {
 #[test]
 fn die_exile_rider_carries_the_subjects_card_type_noun() {
     let creature_gated = creature_gated_die_exile_valid_card();
-    // Verbatim Oracle text (MTGJSON 5.3.0+20261116). "a creature dealt damage this
-    // way" after a single-target "any target" clause keeps the `Any` route but still
-    // names creatures only.
+    // Verbatim Oracle clauses (MTGJSON 5.3.0+20261116). The rider's recipients come
+    // from the prior damage instruction; "a creature dealt damage this way" still
+    // limits it to creatures.
     for oracle in [
         "Touch of the Void deals 3 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
         "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
@@ -119734,34 +119778,123 @@ fn die_exile_rider_carries_the_subjects_card_type_noun() {
     );
 }
 
-/// Scope boundary, NOT a correctness claim: a SINGLE-target damage clause keeps
-/// the `Any` route (its declared target is the recipient). That rider installs
-/// regardless of whether damage was dealt, a pre-existing defect tracked as
-/// phase-rs/phase#10965; this pin flips when that issue lands. Reach-guard: the
-/// head is `DealDamage` and the rider exists.
 #[test]
-fn die_exile_rider_after_single_target_damage_keeps_any_route() {
+fn single_target_die_exile_distinguishes_delivery_from_declared_target() {
+    for (oracle, expected) in [
+        (
+            "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
+            ReplacementRecipient::PriorDamageRecipients,
+        ),
+        (
+            "Scorching Dragonfire deals 3 damage to target creature or planeswalker. If that creature or planeswalker would die this turn, exile it instead.",
+            TargetFilter::Any.into(),
+        ),
+    ] {
+        let def = parse_effect_chain(oracle, AbilityKind::Spell);
+        assert!(matches!(&*def.effect, Effect::DealDamage { .. }), "{oracle}");
+        let rider = def.sub_ability.as_ref().expect("die-exile rider");
+        let Effect::AddTargetReplacement { target, .. } = rider.effect.as_ref() else {
+            panic!("{oracle}: expected die-exile rider, got {:?}", rider.effect);
+        };
+        assert_eq!(*target, expected, "{oracle}");
+    }
+}
+
+// SHAPE: no known printed card combines a damage self-replacement with this
+// rider. Anger of the Gods is the nearest printed card (without the override).
+#[test]
+fn die_exile_rider_after_cast_variant_instead_keeps_tracked_set_binding() {
     let def = parse_effect_chain(
-        "Pillar of Flame deals 2 damage to any target. If a creature dealt damage this way would die this turn, exile it instead.",
+        "~ deals 3 damage to each creature. If its surge cost was paid, instead ~ deals 4 damage to each creature. If a creature dealt damage this way would die this turn, exile it instead.",
         AbilityKind::Spell,
     );
-    assert!(
-        matches!(&*def.effect, Effect::DealDamage { .. }),
-        "head must be DealDamage, got {:?}",
-        def.effect
+    assert!(matches!(
+        *def.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 3 },
+            ..
+        }
+    ));
+    let instead = def.sub_ability.as_deref().expect("damage override");
+    assert!(matches!(
+        instead.condition,
+        Some(AbilityCondition::CastVariantPaidInstead { .. })
+    ));
+    assert!(matches!(
+        *instead.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 4 },
+            ..
+        }
+    ));
+    let rider = instead.sub_ability.as_deref().expect("die-exile rider");
+    assert!(matches!(
+        *rider.effect,
+        Effect::AddTargetReplacement {
+            target: ReplacementRecipient::Filter(TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn compound_damage_keeps_its_binding_and_a_creature_source_reads_recipients() {
+    let spike = parse_oracle_text(
+        "Devoid (This card has no color.)\nSerpentine Spike deals 2 damage to target creature, 3 damage to another target creature, and 4 damage to a third target creature. If a creature dealt damage this way would die this turn, exile it instead.",
+        "Serpentine Spike",
+        &["Devoid".into()],
+        &["Sorcery".into()],
+        &[],
     );
-    let rider = def.sub_ability.as_ref().expect("die-exile rider");
-    assert!(
-        matches!(
-            &*rider.effect,
-            Effect::AddTargetReplacement {
-                target: TargetFilter::Any,
-                ..
-            }
+    let doctor = parse_oracle_text(
+        "Whenever one or more other permanents phase out and whenever one or more other cards are put into exile from anywhere, put a time counter on The War Doctor.\nWhenever The War Doctor attacks, it deals damage equal to the number of time counters on it to any target. If a creature dealt damage this way would die this turn, exile it instead.",
+        "The War Doctor",
+        &[],
+        &["Creature".into()],
+        &["Time Lord".into(), "Doctor".into()],
+    );
+    let spike_damage = spike
+        .abilities
+        .iter()
+        .find(|def| matches!(*def.effect, Effect::DealDamage { .. }))
+        .expect("split damage head");
+    let attack = doctor
+        .triggers
+        .iter()
+        .find(|def| def.mode == TriggerMode::Attacks)
+        .expect("attack trigger");
+    let attack_damage = attack.execute.as_deref().expect("attack damage");
+    for (head, damage_nodes, expected) in [
+        (
+            spike_damage,
+            3,
+            ReplacementRecipient::Filter(TargetFilter::Any),
         ),
-        "single-target riders keep Any (#10965), got {:?}",
-        rider.effect
-    );
+        (
+            attack_damage,
+            1,
+            ReplacementRecipient::PriorDamageRecipients,
+        ),
+    ] {
+        let mut node = head;
+        for _ in 0..damage_nodes {
+            assert!(
+                matches!(*node.effect, Effect::DealDamage { .. }),
+                "{:?}",
+                node.effect
+            );
+            node = node
+                .sub_ability
+                .as_deref()
+                .expect("damage continues to the die-exile rider");
+        }
+        let Effect::AddTargetReplacement { target, .. } = node.effect.as_ref() else {
+            panic!("expected the die-exile rider, got {:?}", node.effect);
+        };
+        assert_eq!(*target, expected);
+    }
 }
 
 /// Every `Typed` leg of a (possibly `Or`/`And`-wrapped) filter.
@@ -125900,7 +126033,7 @@ fn token_creation_replacement_installer_requires_a_token_creation_event() {
     );
     let Some(Effect::AddTargetReplacement {
         replacement,
-        target: TargetFilter::None,
+        target: ReplacementRecipient::Filter(TargetFilter::None),
     }) = kaya
     else {
         panic!("Kaya's −2 must install a floating token replacement: {kaya:?}");
@@ -127499,4 +127632,74 @@ fn tracked_set_member_picks_are_resolution_timed() {
         ),
         "{nodes:?}"
     );
+}
+
+/// CR 118.12a + CR 201.5: the characteristic amount of an "unless its controller
+/// has [source] deal damage to them equal to [amount]" alternative is accepted only
+/// when both the damage source and the amount name the ability's own source. The two
+/// refused texts are synthetic: no printed card has either shape. The nearest printed
+/// card to the first is Combustion Man (the positive control below); to the second,
+/// Pandemonium: "Whenever a creature enters, that creature's controller may have it
+/// deal damage equal to its power to any target of their choice."
+#[test]
+fn unless_have_deal_damage_equal_to_accepts_only_the_ability_source() {
+    let trigger_execute = |text: &str| {
+        let parsed = parse_printed(
+            "Combustion Man",
+            &["Creature"],
+            &["Human", "Assassin"],
+            text,
+        );
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!(
+                "{text}: expected exactly one trigger, got {:?}",
+                parsed.triggers
+            );
+        };
+        trigger
+            .execute
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| panic!("{text}: trigger must execute"))
+    };
+
+    let printed = trigger_execute(
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has Combustion Man deal damage to them equal to his power.",
+    );
+    let unless_pay = printed
+        .unless_pay
+        .as_ref()
+        .expect("Combustion Man must attach unless_pay");
+    let AbilityCost::EffectCost { effect } = &unless_pay.cost else {
+        panic!("expected EffectCost, got {:?}", unless_pay.cost);
+    };
+    assert!(
+        matches!(
+            effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                        ..
+                    },
+                },
+                damage_source: None,
+                ..
+            }
+        ),
+        "expected damage equal to the source's power, got {effect:?}"
+    );
+
+    for text in [
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has Combustion Man deal damage to them equal to that creature's power.",
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has it deal damage to them equal to its power.",
+    ] {
+        let refused = trigger_execute(text);
+        assert!(
+            matches!(*refused.effect, Effect::Unimplemented { .. }),
+            "{text}: must stay Unimplemented, got {:?}",
+            refused.effect
+        );
+        assert_eq!(refused.unless_pay, None, "{text}");
+    }
 }
