@@ -259,16 +259,25 @@ fn judge_compares_reading_against_expectation() {
     )));
 
     let celebrant = "Combat Celebrant + Helm of the Host";
-    let grown = || {
-        use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, NonObjectRemainder};
-        vec![GrownNotInert, NonObjectRemainder]
-    };
-    assert!(is_deferred(&judged(
-        celebrant,
+    let fodder = |refusals: &[crate::analysis::resource::FodderCoverRefusal]| {
         Some(Driven::Refused(OfferRefusal::Cover(
-            crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth([grown(), grown()])
+            crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth([
+                refusals.to_vec(),
+                refusals.to_vec(),
+            ]),
         )))
-    )));
+    };
+    {
+        use crate::analysis::resource::FodderCoverRefusal::{GrownNotInert, NonObjectRemainder};
+        assert!(is_deferred(&judged(
+            celebrant,
+            fodder(&[NonObjectRemainder])
+        )));
+        assert!(is_failed(&judged(
+            celebrant,
+            fodder(&[GrownNotInert, NonObjectRemainder])
+        )));
+    }
     assert!(is_failed(&judged(celebrant, Some(Driven::NoSpanNamed))));
     assert!(is_failed(&judged(celebrant, Some(Driven::Resolved))));
     assert!(is_failed(&judged(
@@ -2259,4 +2268,37 @@ fn a_restored_node_is_named_from_its_first_play_since_it_was_last_restored() {
         Some((second[0], returns[1]))
     );
     assert!(matches!(reading, Some(corpus::Driven::Offered { .. })));
+}
+
+/// CR 701.17a + CR 603.2: on N7's board with P1's library of Grizzly Bears, Altar of Dementia's
+/// mill is offered with P1's library; beside Sidisi, Brood Tyrant ("Whenever one or more creature
+/// cards are put into your graveyard from your library, create a 2/2 black Zombie creature
+/// token."), which reads each mill, no offer carries P1's library.
+#[test]
+fn a_mill_an_observer_reads_is_not_offered_with_its_library() {
+    let db = card_db();
+    let library_offered = |reading: &Option<corpus::Driven>| {
+        matches!(
+            reading,
+            Some(corpus::Driven::Offered { certificate, .. })
+                if certificate.unbounded.contains(&ResourceAxis::LibraryDelta(P1))
+        )
+    };
+    let (bare, _) = corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &[])
+        .expect("N7's board")
+        .played_to();
+    assert!(library_offered(&bare), "{bare:?}");
+
+    let (watched, state) =
+        corpus::emiel_kiki_dementia_board(db, "Grizzly Bears", &["Sidisi, Brood Tyrant"])
+            .expect("N7's board beside Sidisi")
+            .played_to();
+    assert!(
+        state
+            .battlefield
+            .iter()
+            .any(|id| state.objects[id].controller == P1 && state.objects[id].is_token),
+        "reach: Sidisi made a Zombie"
+    );
+    assert!(!library_offered(&watched), "{watched:?}");
 }

@@ -184,7 +184,7 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
-    use FodderCoverRefusal::{GrownNotInert, NonObjectRemainder, StackEntryRead};
+    use FodderCoverRefusal::NonObjectRemainder;
     use ObjectGrowthVerdict::{FodderGrowth, ResourceRecurrence};
     use OfferRefusal::{Cover, IllegalReplayedPlay, NoRecurrence, UnanswerablePrompt};
     vec![
@@ -342,14 +342,14 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Professor Onyx", "Chain of Smog"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_onyx_smog),
+            spec: offer(8, drive_onyx_smog),
         },
         ComboRow {
             name: "Witherbloom Apprentice + Chain of Smog",
             cards: &["Witherbloom Apprentice", "Chain of Smog"],
             family: ResourceFamily::Drain,
             win_kind: WinKind::LethalDamage,
-            spec: refused(UnanswerablePrompt, drive_witherbloom_smog),
+            spec: offer(18, drive_witherbloom_smog),
         },
         ComboRow {
             name: "Kiki-Jiki, Mirror Breaker + Zealous Conscripts",
@@ -386,8 +386,8 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             win_kind: WinKind::Advantage,
             spec: refused(
                 Cover(FodderGrowth([
-                    vec![StackEntryRead, NonObjectRemainder],
-                    vec![StackEntryRead, NonObjectRemainder],
+                    vec![NonObjectRemainder],
+                    vec![NonObjectRemainder],
                 ])),
                 drive_dualcaster_twinflame,
             ),
@@ -404,10 +404,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Basking Broodscale", "Rosie Cotton of South Lane"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(
-                Cover(FodderGrowth([vec![GrownNotInert], vec![GrownNotInert]])),
-                drive_broodscale_rosie,
-            ),
+            spec: offer(UNBOUNDED, drive_broodscale_rosie),
         },
         ComboRow {
             name: "Ratadrabik of Urborg + Boromir, Warden of the Tower",
@@ -444,8 +441,8 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             win_kind: WinKind::Advantage,
             spec: refused(
                 Cover(FodderGrowth([
-                    vec![GrownNotInert, NonObjectRemainder],
-                    vec![GrownNotInert, NonObjectRemainder],
+                    vec![NonObjectRemainder],
+                    vec![NonObjectRemainder],
                 ])),
                 drive_celebrant_helm,
             ),
@@ -754,7 +751,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Mill,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_emiel_suchi_kiki_dementia),
+            spec: offer(UNBOUNDED, drive_emiel_suchi_kiki_dementia),
         },
         ComboRow {
             name: "Breya, Etherium Shaper + Eldrazi Displacer + Krark-Clan Ironworks",
@@ -5352,9 +5349,17 @@ fn drive_slimefoot_altar_procession(db: &CardDatabase) -> Option<Driven> {
 /// power" on the token (CR 701.17a), Su-Chi's "When this creature dies, add {C}{C}{C}{C}", and
 /// Emiel's "{3}: Exile another target creature you control, then return it to the battlefield under
 /// its owner's control" on Kiki-Jiki: +{C} and four cards of P1's a repetition, each token's
-/// end-step sacrifice outliving the token (CR 603.7c).
-fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
-    let mut sc = scenario(db, 30)?;
+/// end-step sacrifice outliving the token (CR 603.7c). P1's library is 30 `p1_library` cards and
+/// `p1_permanents` are on P1's battlefield.
+pub(crate) fn emiel_kiki_dementia_board(
+    db: &CardDatabase,
+    p1_library: &'static str,
+    p1_permanents: &[&'static str],
+) -> Option<Board> {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    put_n(&mut sc, db, P0, "Island", Zone::Library, 30)?;
+    put_n(&mut sc, db, P1, p1_library, Zone::Library, 30)?;
     for card in [
         "Emiel the Blessed",
         "Su-Chi",
@@ -5363,10 +5368,13 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
     ] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    for card in p1_permanents {
+        put(&mut sc, db, P1, card, Zone::Battlefield)?;
+    }
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -5380,7 +5388,7 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Emiel the Blessed", nonmana))
                 .flatten()
         },
-        |s, a| {
+        score: |s, a| {
             if let GameAction::SelectCards { cards } = a {
                 return cards
                     .iter()
@@ -5392,7 +5400,11 @@ fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
                 + targets_player(a, P1) * 3
                 - accepts(a)
         },
-    )
+    })
+}
+
+fn drive_emiel_suchi_kiki_dementia(db: &CardDatabase) -> Option<Driven> {
+    emiel_kiki_dementia_board(db, "Island", &[])?.played()
 }
 
 /// Eldrazi Displacer's "{2}{C}: Exile another target creature, then return it to the battlefield
