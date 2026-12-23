@@ -13609,6 +13609,11 @@ mod tests {
             "target opponent does the same",
             "each opponent attacking that player does the same for enchantment cards",
             "each opponent draws a card",
+            // Synthetic. The nearest printed rider is Curse of Vitality's "Each
+            // opponent attacking that player does the same.": the qualifier
+            // narrows only "each opponent", and "you" is not the enchanted player.
+            "each player attacking that player does the same",
+            "each opponent attacking you does the same",
         ] {
             assert_eq!(
                 try_parse_scoped_does_the_same(phrasing),
