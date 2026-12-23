@@ -27892,7 +27892,13 @@ mod state_transport_derived_tests {
             game_object::LinkedColor,
             scenario::{GameScenario, P0, P1},
         };
-        use engine::types::mana::ManaColor;
+        use engine::types::{
+            ability::{Effect, ResolvedAbility, TargetRef},
+            events::GameEvent,
+            game_state::EnteringAuraAuthority,
+            mana::ManaColor,
+            zones::Zone,
+        };
 
         let mut manager = SessionManager::new();
         let (code, _) = manager.create_game(Default::default(), None);
@@ -27900,7 +27906,15 @@ mod state_transport_derived_tests {
         let mut session = handle.lock().await;
         let mut scenario = GameScenario::new();
         let chooser = scenario.add_vanilla(P0, 1, 3);
-        scenario.add_vanilla(P1, 2, 2);
+        let other = scenario.add_vanilla(P1, 2, 2);
+        let aura = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Pacifism",
+                "Enchant creature\nEnchanted creature can't attack or block.",
+            )
+            .with_subtypes(vec!["Aura"])
+            .id();
         session.state = scenario.build().state().clone();
         let set = session.state.objects[&chooser].characteristic_set();
         session
@@ -27912,6 +27926,19 @@ mod state_transport_derived_tests {
             color: ManaColor::Red,
             set,
         };
+        // CR 303.4f: an Aura copy waits for its host with its entrant parked.
+        session.state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            player: P0,
+            source_id: aura,
+            returned_id: aura,
+            legal_targets: vec![TargetRef::Object(chooser), TargetRef::Object(other)],
+            pending_effect: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], aura, P0)),
+        };
+        let entrant = Box::new(session.state.objects[&aura].clone());
+        session.state.entering_aura_authority = Some(EnteringAuraAuthority {
+            aura_id: aura,
+            entrant,
+        });
         let (_, joined) = session
             .join_with_reservation(Default::default(), None, "Guest".into(), None)
             .unwrap();
@@ -27923,10 +27950,20 @@ mod state_transport_derived_tests {
             generation: 1,
         };
         let decision = DecisionSnapshot::from_state(state);
+        let events = [GameEvent::ZoneChanged {
+            object_id: chooser,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record: Box::new(state.objects[&chooser].snapshot_for_zone_change(
+                chooser,
+                Some(Zone::Stack),
+                Zone::Battlefield,
+            )),
+        }];
         let source = game_executor::StateUpdateSource {
             revision: 1,
             state,
-            events: std::borrow::Cow::Borrowed(&[]),
+            events: std::borrow::Cow::Borrowed(&events),
             log_entries: &[],
             saying: false,
             decision: None,
@@ -27940,7 +27977,7 @@ mod state_transport_derived_tests {
             ),
             (
                 "spectator update",
-                json(build_spectator_state_update_message(&key, state, &[], &[], 1).unwrap()),
+                json(build_spectator_state_update_message(&key, state, &events, &[], 1).unwrap()),
             ),
         ];
         for seat in [P0, P1] {
@@ -27968,10 +28005,20 @@ mod state_transport_derived_tests {
         }
         for (name, view) in views {
             assert!(view.contains("Vanilla"), "{name} shows the permanents");
+            assert!(
+                view.contains("entering_aura_authority"),
+                "{name} has the parked entrant"
+            );
+            if name.contains("update") {
+                assert!(view.contains("\"ZoneChanged\""), "{name} has the event");
+            }
             assert!(!view.contains("linked_color"), "{name}");
         }
         let row = serde_json::to_string(&session.to_persisted()).unwrap();
-        assert_eq!(row.matches("\"linked_color\"").count(), 2);
+        assert_eq!(
+            row.matches("\"linked_color\"").count(),
+            state.objects.len() + 1
+        );
     }
 
     #[tokio::test]

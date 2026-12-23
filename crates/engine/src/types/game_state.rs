@@ -38239,7 +38239,8 @@ declare_game_state! {
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
     /// may see): this entrant is a token or card that is already on the
-    /// battlefield, so its characteristics are public information.
+    /// battlefield, so its characteristics are public information. Only the
+    /// entrant's `linked_color` bookkeeping is omitted there, as for every object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`

@@ -1594,10 +1594,14 @@ fn disclose_hidden_hand_identities(state: &GameState, filtered: &mut GameState) 
     }
 }
 
-/// The departed-spell half of keeping `GameObject::linked_color` out of a view.
-/// Only records that carry it are written, so a map without one stays shared
+/// Keeps `GameObject::linked_color` out of a view for the objects a projection
+/// holds outside `objects`: departed spells and an entering Aura's entrant. Only
+/// departed records that carry it are written, so a map without one stays shared
 /// with the authoritative state.
-fn omit_departed_linked_colors(filtered: &mut GameState) {
+fn omit_parked_linked_colors(filtered: &mut GameState) {
+    if let Some(parked) = filtered.entering_aura_authority.as_mut() {
+        parked.entrant.linked_color = LinkedColor::Legacy;
+    }
     let recorded: Vec<(ObjectId, u64)> = filtered
         .departed_stack_spells
         .iter()
@@ -4738,7 +4742,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // public in `chosen_attributes`; `Legacy` is written as a missing key.
         object.linked_color = LinkedColor::Legacy;
     }
-    omit_departed_linked_colors(&mut filtered);
+    omit_parked_linked_colors(&mut filtered);
 
     redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
@@ -14676,11 +14680,17 @@ mod tests {
     /// state reaches a person is a view and omits it at any depth; every way the
     /// engine hands a state to itself (saves, AI workers) keeps it.
     ///
-    /// A new way to send a state belongs in one of the two lists below.
+    /// A new way to send a state belongs in one of the two lists below; a new
+    /// field that holds a whole `GameObject` belongs in the states they send.
     #[test]
     fn no_view_carries_the_linked_color() {
         use crate::game::derived_views::ClientGameStateRef;
-        use crate::types::game_state::{PersistedGameState, TrustedGameStateEnvelope};
+        use crate::types::game_state::{
+            EnteringAuraAuthority, LiminalEntrant, LiminalEntry, LiminalEntryKind,
+            PendingRepeatIteration, PersistedGameState, StagedSpellCopy, TokenProjection,
+            TrustedGameStateEnvelope,
+        };
+        use crate::types::resolved_commands::ResolvedCopyCreationCommand;
         use serde_json::{to_value, Value};
 
         fn count(value: &Value) -> usize {
@@ -14703,6 +14713,14 @@ mod tests {
         let hidden_card = scenario
             .add_creature_to_hand(P1, "Runeclaw Bear", 2, 2)
             .id();
+        let aura = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Pacifism",
+                "Enchant creature\nEnchanted creature can't attack or block.",
+            )
+            .with_subtypes(vec!["Aura"])
+            .id();
         let mut state = scenario.build().state().clone();
         state.debug_mode = true;
         state.debug_permitted.insert(P0);
@@ -14715,9 +14733,81 @@ mod tests {
         state
             .departed_stack_spells
             .insert(mare, im::HashMap::from(vec![(1u64, departed)]));
-        for id in [bear, own_card, hidden_card] {
+        // CR 303.4f: an Aura copy waits for its host with its entrant parked.
+        state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            player: P0,
+            source_id: aura,
+            returned_id: aura,
+            legal_targets: vec![TargetRef::Object(mare), TargetRef::Object(bear)],
+            pending_effect: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], aura, P0)),
+        };
+        state.entering_aura_authority = Some(EnteringAuraAuthority {
+            aura_id: aura,
+            entrant: Box::new(state.objects[&aura].clone()),
+        });
+        for id in [bear, own_card, hidden_card, aura] {
             assert_eq!(state.objects[&id].linked_color, LinkedColor::Undefined);
         }
+        // Every live object, the departed spell and the entrant.
+        let saved = state.objects.len() + 2;
+
+        // The carriers a projection drops whole: an entry in progress, a copy
+        // birth in the rules journal and a staged spell copy.
+        let at_rest = state.clone();
+        state.liminal_entries.insert(
+            ObjectId(900),
+            LiminalEntry {
+                blocking_attacker: None,
+                copy_settlement: None,
+                object: LiminalEntrant::Token(TokenProjection::materialize(
+                    state.objects[&bear].clone(),
+                )),
+                name: "Liminal Token".to_string(),
+                source_id: bear,
+                controller: P1,
+                enters_attacking: false,
+                attack_destination: crate::types::ability::EntryAttackDestination::AnyDefender,
+                attach_to: None,
+                sacrifice_at: None,
+                remaining_count: 0,
+                created_ids: Vec::new(),
+                copy_resume: None,
+                spec_resume: None,
+                enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
+                enter_with_counters: Vec::new(),
+                kind: LiminalEntryKind::Token,
+                replacement_applied: std::collections::HashSet::new(),
+            },
+        );
+        let cause = state.current_or_begin_rules_execution_node();
+        let body = Box::new(state.objects[&bear].clone());
+        state
+            .resolved_rules_journal
+            .record_copy_creation(ResolvedCopyCreationCommand {
+                resulting_next_object_id: body.id.0 + 1,
+                body,
+                cause,
+            })
+            .expect("the copy birth is journaled");
+        let staged = departed_record(state.objects[&bear].clone());
+        state.push_repeat_for(PendingRepeatIteration {
+            ability: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], bear, P1)),
+            tracked_members: vec![bear],
+            iterated_counter_kinds: vec![],
+            next_iteration: 1,
+            total_iterations: 1,
+            order_fixed: None,
+            staged_copies: Some(vec![StagedSpellCopy {
+                entry: staged.entry,
+                object: Some(staged.object),
+                original_id: bear,
+                copied_trigger_firing: None,
+                trigger_event_batch: None,
+            }]),
+            spell_copy_sources: vec![],
+            spell_copy_base_counts: None,
+            created_tokens: None,
+        });
 
         let owner = filter_state_for_viewer(&state, P0);
         let revealed = filter_state_for_viewer_with_hand_disclosure(
@@ -14727,6 +14817,7 @@ mod tests {
         );
         // The carriers are in the views, so their silence below means something.
         assert!(owner.departed_stack_spells[&mare].contains_key(&1));
+        assert!(owner.entering_aura_authority.is_some());
         assert_eq!(owner.objects[&own_card].name, "Grizzly Bears");
         assert_eq!(revealed.objects[&hidden_card].name, "Runeclaw Bear");
 
@@ -14771,22 +14862,23 @@ mod tests {
             assert_eq!(count(&view.expect(name)), 0, "{name}");
         }
 
-        // Four live objects and the departed spell.
         let full_states = [
-            ("raw state", to_value(&state)),
+            ("raw state", to_value(&state), saved + 3),
             // Server database and takeback.
             (
                 "persisted state",
-                to_value(PersistedGameState::capture(state.clone())),
+                to_value(PersistedGameState::capture(at_rest.clone())),
+                saved,
             ),
             // Browser saves, P2P host resume and AI workers.
             (
                 "trusted envelope",
-                to_value(TrustedGameStateEnvelope::capture(state.clone())),
+                to_value(TrustedGameStateEnvelope::capture(at_rest)),
+                saved,
             ),
         ];
-        for (name, full) in full_states {
-            assert_eq!(count(&full.expect(name)), 5, "{name}");
+        for (name, full, records) in full_states {
+            assert_eq!(count(&full.expect(name)), records, "{name}");
         }
     }
 
