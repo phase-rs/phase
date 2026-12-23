@@ -1,7 +1,0 @@
-{
-  "surfaces": [
-    "full",
-    "wire"
-  ],
-  "reason": "Counter events name the battlefield occurrence they changed (GameEvent::CounterAdded / CounterRemoved.battlefield_incarnation). A client shows a counter landing only from this field, so an older server would lose it silently."
-}
