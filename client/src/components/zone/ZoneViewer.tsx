@@ -113,6 +113,9 @@ export function ZoneViewer({
     if (zone === "library") {
       return resolved.filter((obj) => isLibraryCardRevealedToViewer(gameState, obj.id, viewerId));
     }
+    // CR 404.1: each card is put on top of the graveyard, which the engine stores
+    // last. Show the top first, so the most recent card leads.
+    if (zone === "graveyard") return resolved.reverse();
     return resolved;
   }, [objects, zoneIds, zone, gameState, viewerId, playerId]);
 
