@@ -1818,17 +1818,26 @@ fn normalize_restricted_source_phrase(phrase: &str) -> String {
         .join(" ")
 }
 
-fn parse_activation_source_quality(input: &str) -> OracleResult<'_, String> {
+/// "[a/an] <quality> source(s)" — the quality of a source-described object.
+fn parse_source_described_quality(input: &str) -> OracleResult<'_, String> {
     let (input, _) = opt(nom_primitives::parse_article).parse(input)?;
-    let (rest, phrase) = alt((
-        terminated(
-            take_until::<_, _, OracleError<'_>>(" source"),
-            alt((tag(" sources"), tag(" source"))),
-        ),
-        nom_rest,
-    ))
+    let (rest, phrase) = terminated(
+        take_until::<_, _, OracleError<'_>>(" source"),
+        alt((tag(" sources"), tag(" source"))),
+    )
     .parse(input)?;
     Ok((rest, normalize_restricted_source_phrase(phrase.trim())))
+}
+
+fn parse_activation_source_quality(input: &str) -> OracleResult<'_, String> {
+    alt((
+        parse_source_described_quality,
+        map(
+            preceded(opt(nom_primitives::parse_article), nom_rest),
+            |phrase: &str| normalize_restricted_source_phrase(phrase.trim()),
+        ),
+    ))
+    .parse(input)
 }
 
 /// The qualifier parsed from an "activate …" tail. Distinguishes between
@@ -1918,6 +1927,8 @@ fn split_restricted_spell_and_activation(rest: &str) -> (&str, ActivationTail) {
 /// - "spend this mana only to cast creature spells" -> `SpellType("Creature")`
 /// - "spend this mana only to cast a creature spell of the chosen type" -> `ChosenCreatureType`
 /// - "spend this mana only to activate abilities" -> `ActivateOnly`
+/// - "spend this mana only to activate abilities of <quality> sources" ->
+///   `[ActivateOnly, SpellTypeOrAbilityActivation { quality, OfSpellType }]`
 ///
 /// Returns `(restrictions, grants)` where every restriction is an AND gate on
 /// the produced mana and grants are properties conferred to the spell.
@@ -1952,6 +1963,31 @@ pub fn parse_mana_spend_restriction(
     {
         return Some((
             vec![ManaSpendRestriction::ActivateTagged(AbilityTag::PowerUp)],
+            vec![],
+        ));
+    }
+
+    // CR 106.6 + CR 109.2c: "abilities of <quality> sources" — activation-only, and the source
+    // has that quality in any zone; the bare "<type plural>" form means permanents (CR 109.2) and
+    // stays on the arm below.
+    if let Ok((_, quality)) = all_consuming(preceded(
+        (
+            tag::<_, _, OracleError<'_>>("to activate "),
+            alt((tag("an ability"), tag("abilities"))),
+            tag(" of "),
+        ),
+        parse_source_described_quality,
+    ))
+    .parse(base_lower.as_str())
+    {
+        return Some((
+            vec![
+                ManaSpendRestriction::ActivateOnly,
+                ManaSpendRestriction::SpellTypeOrAbilityActivation {
+                    spell_type: quality,
+                    ability: AbilityActivationScope::OfSpellType,
+                },
+            ],
             vec![],
         ));
     }
@@ -5537,6 +5573,64 @@ mod tests {
                 "already-negative and trailing-tail shapes must remain unsupported: {hostile}"
             );
         }
+    }
+
+    // CR 106.6 + CR 109.2c: Sunken Citadel / Eumidian Lifeseed, Shang-Chi,
+    // Steelswarm Operator.
+    #[test]
+    fn activate_abilities_of_quality_sources_keeps_the_quality() {
+        for (text, quality) in [
+            (
+                "spend this mana only to activate abilities of land sources.",
+                "Land",
+            ),
+            (
+                "spend this mana only to activate abilities of creature sources.",
+                "Creature",
+            ),
+            (
+                "spend this mana only to activate abilities of artifact sources.",
+                "Artifact",
+            ),
+        ] {
+            assert_eq!(
+                parse_mana_spend_restriction(text).map(|(restrictions, _)| restrictions),
+                Some(vec![
+                    ManaSpendRestriction::ActivateOnly,
+                    ManaSpendRestriction::SpellTypeOrAbilityActivation {
+                        spell_type: quality.to_string(),
+                        ability: AbilityActivationScope::OfSpellType,
+                    },
+                ]),
+                "{text}"
+            );
+        }
+
+        // CR 109.2: the bare "<type plural>" / "a <type>" forms mean permanents,
+        // which the any-zone `OfSpellType` leaf would misread.
+        for bare in [
+            "spend this mana only to activate abilities of artifacts.",
+            "spend this mana only to activate an ability of a creature.",
+        ] {
+            let restrictions = parse_mana_spend_restriction(bare)
+                .map(|(restrictions, _)| restrictions)
+                .unwrap_or_default();
+            assert!(
+                !restrictions.iter().any(|r| matches!(
+                    r,
+                    ManaSpendRestriction::SpellTypeOrAbilityActivation { .. }
+                )),
+                "{bare} -> {restrictions:?}"
+            );
+        }
+
+        assert_eq!(
+            parse_mana_spend_restriction("spend this mana only to activate power-up abilities.")
+                .map(|(restrictions, _)| restrictions),
+            Some(vec![ManaSpendRestriction::ActivateTagged(
+                AbilityTag::PowerUp
+            )])
+        );
     }
 
     // CR 106.6 + CR 107.3 + CR 202.3: Troyan, Gutsy Explorer — any-type
