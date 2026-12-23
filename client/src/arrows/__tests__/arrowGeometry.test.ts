@@ -51,23 +51,30 @@ describe("ends on cards", () => {
 
 describe("plateTipPoint", () => {
   const plate = { left: 300, top: 20, width: 200, height: 40 };
+  /** The life total's middle, away from the plate's own both ways. */
+  const LIFE = { x: 350, y: 30 };
 
   it("stops just short of the plate, level with the life total", () => {
-    expect(plateTipPoint(plate, 350, { x: 900, y: 800 }, ALONE, 1)).toEqual({ x: 350, y: 64 });
-    expect(plateTipPoint({ ...plate, top: 900 }, 350, { x: 900, y: 100 }, ALONE, 1)).toEqual({ x: 350, y: 896 });
-    expect(plateTipPoint(plate, 350, { x: 900, y: 40 }, ALONE, 1)).toEqual({ x: 504, y: 40 });
+    expect(plateTipPoint(plate, LIFE, { x: 900, y: 800 }, ALONE, 1)).toEqual({ x: 350, y: 64 });
+    expect(plateTipPoint({ ...plate, top: 900 }, { x: 350, y: 910 }, { x: 900, y: 100 }, ALONE, 1)).toEqual({ x: 350, y: 896 });
+    expect(plateTipPoint(plate, LIFE, { x: 900, y: 40 }, ALONE, 1)).toEqual({ x: 504, y: 30 });
+    expect(plateTipPoint(plate, LIFE, { x: 100, y: 40 }, ALONE, 1)).toEqual({ x: 296, y: 30 });
   });
 
   it("keeps many tips apart and on the plate", () => {
-    const tips = Array.from({ length: 30 }, (_, index) => plateTipPoint(plate, 350, { x: 900, y: 800 }, { slot: index - 14.5, count: 30 }, 1).x);
+    const tips = Array.from({ length: 30 }, (_, index) => plateTipPoint(plate, LIFE, { x: 900, y: 800 }, { slot: index - 14.5, count: 30 }, 1).x);
     expect(Math.min(...tips)).toBeGreaterThanOrEqual(300);
     expect(Math.max(...tips)).toBeLessThanOrEqual(500);
     const gaps = tips.slice(1).map((x, index) => x - tips[index]);
     expect(Math.min(...gaps)).toBeGreaterThan(4);
+    const beside = Array.from({ length: 5 }, (_, index) => plateTipPoint(plate, LIFE, { x: 900, y: 40 }, { slot: index - 2, count: 5 }, 1).y);
+    expect(Math.min(...beside)).toBeGreaterThanOrEqual(20);
+    expect(Math.max(...beside)).toBeLessThanOrEqual(60);
+    expect(Math.min(...beside.slice(1).map((y, index) => y - beside[index]))).toBeGreaterThan(4);
   });
 
   it("moves a full row with the life total", () => {
-    const tip = (aim: number) => plateTipPoint(plate, aim, { x: 900, y: 800 }, { slot: -3.5, count: 8 }, 1).x;
+    const tip = (aim: number) => plateTipPoint(plate, { x: aim, y: 40 }, { x: 900, y: 800 }, { slot: -3.5, count: 8 }, 1).x;
     expect(tip(330) - tip(310)).toBeGreaterThan(2);
   });
 });

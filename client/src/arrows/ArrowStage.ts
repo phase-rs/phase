@@ -72,8 +72,8 @@ interface FoundEnd {
   readonly rect: LiveRect;
   /** A seat's plate rather than a card. */
   readonly plate: boolean;
-  /** Where on it to point, across: a seat's life total, or the middle. */
-  readonly aim: number;
+  /** Where on it to point: a seat's life total, or the middle. */
+  readonly aim: Point;
 }
 
 /** One end of an arrow: what it is attached to, and how far it still is from there. */
@@ -611,7 +611,7 @@ const sameBox = (a: DOMRect, b: DOMRect) => a.left === b.left && a.top === b.top
 
 function movedFrom(before: FoundEnd | null, now: FoundEnd | null): boolean {
   if (!before || !now) return before !== now;
-  return before.element !== now.element || Math.abs(before.aim - now.aim)
+  return before.element !== now.element || Math.abs(before.aim.x - now.aim.x) + Math.abs(before.aim.y - now.aim.y)
     + Math.abs(before.rect.left - now.rect.left) + Math.abs(before.rect.top - now.rect.top)
     + Math.abs(before.rect.width - now.rect.width) + Math.abs(before.rect.height - now.rect.height) > 0.1;
 }
@@ -628,7 +628,7 @@ function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, 
     for (const { element, shown } of surfaces.showing) {
       const rect = rectOf(shown, seen);
       if (!rect) continue;
-      end.found = { element, rect, plate, aim: plate ? aimOf(shown, rect, seat, seen) : rect.left + rect.width / 2 };
+      end.found = { element, rect, plate, aim: plate ? aimOf(shown, rect, seat, seen) : middleOf(rect) };
       end.missing = false;
       return;
     }
@@ -642,17 +642,21 @@ function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, 
 function follow(end: End, seen: Seen): void {
   if (!end.found?.element.isConnected || isCovered(end.found.element, seen)) return;
   const rect = rectOf(end.found.element, seen);
-  if (rect) end.found = { ...end.found, rect };
+  if (!rect) return;
+  const { rect: before, aim } = end.found;
+  end.found = { ...end.found, rect, aim: { x: aim.x + rect.left - before.left, y: aim.y + rect.top - before.top } };
 }
 
 /** Where on a plate to point: its life total, or its middle. */
-function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined, seen: Seen): number {
+function aimOf(plate: Element, rect: LiveRect, seat: PlayerId | undefined, seen: Seen): Point {
   const selector = `[data-life-total="${seat}"]`;
   const life = seat === undefined
     ? undefined
     : surfacesOf(selector, seen).showing.find(({ shown }) => plate.contains(shown))?.shown.getBoundingClientRect();
-  return life && life.width > 0 ? life.left + life.width / 2 : rect.left + rect.width / 2;
+  return middleOf(life && life.width > 0 ? life : rect);
 }
+
+const middleOf = ({ left, top, width, height }: LiveRect): Point => ({ x: left + width / 2, y: top + height / 2 });
 
 /** Puts an end at `point` on `surface`, or on its way there: straight over a card, round
  *  the outside of a plate. True while gliding. */

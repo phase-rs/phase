@@ -177,10 +177,20 @@ export function pointAlong(path: readonly Point[], share: number): Point {
   return path[path.length - 1];
 }
 
+/** Where one of a row of tips lies along a plate's edge. The row lies along it as the life
+ *  total does, so it always fits: one tip is level with the number, a full row moves aside
+ *  where the number is near the end. */
+function alongEdge(start: number, length: number, aim: number, { slot, count }: Place, scale: number): number {
+  const step = stepOf(count, PLATE_TIP_SPACING * scale, length);
+  const half = step * (count - 1) / 2;
+  const share = Math.min(1, Math.max(0, (aim - start) / (length || 1)));
+  return start + half + share * (length - 2 * half) + slot * step;
+}
+
 /** Just outside a seat's plate, level with its life total. */
 export function plateTipPoint(
   plate: LiveRect,
-  aimX: number,
+  aim: Point,
   from: Point,
   { slot, count }: Place,
   scale: number,
@@ -190,17 +200,11 @@ export function plateTipPoint(
   if (edge === "left" || edge === "right") {
     return {
       x: edge === "left" ? plate.left - gap : plate.left + plate.width + gap,
-      y: plate.top + plate.height / 2 + spread(slot, count, PLATE_TIP_SPACING * scale, plate.height),
+      y: alongEdge(plate.top, plate.height, aim.y, { slot, count }, scale),
     };
   }
-  // The row of tips lies along the plate as the life total does, so it always fits: one tip
-  // is level with the number, a full row moves aside where the number is near the edge.
-  const step = stepOf(count, PLATE_TIP_SPACING * scale, plate.width);
-  const half = step * (count - 1) / 2;
-  const along = Math.min(1, Math.max(0, (aimX - plate.left) / (plate.width || 1)));
-  const middle = plate.left + half + along * (plate.width - 2 * half);
   return {
-    x: middle + slot * step,
+    x: alongEdge(plate.left, plate.width, aim.x, { slot, count }, scale),
     y: edge === "top" ? plate.top - gap : plate.top + plate.height + gap,
   };
 }

@@ -470,6 +470,26 @@ describe("ArrowLayer", () => {
     expect(tip("100->p1").x - before).toBeCloseTo(90, 0);
   });
 
+  it.each([["left", 60], ["right", 800]] as const)("is level with a life total in a tab's upper row when it comes from another tab on its %s", (edge, x) => {
+    const target = place("playerHud", 2, 400, 20);
+    const life = document.createElement("span");
+    life.dataset.lifeTotal = "2";
+    target.append(life);
+    boxes.set(life, new DOMRect(500, 22, 20, 12));
+    place("playerHud", 0, x, 20);
+    render(<ArrowLayer />);
+    show(game({ [HILL_GIANT]: ON_SEAT_2 }));
+    settle();
+    const at = tip("100->p2");
+    expect(at.y).toBeCloseTo(28);
+    if (edge === "left") expect(at.x).toBeLessThan(400);
+    else expect(at.x).toBeGreaterThan(560);
+    // The number moves down inside the tab, and nothing else does.
+    moved();
+    frame(() => { boxes.set(life, new DOMRect(500, 40, 20, 12)); });
+    expect(tip("100->p2").y).toBeCloseTo(46);
+  });
+
   it("doesn't jump across the card when a blocker beside it passes its middle", () => {
     twoAttackers();
     place("objectId", 30, 300, 200);
