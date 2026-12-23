@@ -46007,6 +46007,117 @@ fn tolls_of_war_sacrifice_trigger_stores_once_per_turn() {
         }),
         "Tolls of War sacrifice trigger must store OncePerTurn"
     );
+    assert_eq!(
+        trigger.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+/// SHAPE (CR 603.2 + CR 603.4): only the window is event-time, even inside a grant.
+#[test]
+fn printed_limits_preserve_turn_windows() {
+    use crate::types::ability::{LifeGainBasis, TriggerConstraint, TriggerLimitSpend};
+
+    let once = TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    };
+    let window = |player| event_time(TriggerCondition::DuringPlayersTurn { player });
+    let during_your_turn = |condition| TriggerCondition::And {
+        conditions: vec![condition, window(PlayerFilter::Controller)],
+    };
+    let at_least_four = |qty| TriggerCondition::QuantityComparison {
+        lhs: QuantityExpr::Ref { qty },
+        comparator: Comparator::GE,
+        rhs: QuantityExpr::Fixed { value: 4 },
+    };
+    let cases = [
+        (
+            "Interface Ace",
+            "This creature saddles Mounts and crews Vehicles using its toughness rather than its power.\nWhenever this creature becomes tapped during your turn, untap it. This ability triggers only once each turn.",
+            TriggerMode::Taps,
+            once.clone(),
+            window(PlayerFilter::Controller),
+        ),
+        (
+            "Dionus, Elvish Archdruid",
+            "Elves you control have \"Whenever this creature becomes tapped during your turn, untap it and put a +1/+1 counter on it. This ability triggers only once each turn.\"",
+            TriggerMode::Taps,
+            once.clone(),
+            window(PlayerFilter::Controller),
+        ),
+        (
+            "Thoughtsteal Sprites",
+            "Flying\nDouble team\nWhenever you cast a spell during an opponent's turn, draft a card from Thoughtsteal Sprites's spellbook, then discard a card. This ability triggers only once each turn.",
+            TriggerMode::SpellCast,
+            once,
+            window(PlayerFilter::Opponent),
+        ),
+        (
+            "Acrobatic Cheerleader",
+            "Survival — At the beginning of your second main phase, if this creature is tapped, put a flying counter on it. This ability triggers only once.",
+            TriggerMode::Phase,
+            TriggerConstraint::OncePerGame,
+            during_your_turn(TriggerCondition::SourceIsTapped),
+        ),
+        (
+            "Jet Collector",
+            "At the beginning of your second main phase, if there are four or more cards in your graveyard, conjure a card named Mox Jet into your hand. This ability triggers only once.\n{X}{B}: Return target creature card with mana value X from your graveyard to the battlefield with a finality counter on it. Activate only as a sorcery.",
+            TriggerMode::Phase,
+            TriggerConstraint::OncePerGame,
+            during_your_turn(at_least_four(QuantityRef::GraveyardSize { player: PlayerScope::Controller })),
+        ),
+        (
+            "Pearl Collector",
+            "Deathtouch, Lifelink\nAt the beginning of your second main phase, if you gained 4 or more life this turn, conjure a card named Mox Pearl into your hand. This ability triggers only once.\n{2}{W}: Another target creature perpetually gains lifelink.",
+            TriggerMode::Phase,
+            TriggerConstraint::OncePerGame,
+            during_your_turn(at_least_four(QuantityRef::LifeGained { basis: LifeGainBasis::ThisTurn(PlayerScope::Controller) })),
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, text, mode, limit, condition) in cases {
+        let parsed = parse_oracle_text(text, name, &[], &["Creature".into()], &[]);
+        let trigger = if name == "Dionus, Elvish Archdruid" {
+            let [ContinuousModification::GrantTrigger { trigger }] =
+                parsed.statics[0].modifications.as_slice()
+            else {
+                panic!("missing granted trigger on {name}");
+            };
+            trigger.as_ref()
+        } else {
+            let [trigger] = parsed.triggers.as_slice() else {
+                panic!("expected one printed trigger on {name}");
+            };
+            trigger
+        };
+        assert_eq!(trigger.mode, mode, "{name}");
+        assert_eq!(trigger.constraint, Some(limit), "{name}");
+        assert!(
+            !has_unimplemented(trigger.execute.as_deref().expect(name)),
+            "{name}"
+        );
+        match mode {
+            TriggerMode::Taps => {
+                assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef), "{name}")
+            }
+            TriggerMode::SpellCast => assert_eq!(
+                trigger.valid_target,
+                Some(TargetFilter::Controller),
+                "{name}"
+            ),
+            TriggerMode::Phase => assert_eq!(trigger.phase, Some(Phase::PostCombatMain), "{name}"),
+            _ => unreachable!(),
+        }
+        if trigger.condition.as_ref() != Some(&condition) {
+            mismatches.push((name, trigger.condition.clone(), condition));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "(face, actual, expected): {mismatches:#?}"
+    );
 }
 
 /// Row-4 corpus pin (UNCHANGED in commit 2): Abhorrent Oculus — the "each
