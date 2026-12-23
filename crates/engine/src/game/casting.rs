@@ -35180,7 +35180,7 @@ pub(crate) fn payable_with_mana_ability_window_life(
     witness
         .get_or_init(|| {
             mana_ability_window_life_witness(state, player, source_id, WindowLife::Offer)
-                .map(Box::new)
+                .map(|(w, _)| Box::new(w))
         })
         .as_deref()
         .is_some_and(|witness| routes.iter().any(|route| payable(witness, route)))
@@ -35355,15 +35355,15 @@ fn mana_ability_window_life_sources(
 /// ability [`mana_ability_window_life_sources`] names that they can activate now. Each
 /// resolves at once (CR 605.3b), adding its mana to the pool — still available to the payment,
 /// so activating it first never takes mana away — and its life to the total.
-/// An ability that would stop for a choice `purpose` doesn't answer is skipped. `None`
-/// when no activated ability gained any life, i.e. when the witness could not
-/// change any life-based verdict. Every clone it makes is counted.
+/// An ability that would stop for a choice `purpose` doesn't answer is skipped.
+/// Returns the final state and the net life change (positive or negative) from the
+/// activated abilities. `None` when no abilities could be activated.
 fn mana_ability_window_life_witness(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
     purpose: WindowLife,
-) -> Option<GameState> {
+) -> Option<(GameState, i32)> {
     let candidates: Vec<(ObjectId, usize)> =
         mana_ability_window_life_sources(state, player, source_id, purpose).collect();
     if candidates.is_empty() {
@@ -35372,7 +35372,7 @@ fn mana_ability_window_life_witness(
     let life = |state: &GameState| state.players.get(player.0 as usize).map(|p| p.life);
     crate::game::perf_counters::record_state_clone_for_legality();
     let mut witness = state.clone();
-    let mut gained_life = false;
+    let initial_life = life(&witness).unwrap_or(0);
     for (mana_source, index) in candidates {
         let Some(def) = witness
             .objects
@@ -35434,12 +35434,12 @@ fn mana_ability_window_life_witness(
         // CR 605.3b: only an activation that has resolved (no choice left open) is
         // part of the witness.
         if matches!(resolved, Ok(WaitingFor::Priority { .. })) {
-            gained_life |= life(&next) > life(&witness);
             next.waiting_for = witness.waiting_for.clone();
             witness = next;
         }
     }
-    gained_life.then_some(witness)
+    let final_life = life(&witness).unwrap_or(initial_life);
+    Some((witness, final_life - initial_life))
 }
 
 /// The first legal answer to a mana color prompt; `None` when it has no option.
@@ -39099,11 +39099,18 @@ fn x_cap_life_budget(
             mana_ability_window_life_witness(state, player, pending.object_id, WindowLife::Most)
         })
         .flatten();
-    super::life_costs::max_phyrexian_life_payments_for_payment(
-        window.as_ref().unwrap_or(state),
+    let (window_state, _life_delta) = window.unzip();
+    // Use the life total after mana ability activations for the life budget.
+    // If life decreased (e.g., Tainted Remedy), this correctly reduces the budget.
+    let effective_state = window_state.as_ref().unwrap_or(state);
+    let life_budget = super::life_costs::max_phyrexian_life_payments_for_payment(
+        effective_state,
         player,
         ctx,
-    )
+    );
+    // If life decreased due to mana abilities, the budget is already correct
+    // because max_phyrexian_life_payments_for_payment uses the state's life total.
+    life_budget
 }
 
 /// CR 107.4f + CR 119.4: how many symbols of the cost with {X} that `object_id` announces

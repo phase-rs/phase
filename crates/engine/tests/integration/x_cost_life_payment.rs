@@ -226,3 +226,42 @@ fn a_turn_face_up_cost_may_pay_its_colored_symbols_with_life() {
     assert!(!r.state().objects[&bane].face_down);
     assert_eq!(r.state().players[0].life, 16);
 }
+
+/// Tainted Remedy turns Pristine Talisman's life gain into life loss, so the
+/// life budget for Phyrexian symbols does not increase from tapping it.
+/// CR 119.4 + CR 614.12: the replacement effect applies as the life gain would
+/// happen, so the net life change is negative and cannot fund life payments.
+#[test]
+fn tainted_remedy_reduces_life_budget_from_pristine_talisman() {
+    let db = crate::support::shared_card_db().expect("card fixture database");
+    // Board: 2 Wastes (from board) + Forest + Wastes (from permanents) + Talisman = 5 mana sources
+    // Without Tainted Remedy: Tap all 5, Talisman gains 1 life (2→3), pay {G/P} with 2 life (3→1),
+    // Forest's {G} + 3 Wastes + Talisman = 5 mana for X = 5.
+    // With Tainted Remedy: Talisman loses 1 life (2→1), can't pay {G/P} with life (need 2, have 1),
+    // must use Forest's {G} for {G/P}, remaining 3 Wastes + Talisman = 4 mana for X = 4.
+    for (has_remedy, expected_max) in [(false, 5), (true, 4)] {
+        let mut talisman = None;
+        let mut remedy = None;
+        let (mut r, gale) = board(&["Forest", "Wastes"], 2, |s| {
+            talisman = Some(s.add_real_card(P0, "Pristine Talisman", Zone::Battlefield, db));
+            if has_remedy {
+                remedy = Some(s.add_real_card(P1, "Tainted Remedy", Zone::Battlefield, db));
+            }
+            s.add_creature(P1, "Target Wall", 0, 9);
+            s.add_spell_to_hand_from_oracle(P0, "Corrosive Gale", false, CORROSIVE_GALE)
+                .with_mana_cost(parse_mtgjson_mana_cost("{X}{G/P}"))
+                .id()
+        });
+        let talisman = talisman.expect("the Talisman");
+        assert!(!r.state().objects[&talisman].tapped);
+        if has_remedy {
+            assert!(remedy.is_some());
+        }
+        cast(&mut r, gale, CastPaymentMode::Manual);
+        assert_eq!(
+            highest_x(&r),
+            expected_max,
+            "Tainted Remedy: {has_remedy}"
+        );
+    }
+}
