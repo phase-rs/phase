@@ -416,6 +416,7 @@ mod hercules_and_venus_damage_counters;
 mod heroic_defiance_recipient_color_4590;
 mod heroic_return_enters_this_way;
 mod hex_magic_whole_hand_exile;
+mod hidden_cards_after_departure;
 mod hidden_class_case_marks;
 mod highcliff_felidar_greatest_power_per_opponent;
 mod hit_the_mother_lode;

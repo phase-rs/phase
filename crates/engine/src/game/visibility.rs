@@ -9649,6 +9649,67 @@ mod tests {
         }
     }
 
+    /// Hiding a departed player's hand is presentation, so it belongs to the filter alone. The
+    /// rules side answers from `hidden_from`, and recorded games replay with that answer.
+    #[test]
+    fn a_leavers_exiled_hand_card_is_hidden_by_the_filter_not_by_hidden_from() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, db);
+        let mut runner = scenario.build();
+        assert!(hidden_from(runner.state(), P0).contains(&dragon));
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("conceding is legal");
+
+        let state = runner.state();
+        assert!(state.eliminated_players.contains(&P1), "reach: P1 left");
+        assert_eq!(state.objects[&dragon].zone, Zone::Exile);
+        assert_eq!(state.objects[&dragon].name, "Shivan Dragon");
+        assert!(!hidden_from(state, P0).contains(&dragon));
+        // CR 402.3: P0 never saw this hand.
+        assert_eq!(
+            filter_state_for_viewer(state, P0).objects[&dragon].name,
+            HIDDEN_CARD_NAME
+        );
+    }
+
+    /// The same split for the loser's hand between the games of a match.
+    #[test]
+    fn a_lost_games_hand_is_hidden_by_the_filter_not_by_hidden_from() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::match_config::{MatchPhase, MatchType};
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let dragon = scenario.add_real_card(P1, "Shivan Dragon", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.state_mut().match_config.match_type = MatchType::Bo3;
+        assert!(hidden_from(runner.state(), P0).contains(&dragon));
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("conceding is legal");
+
+        let state = runner.state();
+        assert_eq!(
+            state.match_phase,
+            MatchPhase::BetweenGames,
+            "reach: the match goes on"
+        );
+        assert_eq!(state.objects[&dragon].zone, Zone::Hand);
+        assert_eq!(state.objects[&dragon].name, "Shivan Dragon");
+        assert!(!hidden_from(state, P0).contains(&dragon));
+        // CR 402.3: P0 never saw this hand.
+        assert_eq!(
+            filter_state_for_viewer(state, P0).objects[&dragon].name,
+            HIDDEN_CARD_NAME
+        );
+    }
+
     #[test]
     fn discard_picker_projects_choices_and_keeps_its_resume_event_in_the_save() {
         use crate::game::scenario_db::GameScenarioDbExt;

@@ -5816,7 +5816,7 @@ mod oversized_publication {
         runner.state().clone()
     }
 
-    async fn install(table: &NativeTable, state: GameState, ai: &[PlayerId]) {
+    pub(super) async fn install(table: &NativeTable, state: GameState, ai: &[PlayerId]) {
         let ai = ai.to_vec();
         let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
             .await
@@ -9230,5 +9230,93 @@ fn pt_publication_keeps_rules_through_native_frames() {
             );
         }
         table.server.abort();
+    });
+}
+
+/// Opens a new socket for `player` and returns the `GameStarted` frame that answers their
+/// reconnect.
+async fn reconnect_frame(table: &NativeTable, player: PlayerId) -> serde_json::Value {
+    let mut socket = connect_and_hello(table.url.clone()).await;
+    send_test_message(
+        &mut socket,
+        &ClientMessage::Reconnect {
+            game_code: table.key.game_code.clone(),
+            player_token: table.tokens[usize::from(player.0)].clone(),
+            full_key: table.key.clone(),
+        },
+        false,
+    )
+    .await;
+    loop {
+        let frame = receive_command_frame(&mut socket).await;
+        match frame["type"].as_str() {
+            Some("GameStarted") => return frame,
+            Some("Error") => panic!("{player:?} was refused: {frame}"),
+            _ => {}
+        }
+    }
+}
+
+/// CR 800.4a: the cards of a player who left are out of the game. Whoever reconnects afterwards
+/// is sent the whole state again, and it must not name the leaver's hand or library (CR 402.3,
+/// CR 401.2). The leaver still reads their own cards.
+#[test]
+fn reconnecting_after_a_concession_does_not_reveal_the_leavers_hidden_cards() {
+    run_async_test(|| async {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (name, zone) in [
+            ("Shivan Dragon", Zone::Hand),
+            ("Serra Angel", Zone::Library),
+            ("Craw Wurm", Zone::Graveyard),
+        ] {
+            scenario.add_real_card(P1, name, zone, &db);
+        }
+        let state = scenario.build().state().clone();
+        let table = NativeTable::with_player_count(GameExecutor::new(NonZeroUsize::MIN), 3).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(60), async {
+            let mut remaining = table.connect(P0).await;
+            let mut leaver = table.connect(P1).await;
+            oversized_publication::install(&table, state, &[]).await;
+            send_test_message(&mut leaver, &ClientMessage::Concede, false).await;
+            loop {
+                let frame = receive_command_frame(&mut remaining).await;
+                match frame["type"].as_str() {
+                    Some("StateUpdate")
+                        if frame["data"]["eliminated_players"] == serde_json::json!([P1]) =>
+                    {
+                        break;
+                    }
+                    Some("ActionFailed" | "Error") => panic!("the concession failed: {frame}"),
+                    _ => {}
+                }
+            }
+            leaver.close(None).await.unwrap();
+            remaining.close(None).await.unwrap();
+
+            let to_leaver = reconnect_frame(&table, P1).await.to_string();
+            for name in ["Shivan Dragon", "Serra Angel", "Craw Wurm"] {
+                assert!(to_leaver.contains(name), "the leaver reads their {name}");
+            }
+            let to_remaining = reconnect_frame(&table, P0).await.to_string();
+            assert!(
+                to_remaining.contains("Craw Wurm"),
+                "CR 400.2: the graveyard was public"
+            );
+            let leaks: Vec<_> = ["Shivan Dragon", "Serra Angel"]
+                .into_iter()
+                .filter(|name| to_remaining.contains(name))
+                .collect();
+            assert!(leaks.is_empty(), "P0 is sent {leaks:?}");
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("the concession and both reconnects finish");
     });
 }

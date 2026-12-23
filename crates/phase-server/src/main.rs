@@ -28078,6 +28078,180 @@ mod state_transport_derived_tests {
     use engine::types::identifiers::ObjectId;
     use engine::types::phase::Phase;
 
+    /// A running Archenemy game: P0 against the heroes P1 and P2, who hold Shivan Dragon and
+    /// Serra Angel. It is P1's main phase, and P1 also holds `land`.
+    struct ArchenemyTable {
+        session: Arc<Mutex<GameSession>>,
+        key: server_core::FullSessionKey,
+        tokens: Vec<String>,
+        land: ObjectId,
+    }
+
+    async fn archenemy_table() -> ArchenemyTable {
+        use engine::game::{scenario::GameScenario, scenario_db::GameScenarioDbExt};
+        use engine::types::{format::FormatConfig, zones::Zone};
+
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let format = FormatConfig::archenemy();
+        let mut manager = SessionManager::new();
+        let (code, host) = manager
+            .create_game_n_players(
+                Default::default(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                Default::default(),
+                Some(format.clone()),
+            )
+            .unwrap();
+        let handle = manager.session(&code).unwrap();
+        let mut tokens = vec![host];
+        let mut scenario = GameScenario::new_with_format(format, 3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(PlayerId(1), "Shivan Dragon", Zone::Hand, &db);
+        scenario.add_real_card(PlayerId(2), "Serra Angel", Zone::Hand, &db);
+        let land = scenario.add_real_card(PlayerId(1), "Forest", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        {
+            let mut session = handle.lock().await;
+            for seat in 1..3 {
+                tokens.push(
+                    session
+                        .join_with_reservation(
+                            Default::default(),
+                            None,
+                            format!("Seat {seat}"),
+                            None,
+                        )
+                        .unwrap()
+                        .0,
+                );
+            }
+            session.state = runner.state().clone();
+        }
+        ArchenemyTable {
+            session: handle,
+            key: server_core::FullSessionKey {
+                game_code: code,
+                generation: 1,
+            },
+            tokens,
+            land,
+        }
+    }
+
+    /// The names of `cards` in what a spectator is sent on joining now, and in the update that
+    /// carries `events`.
+    fn names_sent_to_a_spectator(
+        session: &GameSession,
+        key: &server_core::FullSessionKey,
+        events: &[GameEvent],
+        cards: &[&str],
+    ) -> Vec<String> {
+        let joined = build_spectator_game_started_message(session).unwrap();
+        let update = build_spectator_state_update_message(
+            key,
+            &session.state,
+            events,
+            &[],
+            session.state_revision,
+        )
+        .unwrap();
+        [("GameStarted", joined), ("StateUpdate", update)]
+            .into_iter()
+            .flat_map(|(frame, message)| {
+                let json = serde_json::to_string(&message).unwrap();
+                cards
+                    .iter()
+                    .filter(move |card| json.contains(**card))
+                    .map(move |card| format!("{frame} names {card}"))
+            })
+            .collect()
+    }
+
+    /// What `player` is sent on reconnecting now.
+    fn game_started_json(session: &GameSession, player: PlayerId) -> String {
+        serde_json::to_string(&build_game_started_message(
+            session,
+            &DecisionSnapshot::from_state(&session.state),
+            player,
+            None,
+            vec![],
+        ))
+        .unwrap()
+    }
+
+    /// CR 808.5: teammates may review each other's hands. A spectator is on no team, so
+    /// CR 402.3 keeps every hand from them.
+    #[tokio::test]
+    async fn an_archenemy_spectator_is_sent_no_heros_hand() {
+        let table = archenemy_table().await;
+        let mut session = table.session.lock().await;
+        let card_id = session.state.objects[&table.land].card_id;
+        let result = session
+            .handle_action(
+                &table.tokens[1],
+                GameAction::PlayLand {
+                    object_id: table.land,
+                    card_id,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            session.state.objects[&table.land].zone,
+            engine::types::zones::Zone::Battlefield,
+            "reach: the hero played a land"
+        );
+        assert!(game_started_json(&session, PlayerId(2)).contains("Shivan Dragon"));
+        assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
+
+        let leaks = names_sent_to_a_spectator(
+            &session,
+            &table.key,
+            &result.1,
+            &["Shivan Dragon", "Serra Angel"],
+        );
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
+    /// CR 800.4a: a hero who concedes takes their hand out of the game. The spectator does not
+    /// get to read it on the way, neither in the state nor in the events.
+    #[tokio::test]
+    async fn an_archenemy_spectator_is_not_sent_the_hand_of_a_hero_who_concedes() {
+        let table = archenemy_table().await;
+        let mut session = table.session.lock().await;
+        let result = session
+            .handle_action(
+                &table.tokens[2],
+                GameAction::Concede {
+                    player_id: PlayerId(2),
+                },
+            )
+            .unwrap();
+        assert_eq!(session.state.eliminated_players, [PlayerId(2)]);
+        assert!(
+            !matches!(session.state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: the other hero plays on"
+        );
+        assert!(
+            serde_json::to_string(&result.1)
+                .unwrap()
+                .contains("Serra Angel"),
+            "reach: the engine's own events name the card that left"
+        );
+        assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
+
+        let leaks = names_sent_to_a_spectator(&session, &table.key, &result.1, &["Serra Angel"]);
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
+
     #[tokio::test]
     async fn parked_fizzle_is_private_until_delivery_on_every_shared_turn_frame() {
         use engine::game::{
