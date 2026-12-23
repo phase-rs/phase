@@ -699,6 +699,17 @@ fn trigger_added_to_a_copy_of_a_card_without_triggers_has_no_printed_origin() {
     assert_gone_at_the_end_step(board, token);
 }
 
+/// CR 707.9a: the same with Barkhide Troll ("This creature enters with a +1/+1
+/// counter on it."). A copy that enters with counters gets the added trigger
+/// after it has entered, in another place in the engine.
+#[test]
+fn trigger_added_to_a_copy_that_enters_with_counters_has_no_printed_origin() {
+    let (board, token) = heat_shimmer_copy("Barkhide Troll");
+    board.assert_size(token, 3, 3);
+    assert_eq!(printed_origins(board.state(), token), [None]);
+    assert_gone_at_the_end_step(board, token);
+}
+
 fn heat_shimmer_copy(creature: &str) -> (Board, ObjectId) {
     let mut s = scenario(2);
     let donor = s.add_real_card(P0, creature, Zone::Battlefield, db());
