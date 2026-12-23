@@ -127568,3 +127568,73 @@ fn tracked_set_member_picks_are_resolution_timed() {
         "{nodes:?}"
     );
 }
+
+/// CR 118.12a + CR 201.5: the characteristic amount of an "unless its controller
+/// has [source] deal damage to them equal to [amount]" alternative is accepted only
+/// when both the damage source and the amount name the ability's own source. The two
+/// refused texts are synthetic: no printed card has either shape. The nearest printed
+/// card to the first is Combustion Man (the positive control below); to the second,
+/// Pandemonium: "Whenever a creature enters, that creature's controller may have it
+/// deal damage equal to its power to any target of their choice."
+#[test]
+fn unless_have_deal_damage_equal_to_accepts_only_the_ability_source() {
+    let trigger_execute = |text: &str| {
+        let parsed = parse_printed(
+            "Combustion Man",
+            &["Creature"],
+            &["Human", "Assassin"],
+            text,
+        );
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!(
+                "{text}: expected exactly one trigger, got {:?}",
+                parsed.triggers
+            );
+        };
+        trigger
+            .execute
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| panic!("{text}: trigger must execute"))
+    };
+
+    let printed = trigger_execute(
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has Combustion Man deal damage to them equal to his power.",
+    );
+    let unless_pay = printed
+        .unless_pay
+        .as_ref()
+        .expect("Combustion Man must attach unless_pay");
+    let AbilityCost::EffectCost { effect } = &unless_pay.cost else {
+        panic!("expected EffectCost, got {:?}", unless_pay.cost);
+    };
+    assert!(
+        matches!(
+            effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Source,
+                        ..
+                    },
+                },
+                damage_source: None,
+                ..
+            }
+        ),
+        "expected damage equal to the source's power, got {effect:?}"
+    );
+
+    for text in [
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has Combustion Man deal damage to them equal to that creature's power.",
+        "Whenever Combustion Man attacks, destroy target permanent unless its controller has it deal damage to them equal to its power.",
+    ] {
+        let refused = trigger_execute(text);
+        assert!(
+            matches!(*refused.effect, Effect::Unimplemented { .. }),
+            "{text}: must stay Unimplemented, got {:?}",
+            refused.effect
+        );
+        assert_eq!(refused.unless_pay, None, "{text}");
+    }
+}
