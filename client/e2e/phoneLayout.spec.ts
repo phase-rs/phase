@@ -459,6 +459,11 @@ for (const { width, height } of PHONES) {
       }).toEqual([kept]);
     });
 
+    test("the game-over screen keeps a duel's one line of life on screen", async ({ page }) => {
+      await openScene(page, "gameover", 2);
+      await expectOnScreen(page, page.getByText(/^You:\s*40/), "lives");
+    });
+
     test("the game-over screen keeps its title, every player's life and all three buttons on screen", async ({ page }) => {
       await openScene(page, "gameover", 4);
       await expectOnScreen(page, page.getByRole("heading", { name: "VICTORY" }), "title");

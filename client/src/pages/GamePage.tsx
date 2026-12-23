@@ -63,7 +63,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
-import { isGameVictory, opposingLifeTotals } from "../viewmodel/gameResult";
+import { hasNoPublishedTotal, isGameVictory, opposingLifeTotals } from "../viewmodel/gameResult";
 import { filterLogByView } from "../viewmodel/logFormatting";
 import { joinSeatNames } from "../viewmodel/seatList";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
@@ -4260,16 +4260,19 @@ export function GameOverScreen({
               </p>
             ) : opposing.length > 0 && (
               <ul className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-base text-gray-200 sm:text-lg">
-                {[...(playerLife === null ? [] : [[activePlayerId]]), ...opposing].map((seats) => (
-                  <li key={seats[0]} className="flex max-w-full gap-1.5">
-                    <span className="min-w-0 break-words">
-                      {t("gamePage.gameOver.seatLabel", {
-                        name: joinSeatNames(seats.map((seat) => getPlayerDisplayName(seat, activePlayerId)), i18n.language),
-                      })}
-                    </span>
-                    <span className="shrink-0 font-bold text-white">{lifeOf(seats[0])}</span>
-                  </li>
-                ))}
+                {[...(playerLife === null ? [] : [[activePlayerId]]), ...opposing].map((seats) => {
+                  const name = joinSeatNames(seats.map((seat) => getPlayerDisplayName(seat, activePlayerId)), i18n.language);
+                  const unknown = gameState !== null && hasNoPublishedTotal(gameState, seats[0]);
+                  return (
+                    <li key={seats[0]} className="flex max-w-full gap-1.5">
+                      {/* A side with no total shows its names alone, not a label awaiting a number. */}
+                      <span className="min-w-0 break-words">
+                        {unknown ? name : t("gamePage.gameOver.seatLabel", { name })}
+                      </span>
+                      {!unknown && <span className="shrink-0 font-bold text-white">{lifeOf(seats[0])}</span>}
+                    </li>
+                  );
+                })}
               </ul>
             )}
             {(turnCount > 0 || gameDuration !== null) && (

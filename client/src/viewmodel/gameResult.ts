@@ -27,6 +27,13 @@ export function opposingLifeTotals(state: GameState, seat: PlayerId): PlayerId[]
   return totals;
 }
 
+/** Whether the engine publishes no total for `player`'s side: a team that shares its life and is out. Each
+ * seat's stored life is then only that seat's share of it, so there is no figure to show. */
+export function hasNoPublishedTotal(state: GameState, player: PlayerId): boolean {
+  return sharesLife(state, player)
+    && !state.derived?.shared_life?.some((side) => side.members.includes(player));
+}
+
 /** Winner-only deliveries can leave the last in-play snapshot installed. Its
  * teammate projection includes eliminated seats, just like the final winners. */
 export function isGameVictory(

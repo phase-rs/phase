@@ -246,7 +246,7 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID });
     setGameStoreForTest({
       gameState: gameStateFactory
-        .withPlayers(...[0, 1, 2, 3].map((id) => ({ id, life: 0, is_eliminated: true })))
+        .withPlayers(...[-15, 15, 4, -4].map((life, id) => ({ id, life, is_eliminated: true })))
         .gameOver(null).build({
           format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
           // With no side left in, the engine sends neither a pool nor an individual starting total.
@@ -257,7 +257,29 @@ describe("GameOverScreen — reviewing the board after the game", () => {
         }),
     });
     renderResult("spectate");
-    expect(await lines()).toEqual(["Opp 1 and Opp 2:0", "Opp 3 and Opp 4:0"]);
+    // Each seat stores only its share of the 0 its team ended on, and the engine publishes no total for either.
+    expect(await lines()).toEqual(["Opp 1 and Opp 2", "Opp 3 and Opp 4"]);
+  });
+
+  it("names a team that is out with no total, beside the total of the team still in", async () => {
+    useMultiplayerStore.setState({ activePlayerId: SPECTATOR_PLAYER_ID });
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(
+          { id: 0, life: 9 }, { id: 1, life: 8 },
+          { id: 2, life: -15, is_eliminated: true }, { id: 3, life: 15, is_eliminated: true },
+        )
+        .gameOver(0).build({
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+          derived: {
+            game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+            shared_life: [{ current: 17, starting: 30, members: [0, 1] }],
+            life_projections: { 0: { tier: "Mid" }, 1: { tier: "Mid" }, 2: { tier: "Low" }, 3: { tier: "Low" } },
+          },
+        }),
+    });
+    renderResult("spectate");
+    expect(await lines()).toEqual(["Opp 1 and Opp 2:17", "Opp 3 and Opp 4"]);
   });
 
   it("shows no totals from a board that is not the final one", async () => {
