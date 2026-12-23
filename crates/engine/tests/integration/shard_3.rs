@@ -524,6 +524,7 @@ mod issue_11862_land_manual_mana_ability_payment;
 mod issue_11931_resolution_choice_continuation_triggers;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
+mod issue_12204_threshold_additional_anthem;
 mod issue_1297_venture_initiative_triggers;
 mod issue_1299_ugin_labyrinth_imprint_mana;
 mod issue_1301_cauldron_of_essence_sacrifice_target;
