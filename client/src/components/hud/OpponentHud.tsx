@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { PlayerLatency } from "./PlayerLatency.tsx";
 
 import type { PlayerId } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { lifeBarModel } from "../../viewmodel/lifeBar.ts";
@@ -222,7 +223,7 @@ export function OpponentHud({
   ]);
 
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canActForWaitingState = useCanActForWaitingState();
   // `null` = the engine is not asking THIS client to click a target; `[]` = it is
   // asking but nothing is legal yet. `isTargeting` needs that distinction, which

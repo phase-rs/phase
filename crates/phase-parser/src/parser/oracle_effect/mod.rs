@@ -17412,6 +17412,7 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
             destination,
             tapped,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     }
 
@@ -17497,8 +17498,8 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
 /// [X]'s spellbook [+ destination]" and "conjure a random card from [X]'s spellbook
 /// [+ destination]". Both are the same take-one-card-from-the-spellbook operation as
 /// `draft a card from [X]'s spellbook`, so both map to `Effect::DraftFromSpellbook` — the
-/// resolver reads the spellbook list from the source object, so the printed source name in
-/// the text is irrelevant. The clause tail must be fully consumed (mirroring
+/// card data supplies the spellbook list, so the printed source name in the text is
+/// irrelevant. The clause tail must be fully consumed (mirroring
 /// `try_parse_spellbook_draft`) so an unmodeled rider falls through to `Unimplemented`
 /// rather than parsing to a subtly wrong effect.
 ///
@@ -17547,6 +17548,7 @@ fn try_parse_conjure_from_spellbook(tp: TextPair) -> Option<Effect> {
         destination,
         tapped,
         selection,
+        book: None,
     })
 }
 
