@@ -995,7 +995,7 @@ fn an_older_recording_does_not_solve_a_mirage_mirror_copy_of_a_case() {
     }
 }
 
-/// Recordings from before replay format version 13 marked whichever Case had the id when the
+/// Recordings from before replay format version 14 marked whichever Case had the id when the
 /// trigger resolved, here the one that Flicker of Fate returned.
 #[test]
 fn an_older_recording_solves_a_flickered_case() {

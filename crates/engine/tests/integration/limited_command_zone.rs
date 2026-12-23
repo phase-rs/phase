@@ -38,7 +38,7 @@ use engine::game::visibility::{
 use engine::types::ability::{
     ChosenAttribute, ControllerRef, StaticDefinition, TargetFilter, TypedFilter,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, MulliganChoice};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
@@ -50,6 +50,7 @@ use engine::types::interaction::{
     InteractionReasonCode, InteractionResponse, InteractionResponseSpec, InteractionRoleCode,
     InteractionSessionId, InteractionSubmission,
 };
+use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -347,27 +348,65 @@ fn limited_command_zone_cards_loaded_separately_from_main_deck() {
 
 #[test]
 fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
-    let mut state = priority_state();
+    let mut state = GameState::new_two_player(7);
     load_limited_decks(
         &mut state,
         vec![conspiracy_card_face("Brago's Favor", true)],
         vec![],
     );
-
     let brago_id = state.command_zone[0];
-    choose_names(&mut state, brago_id, &["Grizzly Bears"]);
-    assert!(state.objects[&brago_id].face_down);
+    let started = start_game_with_starting_player(&mut state, P0);
+    let mut runner = GameRunner::from_state(state);
+
+    // CR 702.106a: choosing the name for a face-down conspiracy is secret.
     assert_eq!(
-        state.objects[&brago_id].secret_chosen_names,
-        vec!["Grizzly Bears".to_string()]
+        runner.state().waiting_for,
+        WaitingFor::SecretAgendaChoice {
+            player: P0,
+            object_id: brago_id,
+            name_count: 1,
+        }
     );
+    let chosen = runner
+        .act(names(&["Grizzly Bears"]))
+        .expect("choose agenda name");
+    let brago = &runner.state().objects[&brago_id];
+    assert!(brago.face_down);
+    assert_eq!(brago.secret_chosen_names, ["Grizzly Bears"]);
+    assert!(brago.chosen_attributes.is_empty());
+
+    let mut before_reveal = started.log_entries;
+    before_reveal.extend(chosen.log_entries);
+    for _ in 0..2 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        let kept = runner
+            .act(GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            })
+            .expect("keep the opening hand");
+        before_reveal.extend(kept.log_entries);
+    }
     assert!(
-        state.objects[&brago_id].chosen_attributes.is_empty(),
-        "secret chosen name is not public before turn face up"
+        !before_reveal.iter().flat_map(|row| &row.segments).any(|segment| {
+            let text = match segment {
+                LogSegment::CardName { object_id, .. } if *object_id == brago_id => return true,
+                LogSegment::CardName { name, .. } | LogSegment::Text(name) => name,
+                _ => return false,
+            };
+            text.contains("Brago's Favor") || text.contains("Grizzly Bears")
+        }),
+        "even unfiltered log rows must not expose the hidden agenda before reveal: {before_reveal:?}"
     );
 
-    // CR 702.106c / CR 116.2j / CR 905.4a: candidate offer is available during priority
-    let actions = legal_actions(&state);
+    // CR 702.106c / CR 116.2j / CR 905.4a: candidate offer is available during priority.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let actions = legal_actions(runner.state());
     assert!(
         actions.iter().any(
             |a| matches!(a, GameAction::TurnFaceUp { object_id, .. } if *object_id == brago_id)
@@ -375,7 +414,6 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
         "face-down conspiracy is offered as turn-face-up legal action"
     );
 
-    let mut runner = GameRunner::from_state(state);
     let result = runner
         .act(GameAction::TurnFaceUp {
             object_id: brago_id,
@@ -386,9 +424,34 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
     // CR 702.106c: turning it face up publicly reveals the chosen name.
     assert!(result.events.iter().any(|event| matches!(
         event,
-        GameEvent::CardNamed { source_id, name, .. }
-            if *source_id == Some(brago_id) && name == "Grizzly Bears"
+        GameEvent::CardNamed { player_id: P0, source_id: Some(source), name }
+            if *source == brago_id && name == "Grizzly Bears"
     )));
+    let rows: Vec<_> = result
+        .log_entries
+        .iter()
+        .filter(|entry| {
+            matches!(entry.segments.get(1), Some(LogSegment::Text(text)) if text == " names ")
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected one card-naming row on reveal: {rows:?}");
+    };
+    assert_eq!(row.category, LogCategory::Special);
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                name: "Player 1".into(),
+                player_id: P0,
+            },
+            LogSegment::Text(" names ".into()),
+            LogSegment::Text("Grizzly Bears".into()),
+        ],
+        "the conspiracy was hidden before this action; its own reveal row names it"
+    );
 
     // Face down status is cleared
     let brago_after = &runner.state().objects[&brago_id];

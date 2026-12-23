@@ -2377,6 +2377,18 @@ fn deliver_simultaneous_batch(
                 member.merged_departure = Some(departure);
             }
         }
+        // CR 614.12 + CR 614.13a: capture the pre-entry battlefield once for
+        // delivery-time consumers (Devour, dynamic as-enters counters, Clone)
+        // before any member enters. Entry conditions are decided during staged
+        // approval before delivery begins.
+        if reqs.iter().all(|req| req.to == Zone::Battlefield) {
+            staged.population_devour_snapshot =
+                crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+                    state,
+                    reqs.iter().map(|req| req.object_id),
+                    Zone::Battlefield,
+                );
+        }
         Some(staged)
     } else {
         if let Some(departure) = merged_departure {
@@ -2417,17 +2429,21 @@ fn deliver_simultaneous_batch(
         None
     };
     let destination = reqs.first().map(|r| r.to);
-    // CR 614.12 + CR 614.1c: a simultaneous battlefield batch (Dig kept cards)
-    // snapshots the pre-entry battlefield before its first member enters. The
-    // batch frame owns the snapshot from the start, so a replacement pause
-    // re-parks it (see `stash_batch_tail`) and the resume never re-captures it.
-    let pre_entry_battlefield = crate::game::engine_replacement::pre_entry_snapshot_for_entry(
-        state,
-        reqs.iter()
-            .filter(|request| request.to == Zone::Battlefield)
-            .map(|request| request.object_id),
-        Zone::Battlefield,
-    );
+    // CR 614.12 + CR 614.1c: an unstaged simultaneous battlefield batch
+    // snapshots the pre-entry battlefield before its first member enters. A
+    // staged batch carries its delivery-time snapshot on `staged` instead so
+    // `deliver_staged_batch_entry` keeps `BatchDeliveryParking::NewChild`.
+    let pre_entry_battlefield = if staged_entry.is_none() {
+        crate::game::engine_replacement::pre_entry_snapshot_for_entry(
+            state,
+            reqs.iter()
+                .filter(|request| request.to == Zone::Battlefield)
+                .map(|request| request.object_id),
+            Zone::Battlefield,
+        )
+    } else {
+        None
+    };
     let parking = if pre_entry_battlefield.is_some() {
         state
             .resolution_stack
@@ -2462,17 +2478,34 @@ fn deliver_simultaneous_batch(
         BatchDeliveryParking::NewChild
     };
     let owns_pre_entry_snapshot = matches!(parking, BatchDeliveryParking::ReparkOwner(_));
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        parking,
-        staged_entry,
-        staged_parent,
-        completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if owns_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                parking,
+                staged_entry,
+                staged_parent,
+                completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            parking,
+            staged_entry,
+            staged_parent,
+            completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(mut logical_zone_change_group) => {
             if owns_pre_entry_snapshot {
                 // The simultaneous entry is over; the snapshot ends with it.
@@ -2987,19 +3020,21 @@ fn deliver_batch(
 /// CR 616.1: whether `move_arranged_batch_then` admits a request group to the
 /// staged common-approval lifecycle.
 ///
-/// This gate admits only Graveyard moves and positioned Library moves; exempt
-/// causes remain excluded. Component-family children may enter through
+/// This gate admits Graveyard moves, positioned Library moves, and groups of two
+/// or more cards that all enter the battlefield (Genesis Ultimatum), whose entry
+/// replacements are decided before any of them enters (CR 614.12). Exempt causes
+/// remain excluded. Component-family children may enter through
 /// `move_arranged_batch_then`; other linked child families retain legacy delivery.
-/// This is not the admission policy of `deliver_staged_change_zone_batch`, which
-/// also admits Battlefield entries such as Twilight's Call and Devour cohorts.
+/// Targeted and mass `ChangeZone` entries such as Twilight's Call are staged by
+/// `deliver_staged_change_zone_batch` instead.
 fn staged_batch_admission(state: &GameState, reqs: &[ZoneMoveRequest]) -> bool {
     !reqs.is_empty()
         && reqs
             .iter()
             .all(|req| state.objects.contains_key(&req.object_id))
-        && reqs.iter().all(|req| {
+        && (reqs.iter().all(|req| {
             req.to == Zone::Graveyard || (req.to == Zone::Library && req.placement.is_some())
-        })
+        }) || (reqs.len() >= 2 && reqs.iter().all(|req| req.to == Zone::Battlefield)))
         && !reqs.iter().any(|req| req.cause.is_exempt())
         // CR 701.20b + CR 701.20d: a batch that reorders a card already in the library keeps
         // main's per-member delivery, which reorders it in announcement order through the
@@ -3117,6 +3152,23 @@ fn new_staged_batch(
         .enumerate()
         .map(|(index, req)| new_staged_member(state, index, req))
         .collect();
+    // CR 614.12 + CR 616.1: capture each player's life state before the first
+    // choice of a multi-member battlefield entry so a life payment on one
+    // co-entrant (e.g. a shock land) does not change entry replacement
+    // conditions on another co-entrant (e.g. Lakeside Shack).
+    let pre_choice_player_life =
+        if reqs.len() >= 2 && reqs.iter().any(|req| req.to == Zone::Battlefield) {
+            state
+                .players
+                .iter()
+                .map(|p| crate::types::game_state::PreChoicePlayerLife {
+                    player: p.id,
+                    life: p.life,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     StagedBatchDelivery {
         stage: BatchDeliveryStage::Approving,
         members,
@@ -3127,6 +3179,7 @@ fn new_staged_batch(
         population_devour_snapshot: None,
         replacement_destructions: Vec::new(),
         deferred_library_shuffles: Vec::new(),
+        pre_choice_player_life,
         destruction_member_index: None,
     }
 }
@@ -3466,6 +3519,50 @@ fn admit_replacement_destructions(state: &GameState, owner: &mut PendingBatchDel
     withdrew_held_decision
 }
 
+/// CR 614.12: the pre-entry facts (battlefield snapshot and pre-choice life
+/// totals) a staged battlefield batch owns, or `None` when it owns neither.
+fn detached_entry_of(
+    staged: Option<&StagedBatchDelivery>,
+) -> Option<crate::types::game_state::DetachedStagedEntry> {
+    let staged = staged.filter(|staged| {
+        !staged.pre_choice_player_life.is_empty() || staged.population_devour_snapshot.is_some()
+    })?;
+    Some(crate::types::game_state::DetachedStagedEntry {
+        members: staged
+            .members
+            .iter()
+            .map(|member| member.identity.object_id)
+            .collect(),
+        pre_choice_player_life: staged.pre_choice_player_life.clone(),
+        pre_entry_battlefield: staged.population_devour_snapshot.clone(),
+    })
+}
+
+/// CR 614.12: publish `entry` while the scheduler consults, rechecks or
+/// delivers its batch's members with the owner off `resolution_stack`. A batch
+/// that owns no pre-entry facts leaves an enclosing entry's published.
+fn with_detached_staged_entry<R>(
+    state: &mut GameState,
+    entry: Option<crate::types::game_state::DetachedStagedEntry>,
+    f: impl FnOnce(&mut GameState) -> R,
+) -> R {
+    let Some(mut entry) = entry else {
+        return f(state);
+    };
+    let outer = state.detached_staged_entry.take();
+    // An active snapshot is never re-captured (`pre_entry_snapshot_for_entry`),
+    // so a batch nested in one reads the enclosing entry's.
+    if entry.pre_entry_battlefield.is_none() {
+        entry.pre_entry_battlefield = outer
+            .as_deref()
+            .and_then(|outer| outer.pre_entry_battlefield.clone());
+    }
+    state.detached_staged_entry = Some(Box::new(entry));
+    let result = f(state);
+    state.detached_staged_entry = outer;
+    result
+}
+
 /// CR 400.6: detached consultation hands child work back to the same owner.
 fn consult_staged_replacements(
     state: &mut GameState,
@@ -3474,7 +3571,10 @@ fn consult_staged_replacements(
     consult: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
 ) -> ReplacementResult {
     let outer = state.replacement_destructions.replace(Box::default());
-    let result = consult(state, events);
+    let result =
+        with_detached_staged_entry(state, detached_entry_of(owner.staged.as_ref()), |state| {
+            consult(state, events)
+        });
     let output =
         std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
     owner
@@ -4090,7 +4190,8 @@ fn schedule_staged_decisions(
         let member = &staged.members[index];
         let identity = member.identity;
         let decision = member.held_decision.clone().expect("held");
-        if !reconsulted.contains(&identity) && !held_decision_stands(state, &decision) {
+        if !reconsulted.contains(&identity) && !held_decision_stands(state, Some(staged), &decision)
+        {
             reconsulted.push(identity);
             return reconsult_held_decision(state, owner, index, events);
         }
@@ -4140,7 +4241,11 @@ fn held_decision_is_void(state: &GameState, member: &StagedBatchMember) -> bool 
 /// only while that replacement would raise the same prompt now: the same
 /// eligible opponents, options or payable maximum
 /// (`held_entry_prompt_is_current`).
-fn held_decision_stands(state: &mut GameState, decision: &HeldReplacementDecision) -> bool {
+fn held_decision_stands(
+    state: &mut GameState,
+    staged: Option<&StagedBatchDelivery>,
+    decision: &HeldReplacementDecision,
+) -> bool {
     if !crate::game::players::is_alive(state, decision.chooser)
         || !replacement::replacement_event_survives(state, &decision.pending.proposed)
     {
@@ -4148,11 +4253,15 @@ fn held_decision_stands(state: &mut GameState, decision: &HeldReplacementDecisio
     }
     match &decision.prompt {
         HeldDecisionPrompt::Replacement => {
-            let published = state.pending_replacement.replace(decision.pending.clone());
-            let stands =
-                !replacement::pending_replacement_needs_reconsult(state, Some(decision.chooser));
-            state.pending_replacement = published;
-            stands
+            with_detached_staged_entry(state, detached_entry_of(staged), |state| {
+                let published = state.pending_replacement.replace(decision.pending.clone());
+                let stands = !replacement::pending_replacement_needs_reconsult(
+                    state,
+                    Some(decision.chooser),
+                );
+                state.pending_replacement = published;
+                stands
+            })
         }
         HeldDecisionPrompt::Raised(prompt) => {
             replacement::held_entry_prompt_is_current(state, &decision.pending, prompt)
@@ -4832,7 +4941,7 @@ pub(crate) fn publish_selected_staged_decision(
         .held_decision
         .clone()
         .expect("held");
-    if !held_decision_stands(state, &decision) {
+    if !held_decision_stands(state, owner.staged.as_ref(), &decision) {
         // The chosen decision changed since it was held: consult it again in
         // place. CR 101.4c: what is left of it for the same player is the
         // decision they chose to make first, so it is asked now; anything else
@@ -6111,6 +6220,29 @@ fn deliver_staged_members(
     owner: &mut PendingBatchDeliveries,
     events: &mut Vec<GameEvent>,
 ) -> StagedStop {
+    // CR 614.12 + CR 707.5: a permanent entering as a copy reads the entry
+    // replacements it copied during delivery, against the same pre-entry facts
+    // its co-entrants were approved on.
+    let entry = detached_entry_of(owner.staged.as_ref());
+    let owns_snapshot = entry
+        .as_ref()
+        .is_some_and(|entry| entry.pre_entry_battlefield.is_some());
+    with_detached_staged_entry(state, entry, |state| {
+        if owns_snapshot {
+            crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+                deliver_staged_members_inner(state, owner, events)
+            })
+        } else {
+            deliver_staged_members_inner(state, owner, events)
+        }
+    })
+}
+
+fn deliver_staged_members_inner(
+    state: &mut GameState,
+    owner: &mut PendingBatchDeliveries,
+    events: &mut Vec<GameEvent>,
+) -> StagedStop {
     let segment_start = events.len();
     if owner.paused_current.is_none()
         && owner.staged.as_ref().is_some_and(|staged| {
@@ -6536,7 +6668,16 @@ fn deliver_staged_batch_entry(
     let member_stack_start = state.resolution_stack.capture_child_boundary();
     match run_staged_batch(state, &mut owner, events, run_start) {
         StagedStop::Paused | StagedStop::Arranging => {
-            let parked = state.park_batch_delivery_for_paused_member(owner, member_stack_start);
+            let parked = if owner.destination == Zone::Battlefield
+                && owner
+                    .staged
+                    .as_ref()
+                    .is_some_and(|staged| staged.stage == BatchDeliveryStage::Delivering)
+            {
+                state.park_staged_batch_owner_below_children(owner, member_stack_start)
+            } else {
+                state.park_batch_delivery_for_paused_member(owner, member_stack_start)
+            };
             BatchDeliveryResult::NeedsChoice(parked)
         }
         StagedStop::Delivered => {
@@ -7563,7 +7704,9 @@ fn settle_held_decisions_after_departure(
         let Some(decision) = member.held_decision.as_deref() else {
             continue;
         };
-        if held_decision_is_void(state, member) || !held_decision_stands(state, decision) {
+        if held_decision_is_void(state, member)
+            || !held_decision_stands(state, Some(staged), decision)
+        {
             fallen.push(index);
         }
     }
@@ -8552,23 +8695,43 @@ pub(crate) fn drain_pending_batch_deliveries(state: &mut GameState, events: &mut
             .record_delivery_completion(paused_current.member.object_id, terminal_completion)
             .expect("resumed batch member records its exact terminal outcome");
     }
+    let has_pre_entry_snapshot = state
+        .active_batch_delivery()
+        .is_some_and(|batch| batch.pre_entry_battlefield.is_some());
     let group_id = logical_zone_change_group.logical_group_id;
     let owner = state
         .resolution_stack
         .capture_retained_batch_owner(group_id)
         .expect("resumed batch captures its active owner before delivery");
     let mut completion = completion;
-    match deliver_batch(
-        state,
-        reqs,
-        logical_zone_change_group,
-        BatchDeliveryParking::ReparkOwner(owner),
-        None,
-        None,
-        &mut completion,
-        component_delivery_parent.as_ref(),
-        events,
-    ) {
+    let delivery_result = if has_pre_entry_snapshot {
+        crate::game::pre_entry_view::with_pre_entry_snapshot_board_cache(state, |state| {
+            deliver_batch(
+                state,
+                reqs,
+                logical_zone_change_group,
+                BatchDeliveryParking::ReparkOwner(owner),
+                None,
+                None,
+                &mut completion,
+                component_delivery_parent.as_ref(),
+                events,
+            )
+        })
+    } else {
+        deliver_batch(
+            state,
+            reqs,
+            logical_zone_change_group,
+            BatchDeliveryParking::ReparkOwner(owner),
+            None,
+            None,
+            &mut completion,
+            component_delivery_parent.as_ref(),
+            events,
+        )
+    };
+    match delivery_result {
         BatchDeliveryResult::Done(logical_zone_change_group) => {
             state
                 .resolution_stack
@@ -18951,6 +19114,7 @@ mod staged_batch_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -20753,6 +20917,7 @@ mod staged_batch_tests {
             asking,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {

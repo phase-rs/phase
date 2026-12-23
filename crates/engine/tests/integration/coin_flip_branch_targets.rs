@@ -77,7 +77,7 @@ fn flips(events: &[GameEvent]) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => {
+            GameEvent::CoinFlipped { player_id, won, .. } => {
                 assert_eq!(*player_id, P0);
                 Some(*won)
             }
@@ -1870,7 +1870,7 @@ fn empty_coin_binding_scenario(
                     .prevention_shield(PreventionAmount::All)
                     .valid_card(TargetFilter::SelfRef),
             ),
-            target: TargetFilter::ParentTarget,
+            target: TargetFilter::ParentTarget.into(),
         },
         EmptyCoinRider::Saddle => Effect::BecomeSaddled {
             target: TargetFilter::ParentTarget,
@@ -2992,6 +2992,7 @@ fn repeated_bound_branch_recomputes_counter_quantity_from_a_pristine_template() 
             } else {
                 CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 3 },
+                    call: Default::default(),
                 }
             },
             win_effect: Some(Box::new(AbilityDefinition::new(
@@ -4194,7 +4195,7 @@ fn cross_controller_activated_copy_rebinds_each_branch_without_mutating_original
         let actual: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect();

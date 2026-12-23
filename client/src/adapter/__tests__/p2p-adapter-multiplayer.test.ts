@@ -18,7 +18,7 @@ import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
-import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import { trackSeatActivations } from "../../components/board/seatActivation";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { retainTouchTracking, UN_TOUCH_ATTRIBUTE, UN_TOUCH_INCARNATION_ATTRIBUTE } from "../../game/unTouch";
@@ -44,7 +44,7 @@ import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { kickerActions } from "./kickerFixture";
-import { declarationCases, declarationProjection } from "./buybackFixture";
+import { capturedDeclaration, declarationCases, declarationProjection, repeatableFrames } from "./buybackFixture";
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
@@ -1429,6 +1429,78 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.setAiDecisionDiagnosticsEnabled(true);
     }
     expect(mocks.setAiDecisionDiagnosticsEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("sounds a native host's own answered spell once, through the sidecar's correlated reply", async () => {
+    const [{ useGameStore }, { usePreferencesStore }, { processRemoteUpdate, abandonPendingDispatches }, { audioManager }] = await Promise.all([
+      import("../../stores/gameStore"), import("../../stores/preferencesStore"),
+      import("../../game/dispatch"), import("../../audio/AudioManager"),
+    ]);
+    nativeWebSocketMocks.real = true;
+    const { adapter, emitConnection } = makeNativeHost(2);
+    const fullKey = { game_code: "SOUND", generation: 1 };
+    const attach = async (pid: number) => {
+      await vi.waitFor(() => expect(AuditSocket.sockets).toHaveLength(pid + 1));
+      const socket = AuditSocket.sockets[pid];
+      await flushPromises(20);
+      socket.frame("ServerHello", { server_version: "0.0.0-test", build_commit: "testhash", protocol_version: PROTOCOL_VERSION, mode: "Full", command_correlation: "CommandIdV1" });
+      await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+      socket.frame("SessionAttached", { game_code: "SOUND", player_id: pid, player_token: `sound-native-${pid}`, full_key: fullKey });
+      for (const s of AuditSocket.sockets) s.frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
+    };
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    // Whole boards, as the sidecar sends: the presenter reads more of them than `remoteState` fills in.
+    const before = buildGameState({ turn_number: 1 });
+    const after = buildGameState({ turn_number: 2 });
+    try {
+      const init = adapter.initialize();
+      await attach(0);
+      await init;
+      const joining = joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: ["Plains"], sideboard: [] } } });
+      await attach(1);
+      await joining;
+      const start = adapter.initializeGame();
+      await vi.waitFor(() => expect(AuditSocket.sockets[0].sent.some((m) => m.type === "SeatMutate")).toBe(true));
+      for (const [pid, s] of AuditSocket.sockets.entries()) {
+        s.frame("GameStarted", { state_revision: 1, state: before, your_player: pid, full_key: fullKey });
+      }
+      AuditSocket.sockets[0].frame("PlayerSlotsUpdate", { slots: [], full_key: fullKey });
+      await start;
+      await flushPromises(30);
+
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+      const published: string[][] = [];
+      adapter.onEvent((event) => {
+        if (event.type !== "stateChanged") return;
+        published.push(event.events.map(({ type }) => type));
+        void processRemoteUpdate(event.snapshot, event.events, event.logEntries);
+      });
+      useGameStore.setState({ gameMode: "p2p-host", gameState: before, adapter });
+      const hostSocket = AuditSocket.sockets[0];
+      const answered = useGameStore.getState().dispatch({ type: "PassPriority" });
+      await vi.waitFor(() => expect(hostSocket.sent.some((m) => m.type === "Action")).toBe(true));
+      const commandId = hostSocket.sent.find((m) => m.type === "Action")!.command_id;
+      expect(commandId).toBeDefined();
+      const update = {
+        state_revision: 2, state: after, log_entries: [], full_key: fullKey,
+        events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+      };
+      AuditSocket.sockets[1].frame("StateUpdate", update);
+      hostSocket.frame("StateUpdate", update, commandId);
+      await answered;
+      // The bridge hands the revision to the host once every seat has it.
+      await vi.waitFor(() => expect(published).toEqual([["SpellCast"]]));
+      await vi.waitFor(() => expect(playSfx).toHaveBeenCalled());
+      // This suite fakes timers: run them on, so a second sound would be heard.
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast"]);
+    } finally {
+      playSfx.mockRestore();
+      abandonPendingDispatches();
+      useGameStore.getState().reset();
+      adapter.dispose();
+    }
   });
 
   it("keeps an in-flight Concede pending slot through reconnect and duplicate requests", async () => {
@@ -4679,6 +4751,32 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(rejected).toBeDefined();
     // And the spoofed action did NOT reach the engine.
     expect(mockSubmitAction).not.toHaveBeenCalled();
+  });
+
+  it.each(repeatableFrames)("forwards each captured declaration once for %s", async (name) => {
+    const { wait, view } = capturedDeclaration(name);
+    const { chooser } = declarationProjection(name);
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    for (const action of kickerActions) {
+      mocks.getState.mockResolvedValueOnce({
+        players: [], objects: {}, waiting_for: structuredClone(wait), derived: { choice_presentation: structuredClone(view) },
+      } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+      expect(wait.data.player).toBe(chooser);
+      expect(active.derived?.choice_presentation?.interaction_id).toBe(view!.interaction_id);
+      const before = mocks.submitAction.mock.calls.length;
+      const interactions = mocks.submitInteraction.mock.calls.length;
+      if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
+      else await guest.simulateData({ type: "action", senderPlayerId: chooser, action: structuredClone(action) });
+      expect(mocks.submitAction.mock.calls.slice(before)).toEqual([[action, chooser]]);
+      expect(mocks.submitInteraction.mock.calls.slice(interactions)).toEqual([]);
+    }
   });
 
   it.each([0, 1])("routes kicker declarations and cancellation from seat %i", async (seat) => {
@@ -8840,6 +8938,34 @@ describe("P2P wire-protocol version gate", () => {
     expect(admitting.emitted).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "reconnectFailed" }),
     );
+  });
+
+  it.each(["game_setup", "reconnect_ack"] as const)("repeatable_version %s", async (type) => {
+    for (const version of [WIRE_PROTOCOL_VERSION - 1, WIRE_PROTOCOL_VERSION + 1, undefined, WIRE_PROTOCOL_VERSION]) {
+      const guest = makeGuest(new FakeDataConnection(), undefined, type === "reconnect_ack" ? "prior-token" : undefined);
+      const prior = version === WIRE_PROTOCOL_VERSION - 1;
+      const { wait, view } = capturedDeclaration(prior ? "Capsize" : "SquadAgain");
+      if (prior && view?.question.type === "PayKeywordCost") {
+        view.question = { type: "PayKeywordCost", keyword: "Buyback", cost: view.question.cost } as never;
+      }
+      const state = { ...bestowState(), waiting_for: wait, derived: { choice_presentation: view } };
+      try {
+        await guest.adapter.initialize();
+        await guest.conn.simulateData({ ...setupFrameAt(version), type, state });
+        if (version === WIRE_PROTOCOL_VERSION) {
+          await guest.adapter.initializeGame();
+          expect((await guest.adapter.getState()).derived?.choice_presentation).toEqual(view);
+        } else {
+          await expect(guest.adapter.initializeGame()).rejects.toMatchObject({ code: "P2P_REJECTED" });
+          await expect(guest.adapter.getState()).rejects.toThrow("No game state available");
+          for (const event of ["playerIdentity", "stateChanged"]) {
+            expect(guest.emitted).not.toHaveBeenCalledWith(expect.objectContaining({ type: event }));
+          }
+        }
+      } finally {
+        guest.adapter.dispose();
+      }
+    }
   });
 
   it("requires the current wire version before adopting a Ward Blight prompt", async () => {

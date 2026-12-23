@@ -185,7 +185,7 @@ export function expectCleanPanel(m: PanelMeasure, { touch, handRow = true }: { t
       labelled(glyph.inside, `"${name}": glyph inside the button`).toBe(true);
       labelled(glyph.overlapsText, `"${name}": glyph does not cover text`).toBe(false);
     }
-    if (/^End turn/.test(button.text)) labelled(button.lineCount, "End turn stays on one line").toBe(1);
+    if (/^(End turn|Pass All)/.test(button.text)) labelled(button.lineCount, `${button.text} stays on one line`).toBe(1);
   }
   for (const button of shown) {
     const b = button.box!;
