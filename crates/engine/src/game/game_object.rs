@@ -2676,9 +2676,9 @@ impl GameObject {
         ));
     }
 
-    /// Appends one trigger that this object has but that no card prints, such
-    /// as the one CR 702.152a gives a permanent whose blitz cost was paid, and
-    /// rebuilds the live list from the base triggers.
+    /// Appends one trigger that is not a printed slot of any card, such as the
+    /// one CR 702.152a gives a permanent whose blitz cost was paid, and rebuilds
+    /// the live list from the base triggers.
     ///
     /// An explicit origin list gets `None` for it: an invented "this card,
     /// trigger number n" could name another trigger that the card really prints.

@@ -105,7 +105,7 @@ fn grant_dies_draw_trigger(obj: &mut GameObject) {
         }
         return;
     }
-    // No card prints this trigger, so an explicit origin list gets `None` for it.
+    // The grant is not a printed slot of any card, so an explicit origin list gets `None`.
     obj.push_synthesized_trigger(build_dies_draw_trigger());
 }
 

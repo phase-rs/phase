@@ -560,8 +560,8 @@ fn face_down_copy_dies(card: &str) {
 }
 
 /// CR 708.8: the same crash with a token copy of Goblin Bushwhacker. "When this
-/// creature enters, if it was kicked, ..." can never do anything on a token, so
-/// the engine drops it and no trigger is left.
+/// creature enters, if it was kicked, ..." can never do anything on a token that
+/// copies a permanent, so the engine drops it and no trigger is left.
 #[test]
 fn face_down_copy_of_a_kicker_creature_turns_face_up() {
     face_down_copy_turns_face_up("Goblin Bushwhacker", 0);
@@ -672,7 +672,7 @@ fn trigger_kept_behind_a_dropped_one_names_its_new_slot() {
 /// CR 702.152a: Kithkin Brinefarer conjures a duplicate of a drawn Gallant
 /// Fowlknight, and Henzie "Toolbox" Torre gives it blitz. The duplicate carries
 /// origins, so the added "When this permanent is put into a graveyard from the
-/// battlefield, draw a card" gets one too: none, because no card prints it.
+/// battlefield, draw a card" gets one too: `None`, because it is no card's printed slot.
 #[test]
 fn blitzed_duplicate_loads_and_draws_one_card() {
     let mut s = scenario(2);
@@ -729,8 +729,8 @@ fn blitzed_duplicate_loads_and_draws_one_card() {
 }
 
 /// An ordinary Ravenous Chupacabra cast for blitz has no list of origins: they
-/// are derived from the card, for the added trigger as well, although no card
-/// prints that one. The added trigger does not start a list. This keeps an
+/// are derived from the card, for the added trigger as well, although that one is
+/// not a printed slot. The added trigger does not start a list. This keeps an
 /// ordinary card as it was, on purpose.
 #[test]
 fn blitzed_printed_card_still_carries_no_origins() {
@@ -931,10 +931,15 @@ fn stuck_token_copy_with_a_granted_trigger_loads_and_attacks() {
         game.assert_size(token, 3, 3);
     }
     for game in assert_same_card(&board, &loaded, token) {
+        let modes: Vec<_> = game.state().objects[&token]
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition().mode.clone())
+            .collect();
         assert_eq!(
-            game.state().objects[&token].trigger_definitions.len(),
-            2,
-            "its own trigger and the granted one"
+            modes,
+            [TriggerMode::ChangesZone, TriggerMode::Attacks],
+            "its own enters trigger, then the granted attack trigger"
         );
     }
 }
@@ -982,8 +987,8 @@ fn assert_both_halves(board: &Board, room: ObjectId) {
 }
 
 /// An older fault, not a wish: restoring the printed text at load gives a Room
-/// only the half it shows, with or without a stuck save. When that is fixed,
-/// this has to become `assert_both_halves`.
+/// only the face its printed reference names, with or without a stuck save. When
+/// that is fixed, this has to become `assert_both_halves`.
 fn assert_load_lost_the_other_half(board: &Board, room: ObjectId) {
     let triggers = &board.state().objects[&room].base_trigger_definitions;
     assert_eq!(triggers.len(), 1);

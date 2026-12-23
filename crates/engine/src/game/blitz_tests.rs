@@ -205,7 +205,7 @@ fn dies_draw_trigger_draws_on_death() {
     );
 }
 
-/// CR 702.152a: no card prints the added dies-draw trigger. On a permanent that
+/// CR 702.152a: the added dies-draw trigger is no card's printed slot. On a permanent that
 /// carries a printed origin per trigger, its origin is `None`, not an invented
 /// "this card, trigger number n".
 ///
