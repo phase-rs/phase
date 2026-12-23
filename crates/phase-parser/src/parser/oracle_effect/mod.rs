@@ -9634,13 +9634,14 @@ fn try_parse_unless_player_have_deal_damage(
     Some(clause)
 }
 
+/// CR 201.5 + CR 700.7: "has <source> deal" where <source> is the ability's own
+/// source, by name ("~", Combustion Man) or as "this creature" (Barbarian Bully).
+fn parse_unless_damage_self_source(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this creature "), tag("~ ")))).parse(input)
+}
+
 fn parse_unless_player_have_deal_damage_cost(after_unless: &str) -> Option<AbilityCost> {
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("this creature "),
-        tag::<_, _, OracleError<'_>>("~ "),
-    ))
-    .parse(after_unless)
-    .ok()?;
+    let (rest, _) = parse_unless_damage_self_source(after_unless).ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>("deal ").parse(rest).ok()?;
     let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
     parse_deal_damage_to_them_tail(tail)?;
@@ -64849,7 +64850,8 @@ fn parse_deal_damage_to_them_tail(input: &str) -> Option<()> {
 /// CR 118.12a: "unless [that object's|its] controller has [~] deal N damage to
 /// them" (Blazing Salvo, Lava Blister, Molten Influence) or "unless that player
 /// has [~] deal N damage to them" (Skullscorch) — the payer may take the
-/// damage instead of the primary effect.
+/// damage instead of the primary effect. The amount may also be the source's own
+/// characteristic: "has ~ deal damage to them equal to his power" (Combustion Man).
 fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost, TargetFilter)> {
     let (rest, payer) = alt((
         value(
@@ -64877,13 +64879,32 @@ fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost
     ))
     .parse(after_unless)
     .ok()?;
-    let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
-        .parse(rest)
-        .ok()?;
-    // `take_until` leaves the matched delimiter on the input (" deal N ...").
-    let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
-    let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
-    parse_deal_damage_to_them_tail(tail)?;
+    // CR 118.12a + CR 608.2h: the amount may be the source's own characteristic,
+    // read when the damage is dealt. Accepted only when the named damage source is
+    // the ability's source (Combustion Man).
+    let characteristic = all_consuming(terminated(
+        preceded(
+            (
+                parse_unless_damage_self_source,
+                tag("deal damage to them equal to "),
+            ),
+            nom_quantity::parse_self_characteristic_ref,
+        ),
+        opt(tag(".")),
+    ))
+    .parse(rest);
+    let amount = if let Ok((_, qty)) = characteristic {
+        QuantityExpr::Ref { qty }
+    } else {
+        let (rest, _) = take_until::<_, _, OracleError<'_>>(" deal ")
+            .parse(rest)
+            .ok()?;
+        // `take_until` leaves the matched delimiter on the input (" deal N ...").
+        let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
+        let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
+        parse_deal_damage_to_them_tail(tail)?;
+        amount
+    };
     Some((
         AbilityCost::EffectCost {
             effect: Box::new(Effect::DealDamage {
