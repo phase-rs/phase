@@ -247,8 +247,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
                 <button
                   type="button"
                   className="game-scaled-chrome absolute bottom-1 left-4 z-30 bg-gray-900/90 border border-gray-500 rounded-sm px-1 py-0.5 text-[8px] font-bold text-gray-300 hover:bg-gray-700 hover:text-white cursor-pointer shadow-md"
-                  onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, 1)}
-                  onMouseLeave={isMobile ? undefined : () => inspectObject(objectId, 0)}
+                  onMouseEnter={isMobile ? undefined : () => inspectObject(objectId, obj.back_face?.name)}
+                  onMouseLeave={isMobile ? undefined : () => inspectObject(objectId)}
                 >
                   {t("card.dfc")}
                 </button>
