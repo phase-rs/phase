@@ -39,6 +39,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerCounterKind;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::statics::StaticMode;
+use crate::types::text_grammar::parse_typecycling_card_type_phrase;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
@@ -2967,19 +2968,16 @@ pub fn synthesize_reinforce(face: &mut CardFace) {
     face.abilities.extend(reinforce_abilities);
 }
 
-/// Convert a typecycling subtype string to a `TargetFilter` for library search.
+/// CR 702.29e: Convert a typecycling keyword's "[type]" to the `TargetFilter` its
+/// library search finds.
 ///
-/// Single subtypes (e.g., "Plains", "Forest") → subtype filter.
-/// "Basic Land" → supertype Basic + core type Land.
+/// A [type] spelled with card-type words, optionally led by a supertype — "Basic
+/// Land" (Ash Barrens), "Artifact Land" (Sojourner's Companion) — is read by the
+/// shared typed grammar. Any other [type] is read as a single subtype ("Plains", "Sliver").
 fn typecycling_subtype_to_filter(subtype: &str) -> TargetFilter {
-    if subtype == "Basic Land" {
-        TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
-            FilterProp::HasSupertype {
-                value: Supertype::Basic,
-            },
-        ]))
-    } else {
-        TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string()))
+    match parse_typecycling_card_type_phrase(&subtype.to_lowercase()) {
+        Some(card_types) => TargetFilter::Typed(card_types),
+        None => TargetFilter::Typed(TypedFilter::card().subtype(subtype.to_string())),
     }
 }
 
@@ -11943,6 +11941,159 @@ mod cycling_synthesis_tests {
         ));
         let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
         assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+    }
+
+    /// SHAPE: CR 702.29e — a typecycling [type] that is a combination of card
+    /// types and/or a supertype searches for a card with every named type; any
+    /// other [type] stays a single subtype.
+    #[test]
+    fn typecycling_type_combination_searches_for_every_named_type() {
+        fn search_filter(subtype: &str) -> TargetFilter {
+            let mut face = CardFace {
+                keywords: vec![Keyword::Typecycling {
+                    cost: ManaCost::generic(2),
+                    subtype: subtype.to_string(),
+                }],
+                ..CardFace::default()
+            };
+            synthesize_cycling(&mut face);
+            let ability = face.abilities.first().expect("typecycling ability");
+            match &*ability.effect {
+                Effect::SearchLibrary { filter, .. } => filter.clone(),
+                other => panic!("expected SearchLibrary, got {other:?}"),
+            }
+        }
+
+        // CR 205.2b: Sojourner's Companion finds a card that is both an artifact
+        // and a land.
+        assert_eq!(
+            search_filter("Artifact Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land))
+        );
+        // CR 205.4a: Ash Barrens finds a land with the basic supertype.
+        assert_eq!(
+            search_filter("Basic Land"),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                FilterProp::HasSupertype {
+                    value: Supertype::Basic,
+                },
+            ]))
+        );
+        // Eternal Dragon ("Plainscycling {2}") finds any card with the subtype.
+        assert_eq!(
+            search_filter("Plains"),
+            TargetFilter::Typed(TypedFilter::card().subtype("Plains".to_string()))
+        );
+    }
+
+    /// CR 702.29e: Production `build_oracle_face` reads Sojourner's Companion's
+    /// "Artifact landcycling {2}" as a typecycling keyword and synthesizes its
+    /// hand-activated search for an artifact land card, leaving no coverage gap.
+    #[test]
+    fn build_oracle_face_sojourners_companion_has_no_coverage_gap() {
+        use crate::database::mtgjson::AtomicIdentifiers;
+
+        let oracle = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+        let mtgjson = AtomicCard {
+            name: "Sojourner's Companion".to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            text: Some(oracle.to_string()),
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-test".to_string()),
+                scryfall_id: Some("sojourners-companion-test-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+
+        let face = build_oracle_face(&mtgjson, None);
+
+        let affinity = Keyword::Affinity(TypedFilter::new(TypeFilter::Artifact));
+        let typecycling = Keyword::Typecycling {
+            cost: ManaCost::generic(2),
+            subtype: "Artifact Land".to_string(),
+        };
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&affinity),
+            "Affinity for artifacts must be a keyword"
+        );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            face.keywords.contains(&typecycling),
+            "Artifact landcycling {{2}} must be a typecycling keyword"
+        );
+
+        let cycling: Vec<&AbilityDefinition> = face
+            .abilities
+            .iter()
+            .filter(|a| a.ability_tag == Some(AbilityTag::Cycling))
+            .collect();
+        assert_eq!(cycling.len(), 1, "exactly one cycling ability");
+        let cycling = cycling[0];
+        // CR 702.29a: a cycling ability functions only from its owner's hand.
+        assert_eq!(cycling.activation_zone, Some(Zone::Hand));
+        match &*cycling.effect {
+            Effect::SearchLibrary { filter, reveal, .. } => {
+                assert!(*reveal, "the found card is revealed");
+                assert_eq!(
+                    *filter,
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Land)
+                    )
+                );
+            }
+            other => panic!("expected SearchLibrary, got {other:?}"),
+        }
+        let put_in_hand = cycling.sub_ability.as_ref().expect("put in hand");
+        assert!(matches!(
+            &*put_in_hand.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                ..
+            }
+        ));
+        let shuffle = put_in_hand.sub_ability.as_ref().expect("shuffle");
+        assert!(matches!(&*shuffle.effect, Effect::Shuffle { .. }));
+
+        assert!(
+            !face
+                .abilities
+                .iter()
+                .any(|a| matches!(&*a.effect, Effect::Unimplemented { .. })),
+            "no printed line may become an Unimplemented ability"
+        );
+        assert!(
+            crate::game::coverage::card_face_gaps(&face).is_empty(),
+            "Sojourner's Companion must be fully supported, gaps: {:?}",
+            crate::game::coverage::card_face_gaps(&face)
+        );
     }
 
     /// Issue #629: Production `build_oracle_face` must synthesize cycling and
