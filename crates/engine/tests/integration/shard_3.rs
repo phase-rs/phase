@@ -157,6 +157,7 @@ mod end_combat_phase;
 mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
+mod engine_b_event_subjects;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
 mod enlightened_tutor_regression;
