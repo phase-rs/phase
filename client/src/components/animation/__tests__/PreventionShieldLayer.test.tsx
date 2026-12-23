@@ -28,6 +28,7 @@ describe("PreventionShieldLayer", () => {
   it("stays on its card while the card swings, and where the card was last once it is gone", () => {
     const card = document.createElement("div");
     card.setAttribute("data-permanent-card", "7");
+    Object.defineProperty(card, "offsetWidth", { value: 80 });
     let left = 100;
     card.getBoundingClientRect = () => new DOMRect(left, 200, 80, 60);
     document.body.append(card);
