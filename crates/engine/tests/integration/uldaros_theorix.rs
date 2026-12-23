@@ -20,6 +20,7 @@ use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::object_data::AttachTarget;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::{ObjectProvenanceEdit, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 /// Verbatim printed Oracle text for Uldaros Theorix (`FRA #159`).
@@ -2837,6 +2838,7 @@ fn uldaros_theorix_rejects_mind_grind_free_copy_and_casts_sibling() {
             .expect("Thieving Skydiver unkicked (MV 2) + Blaze (MV 1) = 3 <= 6");
 
         // Decline optional Kicker on Thieving Skydiver if offered, target P1 with Blaze, then resolve.
+        let mut blaze_copies_cast = 0;
         for _ in 0..40 {
             match &runner.state().waiting_for {
                 WaitingFor::OptionalCostChoice { .. } => {
@@ -2844,12 +2846,24 @@ fn uldaros_theorix_rejects_mind_grind_free_copy_and_casts_sibling() {
                         .act(GameAction::DecideOptionalCost { index: 1 })
                         .expect("cast Thieving Skydiver unkicked");
                 }
-                WaitingFor::TargetSelection { .. } => {
+                WaitingFor::TargetSelection { pending_cast, .. } => {
+                    assert_eq!(
+                        pending_cast.ability.chosen_x,
+                        Some(0),
+                        "CR 107.3b: the free Blaze copy must choose X = 0"
+                    );
+                    let copy_id = pending_cast.object_id;
                     runner
                         .act(GameAction::ChooseTarget {
                             target: Some(TargetRef::Player(P1)),
                         })
                         .expect("target P1 with Blaze");
+                    assert_eq!(
+                        runner.state().objects[&copy_id].cost_x_paid,
+                        Some(0),
+                        "CR 107.3b: the committed Blaze copy records X = 0"
+                    );
+                    blaze_copies_cast += 1;
                 }
                 WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
                     runner.act(GameAction::PassPriority).expect("pass priority");
@@ -2871,6 +2885,7 @@ fn uldaros_theorix_rejects_mind_grind_free_copy_and_casts_sibling() {
                     && runner.state().objects[&id].is_token),
             "CR 107.3b hostile sibling: Thieving Skydiver (no {{X}} in mana cost) must cast free unkicked as a token"
         );
+        assert_eq!(blaze_copies_cast, 1, "the Blaze copy must be cast");
         assert_eq!(
             runner.state().players[1].life,
             p1_life_before,
@@ -2989,6 +3004,23 @@ fn uldaros_theorix_casts_fertile_footsteps_for_three_and_refuses_giant() {
             WaitingFor::ModalFaceChoice { .. }
         ),
         "only Fertile Footsteps fits budget 6 (Giant MV 7 refused), so ModalFaceChoice must NOT open"
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::ObjectProvenance(command))
+                    if matches!(
+                        &command.edit,
+                        ObjectProvenanceEdit::Cast { old, new }
+                            if !old.cast_face_committed && new.cast_face_committed
+                    )
+            )),
+        "the automatic Fertile Footsteps election must journal its face commitment"
     );
 
     // Resolve Divination + Fertile Footsteps (handling SearchChoice for the basic Forest).

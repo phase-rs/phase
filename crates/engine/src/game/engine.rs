@@ -32610,10 +32610,11 @@ mod legacy_copy_announcement_tests {
     const YOUNG_PYROMANCER: &str =
         "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
 
-    /// Build a sorcery carrier that exiles a graveyard instant/sorcery, copies
-    /// it via `CopySpell`, and casts the stack copy during resolution via
-    /// `CastFromZone` so it enters the legacy `WaitingFor::CopyRetarget`
-    /// announcement walk (mirroring `copy_announcement_walk::add_copy_cast_carrier`).
+    /// Synthetic carrier for the legacy `CopyRetarget` announcement walk. The
+    /// nearest printed card is Mizzix's Mastery, which says "For each card exiled
+    /// this way, copy it, and you may cast the copy without paying its mana cost."
+    /// Mastery now uses `CastCopyOfCard`. This fixture constructs `CopySpell`
+    /// followed by `CastFromZone` to reach the older walk.
     fn add_legacy_copy_walk_carrier(scenario: &mut GameScenario) -> ObjectId {
         let mut exile_gy = crate::parser::oracle::parse_oracle_text(
             "Exile target instant or sorcery card from your graveyard.",

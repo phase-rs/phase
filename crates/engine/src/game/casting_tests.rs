@@ -66098,8 +66098,8 @@ fn build_oracle_face(
 /// alternative cost that includes X forces X = 0 and must be rejected across
 /// uncapped free casts, non-X energy alternative costs (Amped Raptor shape),
 /// and fixed-mana alternative costs, while paid `FullCost`, floorless `{X}`
-/// spells (Blaze), and variable-X non-mana alternative costs (Light Up the
-/// Night's flashback `RemoveCounter { REMOVE_COUNTER_COST_X }`) remain legal.
+/// spells (Blaze), and variable-X non-mana alternative costs (a
+/// constructed counter-removal cost) remain legal.
 #[test]
 fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
     use crate::types::ability::{ResolutionCastCost, REMOVE_COUNTER_COST_X};
@@ -66290,12 +66290,13 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
         );
     }
 
-    // (e) Unit verification of `ability_cost_includes_x`: Light Up the Night's
-    // flashback `RemoveCounter { REMOVE_COUNTER_COST_X }` returns true, while
+    // (e) Unit verification of `ability_cost_includes_x`: an explicitly
+    // constructed variable-X counter-removal cost is exempt from forced X = 0.
+    // It does not verify Light Up the Night's parsed flashback or payment.
     // Amped Raptor's `PayEnergy { SelfManaValue }` and Inside Information's
     // `PayLife { SelfManaValue }` return false.
     let (state, spell) = make_state_with_spell("Blaze", blaze_cost, blaze_text);
-    let light_up_flashback_residual = AbilityCost::RemoveCounter {
+    let variable_x_counter_cost = AbilityCost::RemoveCounter {
         counter_type: crate::types::CounterMatch::OfType(CounterType::Loyalty),
         count: REMOVE_COUNTER_COST_X,
         target: Some(TargetFilter::Typed(TypedFilter::new(
@@ -66304,8 +66305,8 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
         selection: crate::types::ability::CounterCostSelection::AmongObjects,
     };
     assert!(
-        casting_costs::ability_cost_includes_x(&state, spell, &light_up_flashback_residual),
-        "CR 107.3b: variable-X non-mana cost (Light Up the Night flashback) includes X"
+        casting_costs::ability_cost_includes_x(&state, spell, &variable_x_counter_cost),
+        "CR 107.3b: a variable-X counter-removal cost includes X"
     );
     assert!(
         !casting_costs::ability_cost_includes_x(&state, spell, &energy_alt_cost),
@@ -66668,9 +66669,9 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
 /// card (`Horn of Valhalla // Ysgard's Call`, `{1}{W}` // `{X}{W}{W}`) is
 /// elected onto its Adventure face (`CastingVariant::Adventure`,
 /// `modal_back_face == false`, `cast_face_committed == true`) and rejected
-/// pre-payment by `handle_resolution_cast_rejection` (Cascade/Discover MV cap
-/// exceeded after announcing X) OR canceled via `CancelCast`, the card must
-/// unwind back to its normal front face (`Horn of Valhalla`), restore
+/// pre-payment by `handle_resolution_cast_rejection` (synthetic full-cost
+/// resolution offer whose mana-value cap is exceeded after announcing X) OR
+/// canceled via `CancelCast`, the card must unwind back to its normal front face (`Horn of Valhalla`), restore
 /// `LayoutKind::Adventure`, and clear `cast_face_committed`.
 #[test]
 fn resolution_cast_rejection_restores_adventure_front_face_and_clears_face_commit() {
