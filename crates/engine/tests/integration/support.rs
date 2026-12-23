@@ -786,6 +786,9 @@ pub fn add_breach(scenario: &mut GameScenario) -> [ObjectId; 3] {
 /// CR 601.2h + CR 733.1: synthetic imposed costs leave an unfinished
 /// payment after the printed cost, so cancellation can exercise its inverse.
 /// Each exile is a separate choice. The source has no creature targets.
+/// The nearest printed effects are Terror of the Peaks, which imposes a life
+/// payment, and Underworld Breach, whose exile only applies to an escape cast
+/// from the graveyard. The callers need a cast by another permission.
 pub fn add_exile_tax(state: &mut GameState, legs: usize) -> Vec<ObjectId> {
     use engine::types::ability::{AbilityCost, StaticDefinition};
     use engine::types::statics::{AdditionalCostTaxAction, StaticMode};
