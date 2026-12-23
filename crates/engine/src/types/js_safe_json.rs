@@ -277,14 +277,19 @@ mod tests {
             HashSet::from([(ObjectIncarnationRef::of(ObjectId(7), LEGACY_INCARNATION), 1)]);
         let mut state = GameState::new_two_player(1);
         state.modal_modes_chosen_this_game = history.clone();
-        let untagged = serde_json::to_string(&PersistedGameState::capture(state)).unwrap();
-        let rounded = javascript_round_trip(&untagged);
-        assert!(rounded.contains(r#""incarnation":18446744073709552000"#));
-        let restored = serde_json::from_str::<PersistedGameState>(&rounded)
-            .expect("the rounded incarnation has one possible original")
-            .into_game_state()
-            .expect("the state restores");
-        assert_eq!(restored.modal_modes_chosen_this_game, history);
+        for persisted in [
+            PersistedGameState::capture(state.clone()),
+            PersistedGameState::Raw(Box::new(state)),
+        ] {
+            let untagged = serde_json::to_string(&persisted).unwrap();
+            let rounded = javascript_round_trip(&untagged);
+            assert!(rounded.contains(r#""incarnation":18446744073709552000"#));
+            let restored = serde_json::from_str::<PersistedGameState>(&rounded)
+                .expect("the rounded incarnation has one possible original")
+                .into_game_state()
+                .expect("the state restores");
+            assert_eq!(restored.modal_modes_chosen_this_game, history);
+        }
     }
 
     #[test]
