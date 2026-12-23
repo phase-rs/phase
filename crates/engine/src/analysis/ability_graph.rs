@@ -1587,8 +1587,9 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
 // ---------------------------------------------------------------------------
 
 /// CR 603.2: an event matching any clause of a disjunctive trigger event matches that trigger
-/// event. Each zone-change half's axis and description, read as the runtime matcher reads them:
-/// the clauses when present, else the scalar half with `zone_change_origin`.
+/// event. Engine B projects each zone-change clause onto a coarse event axis and subject filter:
+/// the clauses when present, else the scalar half with the engine's `zone_change_origin`. Replay
+/// applies the full runtime matcher.
 fn zone_change_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilter>)> {
     // CR 603.6c: a half whose origin admits the battlefield ("from anywhere" too) watches a move
     // from it when its description is absent or chooses there: a card type with no zone is a

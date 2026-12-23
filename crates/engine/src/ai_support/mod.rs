@@ -2081,9 +2081,9 @@ pub fn recorded_answer(window: &GameState, state: &GameState) -> Option<GameActi
         .find(|action| legal.contains(action))
 }
 
-/// Whether the pre-cast route `window` offers can no longer be performed at `frame`: the offer's
-/// spell has left the stack, or its caster no longer has the observer the offer was made for.
-/// `false` without a live offer.
+/// Whether, at `frame`, the spell `window` offers has left the stack or its caster has lost the
+/// last matching magecraft observer. Without the observer the spell can still be copied, but the
+/// copies no longer drain. `false` without a live offer.
 pub fn precast_defused(window: &GameState, frame: &GameState) -> bool {
     let Some(offer) = window.precast_shortcut_runtime.offer.as_ref() else {
         return false;
