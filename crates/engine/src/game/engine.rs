@@ -614,7 +614,8 @@ fn priority_preflight_candidates(
         );
 
         let (crew_announcements, station_announcements, saddle_announcements) =
-            crew_payment::priority_tap_payment_announcements(state, principal).into_partitioned();
+            crew_payment::priority_tap_payment_announcements(state, principal, split_second_active)
+                .into_partitioned();
         candidates.extend(
             crew_announcements
                 .into_iter()
@@ -642,7 +643,7 @@ fn priority_preflight_candidates(
         );
 
         candidates.extend(
-            keywords::priority_ninjutsu_announcements(state, principal)
+            keywords::priority_ninjutsu_announcements(state, principal, split_second_active)
                 .into_iter()
                 .map(PriorityAnnouncement::ActivateNinjutsu)
                 .map(PriorityPreflightCandidate::Announcement),
@@ -825,10 +826,19 @@ pub fn keyword_priority_preflight_for_tests(state: &GameState) -> KeywordPriorit
     let (crew, station, saddle, ninjutsu, play_face_down) =
         match priority_principal_for_preflight(state) {
             Ok(principal) => {
+                let split_second_active = super::keywords::stack_has_split_second(state);
                 let (crew, station, saddle) =
-                    super::crew_payment::priority_tap_payment_announcements(state, &principal)
-                        .into_partitioned();
-                let ninjutsu = super::keywords::priority_ninjutsu_announcements(state, &principal);
+                    super::crew_payment::priority_tap_payment_announcements(
+                        state,
+                        &principal,
+                        split_second_active,
+                    )
+                    .into_partitioned();
+                let ninjutsu = super::keywords::priority_ninjutsu_announcements(
+                    state,
+                    &principal,
+                    split_second_active,
+                );
                 let play_face_down =
                     super::morph::priority_play_face_down_announcements(state, &principal);
                 (
@@ -13515,7 +13525,11 @@ fn finalize_copy_walk(
 /// parked in `deferred_triggers` (put on the stack at the next priority, as
 /// before), and their occurrences are claimed so the post-action scan does
 /// not collect them a second time (CR 603.2c).
-fn collect_copy_cast_observers(state: &mut GameState, events: &[GameEvent], cast_start: usize) {
+pub(super) fn collect_copy_cast_observers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    cast_start: usize,
+) {
     let cast_events = &events[cast_start..];
     if cast_events.is_empty() {
         return;
@@ -16303,14 +16317,24 @@ fn apply_non_priority_pass_action(
                     let resolution_object_before = resolution_permission
                         .as_ref()
                         .and_then(|_| state.objects.get(object_id).cloned());
+                    let mut elected_variant = None;
                     if let Some(obj) = state.objects.get_mut(object_id) {
                         if back_face {
-                            // Swap to back face — the shared swap preserves the stored
-                            // slot's layout_kind (#7565).
-                            super::printed_cards::swap_object_faces(obj);
-                            // CR 712.8a (MDFC) / CR 709.3 (split): non-front face showing;
-                            // `apply_zone_exit_cleanup` reverts when leaving the stack.
-                            obj.modal_back_face = true;
+                            if resolution_permission.is_some() {
+                                // CR 715.3 / CR 720.3 / CR 712.11b / CR 709.3:
+                                // Adventure/Omen keep `modal_back_face == false`
+                                // and return their `CastingVariant` so stack exit,
+                                // cancel, and pre-payment rejection own the single
+                                // normal-face restoration swap.
+                                elected_variant = casting::elect_resolution_spell_back_face(obj);
+                            } else {
+                                // Swap to back face — the shared swap preserves the stored
+                                // slot's layout_kind (#7565).
+                                super::printed_cards::swap_object_faces(obj);
+                                // CR 712.8a (MDFC) / CR 709.3 (split): non-front face showing;
+                                // `apply_zone_exit_cleanup` reverts when leaving the stack.
+                                obj.modal_back_face = true;
+                            }
                         }
                     }
                     // CR 601.2b (#7565): remember that THIS cast's face choice is
@@ -16333,6 +16357,7 @@ fn apply_non_priority_pass_action(
                                 permission_index,
                                 payment_mode: *payment_mode,
                                 additional_cost: resolution_additional_cost.clone(),
+                                variant_override: elected_variant,
                             },
                             &mut events,
                         );
@@ -23901,12 +23926,50 @@ fn mana_unit_eligible_for_cost(
     })
 }
 
+const SPLIT_SECOND_ACTIVATION_REFUSAL: &str = "Split second prevents activating a non-mana ability";
+
+/// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
+/// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
+/// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
+fn check_keyword_activation_allowed(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    keyword_rule: &str,
+) -> Result<(), EngineError> {
+    use super::casting::NonManaKeywordActivationBlock;
+
+    match super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        source_id,
+        super::keywords::stack_has_split_second(state),
+    ) {
+        None => Ok(()),
+        Some(NonManaKeywordActivationBlock::SplitSecond) => Err(EngineError::ActionNotAllowed(
+            SPLIT_SECOND_ACTIVATION_REFUSAL.to_string(),
+        )),
+        Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
+            Err(EngineError::ActionNotAllowed(format!(
+                "Activated abilities of this permanent can't be activated at this time (CR 602.5 + {keyword_rule})"
+            )))
+        }
+    }
+}
+
 /// Legal choices for this player's equip announcement on the current board.
 fn equip_activation_targets(
     state: &GameState,
     player: PlayerId,
     equipment_id: ObjectId,
 ) -> Result<Vec<ObjectId>, EngineError> {
+    // CR 702.6a + CR 702.61a: Equip is a non-mana activated ability; split second refuses it.
+    if super::keywords::stack_has_split_second(state) {
+        return Err(EngineError::ActionNotAllowed(
+            SPLIT_SECOND_ACTIVATION_REFUSAL.to_string(),
+        ));
+    }
+
     // Validate sorcery-speed timing: main phase, empty stack, active player
     match state.phase {
         Phase::PreCombatMain | Phase::PostCombatMain => {}
@@ -23992,6 +24055,44 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
             valid_targets,
         });
     }
+}
+
+/// CR 702.61a: a crew, saddle or station prompt can outlive the moment its
+/// activation was allowed, as in a save made while split second didn't stop crew
+/// yet. The announcement would refuse every creature, so the prompt lists none;
+/// nothing has been paid (CR 602.2b), so it can still be canceled. Equip has its
+/// own refresh, [`refresh_equip_target_offer`], and a ninjutsu-family activation
+/// has no prompt before it is announced.
+pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
+    let offers_creatures = matches!(
+        &state.waiting_for,
+        WaitingFor::CrewVehicle { eligible_creatures, .. }
+        | WaitingFor::SaddleMount { eligible_creatures, .. }
+        | WaitingFor::StationTarget { eligible_creatures, .. }
+            if !eligible_creatures.is_empty()
+    );
+    if !offers_creatures || !super::keywords::stack_has_split_second(state) {
+        return;
+    }
+    state.edit_waiting_for(|waiting_for| match waiting_for {
+        WaitingFor::CrewVehicle {
+            eligible_creatures,
+            contributions,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            eligible_creatures,
+            contributions,
+            ..
+        } => {
+            eligible_creatures.clear();
+            contributions.clear();
+        }
+        WaitingFor::StationTarget {
+            eligible_creatures, ..
+        } => eligible_creatures.clear(),
+        _ => {}
+    });
 }
 
 fn handle_equip_activation(
@@ -24228,16 +24329,9 @@ fn handle_crew_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
-    // CR 702.122a + CR 602.5: Crew is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Vehicle.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, vehicle_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.122a + CR 602.5 + CR 702.61a: Crew is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
     // of this Vehicle in the same turn.
@@ -24351,15 +24445,8 @@ fn handle_crew_announcement(
             "Vehicle is no longer valid for crewing".to_string(),
         ));
     }
-    // CR 702.122a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, vehicle_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.122a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.122a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // Validate all creature_ids are in eligible_creatures
     for &cid in creature_ids {
@@ -24473,18 +24560,9 @@ fn handle_station_activation(
         ));
     }
 
-    // CR 702.184a + CR 602.5: Station is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Spacecraft.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state,
-        player,
-        spacecraft_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.184a + CR 602.5 + CR 702.61a: Station is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     // CR 702.184a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
@@ -24529,14 +24607,6 @@ fn handle_station_announcement(
     creature_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 702.184a: Re-validate the chosen creature is still eligible (pending-effect
-    // time gap between activation and resolution). Mirrors the HarmonizeTap idiom.
-    if !eligible_creatures.contains(&creature_id) {
-        return Err(EngineError::InvalidAction(
-            "Creature not in eligible list".to_string(),
-        ));
-    }
-
     let spacecraft = state
         .objects
         .get(&spacecraft_id)
@@ -24546,15 +24616,14 @@ fn handle_station_announcement(
             "Spacecraft is no longer valid for stationing".to_string(),
         ));
     }
-    // CR 702.184a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state,
-        player,
-        spacecraft_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.184a)"
-                .to_string(),
+    // CR 702.184a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
+
+    // CR 702.184a: Re-validate the chosen creature is still eligible (pending-effect
+    // time gap between activation and resolution). Mirrors the HarmonizeTap idiom.
+    if !eligible_creatures.contains(&creature_id) {
+        return Err(EngineError::InvalidAction(
+            "Creature not in eligible list".to_string(),
         ));
     }
 
@@ -24650,16 +24719,9 @@ fn handle_saddle_activation(
         })
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
-    // CR 702.171a + CR 602.5: Saddle is a non-mana activated ability; reject when a
-    // `CantActivateDuring` static prohibits activating abilities of this Mount.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, mount_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.171a + CR 602.5 + CR 702.61a: Saddle is a non-mana activated ability; reject
+    // it under split second or a `CantActivateDuring` static.
+    check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     // CR 702.171a: "Activate only as a sorcery."
     if !super::restrictions::is_sorcery_speed_window(state, player) {
@@ -24734,15 +24796,8 @@ fn handle_saddle_announcement(
             "Mount is no longer valid for saddling".to_string(),
         ));
     }
-    // CR 702.171a + CR 602.5: Re-check time-scoped activation prohibitions at announcement.
-    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
-        state, player, mount_id,
-    ) {
-        return Err(EngineError::ActionNotAllowed(
-            "Activated abilities of this permanent can't be activated at this time (CR 602.5 + CR 702.171a)"
-                .to_string(),
-        ));
-    }
+    // CR 702.171a + CR 602.5: Re-check activation prohibitions at announcement.
+    check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     for &cid in creature_ids {
         if !eligible_creatures.contains(&cid) {
@@ -32612,14 +32667,79 @@ mod minted_battlefield_set_tests {
 mod legacy_copy_announcement_tests {
     use super::*;
     use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
-    use crate::types::ability::TargetRef;
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, CardPlayMode, CastFromZoneDriver, CopyRetargetPermission,
+        Effect, TargetFilter, TargetRef,
+    };
+    use crate::types::identifiers::TrackedSetId;
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
 
-    const MIZZIXS_MASTERY: &str = "Exile target card that's an instant or sorcery from your graveyard. For each card exiled this way, copy it, and you may cast the copy without paying its mana cost. Exile Mizzix's Mastery.";
     const VOLCANIC_OFFERING: &str = "Destroy target nonbasic land you don't control and target nonbasic land of an opponent's choice you don't control.\nVolcanic Offering deals 7 damage to target creature you don't control and 7 damage to target creature of an opponent's choice you don't control.";
     const YOUNG_PYROMANCER: &str =
         "Whenever you cast an instant or sorcery spell, create a 1/1 red Elemental creature token.";
+
+    /// Synthetic carrier for the legacy `CopyRetarget` announcement walk. The
+    /// nearest printed card is Mizzix's Mastery, which says "For each card exiled
+    /// this way, copy it, and you may cast the copy without paying its mana cost."
+    /// Mastery now uses `CastCopyOfCard`. This fixture constructs `CopySpell`
+    /// followed by `CastFromZone` to reach the older walk.
+    fn add_legacy_copy_walk_carrier(scenario: &mut GameScenario) -> ObjectId {
+        let mut exile_gy = crate::parser::oracle::parse_oracle_text(
+            "Exile target instant or sorcery card from your graveyard.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let self_exile = crate::parser::oracle::parse_oracle_text(
+            "Exile Copy Carrier.",
+            "Copy Carrier",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        )
+        .abilities
+        .remove(0);
+        let mut cast_copy = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+            },
+        );
+        cast_copy.sub_ability = Some(Box::new(self_exile));
+        let mut copy_exiled = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CopySpell {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                copier: None,
+                additional_modifications: Vec::new(),
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+        );
+        copy_exiled.sub_ability = Some(Box::new(cast_copy));
+        exile_gy.sub_ability = Some(Box::new(copy_exiled));
+        scenario
+            .add_spell_to_hand(P0, "Copy Carrier", false)
+            .with_ability_definition(exile_gy)
+            .with_mana_cost(ManaCost::zero())
+            .id()
+    }
 
     fn elementals(r: &GameRunner) -> usize {
         r.state()
@@ -32655,24 +32775,16 @@ mod legacy_copy_announcement_tests {
             .add_spell_to_graveyard(P0, "Volcanic Offering", true)
             .from_oracle_text(VOLCANIC_OFFERING)
             .id();
-        let mastery = s
-            .add_spell_to_hand(P0, "Mizzix's Mastery", false)
-            .from_oracle_text(MIZZIXS_MASTERY)
-            .with_mana_cost(ManaCost::zero())
-            .id();
+        let carrier = add_legacy_copy_walk_carrier(&mut s);
         let mut r = s.build();
-        r.cast(mastery).target_object(offering).commit();
+        r.cast(carrier).target_object(offering).commit();
         for _ in 0..32 {
             if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
                 break;
             }
             r.act(GameAction::PassPriority).expect("pass");
         }
-        assert_eq!(elementals(&r), 1, "reach: Mastery's Elemental");
-        r.act(GameAction::SelectCards {
-            cards: vec![offering],
-        })
-        .expect("cast the copy");
+        assert_eq!(elementals(&r), 1, "reach: carrier's Elemental");
         let WaitingFor::CopyRetarget { copy_id: copy, .. } = r.state().waiting_for else {
             panic!("expected the copy walk, got {:?}", r.state().waiting_for);
         };

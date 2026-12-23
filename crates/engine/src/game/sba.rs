@@ -6096,6 +6096,7 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            battlefield_incarnation: Default::default(),
         }];
 
         check_state_based_actions(&mut state, &mut events);

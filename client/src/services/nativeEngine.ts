@@ -25,6 +25,38 @@ export interface NativeEngineProgress {
   detail?: string;
 }
 
+/** The shell's error kinds that name a stage a player can act on. */
+const NATIVE_ENGINE_FAILURE_STAGES = [
+  "download",
+  "manifest",
+  "verification",
+  "storage",
+  "spawn",
+  "health",
+] as const;
+
+export interface NativeEngineFailure {
+  /** `other` covers the remaining kinds, any kind this build has never heard
+   *  of, and failures the shell reports without a typed kind. */
+  stage: (typeof NATIVE_ENGINE_FAILURE_STAGES)[number] | "other";
+  /** The shell's own diagnostic text, shown untranslated. */
+  detail: string;
+}
+
+/** Reads a rejected native-engine call. Older shells reject unknown commands
+ *  with a plain string, so nothing about the value's shape is assumed. */
+export function nativeEngineFailure(error: unknown): NativeEngineFailure {
+  if (error instanceof Error) return { stage: "other", detail: error.message };
+  if (typeof error !== "object" || error === null || !("detail" in error)) {
+    return { stage: "other", detail: String(error) };
+  }
+  const kind = "kind" in error ? error.kind : undefined;
+  return {
+    stage: NATIVE_ENGINE_FAILURE_STAGES.find((stage) => stage === kind) ?? "other",
+    detail: String(error.detail),
+  };
+}
+
 /**
  * Returns the shell-verifiable artifact key for this first-party origin.
  * Preview builds without a stamped fingerprint intentionally return `null` so

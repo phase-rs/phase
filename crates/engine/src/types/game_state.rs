@@ -26,17 +26,18 @@ use super::ability::{
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
     AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
     CastingPermission, CategoryChooserScope, ChoiceType, ChoiceValue, ChooseFromZoneConstraint,
-    ChosenAttribute, CoinFlipResult, CommittedDamageRecipient, ContinuousModification,
-    ControlWindow, CopiableValues, CopyChooseScope, CopyScale, CopyTargetPurpose,
-    CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot, DamageInstructionResult,
-    DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder, DigRestRemainder, DigRestSplitScope,
-    Duration, EffectKind, EntryAttackDestination, FaceDownProfile, GameRestriction, KeywordAction,
-    KickerVariant, LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
-    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
-    TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
-    TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey, TriggerProducerOrigin,
+    ChosenAttribute, CoinFlipCall, CoinFlipResult, CommittedDamageRecipient,
+    ContinuousModification, ControlWindow, CopiableValues, CopyChooseScope, CopyScale,
+    CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot,
+    DamageInstructionResult, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
+    DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
+    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
+    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
+    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
+    TargetRef, ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
+    TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -63,6 +64,7 @@ use super::identifiers::{
     TriggerFiring,
 };
 use super::interaction::{ActiveInteractionSlot, InteractionSessionId};
+use super::js_safe_json;
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
     ColoredManaCount, ManaColor, ManaCost, ManaPipId, ManaType, ManaUnit, StepEndManaAction,
@@ -2198,11 +2200,12 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn case_state(self) -> Option<CaseState> {
+    pub(crate) fn case_is_solved(self) -> bool {
         match self {
-            Self::ExactLive(object) => object.case_state.clone(),
-            Self::Latched(context) => context.case_state.clone(),
+            Self::ExactLive(object) => object.case_state.as_ref(),
+            Self::Latched(context) => context.case_state.as_ref(),
         }
+        .is_some_and(|case| case.is_solved)
     }
 
     pub fn entered_battlefield_turn(self) -> Option<u32> {
@@ -6512,6 +6515,12 @@ impl LogicalZoneChangeGroup {
                 .iter_mut()
                 .find(|pre_latch| pre_latch.definition_ref == post_latch.definition_ref)
             {
+                // An older save latched the definition without the spellbook list that the
+                // load gave back to the permanent.
+                crate::game::effects::spellbook::take_definition_lists(
+                    &mut existing.definition,
+                    &post_latch.definition,
+                );
                 assert_eq!(
                     existing.definition, post_latch.definition,
                     "a continuing TriggerDefinitionRef must retain its payload"
@@ -26390,6 +26399,7 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
         D: serde::Deserializer<'de>,
     {
         let mut value = serde_json::Value::deserialize(deserializer)?;
+        js_safe_json::decode_integers(&mut value).map_err(serde::de::Error::custom)?;
         let object = value
             .as_object_mut()
             .ok_or_else(|| serde::de::Error::custom("trusted state must be a JSON object"))?;
@@ -29062,6 +29072,18 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // Card-database restore owners install this handle in the callback.
+        if state.card_db.is_some() {
+            use crate::game::effects::spellbook::refuse_unproven_copy_triggers;
+            refuse_unproven_copy_triggers(&state)?;
+            if let Some(checkpoint) = state
+                .payment_transaction
+                .as_deref()
+                .and_then(|transaction| transaction.recovered.as_deref())
+            {
+                refuse_unproven_copy_triggers(&checkpoint.state)?;
+            }
+        }
         // CR 601.2b + CR 107.3a: the rehydrated faces carry the printed X floor,
         // so a parked X announcement is re-read against it on both boards. No
         // released writer parks a recovery checkpoint at a pending X
@@ -29280,13 +29302,14 @@ impl<'de> Deserialize<'de> for PersistedGameState {
     where
         D: serde::Deserializer<'de>,
     {
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
         reject_legacy_raw_prompt_authority(&value).map_err(serde::de::Error::custom)?;
         if value.get("state").is_some() {
             serde_json::from_value(value)
                 .map(|envelope| Self::Trusted(Box::new(envelope)))
                 .map_err(serde::de::Error::custom)
         } else {
+            js_safe_json::decode_integers(&mut value).map_err(serde::de::Error::custom)?;
             decode_persisted_resolution_state(value)
                 .map(|state| Self::Raw(Box::new(state)))
                 .map_err(serde::de::Error::custom)
@@ -30567,6 +30590,9 @@ pub enum WaitingFor {
         player: PlayerId,
         results: Vec<bool>,
         keep_count: usize,
+        /// Absent on a legacy paused run; preserve its original interpretation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call: Option<CoinFlipCall>,
     },
     /// CR 706.6 + CR 614.1a: A die-roll replacement ("instead roll that many dice
     /// plus one and ignore the lowest roll" — Barbarian Class, Pixie Guide,
@@ -37966,6 +37992,18 @@ macro_rules! declare_game_state {
     };
 }
 
+/// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
+/// the ability holds neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CopiedCardData {
+    /// CR 707.2a: those of the card the ability comes from.
+    #[default]
+    BroughtByAbility,
+    /// Those of the permanent that has the ability, as games were played before replay format
+    /// version 14.
+    HeldByPermanent,
+}
+
 /// Also marks unseated projections, whose viewer_projection is None.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ViewerSerialization;
@@ -40337,6 +40375,11 @@ declare_game_state! {
     /// builds or restores a game.
     #[serde(skip)]
     pub card_db: Option<CardDbHandle>,
+
+    /// Whose spellbook and "To solve" condition a copied or granted ability uses. Fixed when the
+    /// game is set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub copied_card_data: CopiedCardData,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -44373,6 +44416,7 @@ impl GameStateDecode {
         migrate_legacy_spell_cost_elections(value)?;
         migrate_legacy_graveyard_paid_cast_cleanup(value)?;
         migrate_legacy_mana_spend_restriction_properties(value);
+        migrate_legacy_copy_printed_base(value);
         // The v1 reader owns the v1 delivery-owner roots, so it runs this
         // migration itself (`resolution.rs`); no other mode has such roots.
         if !matches!(mode, GameStateDecodeMode::ResolutionWireV1) {
@@ -44414,6 +44458,67 @@ impl GameStateDecode {
             state.ring_tempt_count = completed_counts;
         }
         Ok(state)
+    }
+}
+
+fn migrate_legacy_copy_printed_base(value: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    let mut recipients = HashMap::new();
+    for effect in value["transient_continuous_effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let affected = &effect["affected"];
+        let recipient = match affected["type"].as_str() {
+            Some("SpecificObject") => affected["id"].as_u64(),
+            Some("SelfRef") => effect["source_id"].as_u64(),
+            _ => None,
+        };
+        let Some(recipient) = recipient else { continue };
+        for modification in effect["modifications"].as_array().into_iter().flatten() {
+            if modification["type"] == "CopyValues" {
+                // v0.1.35 left the recipient's reference untouched. Later writers
+                // always emit the copy's key, even when null; do not elide it.
+                let legacy = modification.get("printed_ref").is_none();
+                recipients
+                    .entry(recipient)
+                    .and_modify(|all| *all &= legacy)
+                    .or_insert(legacy);
+            }
+        }
+    }
+
+    let Some(objects) = value.get_mut("objects").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (id, legacy) in recipients {
+        if !legacy {
+            continue;
+        }
+        let Some(object) = objects
+            .get_mut(&id.to_string())
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        if object.get("zone").and_then(Value::as_str) != Some("Battlefield")
+            || object.get("is_token").and_then(Value::as_bool) == Some(true)
+            || object.get("face_down").and_then(Value::as_bool) == Some(true)
+            || object
+                .get("base_printed_ref")
+                .is_some_and(|reference| !reference.is_null())
+        {
+            continue;
+        }
+        if let Some(reference) = object
+            .get("printed_ref")
+            .filter(|reference| reference.is_object())
+            .cloned()
+        {
+            object.insert("base_printed_ref".to_owned(), reference);
+        }
     }
 }
 
@@ -46134,6 +46239,24 @@ impl PendingReplacement {
     pub(crate) fn redact_terminal_spell_report(&mut self) {
         if self.terminal_spell_report().is_some() {
             self.delivery_boundary = None;
+        }
+    }
+
+    /// CR 708.5: the source of a parked token event may be face down by now, so the choosing
+    /// player's view must not name the card it copied.
+    pub(crate) fn redact_copied_faces(&mut self) {
+        let boundary = self.delivery_boundary.as_deref_mut().map(|boundary| {
+            let (ReplacementBoundary::Event(event)
+            | ReplacementBoundary::FinalSpellMove { event, .. }) = boundary;
+            event
+        });
+        for event in std::iter::once(&mut self.proposed).chain(boundary) {
+            if let ProposedEvent::CreateToken { spec, appended, .. } = event {
+                spec.copied_face = None;
+                for batch in appended {
+                    batch.spec.copied_face = None;
+                }
+            }
         }
     }
 
@@ -52034,6 +52157,7 @@ impl GameState {
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
             card_db: None,
+            copied_card_data: CopiedCardData::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -56785,6 +56909,7 @@ impl GameState {
             card_face_registry: _,
             meld_pair_registry: _,
             card_db: _,
+            copied_card_data: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -57093,6 +57218,19 @@ impl GameState {
                 f(source_id, ability);
             }
         }
+        self.for_each_pending_trigger_mut(&mut |pending| {
+            f(pending.source_id, &mut pending.ability);
+        });
+        for trigger in self.delayed_triggers.iter_mut() {
+            f(trigger.source_id, &mut trigger.ability);
+        }
+    }
+
+    /// The pending, deferred and ordering triggers, and a paused triggered mana ability's.
+    pub(crate) fn for_each_pending_trigger_mut(
+        &mut self,
+        f: &mut impl FnMut(&mut crate::game::triggers::PendingTrigger),
+    ) {
         let ordering = self
             .pending_trigger_order
             .iter_mut()
@@ -57127,10 +57265,7 @@ impl GameState {
             .chain(ordering)
             .chain(mana_resume)
         {
-            f(pending.source_id, &mut pending.ability);
-        }
-        for trigger in self.delayed_triggers.iter_mut() {
-            f(trigger.source_id, &mut trigger.ability);
+            f(pending);
         }
     }
 
@@ -58240,6 +58375,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_face_registry: _,
         meld_pair_registry: _,
         card_db: _,
+        copied_card_data: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -60924,11 +61060,8 @@ mod tests {
         );
     }
 
-    /// SHAPE (serialized resume state): the compound token-event cursor rides a
-    /// counter-additions completion across a pause, so it must round-trip.
-    #[test]
-    fn continue_token_event_delivery_serde_roundtrip() {
-        let spec = TokenSpec {
+    fn squirrel_spec() -> TokenSpec {
+        TokenSpec {
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -60953,7 +61086,15 @@ mod tests {
             source_id: ObjectId(3),
             controller: PlayerId(0),
             attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
-        };
+            copied_face: None,
+        }
+    }
+
+    /// SHAPE (serialized resume state): the compound token-event cursor rides a
+    /// counter-additions completion across a pause, so it must round-trip.
+    #[test]
+    fn continue_token_event_delivery_serde_roundtrip() {
+        let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
                 remaining: vec![PositionedTokenBatch {
@@ -87129,6 +87270,46 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             legacy.unrepresentable_life_change,
             UnrepresentablePolicy::IgnoreImpossible
         );
+    }
+
+    /// CR 708.5: a second order prompt can keep the earlier event too.
+    #[test]
+    fn redacting_copied_faces_covers_every_token_event_of_a_parked_record() {
+        let mut spec = squirrel_spec();
+        spec.copied_face = Some(PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Ginger, Queen of Sweets".to_string(),
+        });
+        let batch = TokenBatch {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec.clone()),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            applied: HashSet::new(),
+        };
+        let event = ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(spec),
+            copy: None,
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: vec![batch],
+            applied: HashSet::new(),
+        };
+        let mut parked = pending_life_gain_replacement(UnrepresentablePolicy::IgnoreImpossible);
+        parked.proposed = event;
+        parked.pin_delivery_boundary();
+        let faces = |parked: &PendingReplacement| {
+            let json = serde_json::to_string(parked).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&parked), 4);
+        parked.redact_copied_faces();
+        assert!(parked.delivery_boundary.is_some());
+        assert_eq!(faces(&parked), 0);
     }
 
     /// Wire shape of the parked token-substitute record: it round-trips, is

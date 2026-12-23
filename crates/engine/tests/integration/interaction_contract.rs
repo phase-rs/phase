@@ -7778,6 +7778,7 @@ fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
         player: P0,
         results: vec![true, false, true, false],
         keep_count: 2,
+        call: None,
     };
     bind(&mut state, "coin-multi-keep");
     let view = priority_view(&state);

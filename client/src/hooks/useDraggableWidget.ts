@@ -156,14 +156,14 @@ export function useDraggableWidget(
     if (limitLeft !== undefined && limitRight !== undefined) x.set(Math.max(limitLeft, Math.min(limitRight, x.get())));
     const el = ref.current;
     if (!el || offset == null) return;
-    const painted = el.getBoundingClientRect();
-    // With sideways limits the offset was just fitted, so the painted box may still show the unfitted
-    // translation: it is taken less the translation it is painted with. Other widgets read it as painted.
-    const anchor = limitLeft !== undefined && limitRight !== undefined ? measureAnchor() : null;
-    const rect = anchor ? {
-      left: anchor.x + x.get(), right: anchor.x + x.get() + painted.width,
-      top: anchor.y + y.get(), bottom: anchor.y + y.get() + painted.height,
-    } : painted;
+    // The offset was just re-applied, so the painted box may still show an earlier translation: it is
+    // taken less the translation it is painted with, then moved to where the offset will draw it.
+    const { width, height } = el.getBoundingClientRect();
+    const anchor = measureAnchor();
+    const rect = {
+      left: anchor.x + x.get(), right: anchor.x + x.get() + width,
+      top: anchor.y + y.get(), bottom: anchor.y + y.get() + height,
+    };
     let cx = x.get();
     let cy = y.get();
     if (rect.left > window.innerWidth - VIEWPORT_MARGIN) {

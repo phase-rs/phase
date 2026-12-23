@@ -116,14 +116,18 @@ impl Observer {
             },
             Observer::AbolethSpawn => TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: engine::types::ability::TargetFilter::Typed(
+                        engine::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: engine::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::CausingObject,
             },
             Observer::StrictProctor => TriggerMode::AbilityTriggered {
                 cause: TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: engine::types::ability::TargetFilter::Typed(
+                        engine::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: engine::types::statics::CausingObject::Any,
                 },
                 source: CausedAbilitySource::Any,
