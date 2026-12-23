@@ -252,6 +252,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `CompanionToHand` the engine flips `used` AND creates the real hand
   // GameObject, so a still-shown ghost would duplicate the real card.
   const canActivateCompanion = useCanActivateCompanion();
+  const isSpectating = useGameStore((s) => s.gameMode === "spectate");
 
   /** The card's available next step, shared by tap and release. */
   const planPlay = useCallback(
@@ -853,7 +854,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {slimBar && (
         <span
           ref={peekSizeRef}
-          data-hand-peek-probe={totalFanCards > 0 ? "" : undefined}
+          // A player out of the game draws no more cards: only their hand gives its room to the table.
+          // A spectator only watches this seat, so its player leaving moves nothing for them.
+          data-hand-peek-probe={totalFanCards > 0 || !player.is_eliminated || isSpectating ? "" : undefined}
           aria-hidden
           className="pointer-events-none invisible absolute h-[var(--hand-card-peek)] w-[var(--hand-card-w)]"
         />
@@ -1106,6 +1109,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           }}
         >
           <motion.div
+            // It bounces all the time, seen or not, and moves nothing on the board.
+            data-ambient-motion=""
             animate={motionEnabled ? { y: [0, 9, 0] } : undefined}
             transition={motionEnabled ? { duration: 0.85, repeat: Infinity, ease: "easeInOut" } : undefined}
           >

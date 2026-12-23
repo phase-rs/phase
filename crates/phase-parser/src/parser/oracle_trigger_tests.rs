@@ -53659,6 +53659,146 @@ fn spell_quality_disjunction_does_not_split_property_or_inside_relative_clause()
     }
 }
 
+/// CR 109.5 + CR 603.4 + CR 601.2: Gendered and neuter active-voice
+/// cast-provenance intervening-if clauses ("if you cast it/him/her/them
+/// [from <zone>] [and <cond>]") hoist cleanly to `TriggerCondition::WasCast`
+/// with `controller: Some(ControllerRef::You)`, while word-boundary guards
+/// reject prefix collisions like "hero", "item", and "it's".
+#[test]
+fn cast_provenance_intervening_if_supports_gendered_pronouns_and_word_boundaries() {
+    // Verbatim Uldaros Theorix (MTGJSON 5.3.0+20261217): "if you cast him".
+    let uldaros_def = parse_trigger_line(
+        "When Uldaros Theorix enters, if you cast him, exile up to one target nonland card of each card type from your graveyard. Copy those cards. You may cast any number of spells with total mana value 6 or less from among the copies without paying their mana costs. (Permanent spells cast this way become tokens.)",
+        "Uldaros Theorix",
+    );
+    assert_eq!(
+        uldaros_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: Some(ControllerRef::You),
+            owner: None,
+        })
+    );
+
+    // Verbatim Annie Flash, the Veteran (MTGJSON 5.3.0+20261217): "if you cast it".
+    let annie_def = parse_trigger_line(
+        "When Annie Flash enters, if you cast it, return target permanent card with mana value 3 or less from your graveyard to the battlefield tapped.",
+        "Annie Flash, the Veteran",
+    );
+    assert_eq!(
+        annie_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: Some(ControllerRef::You),
+            owner: None,
+        })
+    );
+
+    // Verbatim Ran and Shaw (MTGJSON 5.3.0+20261217): "if you cast them and ...".
+    let ran_and_shaw_def = parse_trigger_line(
+        "When Ran and Shaw enter, if you cast them and there are three or more Dragon and/or Lesson cards in your graveyard, create a token that's a copy of Ran and Shaw, except it's not legendary.",
+        "Ran and Shaw",
+    );
+    assert!(
+        matches!(
+            ran_and_shaw_def.condition,
+            Some(TriggerCondition::And { ref conditions })
+                if matches!(
+                    conditions.first(),
+                    Some(TriggerCondition::WasCast {
+                        zone: None,
+                        controller: Some(ControllerRef::You),
+                        owner: None,
+                    })
+                )
+        ),
+        "expected caster-scoped WasCast && condition conjunction for Ran and Shaw, got {:?}",
+        ran_and_shaw_def.condition
+    );
+
+    // Verbatim Angel of the Dire Hour (MTGJSON 5.3.0+20261217): "if you cast it from your hand".
+    let angel_def = parse_trigger_line(
+        "When this creature enters, if you cast it from your hand, exile all attacking creatures.",
+        "Angel of the Dire Hour",
+    );
+    assert_eq!(
+        angel_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: Some(Zone::Hand),
+            controller: Some(ControllerRef::You),
+            owner: Some(ControllerRef::You),
+        })
+    );
+
+    // Verbatim Phage the Untouchable (MTGJSON 5.3.0+20261217): "if you didn't cast it from your hand".
+    let phage_def = parse_trigger_line(
+        "When Phage enters, if you didn't cast it from your hand, you lose the game.",
+        "Phage the Untouchable",
+    );
+    assert_eq!(
+        phage_def.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::WasCast {
+                zone: Some(Zone::Hand),
+                controller: Some(ControllerRef::You),
+                owner: Some(ControllerRef::You),
+            }),
+        })
+    );
+
+    // Verbatim Deathbringer Regent (MTGJSON 5.3.0+20261217): "if you cast it from your hand and ...".
+    let regent_def = parse_trigger_line(
+        "When this creature enters, if you cast it from your hand and there are five or more other creatures on the battlefield, destroy all other creatures.",
+        "Deathbringer Regent",
+    );
+    assert!(
+        matches!(
+            regent_def.condition,
+            Some(TriggerCondition::And { ref conditions })
+                if matches!(
+                    conditions.first(),
+                    Some(TriggerCondition::WasCast {
+                        zone: Some(Zone::Hand),
+                        controller: Some(ControllerRef::You),
+                        owner: Some(ControllerRef::You),
+                    })
+                )
+        ),
+        "expected zoned WasCast && condition conjunction for Deathbringer Regent, got {:?}",
+        regent_def.condition
+    );
+
+    // Synthetic pronoun probe for `her` (no printed card currently uses
+    // "if you cast her"; nearest printed cards: Uldaros Theorix and
+    // Annie Flash, the Veteran). Exercises the fourth pronoun of
+    // `nom_primitives::parse_object_recipient_pronoun`.
+    let synthetic_her_def = parse_trigger_line(
+        "When Synthetic Legend enters, if you cast her, draw a card.",
+        "Synthetic Legend",
+    );
+    assert_eq!(
+        synthetic_her_def.condition,
+        Some(TriggerCondition::WasCast {
+            zone: None,
+            controller: Some(ControllerRef::You),
+            owner: None,
+        })
+    );
+
+    // Negative word-boundary probes paired with the verbatim reach-guards above:
+    // "hero" starts with "her", "item" and "it's" start with "it", so none may
+    // hoist as `TriggerCondition::WasCast`.
+    for bad in ["hero", "item", "it's"] {
+        let probe = format!("When Synthetic Legend enters, if you cast {bad}, draw a card.");
+        let def = parse_trigger_line(&probe, "Synthetic Legend");
+        assert!(
+            !matches!(def.condition, Some(TriggerCondition::WasCast { .. })),
+            "word-boundary guard must reject '{bad}', got {:?}",
+            def.condition
+        );
+    }
+}
+
 /// CR 118.12a + CR 608.2h: Combustion Man's damage alternative rides the Destroy
 /// ability, is offered to the targeted permanent's controller, and reads its amount
 /// from the ability source's power.
