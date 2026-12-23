@@ -395,6 +395,7 @@ fn merged_copiable_values(
         // CR 722.2b: the merged object's prepare spell, if any, follows its
         // host's copiable values, as the loyalty characteristic does above.
         prepare_face: host_values.prepare_face.clone(),
+        solve_condition: host_values.solve_condition,
         name_origin: Default::default(),
     };
 

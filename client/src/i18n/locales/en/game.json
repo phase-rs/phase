@@ -2329,6 +2329,12 @@
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
     },
+    "bargain": {
+      "question": "Bargain this spell?",
+      "pay": "Bargain this spell",
+      "description": "Sacrifice an artifact, enchantment, or token",
+      "without": "Continue without bargaining"
+    },
     "buyback": {
       "question": "Pay buyback {{cost}}?",
       "pay": "Pay buyback",

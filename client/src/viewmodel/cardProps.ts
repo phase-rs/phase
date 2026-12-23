@@ -262,6 +262,27 @@ export function hasOtherPrintedFace(
   );
 }
 
+/**
+ * The other face of a double-faced `obj` (CR 712) when `faceName` names it, else
+ * null: the face now up is the one to show. A surface that names a card passes the
+ * name it shows, because the object can turn over while that name stays on screen.
+ * Adventure and split halves share one image, and a meld back has no image under
+ * its front card's oracle id, so naming one changes nothing.
+ */
+export function namedOtherFace(
+  obj: Pick<GameObject, "name" | "back_face" | "face_down">,
+  faceName: string | null | undefined,
+): NonNullable<GameObject["back_face"]> | null {
+  const other = obj.back_face;
+  return other != null
+    && (other.layout_kind === "Transform" || other.layout_kind === "Modal")
+    && obj.face_down !== true
+    && faceName === other.name
+    && faceName !== obj.name
+    ? other
+    : null;
+}
+
 export function computePTDisplay(obj: GameObject): PTDisplay | null {
   if (obj.power == null || obj.toughness == null) return null;
 
