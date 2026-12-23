@@ -26,6 +26,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastingVariant, GameState, ManaChoice, PersistedGameState, PersistedRestoreFinalization,
     WaitingFor,
@@ -2317,4 +2318,224 @@ fn tokens_of_a_saved_copy_batch_are_as_on_main() {
             "finished: token Black RGUC",
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Mirror Match copying an attacking Diamond Mare and a second attacker: one
+// creation event, two tokens, and the Mare token asks for its color on the way.
+// ---------------------------------------------------------------------------
+
+/// P1 casts Diamond Mare (Blue) and Phyrexian Walker in the given order, attacks
+/// P0 with both on a later turn, and P0 casts Mirror Match in the declare
+/// blockers step. The order on the battlefield is the order the copies are made.
+fn mirror_match_copies_an_attacking_mare(mare_first: bool) {
+    let mut scenario = stocked(GameScenario::new(), &[P0, P1], P1);
+    let mare = scenario.add_real_card(P1, MARE, Zone::Hand, db());
+    let walker = scenario.add_real_card(P1, "Phyrexian Walker", Zone::Hand, db());
+    let mirror = scenario.add_real_card(P0, "Mirror Match", Zone::Hand, db());
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let probes = probe_set(&mut scenario);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    let order = if mare_first {
+        [mare, walker]
+    } else {
+        [walker, mare]
+    };
+    for card in order {
+        if card == mare {
+            enter_real(&mut runner, mare, "Blue");
+        } else {
+            begin_cast(&mut runner, walker);
+            assert_eq!(drive(&mut runner, None, &[]), []);
+        }
+    }
+    let cast_turn = runner.state().turn_number;
+    pass_until(&mut runner, |state| state.turn_number > cast_turn + 1);
+    assert_eq!(runner.state().active_player, P1, "reached: P1's next turn");
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&order.map(|id| (id, AttackTarget::Player(P0))))
+        .expect("reached: P1 attacks P0 with both");
+    pass_until(&mut runner, |state| state.phase == Phase::DeclareBlockers);
+    let on_battlefield: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| order.contains(id))
+        .collect();
+    assert_eq!(on_battlefield, order, "reached: battlefield order");
+    let attacking: Vec<(ObjectId, PlayerId)> = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("reached: combat")
+        .attackers
+        .iter()
+        .map(|info| (info.object_id, info.defending_player))
+        .collect();
+    assert_eq!(
+        attacking,
+        order.map(|id| (id, P0)),
+        "reached: both attack P0"
+    );
+
+    for &island in &islands {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: island,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("tap an Island");
+    }
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        6,
+        "reached: six mana"
+    );
+    begin_cast(&mut runner, mirror);
+    assert_eq!(
+        (
+            runner.state().stack.len(),
+            runner.state().objects[&mirror].zone,
+            runner.state().players[0].mana_pool.total(),
+        ),
+        (1, Zone::Stack, 0),
+        "reached: Mirror Match is cast and paid"
+    );
+    assert_eq!(token_count(&runner), 0, "reached: no token yet");
+
+    let mut events = Vec::new();
+    let mut prompts = Vec::new();
+    for _ in 0..40 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::NamedChoice { .. } => {
+                prompts.push(color_prompt(&runner).expect("claim: the prompt names its source"));
+                GameAction::ChooseOption {
+                    choice: "Green".to_string(),
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            other => panic!("claim: no other prompt, got {other:?}"),
+        };
+        events.extend(runner.act(action).expect("claim: resolve").events);
+    }
+    assert_eq!(
+        (
+            runner.state().phase,
+            runner.state().stack.len(),
+            runner.state().resolution_stack.is_empty(),
+            runner.state().objects[&mirror].zone,
+        ),
+        (Phase::DeclareBlockers, 0, true, Zone::Graveyard),
+        "claim: Mirror Match finishes resolving"
+    );
+
+    let tokens: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| runner.state().objects[id].is_token)
+        .collect();
+    let copy_of = |name: &str| {
+        let found: Vec<ObjectId> = tokens
+            .iter()
+            .copied()
+            .filter(|id| runner.state().objects[id].name == name)
+            .collect();
+        assert_eq!(found.len(), 1, "claim: one {name} token, tokens {tokens:?}");
+        found[0]
+    };
+    let mare_token = copy_of(MARE);
+    let walker_token = copy_of("Phyrexian Walker");
+    assert_eq!(tokens.len(), 2, "claim: two tokens and no more");
+    assert_eq!(
+        [mare_token, walker_token].map(|id| runner.state().objects[&id].controller),
+        [P0, P0],
+        "claim: P0 controls both"
+    );
+    assert_eq!(
+        prompts,
+        [(P0, mare_token)],
+        "claim: one color prompt, to the Mare token's controller"
+    );
+
+    let mut created: Vec<ObjectId> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    let mut entered: Vec<ObjectId> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    created.sort();
+    entered.sort();
+    let mut expected = tokens.clone();
+    expected.sort();
+    assert_eq!(created, expected, "claim: each token is created once");
+    assert_eq!(entered, expected, "claim: each token enters once");
+
+    let combat = runner.state().combat.as_ref().expect("claim: combat");
+    for (token, attacker) in [(mare_token, mare), (walker_token, walker)] {
+        assert_eq!(
+            (
+                combat.blocker_to_attacker.get(&token).cloned(),
+                combat.blocker_assignments.get(&attacker).cloned(),
+            ),
+            (Some(vec![attacker]), Some(vec![token])),
+            "claim: each token blocks the creature it copies"
+        );
+    }
+    assert_eq!(combat.blocker_to_attacker.len(), 2, "claim: two blockers");
+
+    assert_eq!(
+        reading(&mut runner, "blocking", probes, &[("token", mare_token)]),
+        ["blocking: token G"],
+        "claim: the Mare token fires only on its own color"
+    );
+    assert_eq!(
+        runner.state().phase,
+        Phase::DeclareBlockers,
+        "reached: still in the declare blockers step"
+    );
+
+    pass_until(&mut runner, |state| state.phase == Phase::PostCombatMain);
+    assert_eq!(
+        token_count(&runner),
+        0,
+        "claim: both tokens are exiled at end of combat"
+    );
+}
+
+#[test]
+fn mirror_match_mare_first_attacker_both_copies_block() {
+    mirror_match_copies_an_attacking_mare(true);
+}
+
+#[test]
+fn mirror_match_mare_second_attacker_both_copies_block() {
+    mirror_match_copies_an_attacking_mare(false);
 }
