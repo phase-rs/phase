@@ -30337,6 +30337,7 @@ mod tests {
         const MEREN: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
         const FELIDAR: &str = "Vigilance (Attacking doesn't cause this creature to tap.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)\nAt the beginning of your upkeep, if you have 40 or more life, you win the game.";
         const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+        const SPAWN: &str = "Spectacle {1}{B}{B} (You may cast this spell for its spectacle cost rather than its mana cost if an opponent lost life this turn.)\nFlying, trample\nAt the beginning of your upkeep, this creature deals 1 damage to each player. Then if you have 10 or less life, put a +1/+1 counter on this creature.";
         const SCUTE: &str = "Landfall — Whenever a land you control enters, create a 1/1 green Insect creature token. If you control six or more lands, create a token that's a copy of this creature instead.";
         let mut scenario = GameScenario::new_n_player(2, 7);
         let meren = scenario
@@ -30350,6 +30351,9 @@ mod tests {
             .id();
         let pianist = scenario
             .add_creature_from_oracle(PlayerId(1), "Prismari Pianist", 2, 1, PIANIST)
+            .id();
+        let spawn = scenario
+            .add_creature_from_oracle(PlayerId(1), "Spawn of Mayhem", 4, 4, SPAWN)
             .id();
         let runner = scenario.build();
         let reads = |source: ObjectId, part: DefinitionPart| -> Vec<ComparatorRead> {
@@ -30381,6 +30385,12 @@ mod tests {
             vec![ComparatorRead::Unstated]
         );
         assert_eq!(reads(pianist, DefinitionPart::Gate), Vec::new());
+        let spawn_whole = reads(spawn, DefinitionPart::Whole);
+        assert!(
+            matches!(spawn_whole.as_slice(), [ComparatorRead::Stated(_)]),
+            "{spawn_whole:?}"
+        );
+        assert_eq!(reads(spawn, DefinitionPart::Gate), Vec::new());
     }
 
     /// CR 611.2b: Aquitect's Will ("Put a flood counter on target land. That land is an Island in

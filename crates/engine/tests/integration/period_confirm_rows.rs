@@ -13076,6 +13076,37 @@ fn two_frame_names_the_repetition_a_read_changes_across() {
     assert_eq!(two_frame(triple(&from_one)), None);
 }
 
+/// CR 603.4 + CR 608.2c: Spawn of Mayhem ("At the beginning of your upkeep, this creature deals 1
+/// damage to each player. Then if you have 10 or less life, put a +1/+1 counter on this
+/// creature.") never triggers in the Altar–Zulaport period, so two_frame names no measured
+/// repetition for its effect's "10 or less life" read while P0's life goes 9, 10, 11, 12.
+#[test]
+fn two_frame_skips_the_effect_condition_of_a_trigger_the_period_never_fires() {
+    use engine::analysis::repetition_delta::two_frame;
+    use engine::analysis::resource::functioning_comparator_seats_for_tests;
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let (mut runner, altar, gravecrawler) = altar_board_at("Zulaport Cutthroat", &[9, 20], db);
+    let spawn = place(runner.state_mut(), P0, "Spawn of Mayhem", db);
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..3 {
+        altar_cycle(&mut runner, altar, gravecrawler);
+        frames.push(runner.state().clone());
+    }
+    assert_eq!(
+        frames.iter().map(|s| s.players[0].life).collect::<Vec<_>>(),
+        vec![9, 10, 11, 12],
+        "reach: P0's life crosses 10"
+    );
+    assert!(
+        functioning_comparator_seats_for_tests(&frames[0])
+            .iter()
+            .any(|(source, _)| *source == spawn),
+        "reach: the board reads Spawn of Mayhem's effect condition"
+    );
+    assert_eq!(two_frame([&frames[0], &frames[1], &frames[2]]), None);
+    assert_eq!(two_frame([&frames[1], &frames[2], &frames[3]]), None);
+}
+
 /// P0's priority frames before each of three repetitions of `repetition` on `runner`, after one
 /// unmeasured repetition (`certify` refuses a pair measured from a scenario's built state).
 fn frames_after_warm_up(
