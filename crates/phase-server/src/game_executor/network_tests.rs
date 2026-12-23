@@ -4836,6 +4836,109 @@ fn codec_lifecycle_reconnect_does_not_replay_older_history() {
     });
 }
 
+/// After a seat was sent a counter event with its number, the frames that bring the seat back carry
+/// the state and don't repeat the event: `GameStarted` on a reconnect, and a resync's update.
+#[test]
+fn codec_lifecycle_reconnect_does_not_replay_counter_recipient_incarnation() {
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::identifiers::ObjectId;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+
+    fn counter_events(frame: &serde_json::Value) -> Vec<serde_json::Value> {
+        let events = frame["data"]["events"].as_array();
+        events
+            .into_iter()
+            .flatten()
+            .filter(|event| event["type"] == "CounterAdded")
+            .map(|event| event["data"].clone())
+            .collect()
+    }
+
+    run_async_test(|| async {
+        // Battlegrowth on the stack over a Bears that no action has touched yet.
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, &db);
+        let growth = scenario.add_real_card(PlayerId(0), "Battlegrowth", Zone::Hand, &db);
+        scenario.with_mana_pool(
+            PlayerId(0),
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        runner.cast(growth).target_object(bears).commit();
+        let state = runner.state().clone();
+        assert_eq!(state.stack.len(), 1);
+
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(60), async {
+            table.keep_all().await;
+            let mut peers = lifecycle_seats(&table, false).await;
+            let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+                .await
+                .unwrap();
+            let (lease, ()) = table
+                .app
+                .context
+                .game_executor
+                .with_session(session, move |session| {
+                    session.state = state;
+                    session.advance_state_revision();
+                })
+                .await;
+            drop(lease);
+
+            // Every seat passes, and Battlegrowth resolves.
+            let mut sent = None;
+            for _ in 0..4 {
+                let (actor, action) = current_action(&table).await;
+                assert_eq!(action, GameAction::PassPriority);
+                peers[usize::from(actor.0)]
+                    .send(&ClientMessage::Action { action })
+                    .await;
+                let mut last = None;
+                for peer in &mut peers {
+                    last = Some(peer.state().await.value);
+                }
+                sent = last.filter(|frame| !counter_events(frame).is_empty());
+                if sent.is_some() {
+                    break;
+                }
+            }
+            let sent = sent.expect("seat 3 is sent the counter event");
+            let id = bears.0.to_string();
+            let number = sent["data"]["state"]["objects"][&id]["incarnation"].clone();
+            assert!(number.is_u64(), "reach: {number}");
+            let [counter]: [serde_json::Value; 1] =
+                counter_events(&sent).try_into().expect("one counter event");
+            assert_eq!(counter["object_id"], bears.0);
+            assert_eq!(counter["count"], 1);
+            assert_eq!(counter["battlefield_incarnation"], number);
+
+            let mut returning = codec_seat(&table, PlayerId(3), false).await;
+            let started: serde_json::Value =
+                serde_json::from_slice(returning.baseline.as_ref().unwrap().as_bytes()).unwrap();
+            let resynced = returning.resync().await.value;
+            for (frame, kind) in [(started, "GameStarted"), (resynced, "StateUpdate")] {
+                assert_eq!(frame["type"], kind);
+                let object = &frame["data"]["state"]["objects"][&id];
+                assert_eq!(object["incarnation"], number, "{kind} carries the state");
+                assert_eq!(object["counters"]["P1P1"], 1, "{kind} carries the counter");
+                assert!(
+                    !frame.to_string().contains(r#""type":"CounterAdded""#),
+                    "{kind} repeats no event"
+                );
+            }
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("reconnect and resync after a counter event");
+    });
+}
+
 #[test]
 fn codec_lifecycle_mixed_views_and_completion() {
     run_async_test(|| async {
@@ -7936,28 +8039,41 @@ mod oversized_publication {
             });
         }
 
+        /// Ends the live payment's window now, and claims its expiry. Called once a
+        /// saying's frame is held at decode, its arrival already stamped, so the
+        /// saying is in time however long a loaded runner took to seat the table.
+        async fn claim_expiry_due_now(table: &NativeTable) -> Option<crate::SayPhraseExpiryClaim> {
+            let mut session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+                .await
+                .unwrap();
+            // The stamp's clock and age are each rounded to a millisecond, so it can
+            // read one later than the instant the frame arrived.
+            let due = crate::epoch_ms_at_ingress(std::time::Instant::now()) + 1;
+            session.state.say_payment.as_mut().unwrap().deadline_ms = Some(due);
+            crate::claim_say_phrase_expiry(&mut session)
+        }
+
         #[test]
         fn say_phrase_drains_queued_saying_before_expiry() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 200));
+                let (state, payment_id) = toy_boat_state(None);
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
-                let target = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 let saying_action = GameAction::SayPhrase {
                     payment: payment_id,
                     seq: 1,
                     at_ms: 0,
                     report: engine::types::un_actions::SayPhraseReport::Saying,
                 };
+                let decode_gate = table
+                    .app
+                    .context
+                    .socket_hooks
+                    .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
                 send_command_frame(&mut p0, &saying_action, 42).await;
+                decode_gate.entered.notified().await;
+                let target = claim_expiry_due_now(&table).await;
                 crate::schedule_say_phrase_expiry(
                     target,
                     &table.app.context.game_executor,
@@ -7974,6 +8090,7 @@ mod oversized_publication {
                     &table.app.lobby_subscribers,
                     &table.app.combos,
                 );
+                decode_gate.release.notify_one();
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
                     assert_eq!(comp["command_id"], 42);
@@ -7991,17 +8108,9 @@ mod oversized_publication {
         fn say_phrase_parks_timely_frame_before_decode_while_deadline_elapses() {
             run_async_test(|| async {
                 let table = NativeTable::duel().await;
-                let now = crate::epoch_ms_at_ingress(std::time::Instant::now());
-                let (state, payment_id) = toy_boat_state(Some(now + 200));
+                let (state, payment_id) = toy_boat_state(None);
                 install(&table, state, &[]).await;
                 let mut p0 = table.connect(P0).await;
-                let target = {
-                    let mut session =
-                        crate::lock_session(&table.app.sessions, &table.key.game_code)
-                            .await
-                            .unwrap();
-                    crate::claim_say_phrase_expiry(&mut session)
-                };
                 let saying_action = GameAction::SayPhrase {
                     payment: payment_id,
                     seq: 1,
@@ -8015,7 +8124,7 @@ mod oversized_publication {
                     .arm_resync(crate::socket_test_hooks::ResyncPoint::Decode);
                 send_command_frame(&mut p0, &saying_action, 42).await;
                 decode_gate.entered.notified().await;
-
+                let target = claim_expiry_due_now(&table).await;
                 crate::schedule_say_phrase_expiry(
                     target,
                     &table.app.context.game_executor,
