@@ -99,7 +99,7 @@ pub enum Expect {
     /// CR 732.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
     /// A mandatory drain whose win the loop detector declared from the opponent's recorded
-    /// falling life (CR 732.2a).
+    /// falling life. CR 704.5a: a player with 0 or less life loses the game.
     Drain,
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
@@ -898,7 +898,8 @@ pub enum RowStatus {
 pub enum Confirmation {
     /// The engine offered the loop (CR 732.2a).
     Offered,
-    /// The loop detector declared the win from the opponent's recorded falling life (CR 732.2a).
+    /// The loop detector declared the win from the opponent's recorded falling life. CR 704.5a: a
+    /// player with 0 or less life loses the game.
     DetectorDeclaredWin,
 }
 
@@ -967,7 +968,8 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
         (Expect::Offer(expected), Driven::Offered { certificate, count }) if count == *expected => {
             classify_status(row, Some(*certificate))
         }
-        // CR 732.2a: a detector-declared win for P0 from P1's recorded falling life.
+        // CR 704.5a: a detector-declared win for P0, whose loop takes P1's recorded falling life to
+        // 0 or less.
         (
             Expect::Drain,
             Driven::GameOver {
@@ -2481,8 +2483,8 @@ pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
     }
 }
 
-/// CR 732.2a: a game end, with the axes the loop detector that declared `winner`'s win marked
-/// falling for that player.
+/// A game end, with the axes the loop detector that declared `winner`'s win marked falling for that
+/// player.
 fn game_over(state: &GameState, winner: Option<PlayerId>) -> Driven {
     let falling = winner
         .map(|winner| {
