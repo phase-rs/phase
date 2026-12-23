@@ -175,6 +175,27 @@ describe("useCardGesture", () => {
     expect(animation.animate).toHaveBeenLastCalledWith(expect.anything(), { x: 0, y: 40 }, expect.anything());
   });
 
+  it("keeps the preview a card was picked up from hidden until a dropped card starts home", async () => {
+    // The clear a drag asks for takes 50 ms, so the preview is still open at the drop.
+    act(() => useUiStore.getState().inspectObject(7, undefined, "immediate"));
+    const settle = () => useUiStore.getState().setCardCarrySettling(owner, true);
+    const owner = Symbol("carry");
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true, carry: { begin: vi.fn(), sample: vi.fn(), holdForReturn: settle, release: settle } });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    let shown = 0;
+    const stop = useUiStore.subscribe((s) => {
+      if (s.inspectedObjectId !== null && !s.isDragging && s.cardCarrySettleOwners.size === 0) shown += 1;
+    });
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    expect(useUiStore.getState().inspectedObjectId).toBe(7);
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    stop();
+    expect(shown).toBe(0);
+    act(() => useUiStore.getState().inspectObject(null));
+  });
+
   it("holds back only the hand's own hover while a reordered card is on its way", async () => {
     let arrive: (value: undefined) => void = () => {};
     animation.animate.mockImplementation(() => new Promise<undefined>((resolve) => { arrive = resolve; }));

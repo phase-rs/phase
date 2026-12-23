@@ -366,6 +366,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     // It passes under the pointer that let it go: the hand's own hover waits until it rests. Any other
     // preview, of a card on the board say, shows as ever.
     if ((reordered || gesture.reordered) && gestureRef.current === gesture) startReorderFlight(gesture.owner);
+    // It starts a frame late, and the preview it was picked up from is still open: the carry keeps that hidden.
+    if (reordered && gestureRef.current === gesture) optionsRef.current.carry?.holdForReturn();
     endHold(gesture.owner);
     if (gestureRef.current !== gesture) return;
     apply({ type: "return" });

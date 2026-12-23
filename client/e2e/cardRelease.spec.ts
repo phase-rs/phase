@@ -560,8 +560,10 @@ async function recordHandPaths(page: Page) {
   await page.evaluate(() => {
     const paths: Record<string, { x: number; y: number }[]> = {};
     const previews: boolean[] = [];
-    Object.assign(window, { handPaths: paths, handPreviews: previews });
+    const shifts: number[] = [];
+    Object.assign(window, { handPaths: paths, handPreviews: previews, handShifts: shifts });
     const read = () => {
+      shifts.push(Number.parseFloat(document.documentElement.style.getPropertyValue("--band-centre-shift")) || 0);
       previews.push(document.querySelector("[data-card-preview]") !== null);
       const hand = document.querySelector("[data-player-hand]")!.getBoundingClientRect();
       document.querySelectorAll("[data-hand-card]").forEach((card) => {
@@ -588,6 +590,12 @@ const detours = (page: Page) => page.evaluate(() => {
       off: Math.max(Math.min(path[0].y, last.y) - Math.min(...ys), Math.max(...ys) - Math.max(path[0].y, last.y)),
     }];
   }));
+});
+
+/** How far apart the places are at which the hand and the bar were centred. */
+const centreMoved = (page: Page) => page.evaluate(() => {
+  const { handShifts } = window as unknown as { handShifts: number[] };
+  return Math.max(...handShifts) - Math.min(...handShifts);
 });
 
 /** Whether the large preview showed while the card was still on its way. */
@@ -646,6 +654,11 @@ for (const [name, width, height, hasTouch] of [
       const from = await pointOn(page, first);
       const to = await pointOn(page, last);
       const pointer = await pointerOf(page);
+      if (!hasTouch) {
+        // Picked up from its preview, which must not come back at the drop.
+        await page.mouse.move(from.x, from.y);
+        await expect(page.locator("[data-card-preview]")).toBeVisible();
+      }
       await pointer.down(from.x, from.y);
       await pointer.to(to.x + 5, from.y);
       // Let the hand open its gap, and the pointer come to rest.
@@ -664,6 +677,7 @@ for (const [name, width, height, hasTouch] of [
       // The arc and the turning take a few pixels. A shift applied along a card's own tilt takes far more.
       for (const id of [second, third, fourth, last]) expect(extra[id].off, `card ${id} hopped`).toBeLessThan(cardWidth / 12);
       expect(await previewedOnItsWay(page, first), "the large preview flashed over the table").toBe(false);
+      expect(await centreMoved(page), "the whole hand and the bar slid aside").toBeLessThan(1);
 
       if (name !== "desktop") return;
       await test.step("a card on the board hovered before the dropped one has landed still shows its preview", async () => {
