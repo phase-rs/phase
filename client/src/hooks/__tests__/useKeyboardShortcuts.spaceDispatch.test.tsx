@@ -403,6 +403,18 @@ describe("keys while a dialog's answer is in flight", () => {
     selected.mockRestore();
   });
 
+  it("leaves a focused button elsewhere its own Enter", () => {
+    const prompt = buildPriorityWaitingFor();
+    seedGame("ai", prompt);
+    const { getByRole } = render(<><KeyboardHarness /><button type="button">Menu</button></>);
+    act(() => useUiStore.setState({ answeredPrompt: prompt }));
+
+    const notCancelled = fireEvent.keyDown(getByRole("button"), { key: "Enter", code: "Enter" });
+
+    expect(notCancelled).toBe(true);
+    expect(dispatchActionMock).not.toHaveBeenCalled();
+  });
+
   it("passes on a fresh Space once the board is in", () => {
     const prompt = buildPriorityWaitingFor();
     seedGame("ai", prompt);

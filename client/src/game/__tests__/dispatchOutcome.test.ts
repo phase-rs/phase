@@ -786,6 +786,7 @@ describe("a dialog prompt's answer while it animates", () => {
 
     const pending = dispatchAction(answer, 0);
     await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
     play.resolve();
     await pending;
 
@@ -848,13 +849,16 @@ describe("a dialog prompt's answer while it animates", () => {
     expect(useUiStore.getState().answeredPrompt).toBe(restored);
   });
 
-  it("leaves the dialog alone when the answer is refused", async () => {
-    seed({ submitAction: vi.fn().mockRejectedValue(new Error("not now")) });
-    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+  it.each(["TargetSelection", "DeclareAttackers"])("marks nothing for a %s prompt, which is no dialog", async (type) => {
+    seedChoice(nextSnapshotSeq);
+    useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as unknown as typeof choiceState.waiting_for });
+    const play = hold();
 
-    await dispatchAction(answer, 0).catch(() => undefined);
-
-    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
     expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
   });
 });

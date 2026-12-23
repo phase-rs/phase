@@ -64,6 +64,7 @@ import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost
 import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
+import { isHostDialogPrompt } from "../viewmodel/dialogPrompts";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
@@ -1133,7 +1134,7 @@ async function runAction(
   if (timed.length > 0) {
     // The engine has taken the answer: the dialog need not sit over the animations.
     // Not for an old reply, whose events belong to an earlier board.
-    if (prompt && prompt.type !== "Priority" && !result.stale && actor === getPlayerId()
+    if (prompt && isHostDialogPrompt(prompt, gameState.objects) && !result.stale && actor === getPlayerId()
       && waitingForActorMatches(prompt, gameState, actor) && handsOver(newState.waiting_for)) {
       useUiStore.getState().setAnsweredPrompt(prompt);
       onMarked?.(prompt);

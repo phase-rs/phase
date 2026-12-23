@@ -563,12 +563,17 @@ describe("DialogHost around an answered prompt", () => {
     expect(faded()).not.toContain("transition-opacity");
   });
 
-  it("shows a prompt an undo puts back before the exit is over", () => {
-    mount();
+  it("shows a prompt an undo puts back before the exit is over, with its focus", () => {
+    render(<DialogHost><button type="button" data-testid="prompt" /></DialogHost>);
+    const option = screen.getByTestId("prompt");
+    act(() => option.focus());
     act(() => useUiStore.setState({ answeredPrompt: asked }));
+    act(() => option.blur());
     act(() => setWaitingFor(priority));
+    expect(document.activeElement).not.toBe(option);
 
     act(() => setWaitingFor({ ...asked }));
+    expect(document.activeElement).toBe(option);
 
     expect(faded()).not.toContain("opacity-0");
     expect(shown().hasAttribute("inert")).toBe(false);

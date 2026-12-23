@@ -169,6 +169,13 @@ export function useKeyboardShortcuts({
       // Capture already cancelled any native activation of a held key.
       if (suppressedKeys.has(code)) return;
 
+      // A dialog's answer is in flight: these keys reach no game shortcut, now
+      // or on a repeat after the board lands. A focused control still gets them.
+      if ((e.key === "Escape" || isActivationKey(e.key)) && isAnswerPending()) {
+        suppressedKeys.add(code);
+        return;
+      }
+
       // Nested dialog/stack controls must not also invoke global game shortcuts. A stack
       // ability's callout is portaled to <body>, outside its entry, so it is named too.
       if (
@@ -452,15 +459,6 @@ export function useKeyboardShortcuts({
       }
       const heldCode = e.code || e.key;
       const target = e.target instanceof Element ? e.target : null;
-      // A dialog's answer is in flight: these keys do nothing, now or on a
-      // repeat after the board lands. Fields and other open surfaces keep theirs.
-      if (
-        (e.key === "Escape" || isActivationKey(e.key))
-        && isAnswerPending()
-        && !target?.closest("input, textarea, select, dialog, [role=dialog], [role=alertdialog], [role=menu]")
-      ) {
-        suppressedKeys.add(heldCode);
-      }
       if (!e.repeat && isActivationKey(e.key)) {
         heldPresses.set(heldCode, {
           origin: target,
