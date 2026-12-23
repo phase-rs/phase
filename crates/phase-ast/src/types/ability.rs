@@ -29689,10 +29689,8 @@ pub enum Effect {
     /// (mirrors `Conjure`, but the card comes from a per-card list). `selection`
     /// is how the card is picked: a draft offers a random sample of distinct
     /// entries and the controller chooses one; "a card of your choice" offers the
-    /// whole book; "a random card" picks one with no prompt. The list is not in
-    /// the Oracle text; it is carried on the source object
-    /// (`GameObject::spellbook`, from `CardFace::metadata.spellbook`), so the
-    /// resolver reads it from the source. An empty list resolves as a no-op.
+    /// whole book; "a random card" picks one with no prompt. An empty list
+    /// resolves as a no-op.
     ///
     /// For `SpellbookSelection::Draft`, `destination` is `Hand`, except the
     /// deferred " and put it onto the battlefield[ tapped]" rider, which keeps
@@ -29712,6 +29710,13 @@ pub enum Effect {
             deserialize_with = "deserialize_spellbook_selection_compat"
         )]
         selection: SpellbookSelection,
+        /// The spellbook, which the Oracle text does not list. Reading a face from the
+        /// card data fills it from `CardMetadata::spellbook`, so a copied, granted or
+        /// waiting instruction keeps the list of the card it is printed on. `None` in the
+        /// card data, in an older save and in a hand-built effect: the resolver then uses
+        /// the source object's own spellbook.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book: Option<Arc<Vec<String>>>,
     },
     /// CR 701.55 + CR 608.2d: Inline "[player] chooses/faces [effect A] or
     /// [effect B]" — the configured chooser scope chooses at resolution which
@@ -49761,6 +49766,9 @@ pub struct CopiableValues {
     /// source (and in pre-existing serialized snapshots, via the serde default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_face: Option<Arc<BackFaceData>>,
+    /// CR 707.2a + CR 719.3a: the copied "To solve" condition, not the designation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<Arc<SolveCondition>>,
     /// CR 707.9b: where `name` came from — a folded copy-effect name
     /// EXCEPTION ("except its name is X") stays the copy's final name: a
     /// later copy of this copy keeps X (CR 707.3), and the Room door gate

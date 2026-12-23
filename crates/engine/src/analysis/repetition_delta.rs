@@ -873,6 +873,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_face_registry,
         meld_pair_registry,
         card_db,
+        copied_card_data,
         booster_shelf,
         booster_pack_pool,
         log_player_names,
@@ -1077,7 +1078,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
-        all_creature_types, all_card_names, booster_shelf, booster_pack_pool, log_player_names,
+        all_creature_types, all_card_names, copied_card_data, booster_shelf, booster_pack_pool,
+        log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
@@ -4358,6 +4360,7 @@ impl AdvanceOperands for SpellContext {
             triggering_spell,
             source_ability_provenance: _,
             announced_this_ability: _,
+            copied_face: _,
             linked_exile_reader,
             prior_player_choices: _,
             table_quality_choice_seat: _,
@@ -6643,7 +6646,11 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 object_id,
             }
-            | Self::ObjectConjured { object_id, name: _ }
+            | Self::ObjectConjured {
+                object_id,
+                name: _,
+                audience: _,
+            }
             | Self::CardCopyCreated { object_id, name: _ }
             | Self::ControllerChanged {
                 object_id,
