@@ -28552,6 +28552,26 @@ fn reads_linked_color(trig_def: &TriggerDefinition) -> bool {
     })
 }
 
+/// CR 607.2d: whether `object` has a trigger that reads its linked color, or may
+/// have one that is suppressed now: in its base abilities (Dress Down), on the
+/// face it has while face down (CR 708.2a), or under a copy effect, which hides
+/// the abilities it overrides (CR 707.2).
+pub(crate) fn may_read_linked_color(object: &GameObject) -> bool {
+    object.layer1_copy_effect.is_some()
+        || object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| entry.definition())
+            .chain(object.base_trigger_definitions.iter())
+            .chain(
+                object
+                    .back_face
+                    .iter()
+                    .flat_map(|face| face.trigger_definitions.iter_all()),
+            )
+            .any(reads_linked_color)
+}
+
 /// CR 607.2d + CR 607.5a: match a cast trigger that names its linked color. Only
 /// the answer recorded for the ability set that supplies this occurrence counts.
 /// With no such answer (none was made, it belongs to another set, or the trigger

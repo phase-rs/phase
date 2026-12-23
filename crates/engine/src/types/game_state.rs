@@ -57682,6 +57682,9 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
 /// A copy effect that is still the current ability set may have a new id in each
 /// iteration, so its id is not a difference. A record of another set is compared
 /// exactly: only some of those can be read again.
+///
+/// `Legacy` and `Undefined` differ only to an ability that reads the color, so
+/// without one a token from an older save matches a new token.
 fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
     match (x.linked_color, y.linked_color) {
         (
@@ -57700,6 +57703,12 @@ fn linked_color_content_eq(x: &GameObject, y: &GameObject) -> bool {
                 && (x_set == y_set
                     || (current
                         && std::mem::discriminant(&x_set) == std::mem::discriminant(&y_set)))
+        }
+        (LinkedColor::Legacy, LinkedColor::Undefined)
+        | (LinkedColor::Undefined, LinkedColor::Legacy) => {
+            use crate::game::triggers::may_read_linked_color;
+
+            !may_read_linked_color(x) && !may_read_linked_color(y)
         }
         (x_record, y_record) => x_record == y_record,
     }
@@ -79873,11 +79882,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 mare(copied(1), Some(2)),
             ),
             (
-                "state",
-                mare(LinkedColor::Undefined, None),
-                mare(LinkedColor::Legacy, None),
-            ),
-            (
                 "new id of a live copy",
                 mare(copied(1), Some(1)),
                 mare(copied(2), Some(2)),
@@ -79894,9 +79898,101 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ("same record", true),
                 ("color", false),
                 ("set: current against stale", false),
-                ("state", false),
                 ("new id of a live copy", true),
                 ("masked: merge effect against another copy", false),
+            ]
+        );
+    }
+
+    /// CR 607.2d + CR 732.2a: an object from a save older than the linked color
+    /// record matches a new one, unless either has an ability that reads the
+    /// color, also one that is suppressed now.
+    #[test]
+    fn old_and_new_objects_match_without_a_linked_color_reader() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::ability::{CopyEffectInstanceRef, FaceDownProfile};
+
+        let mut scenario = GameScenario::new();
+        let mare = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Diamond Mare",
+                1,
+                3,
+                "As this creature enters, choose a color.\n\
+                 Whenever you cast a spell of the chosen color, you gain 1 life.",
+            )
+            .id();
+        let saproling = scenario.add_creature(P0, "Saproling", 1, 1).id();
+        let runner = scenario.build();
+        let object = |id: ObjectId| runner.state().objects[&id].clone();
+        let mare = object(mare);
+        let mut token = object(saproling);
+        token.is_token = true;
+
+        let mut suppressed = mare.clone();
+        suppressed.trigger_definitions = Default::default();
+        let mut granted = token.clone();
+        granted.trigger_definitions = mare.trigger_definitions.clone();
+        let mut face_down = mare.clone();
+        face_down.back_face = Some(crate::game::printed_cards::snapshot_object_face(&mare));
+        crate::game::morph::apply_face_down_creature_characteristics(
+            &mut face_down,
+            &FaceDownProfile::vanilla_2_2(),
+        );
+        let mut copy = token.clone();
+        copy.layer1_copy_effect = Some(CopyEffectInstanceRef {
+            continuous_effect_id: 1,
+            modification_index: 0,
+        });
+
+        let with = |object: &GameObject, linked_color| {
+            let mut object = object.clone();
+            object.linked_color = linked_color;
+            object
+        };
+        let old = |object: &GameObject| with(object, LinkedColor::Legacy);
+        let new = |object: &GameObject| with(object, LinkedColor::Undefined);
+        let chose = |object: &GameObject, color| {
+            let set = object.characteristic_set();
+            with(object, LinkedColor::Chosen { color, set })
+        };
+        let red = ManaColor::Red;
+        let legs = [
+            ("tokens without a reader", old(&token), new(&token)),
+            ("Mares", old(&mare), new(&mare)),
+            (
+                "Mares, abilities removed",
+                old(&suppressed),
+                new(&suppressed),
+            ),
+            ("tokens granted the trigger", old(&granted), new(&granted)),
+            ("only the old one has it", old(&granted), new(&token)),
+            ("only the new one has it", old(&token), new(&granted)),
+            ("face-down Mares", old(&face_down), new(&face_down)),
+            ("under a copy effect", old(&copy), new(&copy)),
+            ("a color against old", chose(&token, red), old(&token)),
+            ("a color against none", chose(&token, red), new(&token)),
+            (
+                "two colors",
+                chose(&granted, red),
+                chose(&granted, ManaColor::Green),
+            ),
+        ];
+        assert_eq!(
+            legs.map(|(leg, x, y)| (leg, object_content_eq(&x, &y), object_content_eq(&y, &x))),
+            [
+                ("tokens without a reader", true, true),
+                ("Mares", false, false),
+                ("Mares, abilities removed", false, false),
+                ("tokens granted the trigger", false, false),
+                ("only the old one has it", false, false),
+                ("only the new one has it", false, false),
+                ("face-down Mares", false, false),
+                ("under a copy effect", false, false),
+                ("a color against old", false, false),
+                ("a color against none", false, false),
+                ("two colors", false, false),
             ]
         );
     }
