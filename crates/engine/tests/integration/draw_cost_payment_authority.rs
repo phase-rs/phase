@@ -2241,7 +2241,8 @@ fn a_recovered_payment_reopens_through_checked_restore_and_settles() {
 
 /// A counter event held with a parked payment keeps the permanent it names through a checked save
 /// and restore, and is published once, when the payment settles. A carrier test: the event is put
-/// into the checkpoint by hand, because no printed payment holds one there.
+/// into the checkpoint by hand. The nearest printed payment is Psychic Vortex's cumulative upkeep
+/// ("Draw a card") with Ormos, Archive Keeper, which puts counters in place of a draw.
 #[test]
 fn a_held_counter_event_keeps_its_number_through_restore_and_is_published_once() {
     let (runner, drawn) = recovered_discard_checkpoint();

@@ -74323,8 +74323,8 @@ mod counter_recipient_incarnation_tests {
         }
     }
 
-    /// CR 603.10 + CR 608.2c: a departed observer doesn't see the first event of the instruction,
-    /// so the counter event's lead shrinks from 1 to 0. Its number stays.
+    /// The admission filter drops the synthetic extra-turn accounting event.
+    /// Rebasing changes the kept counter event's instruction lead from 1 to 0 and preserves its stamp.
     #[test]
     fn a_rebased_counter_event_keeps_its_number() {
         let state = GameState::new_two_player(42);
