@@ -40777,7 +40777,8 @@ pub fn handle_cancel_cast(
     // CR 733.1: an activation has no cast reversal to restore its payments, and
     // a spell whose whole cast can't be reversed keeps the taps made before its
     // payment. The tap markers in the payer's pool are undone with their taps;
-    // no other player paid. No abilities trigger, so no event follows.
+    // no other player taps permanents for the cost this way. No abilities
+    // trigger, so no event follows.
     let payer = pending.ability.controller;
     let tapped_for_payment = state
         .players

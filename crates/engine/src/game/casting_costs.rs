@@ -25816,6 +25816,11 @@ pub(super) fn apply_committed_assist(
         pending.assist_state = AssistState::Paid { helper, generic };
         return Ok(());
     }
+    // CR 733.1: the helper's mana is a payment for the spell, so it belongs
+    // to the inverse that a later failed cost restores.
+    if !pending.unpaid_spell_costs.is_empty() {
+        super::engine_casting::begin_spell_payment(state)?;
+    }
     let probe = ManaCost::Cost {
         shards: Vec::new(),
         generic,

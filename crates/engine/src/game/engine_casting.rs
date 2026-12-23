@@ -616,6 +616,10 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
     let Some(root) = &state.spell_cast_reversal else {
         return Ok(());
     };
+    // CR 702.132a: an assisting player's mana already started this payment.
+    if root.payment.is_some() {
+        return Ok(());
+    }
     // CR 733.1: a payment made before this point (a cost paid at declaration,
     // or a permanent tapped for the cost) is refunded only by the whole-cast
     // inverse. That inverse also reverses the cast's mana abilities, which
@@ -669,6 +673,35 @@ pub(super) fn begin_spell_payment(state: &mut GameState) -> Result<(), EngineErr
         }));
         Ok(())
     })
+}
+
+/// CR 733.1: a library operation in the spell's own payment can't be undone by
+/// an inverse. When the answer that made it leaves a cost unpayable, reject the
+/// answer with everything it did, and reverse the cast from the prompt.
+#[inline(never)]
+pub(super) fn rewind_library_payment(
+    state: &mut GameState,
+    before: &GameState,
+    action_start: usize,
+    pending: Box<PendingCast>,
+) -> Box<PendingCast> {
+    let started = before
+        .spell_cast_reversal
+        .as_ref()
+        .is_some_and(|root| root.object_id == pending.object_id && root.payment.is_some());
+    let Some(prompted) = before
+        .active_cast_announcement()
+        .filter(|cast| started && cast.object_id == pending.object_id)
+        .filter(|_| cast_has_library_barrier(state, action_start))
+        .cloned()
+    else {
+        return pending;
+    };
+    let window = state.ingress_life_window.take();
+    *state = super::precast_copy_shortcut::clone_action_boundary(before);
+    state.ingress_life_window = window;
+    super::announcement_triggers::begin_action(state);
+    Box::new(prompted)
 }
 
 /// CR 733.1: a typed failure selects the payment inverse when the cast has

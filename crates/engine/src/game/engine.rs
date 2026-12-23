@@ -1860,6 +1860,12 @@ fn apply_action_boundary_core(
             ActionResult::reversed(WaitingFor::Priority { player })
         }
         Err(EngineError::SpellCastReversed { player, pending }) => {
+            let pending = super::engine_casting::rewind_library_payment(
+                state,
+                &boundary_snapshot,
+                journal_start,
+                pending,
+            );
             if let Some(role) = cast_undo_action {
                 if let Err(error) = super::engine_casting::record_failed_spell_payment(
                     state,

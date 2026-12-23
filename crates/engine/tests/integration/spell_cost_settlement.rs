@@ -1361,3 +1361,136 @@ fn improvise_taps_are_undone_after_a_library_shuffle() {
     assert_eq!(r.state().players[0].mana_pool.total(), 3);
     assert_eq!(r.life(P0), 2);
 }
+
+// CR 702.132a + CR 733.1: the assisting player's mana pays for the spell, so a
+// failed spell gives it back. The caster's own mana ability stands.
+#[test]
+fn assist_mana_is_refunded_when_a_later_cost_fails() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let fuel = crate::support::add_breach(&mut s);
+    let spell = s.add_real_card(P0, "Huddle Up", Zone::Graveyard, db);
+    s.add_basic_land(P0, ManaColor::Blue);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let helper_lands = [(); 2].map(|_| s.add_basic_land(P1, ManaColor::Red));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    let mut targets = [P0, P1].into_iter();
+    for _ in 0..6 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: targets.next().map(TargetRef::Player),
+            },
+            WaitingFor::AssistChoosePlayer { .. } => {
+                GameAction::ChooseAssistPlayer { player: Some(P1) }
+            }
+            WaitingFor::AssistPayment { .. } => GameAction::CommitAssistPayment { generic: 2 },
+            _ => break,
+        };
+        r.act(action).unwrap();
+    }
+    tender_mana(&mut r, tender, fuel[0], ManaType::Blue);
+    let events = confirm(&mut r);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(helper_lands.iter().all(|id| !r.state().objects[id].tapped));
+    assert_eq!(r.state().players[1].mana_pool.total(), 0);
+    assert!(r.state().objects[&tender].tapped);
+    assert_eq!(r.state().objects[&fuel[0]].zone, Zone::Exile);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+}
+
+fn tender_mana(r: &mut GameRunner, tender: ObjectId, fuel: ObjectId, color: ManaType) {
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::ActivateAbility {
+        source_id: tender,
+        ability_index: 1,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
+        r.act(GameAction::SelectCards { cards: vec![fuel] })
+            .unwrap();
+    }
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(color),
+        count: 1,
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&fuel].zone, Zone::Exile);
+}
+
+// CR 733.1: each discard would shuffle Darksteel Colossus into the library and
+// still leave two cards for escape, which needs three. The answer is rejected
+// with its shuffle and the cast is reversed, so the caster isn't stuck.
+#[test]
+fn library_shuffle_by_the_spells_own_payment_does_not_trap_the_cast() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = board(&[]);
+    let fuel = crate::support::add_breach(&mut s);
+    s.add_real_card(P0, "Island", Zone::Library, db);
+    let spell = s.add_real_card(P0, "Thrill of Possibility", Zone::Graveyard, db);
+    let tender = s.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+    let sacrificed = s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let hand = [(); 2].map(|_| s.add_real_card(P0, "Darksteel Colossus", Zone::Hand, db));
+    let mut r = s.build();
+    announce(&mut r, spell, CastPaymentMode::Manual);
+    tender_mana(&mut r, tender, fuel[0], ManaType::Red);
+    r.act(GameAction::ActivateAbility {
+        source_id: altar,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::SelectCards {
+        cards: vec![sacrificed],
+    })
+    .unwrap();
+    let pool = r.state().players[0].mana_pool.clone();
+    assert_eq!(pool.total(), 3);
+    confirm(&mut r);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost { choices, .. }
+            if hand.iter().all(|id| choices.contains(id))),
+        "{}",
+        r.waiting_for_kind()
+    );
+    let library = r.state().players[0].library.clone();
+    let events = r
+        .act(GameAction::SelectCards {
+            cards: vec![hand[0]],
+        })
+        .unwrap()
+        .events;
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { .. })));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(r.state().pending_cast.is_none() && r.state().stack.is_empty());
+    assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(hand
+        .iter()
+        .all(|id| r.state().objects[id].zone == Zone::Hand));
+    assert_eq!(r.state().players[0].library, library);
+    assert_eq!(r.state().objects[&sacrificed].zone, Zone::Library);
+    assert!(r.state().objects[&tender].tapped);
+    assert_eq!(r.state().players[0].mana_pool, pool);
+}
