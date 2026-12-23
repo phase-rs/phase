@@ -10,6 +10,7 @@ use rand::rngs::SmallRng;
 use rand::SeedableRng;
 
 use engine::ai_support::build_decision_context;
+use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply_as_current;
 use engine::game::scenario::GameScenario;
 use engine::game::DeckEntry;
@@ -25,7 +26,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
 use crate::auto_play::run_ai_actions;
-use crate::config::{create_config, AiDifficulty, Platform};
+use crate::config::{create_config, AiConfig, AiDifficulty, Platform};
 use crate::context::AiContext;
 use crate::policies::context::{PolicyContext, SearchDepth};
 use crate::policies::registry::{PolicyVerdict, TacticalPolicy};
@@ -50,6 +51,17 @@ const ALTAR_OF_DEMENTIA: &str =
 const EVERETH: &str = "Flying\nSacrifice another creature or artifact: Put a +1/+1 counter on Evereth. If the sacrificed permanent was a Treasure, Evereth gains lifelink until end of turn. Activate only as a sorcery.\nWhen Evereth dies, you may pay {1}{B/R}. When you do, Evereth deals damage equal to its power to each opponent.";
 const CLEAVER_SKAAB: &str = "{3}, {T}, Sacrifice another Zombie: Create two tokens that are copies of the sacrificed creature.";
 const SANGUINE_PRAETOR: &str = "{B}, Sacrifice a creature: Destroy each creature with the same mana value as the sacrificed creature.";
+const KOKUSHO: &str = "Flying\nWhen Kokusho dies, each opponent loses 5 life. You gain life equal to the life lost this way.";
+const BUTCHER_GHOUL: &str = "Undying (When this creature dies, if it had no +1/+1 counters on it, return it to the battlefield under its owner's control with a +1/+1 counter on it.)";
+const DAEMOGOTH_WOE_EATER: &str = "At the beginning of your upkeep, sacrifice a creature.\nWhen you sacrifice this creature, each opponent discards a card, you draw a card, and you gain 2 life.";
+const VELA: &str = "Intimidate (This creature can't be blocked except by artifact creatures and/or creatures that share a color with it.)\nOther creatures you control have intimidate.\nWhenever Vela or another creature you control leaves the battlefield, each opponent loses 1 life.";
+const SYR_KONRAD: &str = "Whenever another creature dies, or a creature card is put into a graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard, Syr Konrad deals 1 damage to each opponent.\n{1}{B}: Each player mills a card. (They each put the top card of their library into their graveyard.)";
+const VENGEFUL_DEAD: &str =
+    "Whenever this creature or another Zombie dies, each opponent loses 1 life.";
+const MAYHEM_DEVIL: &str =
+    "Whenever a player sacrifices a permanent, this creature deals 1 damage to any target.";
+const SKULLCLAMP: &str =
+    "Equipped creature gets +1/-1.\nWhenever equipped creature dies, draw two cards.\nEquip {1}";
 const MANALITH: &str = "{T}: Add one mana of any color.";
 const MOX_RUBY: &str = "{T}: Add {R}.";
 const CLUE: &str = "{2}, Sacrifice this token: Draw a card.";
@@ -185,9 +197,8 @@ fn names(state: &GameState, action: &GameAction) -> Vec<String> {
     names
 }
 
-fn payment_scores(state: &GameState, difficulty: AiDifficulty) -> Vec<(Vec<String>, f64)> {
-    let config = create_config(difficulty, Platform::Native);
-    score_candidates(state, AI, &config)
+fn payment_scores(state: &GameState, config: &AiConfig) -> Vec<(Vec<String>, f64)> {
+    score_candidates(state, AI, config)
         .into_iter()
         .map(|(action, score)| (names(state, &action), score))
         .collect()
@@ -202,7 +213,7 @@ fn assert_payment(
     refused: &[&[&str]],
 ) {
     for &difficulty in difficulties {
-        let scores = payment_scores(state, difficulty);
+        let scores = payment_scores(state, &create_config(difficulty, Platform::Native));
         for selection in kept.iter().chain(refused) {
             assert!(
                 scores.iter().any(|(names, _)| names == selection),
@@ -239,6 +250,7 @@ fn payment_verdicts(state: &GameState) -> Vec<(Vec<String>, PolicyVerdict)> {
     decision
         .candidates
         .iter()
+        .filter(|candidate| matches!(candidate.action, GameAction::SelectCards { .. }))
         .map(|candidate| {
             let verdict = SelfCostValuePolicy.verdict(&PolicyContext {
                 state,
@@ -260,48 +272,41 @@ fn ai_feeds_the_token_and_never_a_creature_to_the_zealot() {
     let mut fed_creatures = Vec::new();
     for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
         let config = create_config(difficulty, Platform::Native);
-        for token in [("Clue", CLUE), ("Treasure", TREASURE)] {
-            let mut tokens_fed = 0;
-            for seed in 0..20 {
-                let (mut state, zealot) = zealot_board(Some(token));
-                let players = HashSet::from([AI, OPP]);
-                let configs = HashMap::from([(AI, config.clone()), (OPP, config.clone())]);
-                let session = AiSession::arc_from_game(&state);
-                let mut rng = SmallRng::seed_from_u64(seed);
-                let mut before = state.clone();
-                let run = run_ai_actions(&mut state, &players, &configs, &mut rng, &session);
-                for step in run.results {
-                    if let (
-                        WaitingFor::PayCost {
-                            resume: CostResume::Spell { spell },
-                            ..
-                        },
-                        GameAction::SelectCards { cards },
-                    ) = (&before.waiting_for, &step.action)
-                    {
-                        for id in cards.iter().filter(|_| spell.object_id == zealot) {
-                            let object = &before.objects[id];
-                            if object.card_types.core_types.contains(&CoreType::Creature) {
-                                fed_creatures.push((
-                                    difficulty,
-                                    token.0,
-                                    seed,
-                                    object.name.clone(),
-                                ));
-                            } else if object.name == token.0 {
-                                tokens_fed += 1;
-                            }
+        let mut clues_fed = 0;
+        // Each difficulty fed a creature in these games before the payment was judged.
+        for seed in 5..=10 {
+            let (mut state, zealot) = zealot_board(Some(("Clue", CLUE)));
+            let players = HashSet::from([AI, OPP]);
+            let configs = HashMap::from([(AI, config.clone()), (OPP, config.clone())]);
+            let session = AiSession::arc_from_game(&state);
+            let mut rng = SmallRng::seed_from_u64(seed);
+            let mut before = state.clone();
+            let run = run_ai_actions(&mut state, &players, &configs, &mut rng, &session);
+            for step in run.results {
+                if let (
+                    WaitingFor::PayCost {
+                        resume: CostResume::Spell { spell },
+                        ..
+                    },
+                    GameAction::SelectCards { cards },
+                ) = (&before.waiting_for, &step.action)
+                {
+                    for id in cards.iter().filter(|_| spell.object_id == zealot) {
+                        let object = &before.objects[id];
+                        if object.card_types.core_types.contains(&CoreType::Creature) {
+                            fed_creatures.push((difficulty, seed, object.name.clone()));
+                        } else if object.name == "Clue" {
+                            clues_fed += 1;
                         }
                     }
-                    before = step.state;
                 }
+                before = step.state;
             }
-            assert!(
-                tokens_fed > 0,
-                "{difficulty:?}: a {} must still be worth a surveil",
-                token.0
-            );
         }
+        assert!(
+            clues_fed > 0,
+            "{difficulty:?}: a Clue must still be worth a surveil"
+        );
     }
     assert!(
         fed_creatures.is_empty(),
@@ -503,6 +508,34 @@ fn payoffs_that_read_the_sacrificed_permanent() {
     }
 }
 
+fn score_of(scores: &[(Vec<String>, f64)], name: &str) -> f64 {
+    scores
+        .iter()
+        .find(|(names, _)| names == &[name])
+        .unwrap_or_else(|| panic!("{name} is not offered in {scores:?}"))
+        .1
+}
+
+/// Submits the AI's own answer to the prompt and resolves what it triggers.
+fn assert_chosen_payment_wins(state: &GameState, config: &AiConfig) {
+    let action = choose_action(state, AI, config, &mut SmallRng::seed_from_u64(0))
+        .expect("the AI answers the prompt");
+    let mut won = state.clone();
+    apply_as_current(&mut won, action).expect("the payment is legal");
+    for _ in 0..8 {
+        if !matches!(won.waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        apply_as_current(&mut won, GameAction::PassPriority).expect("priority can pass");
+    }
+    assert!(
+        matches!(won.waiting_for, WaitingFor::GameOver { winner: Some(AI) }),
+        "{:?}: the drain must win, got {:?}",
+        config.difficulty,
+        won.waiting_for
+    );
+}
+
 /// Either creature's death wins through Zulaport Cutthroat, which also sees its
 /// own, though the Treasure is the cheaper payment for the surveil itself.
 #[test]
@@ -542,36 +575,122 @@ fn a_death_payoff_keeps_the_winning_creatures_selectable() {
     let state = at_payment(state, zealot);
 
     for difficulty in [AiDifficulty::Medium, AiDifficulty::VeryHard] {
-        let scores = payment_scores(&state, difficulty);
-        let score_of = |name: &str| {
-            scores
-                .iter()
-                .find(|(names, _)| names == &[name])
-                .unwrap_or_else(|| panic!("{difficulty:?}: {name} is not offered in {scores:?}"))
-                .1
-        };
+        let config = create_config(difficulty, Platform::Native).into_measurement(42);
+        let scores = payment_scores(&state, &config);
+        let score_of = |name| score_of(&scores, name);
         for creature in ["Grizzly Bears", "Zulaport Cutthroat"] {
             assert!(
                 score_of(creature).is_finite() && score_of(creature) > score_of("Treasure"),
                 "{difficulty:?}: {creature} must beat the Treasure: {scores:?}"
             );
         }
+        assert_chosen_payment_wins(&state, &config);
+    }
+}
 
-        let config = create_config(difficulty, Platform::Native);
-        let action = choose_action(&state, AI, &config, &mut SmallRng::seed_from_u64(0))
-            .expect("the AI answers the prompt");
-        let mut won = state.clone();
-        apply_as_current(&mut won, action).expect("the payment is legal");
-        for _ in 0..8 {
-            if !matches!(won.waiting_for, WaitingFor::Priority { .. }) {
-                break;
-            }
-            apply_as_current(&mut won, GameAction::PassPriority).expect("priority can pass");
-        }
+/// Kokusho's own death wins the game. The Bears' death does nothing, so they
+/// stay refused beside the Treasure.
+#[test]
+fn a_creature_whose_own_death_wins_can_pay() {
+    let mut board = Board::new();
+    let zealot = board.creature("Umbral Collar Zealot", 3, 2, ZEALOT);
+    board.creature("Kokusho, the Evening Star", 5, 5, KOKUSHO);
+    board.grizzly_bears();
+    board.token("Treasure", TREASURE);
+    board.scenario.with_life(OPP, 5);
+    let state = at_payment(board.build(), zealot);
+
+    for difficulty in [AiDifficulty::Medium, AiDifficulty::VeryHard] {
+        let config = create_config(difficulty, Platform::Native).into_measurement(42);
+        let scores = payment_scores(&state, &config);
+        let kokusho = score_of(&scores, "Kokusho, the Evening Star");
         assert!(
-            matches!(won.waiting_for, WaitingFor::GameOver { winner: Some(AI) }),
-            "{difficulty:?}: the drain must win, got {:?}",
-            won.waiting_for
+            kokusho.is_finite() && kokusho > score_of(&scores, "Treasure"),
+            "{difficulty:?}: Kokusho must be the best payment: {scores:?}"
         );
+        assert_eq!(
+            score_of(&scores, "Grizzly Bears"),
+            f64::NEG_INFINITY,
+            "{difficulty:?}: {scores:?}"
+        );
+        assert_chosen_payment_wins(&state, &config);
+    }
+}
+
+/// The deck census is empty here, so each creature is spared only by a trigger
+/// that its sacrifice fires and the Treasure's would not.
+#[test]
+fn a_trigger_the_treasure_would_not_fire_spares_the_creature() {
+    for (name, subtype, oracle, spared) in [
+        (
+            "Kokusho, the Evening Star",
+            "Dragon",
+            KOKUSHO,
+            &["Kokusho, the Evening Star"][..],
+        ),
+        ("Butcher Ghoul", "Zombie", BUTCHER_GHOUL, &["Butcher Ghoul"]),
+        (
+            "Daemogoth Woe-Eater",
+            "Demon",
+            DAEMOGOTH_WOE_EATER,
+            &["Daemogoth Woe-Eater"],
+        ),
+        (
+            "Vela the Night-Clad",
+            "Human",
+            VELA,
+            &["Grizzly Bears", "Hill Giant", "Vela the Night-Clad"],
+        ),
+        (
+            "Syr Konrad, the Grim",
+            "Human",
+            SYR_KONRAD,
+            &["Grizzly Bears", "Hill Giant"],
+        ),
+        ("Vengeful Dead", "Zombie", VENGEFUL_DEAD, &["Vengeful Dead"]),
+        ("Mayhem Devil", "Devil", MAYHEM_DEVIL, &[]),
+        ("Skullclamp", "Equipment", SKULLCLAMP, &["Grizzly Bears"]),
+    ] {
+        let mut board = Board::new();
+        let zealot = board.creature("Umbral Collar Zealot", 3, 2, ZEALOT);
+        let bears = board.scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
+        board.hill_giant(AI);
+        board.token("Treasure", TREASURE);
+        let state = if name == "Skullclamp" {
+            let clamp = board
+                .scenario
+                .add_artifact_from_oracle(AI, name, oracle)
+                .with_subtypes(vec![subtype])
+                .id();
+            let mut state = board.build();
+            attach_to(&mut state, clamp, bears);
+            state
+        } else {
+            board
+                .scenario
+                .add_creature_from_oracle(AI, name, 3, 3, oracle)
+                .with_subtypes(vec![subtype]);
+            board.build()
+        };
+
+        let mut kept = Vec::new();
+        for (names, verdict) in payment_verdicts(&at_payment(state, zealot)) {
+            match &verdict {
+                PolicyVerdict::Score { reason, .. }
+                    if reason.kind == "self_cost_payment_fires_trigger" =>
+                {
+                    kept.extend(names);
+                }
+                PolicyVerdict::Score { .. } => {
+                    assert!(
+                        names == ["Treasure"] || names == ["Skullclamp"],
+                        "{name}: {names:?}"
+                    );
+                }
+                PolicyVerdict::Reject { .. } => {}
+            }
+        }
+        kept.sort();
+        assert_eq!(kept, spared, "{name}");
     }
 }

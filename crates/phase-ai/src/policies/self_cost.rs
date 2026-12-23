@@ -45,20 +45,22 @@ use super::stack_awareness::StackForecast;
 use engine::game::effects::counters::{preview_counter_addition, CounterAdditionPreview};
 use engine::game::effects::draw::{preview_draw_delivery, DrawDeliveryPreview};
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::battlefield_active_triggers;
 use engine::game::game_object::GameObject;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::players;
 use engine::game::quantity::resolve_quantity;
 use engine::types::ability::{
     effect_parent_ref_slots, filter_grammar_any, mass_population_target, AbilityCondition,
-    AbilityCost, AbilityDefinition, CostCategory, Effect, FilterGrammarNode, FilterProp,
-    QuantityExpr, TargetFilter, EXILE_COST_ANY_NUMBER,
+    AbilityCost, AbilityDefinition, CostCategory, DestinationConstraint, Effect, FilterGrammarNode,
+    FilterProp, QuantityExpr, TargetFilter, TriggerDefinition, EXILE_COST_ANY_NUMBER,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::game_state::GameState;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::player::PlayerId;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::ability_chain::{collect_chain_effects, collect_scoped_nodes, AbilityScope};
@@ -1308,4 +1310,70 @@ pub(crate) fn count_death_triggers_on_board(
         .filter(|obj: &&GameObject| obj.controller == player && obj.zone == Zone::Battlefield)
         .filter(|obj| death_trigger_names.iter().any(|name| name == &obj.name))
         .count()
+}
+
+/// CR 603.6c + CR 603.10a: whether sacrificing `cards` fires a trigger that
+/// `player` controls and that sacrificing `instead_of` would not. This reads the
+/// live permanents, so it covers a permanent's own death trigger, the ones
+/// keywords such as undying install, an attached Equipment's, and observers the
+/// deck census does not count. An intervening "if" is not checked, so a trigger
+/// that would fail it still counts.
+pub(crate) fn sacrifice_fires_extra_trigger(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    instead_of: &[ObjectId],
+) -> bool {
+    battlefield_active_triggers(state)
+        .filter(|(source, _)| source.controller == player)
+        .any(|(source, active)| {
+            let ctx = FilterContext::from_source(state, source.id);
+            let fires = |cards: &[ObjectId]| {
+                cards
+                    .iter()
+                    .any(|&id| trigger_sees_sacrifice(state, active.definition, id, &ctx))
+            };
+            fires(cards) && !fires(instead_of)
+        })
+}
+
+/// CR 701.21a: a sacrifice is the sacrifice event itself and a move from the
+/// battlefield to the graveyard.
+fn trigger_sees_sacrifice(
+    state: &GameState,
+    trigger: &TriggerDefinition,
+    sacrificed: ObjectId,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let sees = |filter: Option<&TargetFilter>| {
+        filter.is_none_or(|filter| matches_target_filter(state, sacrificed, filter, ctx))
+    };
+    let from = Some(Zone::Battlefield);
+    let reaches = |destination: Option<Zone>, constraint: &DestinationConstraint| {
+        destination.is_none_or(|zone| zone == Zone::Graveyard)
+            && constraint.matches_from(&Some(Zone::Graveyard))
+    };
+    match trigger.mode {
+        TriggerMode::Sacrificed | TriggerMode::SacrificedOnce => sees(trigger.valid_card.as_ref()),
+        TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll
+            if !trigger.zone_change_clauses.is_empty() =>
+        {
+            trigger.zone_change_clauses.iter().any(|clause| {
+                clause.origin.matches_from(&from)
+                    && reaches(clause.destination, &clause.destination_constraint)
+                    && sees(clause.valid_card.as_ref())
+            })
+        }
+        TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll | TriggerMode::LeavesBattlefield => {
+            let leaves = if trigger.origin_zones.is_empty() {
+                trigger.origin.is_none() || trigger.origin == from
+            } else {
+                trigger.origin_zones.contains(&Zone::Battlefield)
+            };
+            leaves
+                && reaches(trigger.destination, &trigger.destination_constraint)
+                && sees(trigger.valid_card.as_ref())
+        }
+        _ => false,
+    }
 }

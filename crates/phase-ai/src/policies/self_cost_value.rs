@@ -91,7 +91,9 @@
 //! at its own price. The cheapest selection is never refused, because the AI
 //! must be able to answer the prompt. The rule stands down when the choice
 //! changes what the payment buys: the ability reads the sacrificed permanent, or
-//! the AI controls a death payoff.
+//! the AI controls a death payoff from its deck. It also spares any selection
+//! that fires a trigger the cheapest one would not, such as the creature's own
+//! "when this creature dies".
 
 use engine::ai_support::{AppliedActivation, PaymentSurplusSeeds, SurplusManaActivation};
 use engine::types::ability::{AbilityDefinition, AbilityTag};
@@ -106,8 +108,9 @@ use super::registry::{
 };
 use super::self_cost::{
     appraise_benefit, cost_is_material, count_death_triggers_on_board,
-    payoff_reads_cost_paid_object, real_self_cost, self_cost_in_scope, self_counter_cost_preview,
-    synergy_justifies_self_cost, BenefitAppraisal, SelfCounterCostPreview,
+    payoff_reads_cost_paid_object, real_self_cost, sacrifice_fires_extra_trigger,
+    self_cost_in_scope, self_counter_cost_preview, synergy_justifies_self_cost, BenefitAppraisal,
+    SelfCounterCostPreview,
 };
 use super::stack_awareness::StackForecast;
 use super::strategy_helpers::sacrifice_cost;
@@ -365,7 +368,8 @@ fn sacrifice_payment_verdict(
         return neutral("self_cost_payoff_reads_fodder");
     }
     // The appraisal prices only the ability's own effect. A death payoff in play
-    // can make the creature worth more than the token, even win the game.
+    // can make the creature worth more than the token, even win the game. How
+    // much can depend on which creature dies, so every selection is spared.
     if ctx
         .context
         .session
@@ -389,6 +393,7 @@ fn sacrifice_payment_verdict(
             .sum()
     };
     let price = price_of(cards);
+    let decision = sweep.decision;
     let payment = *sweep.sacrifice_payment.get_or_insert_with(|| {
         // A draw can be priced only while a player has priority. Appraise on
         // the priority window the ability was activated in.
@@ -396,16 +401,18 @@ fn sacrifice_payment_verdict(
         at_activation.waiting_for = WaitingFor::Priority {
             player: ctx.ai_player,
         };
+        let (cheapest, cheapest_price) = decision
+            .candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.action {
+                GameAction::SelectCards { cards } => Some((cards.as_slice(), price_of(cards))),
+                _ => None,
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .unwrap_or((&[], f64::INFINITY));
         SacrificePayment {
-            cheapest: ctx
-                .decision
-                .candidates
-                .iter()
-                .filter_map(|candidate| match &candidate.action {
-                    GameAction::SelectCards { cards } => Some(price_of(cards)),
-                    _ => None,
-                })
-                .fold(f64::INFINITY, f64::min),
+            cheapest,
+            cheapest_price,
             appraisal: appraise_benefit(
                 &mut StackForecast::new(&at_activation),
                 ctx.ai_player,
@@ -415,11 +422,15 @@ fn sacrifice_payment_verdict(
             ),
         }
     });
-    if price > payment.cheapest && trade_is_refused(payment.appraisal, price) {
+    if price > payment.cheapest_price && trade_is_refused(payment.appraisal, price) {
+        // The appraisal does not price a trigger that only this selection fires.
+        if sacrifice_fires_extra_trigger(ctx.state, ctx.ai_player, cards, payment.cheapest) {
+            return neutral("self_cost_payment_fires_trigger");
+        }
         return PolicyVerdict::reject(
             PolicyReason::new("self_cost_payment_over_payoff")
                 .with_fact("cost_milli", (price * 1000.0) as i64)
-                .with_fact("cheapest_milli", (payment.cheapest * 1000.0) as i64),
+                .with_fact("cheapest_milli", (payment.cheapest_price * 1000.0) as i64),
         );
     }
     neutral("self_cost_payment_admitted")

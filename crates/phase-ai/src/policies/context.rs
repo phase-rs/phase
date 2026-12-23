@@ -40,8 +40,9 @@ pub enum SearchDepth {
 
 /// What every option of one sacrifice payment is judged against.
 #[derive(Clone, Copy)]
-pub(crate) struct SacrificePayment {
-    pub(crate) cheapest: f64,
+pub(crate) struct SacrificePayment<'a> {
+    pub(crate) cheapest: &'a [ObjectId],
+    pub(crate) cheapest_price: f64,
     pub(crate) appraisal: BenefitAppraisal,
 }
 
@@ -53,7 +54,7 @@ pub struct PolicySweep<'a> {
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
-    pub(crate) sacrifice_payment: Option<SacrificePayment>,
+    pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
 }
 
