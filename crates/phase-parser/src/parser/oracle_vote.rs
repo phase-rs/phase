@@ -1568,8 +1568,8 @@ mod tests {
         }
     }
 
-    /// CR 608.2c: the sentence after the final per-choice clause is the Vote's
-    /// next instruction, not part of the last choice's per-vote body.
+    /// Expropriate's self-exile is unconditional. The parser attaches it after
+    /// the vote, so it follows the ballot outcomes in printed order (CR 608.2c).
     #[test]
     fn vote_trailing_sentence_after_final_clause_resolves_after_the_ballot() {
         let def = parse_vote_block(EXPROPRIATE_BLOCK, AbilityKind::Spell).expect("vote parses");
@@ -1631,8 +1631,8 @@ mod tests {
         );
     }
 
-    /// CR 608.2c: a sentence between two per-choice clauses stays in the body
-    /// before it, since the Vote has no slot between fan-outs.
+    /// In Seize the Spotlight, "those creatures" are the creatures taken for
+    /// fame, so the parser keeps the untap and haste sentence with that choice.
     #[test]
     fn vote_middle_body_keeps_its_follower_sentence() {
         let def = parse_vote_block(SEIZE_THE_SPOTLIGHT, AbilityKind::Spell).expect("vote parses");
