@@ -2142,8 +2142,8 @@ fn check_sector_designation_wipe(
     // re-exposed on phase-in, they wipe on the next pass if sculptor is
     // still not live.
     let mut cleared = false;
-    for id in battlefield_snapshot.iter().copied() {
-        let Some(obj) = live_battlefield_object_mut(state, &id) else {
+    for id in battlefield_snapshot.iter() {
+        let Some(obj) = live_battlefield_object_mut(state, id) else {
             continue;
         };
         if obj.sector.take().is_some() {

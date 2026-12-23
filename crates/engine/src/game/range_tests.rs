@@ -12,7 +12,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::*;
 use crate::game::scenario::GameScenario;
 use crate::game::{elimination, engine, range, turns, zones};
 use crate::types::ability::ChosenAttribute;
@@ -418,9 +417,16 @@ fn skipped_turn_binds_snapshot_only_to_the_begun_turn() {
     runner.state_mut().turns_to_skip[PlayerId(1).0 as usize] = 1;
     let mut turn_events = Vec::new();
     turns::start_next_turn(runner.state_mut(), &mut turn_events);
+    // Skipped turns consume turn numbers (begin_next_turn increments before
+    // the CR 614.10 skip recursion), so P2 begins turn 3, not 2.
     assert!(
-        turn_started(&turn_events, PlayerId(2), 2),
-        "turn 2 must begin for post-skip P2"
+        turn_started(&turn_events, PlayerId(2), 3),
+        "turn 3 must begin for post-skip P2"
+    );
+    assert_eq!(
+        runner.state().turns_to_skip[PlayerId(1).0 as usize],
+        0,
+        "the skip counter was consumed"
     );
     let state = runner.state();
     assert_eq!(state.active_player, PlayerId(2));
@@ -525,7 +531,9 @@ fn stack_object_authority_is_the_entry_controller() {
 
 /// V-09c: elsewhere authority is the owner (CR 108.4a) — a graveyard card
 /// owned by in-range P1 stays in range although its stale controller field
-/// names out-of-range P3. Hostile: a token reads its owner likewise.
+/// names out-of-range P3. Hostile: a token reads its owner likewise while
+/// it exists; past the first SBA pass the token has ceased to exist
+/// (CR 704.5d) and names no authorities at all.
 #[test]
 fn elsewhere_object_authority_is_its_owner() {
     let mut scenario = five_seat_limited(1);
@@ -549,6 +557,11 @@ fn elsewhere_object_authority_is_its_owner() {
             .expect("staged token")
             .is_token = true;
     }
+    // The token reads its owner while it exists (pre-start: no SBA yet).
+    assert_eq!(
+        range::object_authorities(runner.state(), token),
+        vec![PlayerId(1)]
+    );
     let started = engine::start_game_skip_mulligan(runner.state_mut());
     assert!(
         turn_started(&started.events, PlayerId(0), 1),
@@ -561,7 +574,14 @@ fn elsewhere_object_authority_is_its_owner() {
         range::object_in_range(state, snapshot, PlayerId(0), grave),
         "owner P1 is in P0's range; stale controller P3 must not decide"
     );
-    assert_eq!(range::object_authorities(state, token), vec![PlayerId(1)]);
+    assert!(
+        !state.objects.contains_key(&token),
+        "CR 704.5d: the graveyard token ceased to exist at the first SBA pass"
+    );
+    assert_eq!(
+        range::object_authorities(state, token),
+        Vec::<PlayerId>::new()
+    );
 }
 
 /// V-09d: a battle adds its protector (CR 801.2d, second sentence) — a
@@ -581,11 +601,16 @@ fn battle_object_authority_adds_its_protector() {
         obj.controller = PlayerId(2);
         obj.card_types.core_types.push(CoreType::Battle);
         obj.base_card_types = obj.card_types.clone();
+        // Defense 5: without it CR 704.5v/w puts the battle in its owner's
+        // graveyard at the first SBA pass and the protector gate (correctly)
+        // reports controller-only.
+        obj.set_defense(Some(5));
         obj.chosen_attributes
             .push(ChosenAttribute::Player(PlayerId(1)));
         let obj = state.objects.get_mut(&lonely).expect("staged siege");
         obj.card_types.core_types.push(CoreType::Battle);
         obj.base_card_types = obj.card_types.clone();
+        obj.set_defense(Some(5));
     }
     let started = engine::start_game_skip_mulligan(runner.state_mut());
     assert!(
@@ -610,7 +635,7 @@ fn battle_object_authority_adds_its_protector() {
 }
 
 /// V-09d hostile: a battle off the battlefield has no protector (CR 400.7
-/// + CR 310.9a) — a graveyard battle with a stale protector attribute
+/// and CR 310.9a) — a graveyard battle with a stale protector attribute
 /// reports owner-only authorities. Witness shape: Noxious Revival ("Put
 /// target card from a graveyard on top of its owner's library") naming a
 /// battle card whose owner P2 is out of P0's range while the stale

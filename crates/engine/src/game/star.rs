@@ -53,6 +53,7 @@
 use std::collections::BTreeSet;
 
 use crate::game::deck_validation::{basic_land_subtype_color, basic_land_type_colors};
+use crate::game::extremum;
 use crate::game::filter::face_colors;
 use crate::types::ability::{ContinuousModification, Effect, ManaProduction};
 use crate::types::card::CardFace;
@@ -79,7 +80,7 @@ pub(crate) fn star_face_colors(face: &CardFace) -> BTreeSet<ManaColor> {
 /// compare against this — a union wider than one colour is illegal, with
 /// every card outside the first colour reported as an offender.
 pub(crate) fn star_deck_color(faces: &[&CardFace]) -> Option<ManaColor> {
-    faces.iter().copied().flat_map(star_face_colors).min()
+    extremum::least(faces.iter().copied().flat_map(star_face_colors))
 }
 
 /// One loaded entry's Star colour contribution: the named face's colours plus
@@ -101,11 +102,7 @@ pub(crate) fn star_recorded_entry_colors(face: &CardFace) -> BTreeSet<ManaColor>
 /// The WUBRG-min lives here, owned by this module — load-time recording folds
 /// through this helper and never re-derives it.
 pub(crate) fn star_recorded_deck_color(faces: &[&CardFace]) -> Option<ManaColor> {
-    faces
-        .iter()
-        .copied()
-        .flat_map(star_recorded_entry_colors)
-        .min()
+    extremum::least(faces.iter().copied().flat_map(star_recorded_entry_colors))
 }
 
 /// A seat's enemies: every ring seat except itself and its immediate

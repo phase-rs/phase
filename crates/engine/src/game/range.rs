@@ -107,10 +107,7 @@ fn walk_distance(
 /// path and both `engine::start_game_*` turn-1 blocks); gates read the
 /// stored snapshot and never call this themselves.
 pub fn snapshot(state: &GameState) -> Option<RangeSnapshot> {
-    let config = match state.format_config.range_of_influence.as_deref() {
-        Some(config) => config,
-        None => return None,
-    };
+    let config = state.format_config.range_of_influence.as_deref()?;
     let mut observers = BTreeMap::new();
     for observer in state
         .seat_order

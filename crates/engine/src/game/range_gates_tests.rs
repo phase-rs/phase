@@ -2695,10 +2695,8 @@ fn any_player_attacked_you_last_turn_scoped_to_in_range() {
         scope: AttackedYouScope::AnyPlayer,
     };
     // Out-of-range-only attacked-you-last-turn: P2 and P3 attacked P0.
-    runner.state_mut().attacked_defenders_last_turn = Box::new(HashMap::from([
-        (p(2), HashSet::from([p(0)])),
-        (p(3), HashSet::from([p(0)])),
-    ]));
+    *runner.state_mut().attacked_defenders_last_turn =
+        HashMap::from([(p(2), HashSet::from([p(0)])), (p(3), HashSet::from([p(0)]))]);
     assert!(
         !layers::evaluate_condition(runner.state(), &condition, p(0), probe),
         "out-of-range-only attackers must read false"

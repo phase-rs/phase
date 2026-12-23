@@ -305,8 +305,8 @@ def production_rs_files() -> list[Path]:
 
 
 def rel(path: Path) -> str:
-    # Forward slashes on every OS: the committed fixtures pin POSIX-style
-    # paths, and a Windows-native str() would never match them.
+    # Fixture site ids use forward slashes; as_posix() is a no-op on Linux
+    # and keeps Windows census output comparable to the fixtures.
     return path.relative_to(REPO_ROOT).as_posix()
 
 

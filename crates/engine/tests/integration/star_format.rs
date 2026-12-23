@@ -227,13 +227,10 @@ fn star_registers_with_the_planned_values() {
         DeckSizeSubject::MainDeck
     );
     assert!(!GameFormat::Star.grants_free_first_mulligan());
-    assert_eq!(GameFormat::Star.uses_commander().unwrap(), false);
-    assert_eq!(
-        GameFormat::Star
-            .command_zone_holds_decklist_commander()
-            .unwrap(),
-        false
-    );
+    assert!(!GameFormat::Star.uses_commander().unwrap());
+    assert!(!GameFormat::Star
+        .command_zone_holds_decklist_commander()
+        .unwrap());
     assert_eq!(GameFormat::Star.deck_supply(), DeckSupply::PlayerBuilt);
     assert!(!GameFormat::Star.has_unrepresentable_auxiliary_deck_component());
     assert_eq!(GameFormat::Star.shared_zones(), SharedZones::NONE);

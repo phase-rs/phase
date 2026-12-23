@@ -275,6 +275,15 @@ fn clone_entering_as_copy_of_sectored_creature_gets_no_designation() {
     );
     let mut runner = scenario.build();
     runner.state_mut().objects.get_mut(&victim).unwrap().sector = Some(Sector::Alpha);
+    // P2's live assignment prompt would otherwise park on the unassigned
+    // sculptor before Clone resolves; the sculptor's own sector is setup
+    // noise for this copy-non-inheritance pin.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&sculptor)
+        .unwrap()
+        .sector = Some(Sector::Alpha);
 
     let card_id = runner.state().objects[&clone].card_id;
     runner

@@ -14835,7 +14835,7 @@ pub fn get_valid_attack_targets(state: &GameState) -> Vec<AttackTarget> {
     let Some(snapshot) = state.range_snapshot.as_ref() else {
         return targets;
     };
-    let team: Vec<PlayerId> = std::iter::once(active).chain(allies.into_iter()).collect();
+    let team: Vec<PlayerId> = std::iter::once(active).chain(allies).collect();
     targets
         .into_iter()
         .filter(|target| {
