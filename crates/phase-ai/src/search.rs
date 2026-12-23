@@ -29690,9 +29690,11 @@ mod land_root_tests {
         keys: &[LandKey],
     ) {
         for reverse in [false, true] {
-            let mut scenario = GameScenario::new_n_player(4, 42);
+            let ginger = matches!(name, "ginger" | "ginger_control");
+            let seats = if ginger { 2 } else { 4 };
+            let mut scenario = GameScenario::new_n_player(seats, 42);
             scenario.at_phase(Phase::PreCombatMain);
-            for p in (0..4).map(PlayerId) {
+            for p in (0..seats).map(PlayerId) {
                 scenario.with_life(p, 40);
                 for _ in 0..6 {
                     scenario.add_real_card(p, "Wastes", Zone::Library, db());
@@ -29715,10 +29717,69 @@ mod land_root_tests {
             }
             let mut runner = scenario.build();
             let state = runner.state_mut();
-            if matches!(name, "rift" | "rift_control") {
+            if name == "exploration_last" {
+                state.players[0].lands_played_this_turn = 1;
+                state.lands_played_this_turn = 1;
+            }
+            let rift = matches!(
+                name,
+                "rift" | "rift_control" | "rift_tie" | "rift_tie_control"
+            );
+            if ginger {
+                state.players[0].life = 20;
+                state.players[1].life = 2;
+            } else if rift {
                 state.players[1].life = 3;
+            }
+            if ginger || rift {
                 for id in board_ids {
                     state.objects.get_mut(&id).unwrap().tapped = true;
+                }
+            }
+            if matches!(
+                name,
+                "ginger" | "kicker" | "hussar" | "rift_tie" | "shock_red"
+            ) {
+                use engine::ai_support::{
+                    analyze_land_plays, candidate_actions, LandAnalysisLimits,
+                };
+                let plays = candidate_actions(state)
+                    .into_iter()
+                    .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                    .collect::<Vec<_>>();
+                let analysis = analyze_land_plays(
+                    state,
+                    P0,
+                    &plays,
+                    LandAnalysisLimits {
+                        max_lands: 4,
+                        max_spell_sources: 16,
+                    },
+                    Deadline::none(),
+                )
+                .unwrap();
+                for (play, slot) in plays.iter().zip(&analysis.lands) {
+                    let GameAction::PlayLand { object_id, .. } = play.action else {
+                        unreachable!()
+                    };
+                    if name == "shock_red" && object_id == ids[0] {
+                        assert!(slot.is_none());
+                        continue;
+                    }
+                    let facts = slot.as_ref().unwrap();
+                    let offered = facts.offered.as_deref().unwrap();
+                    match name {
+                        "rift_tie" if object_id == ids[0] => assert!(matches!(offered,
+                            [GameAction::ActivateAbility { source_id, .. }] if *source_id == ids[2])),
+                        "rift_tie" | "shock_red" => assert!(offered.is_empty()),
+                        _ => {
+                            let spells = &ids[lands.len()..];
+                            assert_eq!(offered.len(), spells.len());
+                            assert!(spells.iter().all(|id| offered.iter().any(|a|
+                                matches!(a, GameAction::CastSpell { object_id, .. } if object_id == id))));
+                            assert_eq!(facts.enabled_now.as_ref().unwrap().len(), spells.len());
+                        }
+                    }
                 }
             }
             if name == "two_castable" {
@@ -29753,7 +29814,9 @@ mod land_root_tests {
                     );
                 }
             }
-            check_sweep(state, &hard(), &ids[..lands.len()], keys, 1, name);
+            let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, seats)
+                .into_measurement(42);
+            check_sweep(state, &config, &ids[..lands.len()], keys, 1, name);
         }
     }
     macro_rules! free_turn_rows {
@@ -29766,8 +29829,19 @@ mod land_root_tests {
 
     free_turn_rows! {
         dominance_tied: "tied", &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
-        dominance_tied_control: "tied_control", &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[ENABLE,ENABLE,U];
+        dominance_tied_control: "tied_control", &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], &[];
         dominance_exploration: "exploration", &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[];
+        offers_exploration_last: "exploration_last", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[LEFT, T];
+        offers_ginger: "ginger", &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &["Gingerbrute", "Gingerbrute"], &[];
+        offers_ginger_control: "ginger_control", &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &[], &[LEFT, U, LEFT];
+        offers_kicker: "kicker", &["Mountain", "Mountain"], &["Ancient Tomb", "Blackcleave Cliffs"], &["Goblin Ruinblaster"], &[];
+        offers_kicker_control: "kicker_control", &["Mountain", "Mountain"], &["Ancient Tomb", "Rakdos Guildgate"], &["Goblin Ruinblaster"], &[ENABLE_LEFT, T];
+        offers_hussar: "hussar", &["Island", "Island"], &["Plains", "Darkslick Shores"], &["Court Hussar"], &[];
+        offers_hussar_control: "hussar_control", &["Island", "Island"], &["Plains", "Dimir Guildgate"], &["Court Hussar"], &[ENABLE_LEFT, T];
+        offers_rift_tie: "rift_tie", &["Mountain", "Mountain"], &["Mountain", "Island"], &["Rift Bolt", "Divination"], &[];
+        offers_rift_tie_control: "rift_tie_control", &["Mountain", "Mountain"], &["Mountain", "Island"], &["Divination"], &[U, U];
+        offers_shock_red: "shock_red", &["Swamp"], &["Blood Crypt", "Plains"], &["Lava Spike"], &[];
+        offers_shock_red_control: "shock_red_control", &["Swamp"], &["Blackcleave Cliffs", "Plains"], &["Lava Spike"], &[ENABLE, U];
         dominance_exploration_control: "exploration_control", &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], &[LEFT,LEFT,T];
         dominance_suspend_untapped: "suspend_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], &[];
         dominance_suspend_untapped_control: "suspend_untapped_control", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], &[LEFT,U,T];
@@ -29883,13 +29957,13 @@ mod land_root_tests {
             ("s17",&["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"],&[]),
             ("g1",&[], &["Gateway Plaza", "Temple of Enlightenment"], &[],&[]),
             ("r4b",&["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"],&[]),
-            ("r12b",&["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[],&[U,U]),
+            ("r12b",&["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[],&[]),
             ("r13b",&["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"],&[T_LEFT,T_LEFT]),
-            ("r14b",&["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"],&[U,U]),
+            ("r14b",&["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"],&[]),
             ("r15b",&["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"],&[]),
             ("r16b",&["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"],&[]),
             ("r18b",&["Island","Mountain"], &["Swamp","Forest"], &[],&[U,U]),
-            ("r21b",&["Forest","Plains"], &["Evolving Wilds","Forest"], &[],&[U,U]),
+            ("r21b",&["Forest","Plains"], &["Evolving Wilds","Forest"], &[],&[]),
             ("r22b",&["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"],&[]),
             ("r24b",&["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"],&[]),
             ("r25b",&["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"],&[U,U,U]),
@@ -29920,7 +29994,7 @@ mod land_root_tests {
             ("lotus",&[], &["Forest","Lotus Field"], &[],&[]),
             ("ankh",&["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[],&[]),
             ("five",&[], &["Forest";5], &[],&[]),
-            ("lava",&["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"],&[ENABLE,ENABLE]),
+            ("lava",&["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"],&[]),
             ("cobra",&["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"],&[]),
             ("bolt_shortcut",&["Mountain"], &["Forest","Oran-Rief, the Vastwood"], &["Lightning Bolt"],&[]),
         ];

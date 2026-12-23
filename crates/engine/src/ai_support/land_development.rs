@@ -80,13 +80,6 @@ fn entry_definitions(original: &crate::game::game_object::GameObject) -> Option<
     Some(entry)
 }
 
-/// CR 117.1: classify the actions actually offered at this priority window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PriorityOptions {
-    LandsManaOrPass,
-    OtherAction,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpellTiming {
     SorceryOnly,
@@ -107,17 +100,6 @@ pub struct LandPlayFacts {
     pub enabled_now: Option<Vec<ObjectId>>,
     pub tapped_left_behind: Option<u8>,
     pub side_effects: LandSideEffects,
-}
-
-impl LandPlayFacts {
-    /// Compare exact issued actions, including the payment mode required by
-    /// the decision contract. Missing observations cannot establish inclusion.
-    pub fn offers_all_of(&self, other: &Self) -> bool {
-        match (&self.offered, &other.offered) {
-            (Some(ours), Some(theirs)) => theirs.iter().all(|action| ours.contains(action)),
-            _ => false,
-        }
-    }
 }
 
 /// Observations at priority, excluding the entrant's own move.
@@ -165,8 +147,6 @@ impl LandSideEffects {
 
 #[derive(Debug)]
 pub struct LandAnalysis {
-    pub root_options: PriorityOptions,
-    pub castable_at_root: Vec<ObjectId>,
     /// Aligned with the issued plays. An unsupported entry leaves its slot empty.
     pub lands: Vec<Option<LandPlayFacts>>,
     pub work: LandAnalysisWork,
@@ -179,7 +159,7 @@ pub struct LandAnalysisLimits {
 /// Counts calls, not payment routes or elapsed time. Priority enumerations include
 /// their own cast checks. Separately, for each frozen spell source
 /// we call the same cast verdict as priority candidate generation at most once
-/// at the root and once per clean successor (at most 1 + issued lands). A new
+/// per empty-stack successor (at most the number of issued lands). A new
 /// land can change the route tree. Deadline checks between operations cannot
 /// interrupt a verdict, including its filter-land search.
 #[derive(Default, PartialEq, Eq, Debug, Clone, Copy)]
@@ -295,15 +275,12 @@ pub fn analyze_land_plays_with_work(
             return None;
         }
     }
-    let root_options = if scan
+    if scan
         .priority_actions(state)?
         .any(|action| !matches!(action, GameAction::PlayLand { .. }))
     {
-        PriorityOptions::OtherAction
-    } else {
-        PriorityOptions::LandsManaOrPass
-    };
-    let castable_at_root = scan.castable(state, &[])?;
+        return None;
+    }
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
         let Some(self_entry_trigger) = entry_definitions(&state.objects[&land]) else {
@@ -323,10 +300,7 @@ pub fn analyze_land_plays_with_work(
                 }
                 actions.push(action);
             }
-            (
-                Some(actions),
-                Some(scan.castable(&next, &castable_at_root)?),
-            )
+            (Some(actions), Some(scan.castable(&next)?))
         } else {
             (None, None)
         };
@@ -378,8 +352,6 @@ pub fn analyze_land_plays_with_work(
         }));
     }
     (!deadline.expired()).then_some(LandAnalysis {
-        root_options,
-        castable_at_root,
         lands: facts,
         work: *work,
     })
@@ -463,14 +435,11 @@ impl Forecast<'_> {
         Some(SpellTiming::SorceryOnly)
     }
 
-    fn castable(&mut self, state: &GameState, exclude: &[ObjectId]) -> Option<Vec<ObjectId>> {
+    fn castable(&mut self, state: &GameState) -> Option<Vec<ObjectId>> {
         count(self.deadline, &mut self.work.cast_probes)?;
         let probe = PriorityCastProbe::new(state, self.actor);
         let mut enabled = Vec::new();
         for &id in self.sources {
-            if exclude.contains(&id) {
-                continue;
-            }
             count(self.deadline, &mut self.work.cast_checks)?;
             if can_cast_object_now_with_probe(probe.state(), self.actor, id, Some(&probe)) {
                 enabled.push(id);

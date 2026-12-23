@@ -31,6 +31,19 @@ struct Row {
     label: Label,
     best: &'static [&'static str],
 }
+impl Row {
+    fn seats(&self) -> u8 {
+        if matches!(
+            self.name,
+            "lava" | "bolt" | "bolt_shortcut" | "ginger" | "ginger_control"
+        ) {
+            2
+        } else {
+            4
+        }
+    }
+}
+
 // This table is also compiled on the base checkout. Keep it independent of
 // the forecast API and of private sweep state.
 macro_rules! rows {
@@ -104,13 +117,13 @@ rows! {
     s17: &["Blood Crypt"], &["Strip Mine", "Llanowar Wastes"], &["Rampant Growth"], NotRanked, &[];
     g1: &[], &["Gateway Plaza", "Temple of Enlightenment"], &[], NotRanked, &[];
     r4b: &["Island";2], &["Island","Island","Radiant Summit"], &["Arcane Signet"], NotRanked, &[];
-    r12b: &["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[], Control, &[];
+    r12b: &["Forest","Forest","Forest","Karplusan Forest"], &["Terramorphic Expanse","Forest"], &[], NotRanked, &[];
     r13b: &["Swamp","Forest","Island"], &["Thriving Grove","Undergrowth Stadium"], &["Corpsejack Menace"], Control, &[];
-    r14b: &["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"], Control, &[];
+    r14b: &["Swamp","Forest","Forest","Forest"], &["Evolving Wilds","Swamp"], &["Massacre Wurm"], NotRanked, &[];
     r15b: &["Plains";2], &["Plains","Prairie Stream"], &["Aethergeode Miner"], NotRanked, &[];
     r16b: &["Island","Forest"], &["Academy Ruins","Forest"], &["Growth Spiral"], NotRanked, &[];
     r18b: &["Island","Mountain"], &["Swamp","Forest"], &[], Control, &[];
-    r21b: &["Forest","Plains"], &["Evolving Wilds","Forest"], &[], Control, &[];
+    r21b: &["Forest","Plains"], &["Evolving Wilds","Forest"], &[], NotRanked, &[];
     r22b: &["Forest","Forest","Island"], &["Zanarkand, Ancient Metropolis","Temple of Enlightenment"], &["Llanowar Elves"], NotRanked, &[];
     r24b: &["Mountain";2], &["Treasure Vault","Foreboding Ruins","Swamp","Mountain"], &["Read the Bones"], NotRanked, &[];
     r25b: &["Mountain";3], &["Swamp","Foreboding Ruins","Mountain"], &["Goldspan Dragon"], Control, &[];
@@ -126,8 +139,19 @@ rows! {
     suppressed: &[], &["Island","Simic Growth Chamber"], &[], NotRanked, &[];
     suppressed_control: &[], &["Island","Dimir Guildgate"], &[], Fix, &["Dimir Guildgate"];
     tied: &[], &["Tropical Island", "Forest", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
-    tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], Control, &["Tropical Island"];
+    tied_control: &[], &["Tropical Island", "Tropical Island", "Island"], &["Llanowar Elves", "Ancestral Vision"], NotRanked, &[];
     exploration: &["Forest", "Exploration"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], NotRanked, &[];
+    exploration_last: &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], Fix, &["Simic Guildgate"];
+    ginger: &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &["Gingerbrute", "Gingerbrute"], NotRanked, &[];
+    ginger_control: &["Forest", "Forest"], &["Ancient Tomb", "Seachrome Coast", "Forest"], &[], Fix, &["Seachrome Coast"];
+    kicker: &["Mountain", "Mountain"], &["Ancient Tomb", "Blackcleave Cliffs"], &["Goblin Ruinblaster"], NotRanked, &[];
+    kicker_control: &["Mountain", "Mountain"], &["Ancient Tomb", "Rakdos Guildgate"], &["Goblin Ruinblaster"], Fix, &["Ancient Tomb"];
+    hussar: &["Island", "Island"], &["Plains", "Darkslick Shores"], &["Court Hussar"], NotRanked, &[];
+    hussar_control: &["Island", "Island"], &["Plains", "Dimir Guildgate"], &["Court Hussar"], Control, &["Plains"];
+    rift_tie: &["Mountain", "Mountain"], &["Mountain", "Island"], &["Rift Bolt", "Divination"], NotRanked, &[];
+    rift_tie_control: &["Mountain", "Mountain"], &["Mountain", "Island"], &["Divination"], Control, &[];
+    shock_red: &["Swamp"], &["Blood Crypt", "Plains"], &["Lava Spike"], NotRanked, &[];
+    shock_red_control: &["Swamp"], &["Blackcleave Cliffs", "Plains"], &["Lava Spike"], Fix, &["Blackcleave Cliffs"];
     exploration_control: &["Forest"], &["Forest", "Forest", "Simic Guildgate"], &["Cultivate"], Fix, &["Simic Guildgate"];
     suspend_untapped: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"], NotRanked, &[];
     suspend_untapped_control: &[], &["Island", "Mountain", "Clifftop Retreat"], &["Tidings"], Fix, &["Mountain"];
@@ -157,7 +181,7 @@ rows! {
     lotus: &[], &["Forest","Lotus Field"], &[], NotRanked, &[];
     ankh: &["Ankh of Mishra"], &["Forest","Dimir Guildgate"], &[], NotRanked, &[];
     five: &[], &["Forest";5], &[], NotRanked, &[];
-    lava: &["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"], Control, &[];
+    lava: &["Island"], &["Mountain","Forest"], &["Lava Spike","Rampant Growth"], NotRanked, &[];
     cobra: &["Forest";2], &["Forest","Oran-Rief, the Vastwood"], &["Lotus Cobra"], NotRanked, &[];
     titan: &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Kavu Titan"], NotRanked, &[];
     titan_control: &["Forest", "Forest", "Forest", "Forest"], &["Forest", "Simic Guildgate"], &["Platinum Angel"], Fix, &["Simic Guildgate"];
@@ -223,11 +247,7 @@ fn declare_jegantha(state: &mut GameState, db: &engine::database::CardDatabase) 
 fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
     static DB: OnceLock<CardDatabase> = OnceLock::new();
     let db = DB.get_or_init(|| CardDatabase::from_integration_fixture_cached().unwrap());
-    let seats = if matches!(row.name, "lava" | "bolt" | "bolt_shortcut") {
-        2
-    } else {
-        4
-    };
+    let seats = row.seats();
     let mut s = GameScenario::new_n_player(seats, 42);
     s.at_phase(Phase::PreCombatMain);
     for n in 0..seats {
@@ -235,8 +255,14 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
         s.with_life(
             p,
             match (n, row.name) {
+                (0, "ginger" | "ginger_control") => 20,
+                (1, "ginger" | "ginger_control") => 2,
                 (0, "r12" | "r12b") => 1,
-                (1, "lava" | "bolt" | "bolt_shortcut" | "rift" | "rift_control") => 3,
+                (
+                    1,
+                    "lava" | "bolt" | "bolt_shortcut" | "rift" | "rift_control" | "rift_tie"
+                    | "rift_tie_control",
+                ) => 3,
                 _ => 40,
             },
         );
@@ -299,6 +325,10 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
             r.state_mut().players[2].is_eliminated = true;
             r.state_mut().players[3].is_eliminated = true;
         }
+        "exploration_last" => {
+            r.state_mut().players[0].lands_played_this_turn = 1;
+            r.state_mut().lands_played_this_turn = 1;
+        }
         "third_turn" => r.state_mut().players[0].turns_taken = 3,
         "damaged" => r
             .state_mut()
@@ -311,8 +341,10 @@ fn position(row: &Row, reverse: bool) -> (GameState, Vec<ObjectId>, Vec<ObjectId
     for id in board {
         let o = r.state_mut().objects.get_mut(&id).unwrap();
         assert_eq!(o.zone, Zone::Battlefield);
-        o.tapped =
-            matches!(row.name, "rift" | "rift_control") || row.name == "r23" && o.name == "Island";
+        o.tapped = matches!(
+            row.name,
+            "rift" | "rift_control" | "rift_tie" | "rift_tie_control" | "ginger" | "ginger_control"
+        ) || row.name == "r23" && o.name == "Island";
     }
     (r.state().clone(), ids, spells)
 }
@@ -324,11 +356,7 @@ fn land(a: &GameAction) -> Option<ObjectId> {
     }
 }
 fn run(row: &Row, report: bool) {
-    let seats = if matches!(row.name, "lava" | "bolt" | "bolt_shortcut") {
-        2
-    } else {
-        4
-    };
+    let seats = row.seats();
     let config =
         create_config_for_players(AiDifficulty::Hard, Platform::Native, seats).into_measurement(42);
     let mut results = Vec::new();

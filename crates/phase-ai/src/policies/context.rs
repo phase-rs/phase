@@ -87,21 +87,20 @@ impl<'a> PolicySweep<'a> {
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// Require a complete, clean forecast for two to four issued hand lands,
     /// no instant-speed face in hand or among own commanders, only land, mana
-    /// or pass offers at root, and no further land play after any entry.
-    /// Every best land must preserve every non-mana action other than passing
-    /// offered after each lower-ranked land.
+    /// or pass offers at root. Refuse if a further land play remains after this one.
+    /// Only a unique best land may offer an action other than mana or passing.
     ///
     /// This misses mana uses offered only later in the turn cycle, including
-    /// abilities or non-hand casts awaiting a step or target (combat ninjutsu,
-    /// flashback instants), effect payments, attack or block costs, and cards
-    /// or mana that arrive later.
+    /// abilities or casts awaiting a step, target or cost condition (combat
+    /// ninjutsu, flashback instants, spectacle before combat damage), effect
+    /// payments, attack or block costs, and cards or mana that arrive later.
     pub(crate) fn admit_land_preference(
         &mut self,
         ai_player: PlayerId,
         config: &AiConfig,
         deadline: engine::util::Deadline,
     ) {
-        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits, PriorityOptions};
+        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
         if config.search.determinization_samples != 0
             || crate::search::has_large_battlefield(self.state)
             || !matches!(self.state.waiting_for, WaitingFor::Priority { player } if player == ai_player)
@@ -127,9 +126,6 @@ impl<'a> PolicySweep<'a> {
         LAND_ANALYSES.with(|n| n.set(n.get() + 1));
         if let Some(analysis) = analyze_land_plays(self.state, ai_player, &lands, LIMITS, deadline)
         {
-            if analysis.root_options != PriorityOptions::LandsManaOrPass {
-                return;
-            }
             self.land_preference = super::land_sequencing::land_preference(&lands, &analysis);
         }
     }

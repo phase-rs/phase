@@ -497,16 +497,16 @@ pub(super) fn land_preference(
         })
         .collect::<Option<Vec<_>>>()?;
     let best = keys.iter().map(|&(_, key)| key).max()?;
-    let ranked = keys.iter().zip(&analysis.lands);
-    for ((_, key), winner) in ranked.clone() {
-        if *key != best {
-            continue;
+    // Equal offers say nothing about joint affordability or costs chosen during casting.
+    let mut offering = None;
+    for ((_, key), slot) in keys.iter().zip(&analysis.lands) {
+        if !slot.as_ref()?.offered.as_ref()?.is_empty() && offering.replace(*key).is_some() {
+            return None;
         }
-        let winner = winner.as_ref()?;
-        for ((_, other_key), other) in ranked.clone() {
-            if *other_key < best && !winner.offers_all_of(other.as_ref()?) {
-                return None;
-            }
+    }
+    if let Some(key) = offering {
+        if key != best || keys.iter().filter(|(_, k)| *k == best).count() != 1 {
+            return None;
         }
     }
     Some(LandPreference { keys, best })
@@ -611,6 +611,12 @@ mod tests {
                         (old, base.kind, &base.facts),
                         "{name}"
                     );
+                    if (name == "shock_red" && object_id == ids[0])
+                        || (name == "rift_tie" && object_id == ids[1])
+                    {
+                        assert!(delta > 0.0);
+                        assert_eq!(delta, config.policy_penalties.land_color_demand_unit);
+                    }
                     if name == "shock" && object_id == ids[0] {
                         // Swamp already covers Duress, the only spell in this hand.
                         assert_eq!(delta, 0.0);

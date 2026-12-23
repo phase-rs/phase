@@ -3,7 +3,7 @@ use engine::ai_support::legal_actions;
 use engine::ai_support::{
     analyze_land_plays, analyze_land_plays_with_work, candidate_actions, CandidateAction,
     LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts, LandSideEffects,
-    PriorityOptions, SelfEntryTrigger,
+    SelfEntryTrigger,
 };
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -591,7 +591,6 @@ fn e4_outlook_and_e5_consumed_witness() {
 fn review_adventure_enabled() {
     let (r, ids) = position(&["Forest"; 5], &["Zanarkand, Ancient Metropolis", "Forest"]);
     let a = analyze(r.state());
-    assert!(a.castable_at_root.is_empty());
     // CR 715.3a: Lasting Fayth is cast using its Adventure characteristics.
     assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[0]]));
     assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
@@ -633,12 +632,7 @@ fn self_entry_definitions_survive_an_empty_stack() {
 fn review_domain_pending() {
     let (r, ids) = position(
         &["Forest"; 6],
-        &[
-            "Undercity Sewers",
-            "Forest",
-            "Scion of Draco",
-            "Llanowar Elves",
-        ],
+        &["Undercity Sewers", "Forest", "Scion of Draco"],
     );
     let a = analyze(r.state());
     let sewers = fact(&a, ids[0]);
@@ -659,15 +653,9 @@ fn review_domain_pending() {
 fn review_affinity_enabled() {
     let (r, ids) = position(
         &["Forest"; 3],
-        &[
-            "Mistvault Bridge",
-            "Evolving Wilds",
-            "Frogmite",
-            "Llanowar Elves",
-        ],
+        &["Mistvault Bridge", "Evolving Wilds", "Frogmite"],
     );
     let a = analyze(r.state());
-    assert_eq!(a.castable_at_root, [ids[3]]);
     // CR 702.41a: the tapped artifact still reduces the cost by one.
     assert_eq!(fact(&a, ids[0]).enabled_now.as_deref(), Some(&ids[2..3]));
     assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![]));
@@ -680,7 +668,6 @@ fn review_filter_work() {
         &["Forest", "Mistvault Bridge", "Unnatural Growth"],
     );
     let a = analyze(r.state());
-    assert!(a.castable_at_root.is_empty());
     for id in &ids[..2] {
         assert_eq!(fact(&a, *id).enabled_now, Some(vec![]));
     }
@@ -688,8 +675,8 @@ fn review_filter_work() {
         a.work,
         LandAnalysisWork {
             entry_simulations: 2,
-            cast_probes: 3,
-            cast_checks: 9,
+            cast_probes: 2,
+            cast_checks: 6,
             timing_checks: 1,
             priority_queries: 3,
             outlook_queries: 2,
@@ -702,9 +689,8 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
     let db = shared_card_db().unwrap();
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    for name in ["Plains", "Swamp"] {
-        s.add_real_card(P0, name, Zone::Battlefield, db);
-    }
+    let plains = s.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    s.add_real_card(P0, "Swamp", Zone::Battlefield, db);
     let ban = s.add_real_card(P0, "Conjurer's Ban", Zone::Hand, db);
     let land = s.add_real_card(P0, card, Zone::Hand, db);
     for _ in 1..n {
@@ -713,12 +699,18 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
     s.add_real_card(P0, "Frogmite", Zone::Library, db);
     let mut r = s.build();
     r.state_mut().all_card_names = db.card_names();
-    let before = issued(r.state());
+    // Isolate the hand-land limit from the root cast of Conjurer's Ban.
+    let mut control = r.state().clone();
+    control.objects.get_mut(&plains).unwrap().tapped = true;
+    let before = issued(&control);
     assert_eq!(before.len(), n);
     assert_eq!(
-        analyze_land_plays(r.state(), P0, &before, LIMITS, Deadline::none()).is_some(),
+        analyze_land_plays(&control, P0, &before, LIMITS, Deadline::none()).is_some(),
         n <= 4
     );
+    if n <= 4 {
+        assert_root_cast_refusal(r.state(), ban);
+    }
     let outcome = r.cast(ban).resolve();
     assert!(
         matches!(outcome.final_waiting_for(), WaitingFor::NamedChoice {player: P0, choice_type: engine::types::ability::ChoiceType::CardName {..}, options, ..} if options.is_empty() || options.iter().any(|name| name == named))
@@ -739,7 +731,17 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
     assert!(!after
         .iter()
         .any(|c| matches!(c.action,GameAction::PlayLand {object_id,..} if object_id == land)));
-    assert!(analyze_land_plays(r.state(), P0, &after, LIMITS, Deadline::none()).is_none());
+    let mut work = LandAnalysisWork::default();
+    assert!(analyze_land_plays_with_work(
+        r.state(),
+        P0,
+        &after,
+        LIMITS,
+        Deadline::none(),
+        &mut work
+    )
+    .is_none());
+    assert_eq!(work, LandAnalysisWork::default());
 }
 
 #[test]
@@ -867,26 +869,25 @@ fn remaining_land_offer_refuses_the_whole_forecast() {
     }
 }
 
-#[test]
-fn successor_offers_preserve_shared_actions_and_distinguish_other_sources() {
-    let (runner, ids) = position(
-        &["Swamp"],
-        &["Forest", "Island", "Arcane Signet", "Rampant Growth"],
-    );
-    let analysis = analyze(runner.state());
-    let forest = fact(&analysis, ids[0]);
-    let island = fact(&analysis, ids[1]);
+fn assert_root_cast_refusal(state: &GameState, spell: ObjectId) {
+    let lands = issued(state);
+    assert!(!lands.is_empty());
+    assert!(candidate_actions(state).iter().any(
+        |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
+    ));
+    let mut work = LandAnalysisWork::default();
     assert!(
-        matches!(island.offered.as_deref(), Some([GameAction::CastSpell {object_id,..}]) if *object_id == ids[2])
+        analyze_land_plays_with_work(state, P0, &lands, LIMITS, Deadline::none(), &mut work)
+            .is_none()
     );
-    assert_eq!(forest.offered.as_ref().unwrap().len(), 2);
-    assert!(forest.offers_all_of(island));
-    assert!(!island.offers_all_of(forest));
+    assert_eq!(work.priority_queries, 1);
+    assert_eq!(work.cast_probes, 0);
+    assert_eq!(work.cast_checks, 0);
+    assert_eq!(work.entry_simulations, 0);
 }
 
 #[test]
-fn priority_options_follow_issued_actions_at_each_mana_threshold() {
-    use PriorityOptions::{LandsManaOrPass, OtherAction};
+fn priority_offers_follow_issued_actions_at_each_mana_threshold() {
     for (board, basic, gate, spell) in [
         (&[][..], "Island", "Dimir Guildgate", "Ancestral Vision"),
         (&["Island"], "Island", "Dimir Guildgate", "Augury Raven"),
@@ -906,7 +907,6 @@ fn priority_options_follow_issued_actions_at_each_mana_threshold() {
     ] {
         let (mut runner, ids) = position(board, &[basic, gate, spell]);
         let analysis = analyze(runner.state());
-        assert_eq!(analysis.root_options, LandsManaOrPass, "{spell}");
         let basic_offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
         assert!(!basic_offers.is_empty(), "{spell}");
         assert_eq!(fact(&analysis, ids[1]).offered, Some(vec![]), "{spell}");
@@ -941,25 +941,18 @@ fn priority_options_follow_issued_actions_at_each_mana_threshold() {
         ("Ponder", "Island", "Dimir Guildgate", 2),
     ] {
         let (r, ids) = position(&vec![basic; n], &[basic, gate, name]);
-        let analysis = analyze(r.state());
-        assert_eq!(analysis.castable_at_root, [ids[2]]);
-        assert_eq!(analysis.root_options, OtherAction);
-        assert!(candidate_actions(r.state())
-            .iter()
-            .any(|c| matches!(c.action, GameAction::CastSpell{object_id,..} if object_id==ids[2])));
+        assert_root_cast_refusal(r.state(), ids[2]);
     }
 }
 
 #[test]
 fn untapped_play_can_unlock_an_activation_on_either_land() {
-    use PriorityOptions::LandsManaOrPass;
     for (untapped, tapped, source) in [
         ("Spire Garden", "Rain-Slicked Copse", 1),
         ("Command Beacon", "Clifftop Retreat", 0),
     ] {
         let (mut runner, ids) = position(&["Swamp"], &[untapped, tapped, "Cultivate"]);
         let analysis = analyze(runner.state());
-        assert_eq!(analysis.root_options, LandsManaOrPass);
         let offers = fact(&analysis, ids[0]).offered.as_deref().unwrap();
         assert!(
             matches!(offers, [GameAction::ActivateAbility {source_id,..}] if *source_id == ids[source])
@@ -1033,7 +1026,6 @@ fn e6_new_casts() {
         let (mut r, ids) = position(&board, &hand);
         r.state_mut().players[0].life = 1;
         let a = analyze(r.state());
-        assert!(a.castable_at_root.is_empty());
         assert_eq!(fact(&a, ids[1]).enabled_now, Some(vec![ids[2]]));
         assert_eq!(fact(&a, ids[0]).enabled_now, Some(vec![]));
     }
@@ -1048,11 +1040,7 @@ fn e6_new_casts() {
         &["Island", "Island"],
         &["Forest", "Rain-Slicked Copse", "Arcane Signet"],
     );
-    let a = analyze(r.state());
-    assert_eq!(a.castable_at_root, [ids[2]]);
-    for id in &ids[..2] {
-        assert_eq!(fact(&a, *id).enabled_now, Some(vec![]));
-    }
+    assert_root_cast_refusal(r.state(), ids[2]);
 }
 
 #[test]
@@ -1135,9 +1123,8 @@ fn e8_command_and_library_sources() {
         assert_eq!(r.state().objects[&foreign].owner, P1);
         assert!(r.state().command_zone.contains(&plain));
         let a = analyze(r.state());
-        assert_eq!(a.work.cast_probes, 2);
-        assert_eq!(a.work.cast_checks, if include { 4 } else { 2 });
-        assert!(a.castable_at_root.is_empty());
+        assert_eq!(a.work.cast_probes, 1);
+        assert_eq!(a.work.cast_checks, if include { 2 } else { 1 });
         assert_eq!(
             fact(&a, forest).enabled_now,
             Some(own.into_iter().collect())
@@ -1164,19 +1151,14 @@ fn e8_command_and_library_sources() {
                     analyze_land_plays(r.state(), P0, &lands, LIMITS, Deadline::none()).is_none()
                 );
             } else {
-                assert!(candidate_actions(r.state()).iter().any(
-                    |c| matches!(c.action,GameAction::CastSpell{object_id,..} if object_id==library)
-                ));
-                let a = analyze(r.state());
-                let enabled = spell == "Llanowar Elves";
-                assert_eq!(
-                    a.castable_at_root,
-                    if enabled { vec![] } else { vec![hand] }
+                assert_eq!(lands.len(), 1);
+                assert!(
+                    matches!(lands[0].action, GameAction::PlayLand { object_id, .. } if object_id == land)
                 );
-                assert_eq!(
-                    fact(&a, land).enabled_now,
-                    Some(if enabled { vec![hand] } else { vec![] })
-                );
+                assert_root_cast_refusal(r.state(), library);
+                assert_eq!(candidate_actions(r.state()).iter().any(
+                    |c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == hand)
+                ), spell == "Sol Ring");
             }
         }
     }
@@ -1203,18 +1185,20 @@ fn e9_limits_and_work() {
             "Foreboding Ruins",
             "Gateway Plaza",
             "Swamp",
-            "Ponder",
+            "Duress",
         ],
     );
     let a = analyze(r.state());
-    assert_eq!(a.castable_at_root, [ids[4]]);
+    for id in [ids[1], ids[3]] {
+        assert_eq!(fact(&a, id).enabled_now, Some(vec![ids[4]]));
+    }
     assert_eq!(
         a.work,
         LandAnalysisWork {
             entry_simulations: 3,
             continuation_submissions: 1,
-            cast_probes: 3,
-            cast_checks: 13,
+            cast_probes: 2,
+            cast_checks: 10,
             timing_checks: 1,
             priority_queries: 3,
             outlook_queries: 3
