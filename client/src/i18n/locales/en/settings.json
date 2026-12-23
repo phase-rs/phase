@@ -478,6 +478,15 @@
       "coreVisuals": "Card back and mana symbols",
       "nativeEngine": "Native engine"
     },
+    "nativeEngineFailures": {
+      "download": "The download did not finish. Check your connection, then prepare again.",
+      "manifest": "No server for this version was found, or its listing could not be read.",
+      "verification": "The server files could not be verified and were not used.",
+      "storage": "The files could not be saved. Check free disk space and permissions.",
+      "spawn": "The local server could not be started.",
+      "health": "The local server did not respond, or another version of it is still running. Restart the app, then prepare again.",
+      "other": "The native engine could not be prepared."
+    },
     "capabilityStates": {
       "ready": "Ready",
       "not-ready": "Not ready",

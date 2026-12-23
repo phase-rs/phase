@@ -71,7 +71,8 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       ) : null}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
-      <HandBadge compact={compact} />
+      {/* An empty hand takes no height from the rail, or the support cards beside it would move. */}
+      <HandBadge compact={compact} keepsPlace={!phone} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
           auto-choice chip (self-hides when no yields stand). */}

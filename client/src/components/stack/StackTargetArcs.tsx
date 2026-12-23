@@ -325,7 +325,7 @@ function useStackArcPositions(arcs: ArcDatum[], frozen: boolean): Map<string, Ar
     rafId = requestAnimationFrame(poll);
     // A scroll moves an arc's ends without changing the arcs: the stack panel
     // scrolls its pile when it is too short for all of it (#11119). As in
-    // `useRafPositions`, a capture-phase `scroll` listener sees scrolls inside
+    // the `ArrowStage`, a capture-phase `scroll` listener sees scrolls inside
     // inner containers, and restarts the polling that had settled.
     window.addEventListener("scroll", restartPolling, true);
     return () => {

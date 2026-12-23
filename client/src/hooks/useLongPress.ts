@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import { madeAt, seatReplayOf } from "../components/board/seatActivation.ts";
+
 const MOVE_THRESHOLD = 10;
 
 /** The default hold, in milliseconds, after which a press is a long press rather than a tap. */
@@ -40,6 +42,8 @@ export function useLongPress(
   // it swallows a click, which must not cost a held finger its lift.
   const holdRef = useRef(false);
   const startPos = useRef<{ x: number; y: number } | null>(null);
+  /** Completes the hold the timer waits for. */
+  const fireRef = useRef<{ startedAt: number; fire: () => void } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   // Kept past `clear()` so the release knows whether a mouse or a finger
   // started the press whose timer fired.
@@ -86,12 +90,17 @@ export function useLongPress(
           // Pointer capture is best-effort; long-press still works without it.
         }
       }
-      timerRef.current = setTimeout(() => {
+      const fire = () => {
         firedRef.current = true;
         firedPointer.current = e.pointerId;
         holdRef.current = true;
         callback(pointerTypeRef.current);
-      }, delay);
+      };
+      // A seat's still picture can deliver the press late: the hold counts from when the picture handled the press.
+      const startedAt = madeAt(e.nativeEvent);
+      const late = seatReplayOf(e.nativeEvent) ? performance.now() - startedAt : 0;
+      fireRef.current = { startedAt, fire };
+      timerRef.current = setTimeout(fire, Math.max(0, delay - late));
     },
     [callback, delay],
   );
@@ -119,11 +128,14 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
+    // A seat's still picture can deliver press and lift together, after the hold was over: it still was one.
+    if (timerRef.current && !holdRef.current && fireRef.current && seatReplayOf(e.nativeEvent)
+      && madeAt(e.nativeEvent) - fireRef.current.startedAt >= delay) fireRef.current.fire();
     const fired = holdRef.current;
     holdRef.current = false;
     clear();
     if (fired) onRelease?.(pointerTypeRef.current);
-  }, [clear, onRelease]);
+  }, [clear, delay, onRelease]);
 
   const onPointerCancel = useCallback((e: React.PointerEvent) => {
     if (pointerIdRef.current !== e.pointerId) return;
