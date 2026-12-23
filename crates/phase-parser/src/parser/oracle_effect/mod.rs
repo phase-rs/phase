@@ -72184,6 +72184,40 @@ mod search_closing_shuffle_tests {
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
     }
+
+    /// CR 608.2c: after "target opponent gains control of <target>", a later "it" names the
+    /// object given away (Jon Irenicus, Shattered One). Giving away the source itself (Humble
+    /// Defector) chooses no object.
+    #[test]
+    fn a_target_given_away_is_the_chain_referent() {
+        let source = chain_clauses("Target opponent gains control of ~.");
+        assert!(
+            matches!(
+                source.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{source:?}"
+        );
+        assert!(!chain_has_prior_typed_referent(&source, false));
+
+        let chosen = chain_clauses(
+            "Target opponent gains control of up to one target creature you control.",
+        );
+        assert!(
+            matches!(
+                chosen.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                })
+            ),
+            "{chosen:?}"
+        );
+        assert!(chain_has_prior_typed_referent(&chosen, false));
+    }
 }
 
 #[cfg(test)]

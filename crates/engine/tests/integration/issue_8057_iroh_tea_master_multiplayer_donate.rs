@@ -14,6 +14,7 @@
 //! Every card below is driven from its verbatim MTGJSON Oracle text. Rows are
 //! labeled VM R1–R20 per the implementation plan's verification matrix.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 
@@ -23,6 +24,7 @@ use engine::game::ability_utils::{
 };
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach;
+use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::AttachTarget as AttachTo;
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
@@ -33,15 +35,15 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    give_control_recipient_slot_filter, AbilityKind, Effect, EffectKind, ResolvedAbility,
-    TargetFilter, TargetRef,
+    give_control_recipient_slot_filter, AbilityKind, Effect, EffectKind, FilterProp,
+    ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    CastPaymentMode, CopyChoiceMode, GameState, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, CopyChoiceMode, GameState, PayCostKind, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
@@ -64,6 +66,7 @@ const WITCH_HUNT: &str = "Players can't gain life.\nAt the beginning of your upk
 const BLIM: &str = "Flying\nWhenever Blim deals combat damage to a player, that player gains control of target permanent you control. Then each player loses life and discards cards equal to the number of permanents they control but don't own.";
 const BLOSSOMING_CALM: &str = "You gain hexproof until your next turn. You gain 2 life.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const VISCERA_SEER: &str = "Sacrifice a creature: Scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const HARMLESS_OFFERING: &str = "Target opponent gains control of target permanent you control.";
 const WITCH_ENGINE: &str = "Swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)\n{T}: Add {B}{B}{B}{B}. Target opponent gains control of this creature. (Activate only as an instant.)";
@@ -158,15 +161,15 @@ fn advance_to_end_step_past_combat(runner: &mut GameRunner) {
 /// passes cannot resolve anything away first).
 fn pass_until_priority(runner: &mut GameRunner, player: PlayerId) {
     for _ in 0..8 {
-        if matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { player: p } if p == player
-        ) {
-            return;
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { player: holder } if *holder == player => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes around the table");
+            }
+            other => panic!("unexpected prompt before {player:?} has priority: {other:?}"),
         }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("priority passes around the table");
     }
     panic!(
         "priority never reached {player:?}: {:?}",
@@ -261,6 +264,155 @@ fn assert_priority_and_empty_stack(runner: &GameRunner, label: &str) {
         "{label}: expected an empty stack, found {:?}",
         runner.state().stack
     );
+}
+
+/// CR 701.15b: the live goad designation, read through the engine's filter.
+fn is_goaded(runner: &GameRunner, id: ObjectId) -> bool {
+    matches_target_filter(
+        runner.state(),
+        id,
+        &TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Goaded])),
+        &FilterContext::neutral(),
+    )
+}
+
+/// Three players at P0's precombat main. P0 controls Jon Irenicus and Grizzly
+/// Bears (no rules text). Returns the scenario, Jon and the bear.
+fn jon_scenario() -> (GameScenario, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let jon = scenario
+        .add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS)
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    (scenario, jon, bear)
+}
+
+/// Reach P0's end step and target P2 and `creature` with Jon's trigger.
+fn target_p2_and(runner: &mut GameRunner, creature: ObjectId) {
+    advance_to_end_step_past_combat(runner);
+    current_target_prompt(runner, "Jon recipient slot");
+    choose_target(runner, Some(TargetRef::Player(P2)));
+    current_target_prompt(runner, "Jon object run");
+    choose_target(runner, Some(TargetRef::Object(creature)));
+}
+
+/// Resolve Jon's trigger, which must be on top of the stack, and everything
+/// below it. Reach guard: the trigger resolves instead of being removed for
+/// having only illegal targets.
+#[track_caller]
+fn resolve_jon_trigger(runner: &mut GameRunner, jon: ObjectId) {
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("Jon's trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's trigger is on top of the stack");
+    let trigger = top.id;
+    let (offered, events) = settle_with_optional_collecting(runner, true);
+    assert!(!offered, "Jon's first ability asks for no optional choice");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == trigger
+        )),
+        "Jon's trigger resolves: {events:?}"
+    );
+}
+
+/// `creature` got what the later sentences of Jon's first ability give "it":
+/// two +1/+1 counters, tapped, goaded.
+#[track_caller]
+fn assert_jon_riders_on(runner: &GameRunner, creature: ObjectId) {
+    assert_eq!(p1p1_count(runner, creature), 2, "two +1/+1 counters on it");
+    assert!(runner.state().objects[&creature].tapped, "it is tapped");
+    assert!(is_goaded(runner, creature), "it is goaded");
+}
+
+/// Jon's first ability never acts on Jon itself.
+#[track_caller]
+fn assert_jon_untouched(runner: &GameRunner, jon: ObjectId) {
+    let object = &runner.state().objects[&jon];
+    let counters = object.counters(Reader::Outside);
+    assert!(counters.is_empty(), "Jon has counters: {counters:?}");
+    assert!(!object.tapped, "Jon is tapped");
+    assert_eq!(object.controller, P0, "Jon changed controller");
+    assert!(!is_goaded(runner, jon), "Jon is goaded");
+}
+
+/// Pass priority to `expected`'s next precombat main, declaring no attackers
+/// and no blockers on the way.
+fn next_turn(runner: &mut GameRunner, expected: PlayerId) {
+    for _ in 0..400 {
+        let state = runner.state();
+        if state.active_player == expected
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("declare no attackers");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("declare no blockers");
+            }
+            other => panic!("unexpected prompt before {expected:?}'s turn: {other:?}"),
+        }
+    }
+    panic!("{expected:?}'s turn never arrived");
+}
+
+/// Pass priority to the active player's declare-attackers prompt and return the
+/// creatures it offers.
+fn attack_prompt(runner: &mut GameRunner) -> Vec<ObjectId> {
+    for _ in 0..50 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers {
+                valid_attacker_ids, ..
+            } => return valid_attacker_ids.clone(),
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt before the attack: {other:?}"),
+        }
+    }
+    panic!("no declare-attackers prompt");
+}
+
+/// Try an attack declaration on a clone.
+fn declare(runner: &GameRunner, attacks: &[(ObjectId, AttackTarget)]) -> Result<(), String> {
+    GameRunner::from_state(runner.state().clone())
+        .declare_attackers(attacks)
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// The creatures Viscera Seer's cost offers to sacrifice, read on a clone.
+fn seer_sacrifice_choices(runner: &GameRunner, seer: ObjectId) -> HashSet<ObjectId> {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    probe
+        .act(GameAction::ActivateAbility {
+            source_id: seer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Viscera Seer activates");
+    match &probe.state().waiting_for {
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } => choices.iter().copied().collect(),
+        other => panic!("expected Viscera Seer's sacrifice prompt, found {other:?}"),
+    }
 }
 
 /// VM R1: 3-player Iroh. Both slots are announced (recipient first); choosing
@@ -558,15 +710,11 @@ fn vislor_untargeted_recipient_claims_no_slot() {
 /// VM R10 (0-object): Jon Irenicus in 3-player. The recipient prompt is NOT
 /// skippable (`None` is rejected for the required recipient), while the
 /// up-to-one object run accepts zero objects and resolves with no handoff.
-/// Note: Jon's "Put two +1/+1 counters on it and tap it" riders currently have
-/// a pre-existing parser anaphor binding to `SelfRef` outside #8057, so those
-/// misbound rider outcomes are intentionally left unasserted here.
+/// With no creature chosen, the riders name nothing (CR 115.6), so neither the
+/// bear nor Jon is marked.
 #[test]
 fn jon_up_to_one_recipient_required_objects_optional() {
-    let mut scenario = GameScenario::new_n_player(3, 7);
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
-    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let (scenario, jon, bear) = jon_scenario();
     let mut runner = scenario.build();
     advance_to_end_step_past_combat(&mut runner);
 
@@ -594,42 +742,142 @@ fn jon_up_to_one_recipient_required_objects_optional() {
     // The up-to-one object run: declining (zero objects) is legal.
     current_target_prompt(&runner, "Jon object run");
     choose_target(&mut runner, None);
-    runner.advance_until_stack_empty();
+    resolve_jon_trigger(&mut runner, jon);
 
-    // No handoff; the bear stays with P0 and is un-goaded.
+    // No handoff, and no rider: Jon and the bear are as they were.
+    assert_jon_untouched(&runner, jon);
     assert_eq!(runner.state().objects[&bear].controller, P0);
-    assert!(
-        runner.state().objects[&bear].goaded_by.is_empty(),
-        "the bear is untouched: un-goaded"
-    );
+    assert_eq!(p1p1_count(&runner, bear), 0);
+    assert!(!runner.state().objects[&bear].tapped);
+    assert!(!is_goaded(&runner, bear));
     assert_priority_and_empty_stack(&runner, "R10-zero");
 }
 
 /// VM R10 (1-object sibling): the same trigger with a chosen creature hands it
-/// to P2 (P0 still owns it) and goads it via propagation. Pre-existing `SelfRef`
-/// rider binding for counters/tap on Jon is intentionally unasserted here.
+/// to P2 (P0 still owns it), and every rider lands on the bear, not on Jon
+/// (CR 608.2c).
 #[test]
 fn jon_up_to_one_success_hands_over_with_counters() {
-    let mut scenario = GameScenario::new_n_player(3, 7);
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_creature_from_oracle(P0, "Jon Irenicus, Shattered One", 3, 3, JON_IRENICUS);
-    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let (scenario, jon, bear) = jon_scenario();
     let mut runner = scenario.build();
-    advance_to_end_step_past_combat(&mut runner);
-
-    current_target_prompt(&runner, "Jon recipient slot");
-    choose_target(&mut runner, Some(TargetRef::Player(P2)));
-    current_target_prompt(&runner, "Jon object run");
-    choose_target(&mut runner, Some(TargetRef::Object(bear)));
-    runner.advance_until_stack_empty();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
 
     assert_eq!(runner.state().objects[&bear].controller, P2);
     assert_eq!(runner.state().objects[&bear].owner, P0);
-    assert!(
-        runner.state().objects[&bear].goaded_by.contains(&P0),
-        "the handed bear is goaded via propagation"
-    );
+    assert_jon_riders_on(&runner, bear);
+    assert_jon_untouched(&runner, jon);
     assert_priority_and_empty_stack(&runner, "R10-one");
+}
+
+/// CR 611.2a: Jon's goad lasts "for the rest of the game", and the quoted
+/// ability it grants states no end. Both still hold on P2's second turn: past
+/// P0's next turn, where a goad with no stated duration ends (CR 701.15a), and
+/// with Jon back in P0's hand.
+#[test]
+fn jon_goad_and_sacrifice_ban_outlast_jon() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let seer = scenario
+        .add_creature_from_oracle(P2, "Viscera Seer", 1, 1, VISCERA_SEER)
+        .id();
+    let spare = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+    runner.cast(unsummon).target_object(jon).resolve();
+
+    for round in 1..=2 {
+        next_turn(&mut runner, P2);
+        assert_eq!(runner.state().objects[&jon].zone, Zone::Hand);
+        assert_eq!(
+            seer_sacrifice_choices(&runner, seer),
+            HashSet::from([seer, spare]),
+            "round {round}: P2 may sacrifice its other creatures, not the bear {bear:?}"
+        );
+
+        // CR 701.15b: the bear must attack, and not P0 while it can attack P1.
+        let attackers = attack_prompt(&mut runner);
+        assert!(
+            attackers.contains(&bear),
+            "round {round}: the bear may attack: {attackers:?}"
+        );
+        for attacks in [vec![], vec![(bear, AttackTarget::Player(P0))]] {
+            let refusal = declare(&runner, &attacks)
+                .expect_err("a declaration that ignores the goad is refused");
+            assert!(
+                refusal.contains("attack requirement(s) but"),
+                "round {round}: {attacks:?}: {refusal}"
+            );
+        }
+        runner
+            .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+            .expect("the goaded bear attacks P1");
+
+        next_turn(&mut runner, P0);
+        assert!(
+            is_goaded(&runner, bear),
+            "round {round}: still goaded on P0's turn"
+        );
+    }
+}
+
+/// CR 608.2b: P2 gains hexproof (CR 702.11c), so the opponent is an illegal
+/// target and gains nothing. The creature is still legal, so the riders act on
+/// it.
+#[test]
+fn jon_illegal_opponent_still_marks_the_creature() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    let calm = scenario
+        .add_spell_to_hand_from_oracle(P2, "Blossoming Calm", true, BLOSSOMING_CALM)
+        .from_oracle_text_with_keywords(&["Rebound"], BLOSSOMING_CALM)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    let p2_life_before = runner.life(P2);
+    target_p2_and(&mut runner, bear);
+
+    pass_until_priority(&mut runner, P2);
+    runner.cast(calm).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.life(P2),
+        p2_life_before + 2,
+        "Blossoming Calm resolved (P2 gained 2 life and hexproof)"
+    );
+    resolve_jon_trigger(&mut runner, jon);
+
+    assert_eq!(runner.state().objects[&bear].controller, P0, "no handoff");
+    assert_jon_riders_on(&runner, bear);
+    assert_jon_untouched(&runner, jon);
+}
+
+/// CR 608.2b: P2 returns the bear to P0's hand, so the creature is an illegal
+/// target and the riders do nothing. They never fall back to Jon.
+#[test]
+fn jon_illegal_creature_leaves_jon_untouched() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P2, "Unsummon", true, UNSUMMON)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+
+    pass_until_priority(&mut runner, P2);
+    runner.cast(unsummon).target_objects(&[bear]).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
+    resolve_jon_trigger(&mut runner, jon);
+
+    assert_jon_untouched(&runner, jon);
 }
 
 /// VM R11: Blim's gate-`None` (`TriggeringPlayer`) recipient keeps the object

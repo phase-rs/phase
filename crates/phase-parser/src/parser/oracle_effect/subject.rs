@@ -15454,9 +15454,9 @@ mod tests {
         assert!(try_parse_copula_goaded_clause("it's goaded and draws a card", &mut ctx).is_none());
     }
 
-    /// The `Goaded` graft over the anaphor's population with `duration`, the
-    /// shape the plural copula lowers to.
-    fn assert_plural_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
+    /// The `Goaded` graft over the chain's object anaphor with `duration`: the
+    /// shape of the plural copula, and of the singular one with a stated duration.
+    fn assert_goad_graft(clause: &ParsedEffectClause, duration: Duration) {
         match &clause.effect {
             Effect::GenericEffect {
                 static_abilities,
@@ -15493,7 +15493,7 @@ mod tests {
             let mut ctx = ParseContext::default();
             let clause = try_parse_copula_goaded_clause(text, &mut ctx)
                 .unwrap_or_else(|| panic!("{text} should parse"));
-            assert_plural_goad_graft(&clause, Duration::Permanent);
+            assert_goad_graft(&clause, Duration::Permanent);
         }
     }
 
@@ -15507,7 +15507,23 @@ mod tests {
         };
         let clause =
             try_parse_copula_goaded_clause("they're goaded", &mut ctx).expect("should parse");
-        assert_plural_goad_graft(&clause, Duration::Permanent);
+        assert_goad_graft(&clause, Duration::Permanent);
+    }
+
+    /// CR 611.2a: "it" naming the chain's object is goaded for the stated duration, not until
+    /// the goader's next turn (Jon Irenicus). `parse_effect_clause` runs the clause shell, which
+    /// peels the duration first, as on the card.
+    #[test]
+    fn copula_goaded_singular_keeps_the_stated_duration_of_the_chain_object() {
+        let mut ctx = ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            ..Default::default()
+        };
+        let clause = crate::parser::oracle_effect::parse_effect_clause(
+            "It's goaded for the rest of the game",
+            &mut ctx,
+        );
+        assert_goad_graft(&clause, Duration::Permanent);
     }
 
     /// A3.1-u: CR 701.15a — a plural copula with no stated duration, a
@@ -15717,6 +15733,161 @@ mod tests {
                 .expect("parses");
         assert!(matches!(clause.effect, Effect::Goad { .. }));
         assert_eq!(clause.duration, Some(Duration::Permanent));
+    }
+
+    /// CR 608.2c + CR 611.2a: every rider of Jon Irenicus's first ability acts on the creature
+    /// given away. The goad's stated duration and the quoted ability's unstated one both last
+    /// until the end of the game.
+    #[test]
+    fn jon_irenicus_riders_act_on_the_creature_given_away() {
+        use crate::types::ability::EffectKind;
+
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
+        );
+        let chain = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .map(chain_nodes)
+            .expect("the end-step trigger has a chain");
+        let (gift, riders) = chain.split_first().expect("the chain has a head");
+        assert!(
+            matches!(
+                &*gift.effect,
+                Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                }
+            ),
+            "{gift:#?}"
+        );
+
+        // Kind, the object acted on, and the duration the resolver reads.
+        let riders: Vec<_> = riders
+            .iter()
+            .map(|node| {
+                let (object, duration) = match &*node.effect {
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration,
+                        ..
+                    } => (static_abilities[0].affected.as_ref(), duration.as_ref()),
+                    effect => (effect.target_filter(), None),
+                };
+                (
+                    EffectKind::from(&*node.effect),
+                    object,
+                    node.duration.as_ref().or(duration),
+                )
+            })
+            .collect();
+        let given_away = Some(&TargetFilter::ParentTarget);
+        assert_eq!(
+            riders,
+            vec![
+                (EffectKind::PutCounter, given_away, None),
+                (EffectKind::Tap, given_away, None),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+                (
+                    EffectKind::GenericEffect,
+                    given_away,
+                    Some(&Duration::Permanent)
+                ),
+            ]
+        );
+    }
+
+    /// CR 611.2a: a quoted static ability another object gains lasts as long as the card states,
+    /// and until the end of the game when it states nothing.
+    #[test]
+    fn gained_quoted_static_lasts_as_long_as_the_card_states() {
+        // The duration the resolver reads for each grant of a quoted static in the card's parse.
+        let durations =
+            |oracle: &str, name: &str, keywords: &[&str], types: &[&str], subtypes: &[&str]| {
+                let strings =
+                    |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                let parsed = crate::parser::oracle::parse_oracle_text(
+                    oracle,
+                    name,
+                    &strings(keywords),
+                    &strings(types),
+                    &strings(subtypes),
+                );
+                parsed
+                    .abilities
+                    .iter()
+                    .chain(
+                        parsed
+                            .triggers
+                            .iter()
+                            .filter_map(|trigger| trigger.execute.as_deref()),
+                    )
+                    .flat_map(chain_nodes)
+                    .filter_map(|node| match &*node.effect {
+                        Effect::GenericEffect {
+                            static_abilities,
+                            duration,
+                            ..
+                        } if static_abilities
+                            .iter()
+                            .flat_map(|def| &def.modifications)
+                            .any(|m| {
+                                matches!(m, ContinuousModification::GrantStaticAbility { .. })
+                            }) =>
+                        {
+                            Some(node.duration.clone().or(duration.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        let stilt_man = durations(
+            "Reach\nWhenever one or more Villains you control deal combat damage to a player, gain control of target noncreature, nonland permanent that player controls until the end of your next turn. It gains \"This permanent can't be sacrificed\" until the end of your next turn.",
+            "Stilt-Man, Towering Terror",
+            &["Reach"],
+            &["Legendary", "Creature"],
+            &["Human", "Rogue", "Villain"],
+        );
+        assert_eq!(
+            stilt_man,
+            vec![Some(Duration::UntilEndOfNextTurnOf {
+                player: crate::types::ability::PlayerScope::Controller,
+            })]
+        );
+
+        let the_book = durations(
+            "At the beginning of your end step, if you gained 3 or more life this turn, create a 3/3 white Angel creature token with flying.\n{W}{W}{W}, {T}, Exile The Book of Exalted Deeds: Put an enlightened counter on target Angel. It gains \"You can't lose the game and your opponents can't win the game.\" Activate only as a sorcery.",
+            "The Book of Exalted Deeds",
+            &[],
+            &["Legendary", "Artifact"],
+            &["Book"],
+        );
+        let carnage = durations(
+            "Trample\nWhen Carnage enters, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains \"This creature attacks each combat if able\" and \"When this creature deals combat damage to a player, sacrifice it.\"\nMayhem {B}{R}",
+            "Carnage, Crimson Chaos",
+            &["Mayhem", "Trample"],
+            &["Legendary", "Creature"],
+            &["Symbiote", "Villain"],
+        );
+        let until_the_game_ends = vec![Some(Duration::Permanent)];
+        assert_eq!(
+            [("The Book", the_book), ("Carnage", carnage)],
+            [
+                ("The Book", until_the_game_ends.clone()),
+                ("Carnage", until_the_game_ends),
+            ]
+        );
     }
 
     // CR 509.1h: "Target unblocked attacking creature becomes blocked." parses to
@@ -16663,7 +16834,7 @@ mod entry_onset_tests {
         let found = onsets(
             "Put two +1/+1 counters on target creature. It's goaded for the rest of the game.",
             AbilityKind::Spell,
-            |e| matches!(e, Effect::Goad { .. }),
+            generic_effect,
         );
         assert_eq!(found, vec![WhenFollowed]);
     }

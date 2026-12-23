@@ -1836,9 +1836,14 @@ Whenever this creature attacks, defending player reveals the top card of their l
     assert_eq!(runner.state().objects[&carnage].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 611.2a gives unstated durations until the end of the game. Lifetime support is
-    // deferred. See the KNOWN DEVIATION in crates/engine/src/game/effects/effect.rs.
-    assert_resolved_quote(&runner, returned, returned, StaticMode::MustAttack, None);
+    // CR 611.2a: the grant states no duration, so it lasts until the game ends.
+    assert_resolved_quote(
+        &runner,
+        returned,
+        returned,
+        StaticMode::MustAttack,
+        Some(Duration::Permanent),
+    );
     assert!(runner
         .state()
         .transient_continuous_effects
