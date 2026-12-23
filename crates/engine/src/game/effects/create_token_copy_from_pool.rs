@@ -150,6 +150,7 @@ pub fn resolve(
         count,
         copy: Box::new(CopyTokenSpec {
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Card,
