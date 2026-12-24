@@ -90,6 +90,8 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
+  // The card crosses once the update commits (ControlCrossLayer).
+  "ControllerChanged",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */

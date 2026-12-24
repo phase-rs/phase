@@ -1,0 +1,246 @@
+import { useLayoutEffect, useRef } from "react";
+
+import type { ObjectId, PlayerId } from "../../adapter/types.ts";
+import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
+import {
+  CROSS_GLOW_MS,
+  CROSS_MS,
+  CROSS_PICTURE_WAIT_MS,
+  crossFrame,
+  CROSSING_ATTRIBUTE,
+  crossPace,
+  glided,
+  pictured,
+  pictureOf,
+  STILL_ATTRIBUTE,
+  tilePose,
+  type CardPicture,
+} from "../../animation/controlCross.ts";
+import { GAME_Z } from "../../constants/ui.ts";
+import { getSeatColor } from "../../hooks/useSeatColor.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { permanentSurface, type CardPose } from "./cardVfx/cardAnchors.ts";
+
+/** A permanent this update moves to another player. */
+interface Change {
+  id: ObjectId;
+  incarnation: number;
+  controller: PlayerId;
+}
+
+/** With what its tile showed before the board repainted, if it was on screen. */
+interface Departure extends Change {
+  from: { pose: CardPose; picture: CardPicture; pictured: boolean } | null;
+}
+
+interface Effect extends Change {
+  /** Ends it, finished or not: the tile shows the card. */
+  end: () => void;
+}
+
+/**
+ * Plays a change of control after the update commits. The real tile already
+ * stands on its new side and stays unpainted while a copy crosses to it.
+ */
+export function ControlCrossLayer() {
+  const events = useGameStore((s) => s.events);
+  const start = useRef<() => void>(() => {});
+
+  useLayoutEffect(() => {
+    const running = new Map<ObjectId, Effect>();
+    let departures: Departure[] = [];
+
+    const endAll = () => {
+      departures = [];
+      for (const effect of [...running.values()]) effect.end();
+    };
+
+    const glow = (change: Change, tile: HTMLElement, pace: number) => {
+      const color = getSeatColor(change.controller, useGameStore.getState().gameState?.seat_order);
+      const ring = document.createElement("div");
+      ring.dataset.controlGlow = "";
+      ring.setAttribute("aria-hidden", "true");
+      ring.style.cssText = "position:absolute;inset:-3px;border-radius:8px;z-index:12;pointer-events:none;"
+        + `box-shadow:0 0 0 3px ${color},0 0 30px 10px ${color}`;
+      tile.append(ring);
+      const fade = ring.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: CROSS_GLOW_MS * pace, easing: "ease-out", fill: "forwards",
+      });
+      const effect: Effect = {
+        ...change,
+        end: () => {
+          fade.cancel();
+          ring.remove();
+          if (running.get(change.id) === effect) running.delete(change.id);
+        },
+      };
+      fade.onfinish = effect.end;
+      running.set(change.id, effect);
+    };
+
+    const cross = (change: Change, from: NonNullable<Departure["from"]>, tile: HTMLElement, pace: number) => {
+      // A pile's card stands for the others too: it stays painted and the one card joins it.
+      const joinsPile = (tile.dataset.groupedIds ?? "").includes(" ");
+      const layer = document.createElement("div");
+      layer.dataset.controlCross = String(change.id);
+      layer.setAttribute("aria-hidden", "true");
+      layer.setAttribute("inert", "");
+      layer.style.cssText = `position:fixed;inset:0;pointer-events:none;z-index:${GAME_Z.boardOverlay}`;
+      const card = document.createElement("div");
+      card.style.cssText = "position:absolute;left:0;top:0";
+      let picture = from.picture;
+      card.append(picture.element);
+      layer.append(card);
+      document.body.append(layer);
+
+      let held: HTMLElement | null = null;
+      let repictured = joinsPile;
+      let frame: number | undefined;
+      const began = performance.now();
+      const duration = CROSS_MS * pace;
+      /** Gives the tile back to the board. */
+      const release = () => {
+        held?.removeAttribute(CROSSING_ATTRIBUTE);
+        held?.removeAttribute(STILL_ATTRIBUTE);
+        held = null;
+      };
+      const effect: Effect = {
+        ...change,
+        end: () => {
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          release();
+          layer.remove();
+          if (running.get(change.id) === effect) running.delete(change.id);
+        },
+      };
+      running.set(change.id, effect);
+
+      const draw = (now: number) => {
+        const current = permanentSurface(change.id);
+        if (current !== held) release();
+        // Before it is measured: the glide would otherwise stand in the pose.
+        held = current;
+        current?.setAttribute(STILL_ATTRIBUTE, "");
+        const to = current && tilePose(current);
+        if (!current || !to) {
+          effect.end();
+          return;
+        }
+        // Another effect has taken the tile over to turn the card.
+        if (current.hasAttribute("data-card-turning")) {
+          effect.end();
+          glow(change, current, pace);
+          return;
+        }
+        // The tile's own picture, with what the new side shows on it, once it has loaded.
+        if (!repictured && pictured(current)) {
+          current.removeAttribute(CROSSING_ATTRIBUTE);
+          const next = pictureOf(current);
+          picture.element.replaceWith(next.element);
+          picture = next;
+          repictured = true;
+        }
+        if (!joinsPile) current.setAttribute(CROSSING_ATTRIBUTE, "");
+        const t = Math.min(1, Math.max(0, (now - began) / duration));
+        const at = crossFrame(from.pose, to, t);
+        card.style.width = `${picture.width}px`;
+        card.style.height = `${picture.height}px`;
+        card.style.transform = `translate(${at.x - picture.width / 2}px, ${at.y - picture.height / 2}px) `
+          + `rotate(${at.angleDeg}deg) scale(${at.width / picture.width})`;
+        // The tile takes over once it has its picture, if it ever had one, and the board's glide is over.
+        const ready = (repictured || !from.pictured) && glided(current);
+        if (t === 1 && (ready || now >= began + duration + CROSS_PICTURE_WAIT_MS)) {
+          effect.end();
+          glow(change, current, pace);
+          return;
+        }
+        frame = requestAnimationFrame(draw);
+      };
+      // Before the browser paints the new board.
+      draw(began);
+    };
+
+    start.current = () => {
+      const changes = departures;
+      departures = [];
+      const pace = crossPace();
+      if (pace === null) return;
+      const moving = new Set(changes.map(({ id }) => id));
+      const taken = new Set<HTMLElement>();
+      for (const { from, ...change } of changes) {
+        const tile = permanentSurface(change.id);
+        const to = tile && tilePose(tile);
+        // Members of one pile that move together move as its one card.
+        if (!tile || !to || taken.has(tile)) continue;
+        // An attachment rides inside its moving host.
+        const host = tile.parentElement?.closest<HTMLElement>("[data-permanent-card]");
+        if (host && moving.has(Number(host.dataset.permanentCard))) continue;
+        taken.add(tile);
+        if (!from || tile.hasAttribute("data-card-turning")
+          || Math.hypot(to.x - from.pose.x, to.y - from.pose.y) < to.w / 4) glow(change, tile, pace);
+        else cross(change, from, tile, pace);
+      }
+    };
+
+    const unsubscribeGame = useGameStore.subscribe((next, previous) => {
+      if (next.gameSessionGeneration !== previous.gameSessionGeneration
+        || next.rewindCount !== previous.rewindCount
+        || (next.pendingUndoId !== previous.pendingUndoId && next.pendingUndoId !== null)) {
+        endAll();
+        return;
+      }
+      const before = previous.gameState;
+      const after = next.gameState;
+      if (after !== before) {
+        for (const effect of [...running.values()]) {
+          const object = after?.objects[effect.id];
+          // Gone, returned as a new object, or on another side again.
+          if (object?.zone !== "Battlefield" || (object.incarnation ?? 0) !== effect.incarnation
+            || object.controller !== effect.controller) effect.end();
+        }
+      }
+      if (next.events === previous.events || !next.eventsPresented || next.pendingUndoId !== null
+        || !before || !after || crossPace() === null) return;
+      const movedZone = new Set(next.events.flatMap((event) => (event.type === "ZoneChanged" ? [event.data.object_id] : [])));
+      const changed = new Set(next.events.flatMap((event) => (event.type === "ControllerChanged" ? [event.data.object_id] : [])));
+      departures = [...changed].flatMap((id) => {
+        const old = before.objects[id];
+        const object = after.objects[id];
+        if (movedZone.has(id) || old?.zone !== "Battlefield" || object?.zone !== "Battlefield"
+          || (old.incarnation ?? 0) !== (object.incarnation ?? 0) || old.controller === object.controller) return [];
+        // Before the tile is copied: a running effect would be copied with it.
+        running.get(id)?.end();
+        // The board has not repainted yet: the tile is still on its old side.
+        const tile = permanentSurface(id);
+        const pose = tile && tilePose(tile);
+        return [{
+          id,
+          incarnation: object.incarnation ?? 0,
+          controller: object.controller,
+          from: tile && pose ? { pose, picture: pictureOf(tile), pictured: pictured(tile) } : null,
+        }];
+      });
+    });
+
+    const stopIfStill = () => {
+      if (crossPace() === null) endAll();
+    };
+    const unsubscribePreferences = usePreferencesStore.subscribe(stopIfStill);
+    const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
+    document.addEventListener("visibilitychange", stopIfStill);
+
+    return () => {
+      unsubscribeGame();
+      unsubscribePreferences();
+      unsubscribeMotion();
+      document.removeEventListener("visibilitychange", stopIfStill);
+      endAll();
+    };
+  }, []);
+
+  // In the commit that repainted the tiles, before the browser shows it.
+  useLayoutEffect(() => start.current(), [events]);
+
+  return null;
+}

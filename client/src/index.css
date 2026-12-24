@@ -2950,6 +2950,30 @@ button.permanent-count-badge:hover {
   visibility: hidden;
 }
 
+/* A card in the air after a change of control (animation/controlCross.ts). Unpainted, so the tile still takes clicks. */
+[data-control-crossing] {
+  opacity: 0 !important;
+}
+
+/* The board glides a permanent to its new seat by its layoutId; the card in the air replaces that. !important beats the
+   inline transform, so the tilt is repeated here for each tap angle (tapGeometry.ts). */
+[data-control-still],
+[data-control-still] [data-permanent-card] {
+  transform: none !important;
+}
+[data-control-still][data-tap-angle="8"],
+[data-control-still] [data-permanent-card][data-tap-angle="8"] {
+  transform: rotate(8deg) !important;
+}
+[data-control-still][data-tap-angle="12"],
+[data-control-still] [data-permanent-card][data-tap-angle="12"] {
+  transform: rotate(12deg) !important;
+}
+[data-control-still][data-tap-angle="90"],
+[data-control-still] [data-permanent-card][data-tap-angle="90"] {
+  transform: rotate(90deg) !important;
+}
+
 /* The combat swing and the struck card's knockback (CardSlamAnimation) move the card itself with the separate translate, scale
    and rotate properties, which `transform` does not cover: a card mid-swing would read as outside its seat. A rule of their own
    (the card's other name, data-object-id, is on the same element): in the block above, the build's CSS minifier folds them

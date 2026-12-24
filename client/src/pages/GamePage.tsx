@@ -81,6 +81,7 @@ import { BetweenGamesSideboardModal } from "../components/multiplayer/BetweenGam
 import { audioManager } from "../audio/AudioManager.ts";
 import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
+import { ControlCrossLayer } from "../components/animation/ControlCrossLayer.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
@@ -2770,6 +2771,8 @@ function GamePageContent({
 
           {/* Animation overlay (above board, below modals) */}
           <AnimationOverlay containerRef={containerRef} />
+          {/* A permanent crossing to its new controller */}
+          <ControlCrossLayer />
           {/* Committed triggered-ability tags on their battlefield sources */}
           <TriggerTagLayer />
           <TargetsIllegalNoticeLayer />

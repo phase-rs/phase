@@ -1,0 +1,352 @@
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameEvent, GameObject, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { getSeatColor } from "../../../hooks/useSeatColor.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { ControlCrossLayer } from "../ControlCrossLayer.tsx";
+
+const SEATS: PlayerId[] = [0, 1, 2];
+let reducedMotion = false;
+let picturesLoaded = true;
+const motionListeners = new Set<() => void>();
+let glowFades: Array<{ onfinish: (() => void) | null }> = [];
+
+/** jsdom lays nothing out: an element titled `box:left,top,width,height` stands there. */
+const boxOf = (element: Element) =>
+  element.getAttribute("title")?.match(/^box:(.*)$/)?.[1].split(",").map(Number);
+
+const originals = ([
+  [HTMLElement.prototype, "animate"], [HTMLElement.prototype, "offsetWidth"], [HTMLElement.prototype, "offsetHeight"],
+  [HTMLElement.prototype, "getBoundingClientRect"], [HTMLImageElement.prototype, "complete"],
+  [HTMLImageElement.prototype, "naturalWidth"],
+] as const).map(([target, key]) => ({ target, key, descriptor: Object.getOwnPropertyDescriptor(target, key) }));
+
+function card(id: ObjectId, controller: PlayerId, extra: Partial<GameObject> = {}): GameObject {
+  return buildGameObject({ id, controller, name: `Card ${id}`, zone: "Battlefield", incarnation: 1, ...extra });
+}
+
+function board(...objects: GameObject[]): GameState {
+  return buildGameState({
+    objects: buildObjectMap(...objects),
+    battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
+    seat_order: SEATS,
+  });
+}
+
+const changed = (id: ObjectId, from: PlayerId = 0, to: PlayerId = 1): GameEvent =>
+  ({ type: "ControllerChanged", data: { object_id: id, old_controller: from, new_controller: to } });
+
+interface TileProps {
+  id: ObjectId;
+  /** Where each seat's row is; by default each seat has its own. */
+  top?: (controller: PlayerId) => number;
+  grouped?: string;
+  turning?: boolean;
+  tapAngle?: number;
+  attached?: ObjectId;
+}
+
+function Tile({ id, top = (seat) => 500 - seat * 200, grouped, turning, tapAngle, attached }: TileProps) {
+  const object = useGameStore((s) => s.gameState?.objects[id]);
+  if (!object || object.zone !== "Battlefield") return null;
+  const box = `box:${id * 200},${top(object.controller)},120,90`;
+  return (
+    <div
+      key={object.controller}
+      data-permanent-card={id}
+      data-grouped-ids={grouped}
+      data-card-turning={turning ? "" : undefined}
+      data-tap-angle={tapAngle}
+      title={box}
+    >
+      {grouped && <span data-permanent-count="pile">x3</span>}
+      <img title={box} alt="" src={object.face_down ? "/back.png" : `/${object.name}.png`} />
+      {attached !== undefined && <Tile id={attached} top={() => top(object.controller) + 20} />}
+    </div>
+  );
+}
+
+const tile = (id: ObjectId = 1) => document.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+const flights = () => document.querySelectorAll<HTMLElement>("[data-control-cross]");
+const glows = () => document.querySelectorAll<HTMLElement>("[data-control-glow]");
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const commit = (gameState: GameState, events: GameEvent[], extra: Record<string, unknown> = {}) =>
+  act(() => { useGameStore.setState({ gameState, events, eventsPresented: true, ...extra }); });
+
+function show(before: GameState, tiles: TileProps[] = [{ id: 1 }]) {
+  act(() => { useGameStore.setState({ gameState: before, events: [], eventsPresented: false }); });
+  return render(<>{tiles.map((props) => <Tile key={props.id} {...props} />)}<ControlCrossLayer /></>);
+}
+
+/** The flying card's centre and angle. */
+function flying() {
+  expect(flights()).toHaveLength(1);
+  const element = flights()[0].firstElementChild as HTMLElement;
+  const [, x, y, angle] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) rotate\((-?[\d.]+)deg\)/.exec(element.style.transform)!;
+  return {
+    x: Number(x) + Number.parseFloat(element.style.width) / 2,
+    y: Number(y) + Number.parseFloat(element.style.height) / 2,
+    angle: Number(angle),
+  };
+}
+
+function expectAtRest() {
+  expect(flights()).toHaveLength(0);
+  expect(glows()).toHaveLength(0);
+  for (const element of document.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+    expect(element).not.toHaveAttribute("data-control-crossing");
+    expect(element).not.toHaveAttribute("data-control-still");
+    expect(element.getAttribute("style")).toBeNull();
+  }
+}
+
+const shadowOf = (controller: PlayerId) => {
+  const probe = document.createElement("div");
+  const color = getSeatColor(controller, SEATS);
+  probe.style.boxShadow = `0 0 0 3px ${color},0 0 30px 10px ${color}`;
+  return probe.style.boxShadow;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"],
+  });
+  useGameStore.getState().reset();
+  useGameStore.setState({ pendingUndoId: null });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  reducedMotion = false;
+  picturesLoaded = true;
+  motionListeners.clear();
+  glowFades = [];
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+    media: query,
+    get matches() { return reducedMotion; },
+    addEventListener: (_type: string, listener: () => void) => { motionListeners.add(listener); },
+    removeEventListener: (_type: string, listener: () => void) => { motionListeners.delete(listener); },
+  }) as unknown as MediaQueryList);
+  Object.defineProperties(HTMLElement.prototype, {
+    animate: {
+      configurable: true,
+      value() {
+        const animation = { onfinish: null, cancel: vi.fn() };
+        glowFades.push(animation);
+        return animation;
+      },
+    },
+    offsetWidth: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[2] ?? 0; } },
+    offsetHeight: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[3] ?? 0; } },
+    getBoundingClientRect: {
+      configurable: true,
+      value(this: HTMLElement) {
+        const [x = 0, y = 0, w = 0, h = 0] = boxOf(this) ?? [];
+        return new DOMRect(x, y, w, h);
+      },
+    },
+  });
+  Object.defineProperties(HTMLImageElement.prototype, {
+    complete: { configurable: true, get: () => picturesLoaded },
+    naturalWidth: { configurable: true, get: () => (picturesLoaded ? 100 : 0) },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  useGameStore.getState().reset();
+  for (const { target, key, descriptor } of originals) {
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else Reflect.deleteProperty(target, key);
+  }
+  Reflect.deleteProperty(document, "visibilityState");
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("ControlCrossLayer", () => {
+  it("crosses a copy from the old place to the new one and glows in the new controller's colour", async () => {
+    show(board(card(1, 0)));
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flying()).toMatchObject({ x: 260, y: 545 });
+    // The real tile is in its new place from the start, unpainted.
+    expect(tile()).toHaveAttribute("data-control-crossing");
+    expect(tile()).toHaveAttribute("data-control-still");
+
+    await pass(230);
+    expect(flying().y).toBeGreaterThan(345);
+    expect(flying().y).toBeLessThan(545);
+    expect(glows()).toHaveLength(0);
+
+    await pass(260);
+    expect(flights()).toHaveLength(0);
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+    expect(glows()).toHaveLength(1);
+    expect(glows()[0].parentElement).toBe(tile());
+    expect(glows()[0].style.boxShadow).toBe(shadowOf(1));
+
+    act(() => glowFades[0].onfinish?.());
+    expectAtRest();
+  });
+
+  it("turns from the old tile's angle to the new one's without a jump", async () => {
+    const view = show(board(card(1, 0)), [{ id: 1, tapAngle: 90 }]);
+    act(() => {
+      useGameStore.setState({ gameState: board(card(1, 1)), events: [changed(1)], eventsPresented: true });
+      view.rerender(<><Tile id={1} /><ControlCrossLayer /></>);
+    });
+
+    expect(flying().angle).toBe(90);
+    await pass(230);
+    expect(flying().angle).toBeGreaterThan(0);
+    expect(flying().angle).toBeLessThan(90);
+  });
+
+  it.each<[string, GameState, GameState, GameEvent[], Record<string, unknown>?]>([
+    ["no control event", board(card(1, 0)), board(card(1, 1)), []],
+    ["an update that was not presented", board(card(1, 0)), board(card(1, 1)), [changed(1)], { eventsPresented: false }],
+    ["a card that returned as a new object", board(card(1, 0)), board(card(1, 1, { incarnation: 2 })), [changed(1)]],
+    ["a card that entered in this update", board(card(1, 0, { zone: "Exile" })), board(card(1, 1)), [changed(1)]],
+    ["a card that moved zones in this update", board(card(1, 0)), board(card(1, 1)), [
+      changed(1),
+      { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Battlefield" } } as GameEvent,
+    ]],
+  ])("plays nothing for %s", (_name, before, after, events, extra) => {
+    show(before);
+    commit(after, events, extra);
+
+    expectAtRest();
+  });
+
+  it("crosses several cards at once", () => {
+    show(board(card(1, 0), card(2, 1)), [{ id: 1 }, { id: 2 }]);
+    commit(board(card(1, 1), card(2, 0)), [changed(1), changed(2, 1, 0)]);
+
+    expect(flights()).toHaveLength(2);
+  });
+
+  it("carries an attachment inside its host and never flies it a second time", () => {
+    show(board(card(1, 0), card(2, 0)), [{ id: 1, attached: 2 }]);
+    commit(board(card(1, 1), card(2, 1)), [changed(1), changed(2)]);
+
+    expect(flights()).toHaveLength(1);
+    expect(flights()[0].querySelectorAll("img")).toHaveLength(2);
+  });
+
+  it("only glows when the card's place does not change", () => {
+    show(board(card(1, 0)), [{ id: 1, top: () => 300 }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(0);
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+    expect(glows()).toHaveLength(1);
+  });
+
+  it("only glows on a tile that is turning its card", () => {
+    show(board(card(1, 0)), [{ id: 1, turning: true }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(0);
+    expect(glows()).toHaveLength(1);
+  });
+
+  it("moves one card into a pile and leaves the pile painted", () => {
+    show(board(card(1, 0)), [{ id: 1, grouped: "1 2 3" }]);
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expect(flights()).toHaveLength(1);
+    expect(flights()[0].textContent).not.toContain("x3");
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+  });
+
+  it("keeps the old picture until the tile on the new side has its own", async () => {
+    show(board(card(1, 0)));
+    // Subscribed after the layer: the old tile's picture is read while it is still there.
+    const off = useGameStore.subscribe(() => {
+      picturesLoaded = false;
+      off();
+    });
+    commit(board(card(1, 1)), [changed(1)]);
+
+    await pass(600);
+    expect(flights()).toHaveLength(1);
+    expect(tile()).toHaveAttribute("data-control-crossing");
+
+    picturesLoaded = true;
+    await pass(20);
+    expect(flights()).toHaveLength(0);
+    expect(tile()).not.toHaveAttribute("data-control-crossing");
+  });
+
+  it("shows a face-down card as its back and reads no name", () => {
+    const hidden = { face_down: true, name: "Secret Name" };
+    show(board(card(1, 0, hidden)));
+    commit(board(card(1, 1, hidden)), [changed(1)]);
+
+    expect(flights()[0].querySelector("img")!.getAttribute("src")).toBe("/back.png");
+    expect(flights()[0].outerHTML).not.toContain("Secret Name");
+  });
+
+  const stops: Array<[string, () => void]> = [
+    ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
+    ["reduced motion", () => {
+      reducedMotion = true;
+      for (const listener of [...motionListeners]) listener();
+    }],
+    ["a hidden tab", () => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }],
+    ["a takeback", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
+    ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
+    ["a new game", () => useGameStore.setState({
+      gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1,
+    })],
+    ["the card leaving", () => useGameStore.setState({
+      gameState: board(card(1, 1, { zone: "Graveyard" })), events: [],
+    })],
+  ];
+
+  describe.each(stops)("on %s", (_name, stop) => {
+    it.each([["in the air", 100], ["glowing", 600]])("ends at once while %s", async (_phase, at) => {
+      show(board(card(1, 0)));
+      commit(board(card(1, 1)), [changed(1)]);
+      await pass(at);
+
+      act(() => stop());
+
+      expectAtRest();
+    });
+  });
+
+  it("starts over when the card changes sides again", async () => {
+    show(board(card(1, 0)));
+    commit(board(card(1, 1)), [changed(1)]);
+    await pass(100);
+    commit(board(card(1, 2)), [changed(1, 1, 2)]);
+
+    // From the second seat's row, not from where the first flight had got to.
+    expect(flying()).toMatchObject({ x: 260, y: 345 });
+    await pass(500);
+    expect(glows()).toHaveLength(1);
+    expect(glows()[0].style.boxShadow).toBe(shadowOf(2));
+  });
+
+  it.each<[string, () => void]>([
+    ["reduced motion", () => { reducedMotion = true; }],
+    ["speed zero", () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 })],
+  ])("neither moves nor glows under %s", (_name, set) => {
+    set();
+    show(board(card(1, 0)));
+    commit(board(card(1, 1)), [changed(1)]);
+
+    expectAtRest();
+  });
+
+  it("holds the update back for no beat of its own", () => {
+    expect(normalizeEvents([changed(1)])).toEqual([]);
+  });
+});
