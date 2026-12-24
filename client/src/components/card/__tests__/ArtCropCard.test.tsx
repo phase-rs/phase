@@ -709,7 +709,7 @@ describe("ArtCropCard on a board tile", () => {
     mockUseCardImage.mockReturnValue(ready("new.png"));
     act(() => {
       useGameStore.setState(({ gameState }) => ({
-        gameState: { objects: { 101: { ...gameState!.objects[101], name: "The Legend of Kuruk" } } } as never,
+        gameState: { objects: { 101: { ...gameState!.objects[101], name: "The Legend of Kuruk", transformed: false } } } as never,
       }));
     });
     return { ...view, picture: () => view.container.querySelector<HTMLElement>('img[src="new.png"]')! };

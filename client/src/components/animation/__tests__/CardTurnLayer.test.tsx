@@ -528,11 +528,9 @@ describe("CardTurnLayer", () => {
     };
     measure(board, { offsetWidth: 200, offsetHeight: 140, currentCSSZoom: 0.5 });
     measure(marker, { offsetLeft: 4, offsetTop: 21, currentCSSZoom: 1 });
-    const animate = vi.fn();
-    marker.animate = animate;
     animateTileParts(board, "rotate", ["y 0deg"], {});
 
-    expect(animate.mock.calls[0][0]).toEqual([{ rotate: "y 0deg", transformOrigin: "46px 14px" }]);
+    expect(played.map(({ keyframes }) => keyframes)).toEqual([[{ rotate: "y 0deg", transformOrigin: "46px 14px" }]]);
   });
 
   it("drops its copy when it unmounts", async () => {
