@@ -845,8 +845,17 @@ pub(crate) fn departing_card_audiences(
         .iter()
         .map(|seat| (seat.id, hidden_from(state, seat.id)))
         .collect();
+    // CR 601.2a + CR 708.9: an announced spell is on the stack for everybody to see, and one cast
+    // face down is revealed. Its object keeps its old zone until the cast is finished.
+    let announced: HashSet<ObjectId> = state
+        .stack
+        .iter()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+        .map(|entry| entry.id)
+        .collect();
     identity_projection_for_unseated_viewer(state)
         .into_iter()
+        .filter(|(id, _)| !announced.contains(id))
         .filter_map(|(id, projection)| match projection {
             IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(id),
             // CR 730.2e: the top card of such a pile is public; only the buried one is hidden,

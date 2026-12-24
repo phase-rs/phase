@@ -1236,14 +1236,14 @@ fn a_foretold_card_one_opponent_could_see_is_revealed_to_all() {
 }
 
 /// Gonti, Lord of Luxury: "When Gonti enters, look at the top four cards of target opponent's
-/// library, exile one of them face down". `caster` casts it in their own turn and exiles
-/// `owner`'s Shivan Dragon, which is returned.
-fn gonti_exiles_dragon(caster: PlayerId, owner: PlayerId) -> (GameRunner, ObjectId) {
+/// library, exile one of them face down". `caster` casts it in their own turn, exiles `owner`'s
+/// `name`, which is returned, and has one land left.
+fn gonti_exiles(name: &str, caster: PlayerId, owner: PlayerId) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let gonti = scenario.add_real_card(caster, "Gonti, Lord of Luxury", Zone::Hand, db());
-    add_cards(&mut scenario, caster, "Swamp", Zone::Battlefield, 4);
-    let dragon = scenario.add_real_card(owner, "Shivan Dragon", Zone::Library, db());
+    add_cards(&mut scenario, caster, "Swamp", Zone::Battlefield, 5);
+    let card = scenario.add_real_card(owner, name, Zone::Library, db());
     stock_libraries(&mut scenario, &[P0, P1, P2]);
     let mut runner = scenario.build();
     give_turn_to(&mut runner, caster);
@@ -1268,34 +1268,32 @@ fn gonti_exiles_dragon(caster: PlayerId, owner: PlayerId) -> (GameRunner, Object
         matches!(
             &runner.state().waiting_for,
             WaitingFor::DigChoice { player, cards, .. }
-                if *player == caster && cards.len() == 4 && cards.contains(&dragon)
+                if *player == caster && cards.len() == 4 && cards.contains(&card)
         ),
         "reach: Gonti's controller chooses among four cards, got {:?}",
         runner.state().waiting_for
     );
     runner
-        .act(GameAction::SelectCards {
-            cards: vec![dragon],
-        })
+        .act(GameAction::SelectCards { cards: vec![card] })
         .expect("exiling one of the four is legal");
     assert!(
         runner.state().stack.is_empty()
             && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "reach: Gonti's ability finished"
     );
-    assert_eq!(runner.state().objects[&dragon].owner, owner);
+    assert_eq!(runner.state().objects[&card].owner, owner);
     assert_eq!(
-        viewed_name(runner.state(), caster, dragon),
-        "Shivan Dragon",
+        viewed_name(runner.state(), caster, card),
+        name,
         "reach: Gonti's controller may look at the card"
     );
-    (runner, dragon)
+    (runner, card)
 }
 
 /// CR 406.3: a player once allowed to look at a face-down exiled card may keep looking at it.
 #[test]
 fn whoever_could_look_at_a_leavers_exiled_card_keeps_it() {
-    let (mut runner, dragon) = gonti_exiles_dragon(P0, P1);
+    let (mut runner, dragon) = gonti_exiles("Shivan Dragon", P0, P1);
     assert_face_down_in_exile(runner.state(), dragon, &[P1, P2, WATCHER]);
 
     let departure = concede(&mut runner, P1);
@@ -1308,12 +1306,68 @@ fn whoever_could_look_at_a_leavers_exiled_card_keeps_it() {
     ]);
 }
 
+/// `caster` announces Lightning Bolt and stops at its target. P1, who owns the card, leaves.
+/// CR 601.2a: the spell is on the stack for everybody to see, so nobody is shown a card back.
+fn assert_leaver_keeps_no_secret_of_announced_bolt(
+    runner: &mut GameRunner,
+    caster: PlayerId,
+    bolt: ObjectId,
+    from: Zone,
+) {
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Lightning Bolt can be cast");
+    let state = runner.state();
+    assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::TargetSelection { player, .. } if *player == caster
+        ),
+        "reach: Lightning Bolt asks for its target, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        state.stack.iter().any(|entry| entry.id == bolt),
+        "reach: the spell is announced"
+    );
+    assert_eq!(state.objects[&bolt].zone, from, "reach: not paid for yet");
+
+    let departure = concede(runner, P1);
+    departure.assert_left(P1, bolt, "Lightning Bolt", from);
+    departure.assert_still_named(bolt, &[P0, P1, P2, WATCHER]);
+}
+
+#[test]
+fn a_leavers_card_announced_from_face_down_exile_is_public() {
+    let (mut runner, bolt) = gonti_exiles("Lightning Bolt", P0, P1);
+    assert_face_down_in_exile(runner.state(), bolt, &[P1, P2, WATCHER]);
+    assert_leaver_keeps_no_secret_of_announced_bolt(&mut runner, P0, bolt, Zone::Exile);
+}
+
+#[test]
+fn a_spell_its_caster_announced_from_hand_before_leaving_is_public() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db());
+    add_cards(&mut scenario, P1, "Mountain", Zone::Battlefield, 1);
+    stock_libraries(&mut scenario, &[P0, P1, P2]);
+    let mut runner = scenario.build();
+    give_turn_to(&mut runner, P1);
+    assert_leaver_keeps_no_secret_of_announced_bolt(&mut runner, P1, bolt, Zone::Hand);
+}
+
 /// The other way round: Gonti's controller leaves, and P2's card stays in exile face down
 /// (CR 800.4a takes only what the leaver owns or controls).
 /// P1 may still read it afterwards, which this test does not judge.
 #[test]
 fn a_card_a_leaver_exiled_face_down_does_not_open_up() {
-    let (mut runner, dragon) = gonti_exiles_dragon(P1, P2);
+    let (mut runner, dragon) = gonti_exiles("Shivan Dragon", P1, P2);
     let others = [P0, P2, WATCHER];
     assert_face_down_in_exile(runner.state(), dragon, &others);
 
