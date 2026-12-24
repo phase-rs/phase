@@ -216,10 +216,12 @@ pub(super) fn abandon_active_resolution_carrier(
                 .expect("the checked ChangeZone owner is the active frame");
         }
         // CR 614.12a + CR 800.4a: so are the copy batch whose token asked for the
-        // choice, and that token's projection, which has not entered.
+        // choice, that token's projection, which has not entered, and the entry
+        // waiting to resume. A resume left behind would hold every cleanup step.
         if state.active_copy_token().is_some() {
             let _ = state.take_active_copy_token();
             state.liminal_entries.clear();
+            state.pending_liminal_entry_resume = None;
         }
     }
     super::effects::token_copy::abandon_unentered_copy_token(state);

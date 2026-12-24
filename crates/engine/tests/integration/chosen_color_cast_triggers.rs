@@ -2606,8 +2606,9 @@ fn asked_token(runner: &GameRunner) -> ObjectId {
     token
 }
 
-/// P1 leaves at the open prompt. The other two play on, and no token, resolution
-/// frame or parked entry is left over. Returns the life P2's Soul Warden gained.
+/// P1 leaves at the open prompt. No token, resolution frame or parked entry is left
+/// over, and the other two finish P1's turn and play the next two. Returns the life
+/// P2's Soul Warden gained.
 fn p1_leaves_and_the_others_play_on(board: &mut ColorPromptBoard) -> i32 {
     let runner = &mut board.runner;
     let life = runner.life(P2);
@@ -2631,7 +2632,9 @@ fn p1_leaves_and_the_others_play_on(board: &mut ColorPromptBoard) -> i32 {
         "claim: no parked entry"
     );
     assert!(
-        state.liminal_entries.is_empty(),
+        state.liminal_entries.is_empty()
+            && state.pending_liminal_entry_resume.is_none()
+            && state.pending_token_battlefield_entry.is_none(),
         "claim: no token waiting to enter"
     );
     assert!(
