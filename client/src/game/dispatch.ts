@@ -891,7 +891,7 @@ async function runAction(
   const canPresentTyped = () => !!binding && typedOwnerRetained() && isLocalGameBindingCurrent(binding)
     && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
   // Steps 5-7 for this dispatch's own board, at most once per batch (`animatedBatches`).
-  // `committed`: the store already shows the board, whose board flights authorize at that commit, so they are skipped.
+  // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
   const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean) => {
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
@@ -924,7 +924,7 @@ async function runAction(
           // `gameState` was read before the action was submitted: this is the pre-event state.
           preEventState: gameState,
           postEventState: newState,
-          skipBoardMotion: committed || skipsDrawMotion() || result.delivery !== undefined,
+          skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
         });
@@ -938,7 +938,8 @@ async function runAction(
     const { timed, reports } = splitTrailingReports(steps);
     const clears = targetsIllegalClearCount();
     if (!skipPresentation) animatedBatches.add(events);
-    if (timed.length > 0) {
+    if (committed) for (const step of timed) audioManager.playSfxForStep(step.effects);
+    else if (timed.length > 0) {
       await director.play({
         steps: timed, snapshotSeq: snapshot.seq, state: newState,
         legalActionsByObject: snapshot.legalResult.legalActionsByObject,
@@ -946,9 +947,8 @@ async function runAction(
     }
     // An undo, a lost connection or a newer board during those steps drops them.
     const lastSeq = useGameStore.getState().lastCommittedSeq;
-    if (reports.length > 0 && isDispatchContextCurrent(generation, session)
-      && targetsIllegalClearCount() === clears
-      && (committed ? lastSeq === snapshot.seq : lastSeq < snapshot.seq)) {
+    if (!committed && reports.length > 0 && isDispatchContextCurrent(generation, session)
+      && targetsIllegalClearCount() === clears && lastSeq < snapshot.seq) {
       director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state: newState });
     }
   };
@@ -971,8 +971,6 @@ async function runAction(
     const shown = binding.delivered.get(completed)?.snapshot;
     if (shown && !animatedBatches.has(events) && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
       await presentOwnBoard(events, shown, true);
-      if (useGameStore.getState().lastCommittedSeq === shown.seq) commitPresentationTail(shown.seq);
-      else discardPresentationTail(shown.seq);
     }
     if (canPresentTyped()) playGameOverStinger(events);
     else if (events.some((event) => event.type === "GameOver")) {

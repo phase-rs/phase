@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineAdapter, GameAction, GameEvent, LocalMutationResult } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { director } from "../../animation/director";
-import type { AnimationStep } from "../../animation/types";
 import { audioManager } from "../../audio/AudioManager";
 import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -238,16 +237,25 @@ describe("answers on this device whose board read fails", () => {
     expect(flash).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[false, 0], [true, 1]])("paces board flights only for a board not yet shown (read succeeds: %s)", async (read, pacing) => {
+  it.each([[false, []], [true, [1]]])("hands a cast, a bounce and a draw to the director, at the pace the normalizer stamps, only for a board not yet shown (read succeeds: %s)", async (read, paces) => {
     const game = await twoAnswers();
-    const played: AnimationStep[][] = [];
-    vi.spyOn(director, "play").mockImplementation(async ({ steps }) => { played.push([...steps]); });
+    const playSfx = cues();
+    const play = vi.spyOn(director, "play");
+    const bounce = { type: "ZoneChanged", data: { object_id: 5, from: "Battlefield", to: "Hand", record: { owner: 0 } } } as GameEvent;
+    const draw = [
+      { type: "ZoneChanged", data: { object_id: 7, from: "Library", to: "Hand", record: { owner: 0 } } },
+      { type: "CardDrawn", data: { object_id: 7, player_id: 0, nth_in_turn: 1, nth_in_step: 1 } },
+    ] as GameEvent[];
 
-    await game.answer(0, [cast], { read, action: PASS });
+    await game.answer(0, [cast, bounce, ...draw], { read, action: PASS });
     await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
     await game.settle();
 
-    expect(played.flat().flatMap((step) => step.effects.map((effect) => effect.boardFlightPacing))).toEqual([pacing]);
+    const effects = play.mock.calls.flatMap(([{ steps }]) => steps.flatMap((step) => step.effects));
+    expect(effects.flatMap((effect) => effect.boardFlightPacing ?? [])).toEqual(paces);
+    expect(effects.flatMap((effect) => effect.drawFlight ? [effect.drawFlight.pace] : [])).toEqual(paces);
+    expect(effects.filter((effect) => effect.event === bounce).map(() => 1)).toEqual(paces);
+    expect(playSfx.mock.calls.map(([type]) => type)).toEqual(["SpellCast", "CardDrawn"]);
   });
 
   it("is silent when an undo starts as the retried board is published", async () => {
