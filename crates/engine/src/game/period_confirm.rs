@@ -11392,8 +11392,8 @@ mod tests {
 
     /// CR 400.7: an id is minted exactly when `rebound_id` rebinds it, the repetition's ids the
     /// replay lost included.
-    /// The Food of Chatterfang, Squirrel General + Warren Soultrader + Academy Manufactor reaches
-    /// `refused_role`'s play source in this shape with no verdict that differs from the narrower floor.
+    /// The Food of Chatterfang, Squirrel General + Warren Soultrader + Academy Manufactor is one
+    /// such id at `refused_role`'s play source.
     #[test]
     fn minted_before_agrees_with_rebound_id() {
         let mut replay = GameState::new_two_player(7);
