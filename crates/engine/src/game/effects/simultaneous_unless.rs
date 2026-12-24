@@ -656,8 +656,8 @@ fn drive_delivery_steps(
     // CR 701.9a + CR 118.12a + CR 400.7: discards, one card per step. The
     // discard node is a cost payment, so its discards are not an effect's (no
     // Library-of-Leng-class replacement; the forced-discard muzzle belongs to
-    // the choice, `costs::unless_payment_is_choosable`). A pick voided since it was chosen is skipped and its
-    // instance is still paid.
+    // the choice, `costs::unless_payment_is_choosable`). A pick voided since it
+    // was chosen is skipped and its instance is still paid.
     while !delivery.discards.is_empty() {
         let (seat, pin) = delivery.discards.remove(0);
         if !crate::game::players::is_alive(state, seat) || !discard_pin_is_live(state, seat, &pin) {
