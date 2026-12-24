@@ -76,6 +76,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "danitha, sword of hope",
     "dawnhand dissident",
     "doran, the siege tower",
+    "face yourself",
     "flourishing grapple",
     "kaheera, the orphanguard",
     "lake silencio",

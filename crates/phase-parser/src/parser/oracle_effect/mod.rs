@@ -19135,6 +19135,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -28870,6 +28871,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -35721,7 +35723,7 @@ fn clause_names_another_player(clause: &ClauseIr, ctx: &ParseContext) -> bool {
     })
 }
 
-/// A bare choice repeated once per player or object ("For each opponent, choose a
+/// A bare choice repeated by the for-each prefix ("For each opponent, choose a
 /// creature you control.") keeps the timing it had before the bare-choice
 /// producer existed: no printed card repeats one, and the resolution-time
 /// prompt's resume through the repeat loop is not exercised. Only the bare
@@ -35731,6 +35733,8 @@ fn withhold_resolution_timing_from_repeated_choices(clauses: &mut [ClauseIr]) {
     for clause in clauses
         .iter_mut()
         .filter(|clause| clause.repeat_for.is_some())
+        // CR 608.2c + CR 608.2d: each repetition of a process announces its own choice.
+        .filter(|clause| clause.repeat_timing != RepeatForTiming::Sequential)
     {
         if matches!(clause.parsed.effect, Effect::TargetOnly { .. })
             && clause.parsed.sub_ability.is_none()
@@ -46302,6 +46306,15 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     parsed_clause(gap_diagnosis::clause_gap_unimplemented(tp.original))
 }
 
+/// CR 702.171c + CR 115.10a: true when the filter is limited to creatures that saddled
+/// the source. "Choose a … that saddled it" has no word "target", so the choice is
+/// untargeted; "target creature that saddled it" (Giant Beaver) still targets.
+fn chooses_among_saddlers(target: &TargetFilter) -> bool {
+    crate::types::ability::filter_contains_filter_prop(target, &|prop| {
+        matches!(prop, FilterProp::SaddledSource)
+    })
+}
+
 /// Determines if text after "choose " is a targeting synonym rather than
 /// a modal choice ("choose one —"), color choice, or creature type choice.
 ///
@@ -52104,10 +52117,11 @@ fn try_parse_repeat_until_stop_conditions(
 ///   q+1 times (CR 608.2c). No stop predicate — it is a plain count.
 /// - `CappedRepeat(q)` — an unconditional "once / twice / three times" cap
 ///   (Remorseless Punishment). `q` is the TOTAL run count, as for `FixedCount`, but
-///   it is only representable on a single-clause process: the runtime loops a
-///   `repeat_for` root together with its own unless-payment / player-scope gate,
-///   while a following sentence is an independent sibling that runs once after the
-///   loop. A multi-clause process therefore keeps the consume-only outcome.
+///   it is representable only when the first clause's link to what follows is a
+///   continuation (or there is no following clause): the runtime then re-runs the
+///   whole chain per repetition, while a following sentence is an independent
+///   sibling that runs once after the loop. Any other multi-clause process keeps the
+///   named `repeat_process_multi_clause` gap.
 /// - `Bare` — the unconditional, uncapped directive with no "if you do" and no
 ///   cap token ("If an Insect card was milled this way, put a loyalty counter on
 ///   Grist and repeat this process"). The chunk loop emits the structural
@@ -57329,10 +57343,11 @@ fn parse_effect_chain_ir_body(
         // the acting controller to each iterated player (see `resolve_ability_chain`
         // in game/effects/mod.rs) — so cloning the antecedent effect and
         // stamping the recognized scope reuses the SAME machinery as the
-        // explicit-verb riders of this exact cycle ("each opponent attacking
-        // that player gains 2 life"), requiring no new engine variant, resolver,
-        // or scope. Placed before the targeted-opponent form so the scoped
-        // fan-out wins (the two subjects are disjoint: "each …" vs "target …").
+        // cycle's explicit-verb rider (Curse of Bounty: "Each opponent attacking
+        // that player untaps all nonland permanents they control."), requiring no
+        // new engine variant, resolver, or scope. Placed before the
+        // targeted-opponent form so the scoped fan-out wins (the two subjects are
+        // disjoint: "each …" vs "target …").
         if let Some(prev_effect) = builder
             .clauses()
             .iter()
@@ -57478,17 +57493,24 @@ fn parse_effect_chain_ir_body(
                         first.repeat_timing = RepeatForTiming::Sequential;
                     }
                 }
-                // CR 608.2c: only a single-clause process can carry the count on
-                // its root (see `RepeatProcessOutcome::CappedRepeat`).
-                // A multi-clause process cannot (the runtime repeats only the root
-                // instruction of a `repeat_for` chain), so surface a named gap
-                // rather than silently dropping the cap (Calamity, Galloping
-                // Inferno).
+                // CR 608.2c: the count lands on the root only when the first clause
+                // continues into the rest of the process (Calamity, Galloping
+                // Inferno: "choose … and create …"), the link the whole-chain
+                // driver re-runs; any other multi-clause process surfaces a named
+                // gap rather than repeating the wrong scope.
                 RepeatProcessOutcome::CappedRepeat(qty) => {
-                    if let [only] = builder.clauses_mut() {
-                        only.repeat_for = Some(qty);
+                    let clauses = builder.clauses_mut();
+                    let first_continues = clauses.first().is_some_and(|first| {
+                        first.parsed.sub_ability.as_ref().map_or_else(
+                            || sub_link_after_boundary(first.boundary),
+                            |sub| sub.sub_link,
+                        ) == SubAbilityLink::ContinuationStep
+                    });
+                    let repeats_whole_process = clauses.len() == 1 || first_continues;
+                    if let Some(first) = clauses.first_mut().filter(|_| repeats_whole_process) {
+                        first.repeat_for = Some(qty);
                         // CR 608.2c: the instructions are followed in the order written. A capped repeat is the same process, so each repetition is done separately (Torment of Hailfire's ruling (2017-07-14): "Each repetition through this process is done separately.").
-                        only.repeat_timing = RepeatForTiming::Sequential;
+                        first.repeat_timing = RepeatForTiming::Sequential;
                     } else {
                         builder
                             .clause(
@@ -59662,7 +59684,12 @@ fn parse_effect_chain_ir_body(
                 _,
             ) => None,
             (true, Some(_), _) => Some(ControllerRef::Opponent),
-            (_, _, Some(PlayerFilter::Opponent)) => Some(ControllerRef::You),
+            // CR 109.5: the `player_scope` driver rebinds the controller to each
+            // iterated player, so the body's actor is "you". Narrowing the opponents
+            // to the attacking ones does not change how the body reads.
+            (_, _, Some(PlayerFilter::Opponent | PlayerFilter::OpponentAttackingEnchantedPlayer)) => {
+                Some(ControllerRef::You)
+            }
             (_, _, Some(PlayerFilter::Controller)) => Some(ControllerRef::You),
             _ => None,
         }

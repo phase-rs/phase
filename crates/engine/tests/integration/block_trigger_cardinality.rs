@@ -349,7 +349,8 @@ fn bare_becomes_blocked_preserves_single_trigger_for_two_blockers() {
     );
 }
 
-const BEBOP: &str = "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
+const BEBOP: &str =
+    "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
 
 #[test]
 fn bebop_attack_sibling_preserves_single_printed_trigger() {
