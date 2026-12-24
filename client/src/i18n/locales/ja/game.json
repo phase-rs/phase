@@ -204,6 +204,8 @@
     "showMore": "{{count}}件をさらに表示",
     "showLess": "折りたたむ",
     "fromSource": "（{{source}}から）",
+    "fromCloak": "（偽装による）",
+    "fromDisguise": "（変装による）",
     "basePT": "（基本値{{power}}/{{toughness}}）",
     "damage": "ダメージ: {{amount}}",
     "activateCost": "起動 — {{cost}}",
@@ -260,6 +262,7 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "endTurn": "ターンを終了",
+    "passAll": "すべてパス",
     "stopPassing": "パスを停止",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、このターンが終わるまで優先権をパスし続けます。他のプレイヤーが呪文を唱えるかマナ能力以外の能力を起動すると優先権を得ます。「停止を減らす」では対応できる場合のみです。ショートカット: Enter。",
     "passing": "パス中…",
@@ -364,6 +367,34 @@
       "on": "常にオン",
       "off": "常にオフ"
     }
+  },
+  "markers": {
+    "keywords": "キーワード",
+    "statuses": "状態",
+    "keywordsOf": "{{name}}のキーワード",
+    "statusesOf": "{{name}}の状態",
+    "statusesWithAffected": "{{name}}の状態：{{statuses}}",
+    "statusWithAffected": "{{status}}（{{affected}}）",
+    "affectedMembers_few": "{{total}}枚中{{count}}枚",
+    "affectedMembers_many": "{{total}}枚中{{count}}枚",
+    "affectedMembers_one": "{{total}}枚中{{count}}枚",
+    "affectedMembers_other": "{{total}}枚中{{count}}枚",
+    "close": "閉じる",
+    "printed": "印刷された能力",
+    "granted": "付与された能力",
+    "goaded": "使嗾されている",
+    "goadedBy": "{{players}}に使嗾されている",
+    "playerAtSeat": "{{name}}（席 {{seat}}）",
+    "suspected": "容疑をかけられている",
+    "solved": "解明済みの事件",
+    "unsolved": "未解明の事件",
+    "phasedOut": "フェイズ・アウト",
+    "ringBearer": "指輪所持者",
+    "unblockable": "ブロックされない",
+    "paired": "組になっている",
+    "fanMember": "{{name}}（{{position}}枚目）",
+    "classLevels": "クラス・レベル",
+    "classLevel": "クラス・レベル{{level}}"
   },
   "permanent": {
     "expandGroup": "{{name}}グループを展開",
@@ -1334,6 +1365,8 @@
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
       "rematch": "再戦",
+      "saveLog": "ログを保存",
+      "saveReplay": "リプレイを保存",
       "viewBoard": "盤面を表示",
       "showResults": "結果を表示",
       "reviewBanner": "ゲーム終了：盤面を確認中",
@@ -2327,6 +2360,12 @@
       },
       "more": "もう1回支払う（合計{{total}}回）",
       "stop": "{{declared}}回で止める"
+    },
+    "bargain": {
+      "question": "この呪文を協約する？",
+      "pay": "この呪文を協約する",
+      "description": "アーティファクト１つかエンチャント１つかトークン１つを生け贄に捧げる",
+      "without": "協約せずに続ける"
     },
     "buyback": {
       "question": "バイバック・コスト{{cost}}を支払いますか？",

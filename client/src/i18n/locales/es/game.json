@@ -204,6 +204,8 @@
     "showMore": "Mostrar {{count}} más",
     "showLess": "Mostrar menos",
     "fromSource": "(de {{source}})",
+    "fromCloak": "(por estar enmascarada)",
+    "fromDisguise": "(por disfrazarse)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Daño: {{amount}}",
     "activateCost": "Activar — {{cost}}",
@@ -260,6 +262,7 @@
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "endTurn": "Terminar turno",
+    "passAll": "Pasar todo",
     "stopPassing": "Dejar de pasar",
     "passToEndTooltip": "Sigue pasando la prioridad hasta que termine este turno, a menos que lo interrumpa una elección, una parada o el Control total. Cuando otro jugador lanza un hechizo o activa una habilidad que no sea de maná, recibes la prioridad; con Menos paradas, solo si puedes responder. Atajo: Intro.",
     "passing": "Pasando…",
@@ -364,6 +367,34 @@
       "on": "Siempre activado",
       "off": "Siempre desactivado"
     }
+  },
+  "markers": {
+    "keywords": "Palabras clave",
+    "statuses": "Estados",
+    "keywordsOf": "{{name}}: palabras clave",
+    "statusesOf": "{{name}}: estados",
+    "statusesWithAffected": "Estados de {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} de {{total}}",
+    "affectedMembers_many": "{{count}} de {{total}}",
+    "affectedMembers_one": "{{count}} de {{total}}",
+    "affectedMembers_other": "{{count}} de {{total}}",
+    "close": "Cerrar",
+    "printed": "Impresa",
+    "granted": "Otorgada",
+    "goaded": "Incitada",
+    "goadedBy": "Incitada por {{players}}",
+    "playerAtSeat": "{{name}} (Asiento {{seat}})",
+    "suspected": "Sospechosa",
+    "solved": "Caso resuelto",
+    "unsolved": "Caso sin resolver",
+    "phasedOut": "Fuera de fase",
+    "ringBearer": "Portador del Anillo",
+    "unblockable": "No puede ser bloqueada",
+    "paired": "Emparejada",
+    "fanMember": "{{name}} n.º {{position}}",
+    "classLevels": "Nivel de clase",
+    "classLevel": "Nivel de clase {{level}}"
   },
   "permanent": {
     "expandGroup": "Expandir el grupo de {{name}}",
@@ -1298,6 +1329,8 @@
       "continueRun": "Continuar jugando",
       "backToLobby": "Volver a la sala de espera",
       "rematch": "Revancha",
+      "saveLog": "Guardar registro",
+      "saveReplay": "Guardar repetición",
       "viewBoard": "Ver el tablero",
       "showResults": "Ver resultados",
       "reviewBanner": "Fin de la partida: revisando el tablero",
@@ -2286,6 +2319,12 @@
       },
       "more": "Pagar una vez más ({{total}} en total)",
       "stop": "Parar en {{declared}}"
+    },
+    "bargain": {
+      "question": "¿Negociar este hechizo?",
+      "pay": "Negociar este hechizo",
+      "description": "Sacrifica un artefacto, encantamiento o ficha",
+      "without": "Continuar sin negociar"
     },
     "buyback": {
       "question": "¿Pagar el coste de recuperar de {{cost}}?",

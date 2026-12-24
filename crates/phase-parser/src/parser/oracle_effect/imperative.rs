@@ -61,8 +61,8 @@ use crate::types::ability::{filter_grammar_any, CardTypeSetSource, FilterGrammar
 use crate::types::ability::{
     is_oneshot_target_source_prevent_shape, AbilityCondition, AbilityCost, AbilityDefinition,
     AbilityKind, AttachCardinality, AttachSelection, AttachmentReferent, BounceSelection,
-    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipResult, CoinFlipRun,
-    ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
+    CardSelectionMode, CategoryChooserScope, ChoiceType, Chooser, CoinFlipCall, CoinFlipResult,
+    CoinFlipRun, ContinuousEffectOnset, ContinuousModification, ControlWindow, ControllerRef,
     CopyRetargetPermission, CountBinding, CountScope, CounterAdjustment, CounterKindChooser,
     CounterKindDomain, DigSource, DoorLockOp, Duration, Effect, EffectScope, ExtraPhaseAnchor,
     ExtraPhaseRecipient, FaceDownProfile, FilterProp, ForceBlockAttackerRef, GrantedAbilityScope,
@@ -3047,6 +3047,8 @@ pub(super) fn parse_targeted_action_ast(
             .map_or(target_text, |(stripped, _)| stripped.as_str());
         let stripped_total = super::lower::strip_total_target_phrase(target_text);
         let target_text = stripped_total.as_deref().unwrap_or(target_text);
+        let stripped_distinct = super::lower::strip_distinct_card_types_target_phrase(target_text);
+        let target_text = stripped_distinct.as_deref().unwrap_or(target_text);
         let counted_return =
             parse_count_expr(target_text)
                 .ok()?
@@ -15067,7 +15069,15 @@ pub(super) fn parse_exile_ast(
     // battlefield origins are excluded (cards there CAN bear counters), so this
     // never touches the anaphor recovery, hand arm, or return-to-battlefield
     // path below.
-    let (target_input, pre_lifted_counters) = super::split_counterless_enter_counters(rest_text);
+    // CR 115.1 + CR 205.2a: Strip any interior "of each card type" target
+    // constraint before `split_counterless_enter_counters` and thread the same
+    // slice through `parse_target_with_ctx`, `compound_exile_origin_scan`, and
+    // `compose_exile_graveyard_origin_and_target` so `target_input`'s suffix
+    // alignment with `rem` stays consistent. The constraint itself is attached
+    // during assembly.
+    let stripped_distinct = super::lower::strip_distinct_card_types_target_phrase(rest_text);
+    let exile_text = stripped_distinct.as_deref().unwrap_or(rest_text);
+    let (target_input, pre_lifted_counters) = super::split_counterless_enter_counters(exile_text);
     let (parsed_target, rem) = parse_target_with_ctx(target_input, ctx);
     let target_phrase = &target_input[..target_input.len() - rem.len()];
     // CR 701.3a + CR 601.2c: "exile [up to one] target Equipment attached to that
@@ -15144,7 +15154,7 @@ pub(super) fn parse_exile_ast(
     // sibling graveyard leg cannot leak Zone::Graveyard onto the battlefield
     // creature leg — while a non-"and" qualifier ("instead of putting it into
     // its owner's graveyard") still defines this leg's origin.
-    let origin = super::infer_origin_zone(&super::compound_exile_origin_scan(rest_text, rem));
+    let origin = super::infer_origin_zone(&super::compound_exile_origin_scan(exile_text, rem));
     let (origin, target) = super::compose_exile_graveyard_origin_and_target(
         origin,
         target,
@@ -19365,7 +19375,10 @@ fn try_parse_flip_n_coins(lower: &str) -> Option<ImperativeFamilyAst> {
     }
 
     Some(ImperativeFamilyAst::FlipCoins {
-        flips: CoinFlipRun::Exactly { count: expr },
+        flips: CoinFlipRun::Exactly {
+            count: expr,
+            call: CoinFlipCall::Called,
+        },
     })
 }
 
@@ -30343,8 +30356,8 @@ mod tests {
     /// declaration, so later "that player" / "it" readers keep it as their
     /// antecedent, and the remainder is reported as a `TargetFallback` coverage
     /// gap instead of being dropped silently. One verbatim printed clause per
-    /// recognizer arm that a printed card still reaches: an "or" leg, "other
-    /// than", "who" (triggered and activated), "with", "controlled by", "for
+    /// recognizer arm covered here: an "or" leg, "who" (triggered and
+    /// activated), "with", "controlled by", "for
     /// each", and a coordinated declared target.
     ///
     /// Reach guards: Daretti's −6 reaches the same fallback with an empty
@@ -30367,14 +30380,6 @@ mod tests {
                 strings(&["Artifact", "Creature"]),
                 strings(&["Insect"]),
                 "or suspended card you own",
-            ),
-            (
-                "Surgical Extraction",
-                "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
-                strings(&[]),
-                strings(&["Instant"]),
-                strings(&[]),
-                "other than a basic land card",
             ),
             (
                 "Oath of Mages",
@@ -30582,6 +30587,120 @@ mod tests {
                 if typed.type_filters == vec![TypeFilter::Permanent]
                     && typed.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }))),
             "{target:?}"
+        );
+    }
+
+    fn assert_graveyard_target_excludes_basic_lands(
+        parsed: &crate::parser::oracle::ParsedAbilities,
+    ) {
+        use crate::types::card_type::Supertype;
+
+        // CR 115.1a + CR 205.4c: The declared slot excludes cards that are both Basic and Land.
+        let head = &parsed.abilities[0];
+        let mut base = TypedFilter::new(TypeFilter::Card);
+        base.properties.push(FilterProp::InZone {
+            zone: Zone::Graveyard,
+        });
+        let mut excluded = TypedFilter::new(TypeFilter::Land);
+        excluded.properties.push(FilterProp::HasSupertype {
+            value: Supertype::Basic,
+        });
+        assert_eq!(
+            head.effect.as_ref(),
+            &Effect::TargetOnly {
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Typed(base),
+                        TargetFilter::Not {
+                            filter: Box::new(TargetFilter::Typed(excluded))
+                        }
+                    ],
+                },
+            }
+        );
+        assert!(
+            target_fallback_texts(parsed).is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    #[test]
+    fn surgical_extraction_keeps_its_qualified_slot_and_resolution() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+            "Surgical Extraction",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_graveyard_target_excludes_basic_lands(&parsed);
+        // CR 608.2c: Preserve the search, delivery, and owner shuffle in printed order.
+        let nodes = parsed_chain_nodes(&parsed);
+        let effects: Vec<_> = nodes.iter().map(|node| node.effect.as_ref()).collect();
+        assert!(
+            matches!(effects.as_slice(), [
+            Effect::TargetOnly { .. },
+            Effect::SearchLibrary { source_zones, count: QuantityExpr::UpTo { .. }, .. },
+            Effect::ChangeZone { destination: Zone::Exile, .. },
+            Effect::Shuffle { target: TargetFilter::ParentTargetOwner },
+        ] if source_zones == &[Zone::Graveyard, Zone::Hand, Zone::Library]),
+            "{parsed:#?}"
+        );
+    }
+
+    #[test]
+    fn extirpate_retains_the_qualified_target_slot() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for all cards with the same name as that card and exile them. Then that player shuffles.",
+            "Extirpate",
+            &["split second".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_graveyard_target_excludes_basic_lands(&parsed);
+    }
+
+    /// CR 115.1 + CR 205.4c: a restriction longer than the excluded card class
+    /// stays visible to fallback diagnostics. Synthetic: no printed card has a
+    /// restriction after "in a graveyard other than a <type> card" (MTGJSON
+    /// 5.3.0+20261215: only Surgical Extraction and Extirpate print "in a
+    /// graveyard other than", both ending at "basic land card"); the nearest
+    /// printed card is Surgical Extraction, whose verbatim text this differs from
+    /// only by " with flying". The behavior is needed because the maintainer's
+    /// F2 closing condition requires a longer restriction to stay visible to
+    /// fallback diagnostics.
+    #[test]
+    fn choose_target_only_fallback_reports_a_longer_graveyard_exclusion() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Choose target card in a graveyard other than a basic land card with flying. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+            "Surgical Extraction",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            target_fallback_texts(&parsed).contains(&"other than a basic land card with flying"),
+            "the unconsumed restriction must be reported: {:?}",
+            parsed.parse_warnings
+        );
+        // Reach guard: the head keeps its base graveyard slot, without the
+        // exclusion, and no clause fails closed.
+        let mut base = TypedFilter::new(TypeFilter::Card);
+        base.properties.push(FilterProp::InZone {
+            zone: Zone::Graveyard,
+        });
+        assert_eq!(
+            parsed.abilities[0].effect.as_ref(),
+            &Effect::TargetOnly {
+                target: TargetFilter::Typed(base),
+            }
+        );
+        assert!(
+            parsed_chain_nodes(&parsed)
+                .iter()
+                .all(|node| node.effect.unimplemented_description().is_none()),
+            "{parsed:#?}"
         );
     }
 

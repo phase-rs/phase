@@ -353,4 +353,54 @@ describe("saved grid boundary", () => {
       document.documentElement.style.removeProperty("--hand-band-floor");
     }
   });
+
+  it("does not snap a bottom drag back below the hand's minimum", () => {
+    // At 768px tall the default bottom band (18% = 138.24px) sits below the
+    // hand's minimum (145px). A 2px drag up from the floor lands within the
+    // 12px snap window of the default, which must not pull the band below it.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+    document.documentElement.style.setProperty("--hand-band-floor", "145px");
+    try {
+      render(createElement(ZoneSplitter, { side: "bottom", top: 600 }));
+      const separator = screen.getByRole("separator");
+      Object.defineProperties(separator, {
+        setPointerCapture: { configurable: true, value: vi.fn() },
+        releasePointerCapture: { configurable: true, value: vi.fn() },
+      });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 598 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 19.2, pxCap: 147 });
+      // Pushing down against the floor moves nothing, so it keeps the default rather than saving a custom height.
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 640 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+      fireEvent.pointerUp(separator, { pointerId: 1, clientY: 640 });
+      // A custom band a few pixels over the floor, dragged down onto it: the rounded height is what gets drawn.
+      act(() => usePreferencesStore.getState().setFlexBand("bottom", { pct: 19.2, pxCap: 148 }));
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 600 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 602 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+    } finally {
+      document.documentElement.style.removeProperty("--hand-band-floor");
+    }
+  });
+
+  it("stops at the hand's minimum when the grid grew during the drag", () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 640 });
+    document.documentElement.style.setProperty("--hand-band-floor", "119px");
+    try {
+      act(() => usePreferencesStore.getState().setFlexBand("bottom", { pct: 22.9, pxCap: 160 }));
+      render(createElement(ZoneSplitter, { side: "bottom", top: 500 }));
+      const separator = screen.getByRole("separator");
+      Object.defineProperties(separator, {
+        setPointerCapture: { configurable: true, value: vi.fn() },
+        releasePointerCapture: { configurable: true, value: vi.fn() },
+      });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientY: 500 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 650 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientY: 640 });
+      expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+    } finally {
+      document.documentElement.style.removeProperty("--hand-band-floor");
+    }
+  });
 });

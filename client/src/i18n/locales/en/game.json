@@ -204,6 +204,8 @@
     "showMore": "Show {{count}} more",
     "showLess": "Show less",
     "fromSource": "(from {{source}})",
+    "fromCloak": "(from being cloaked)",
+    "fromDisguise": "(from disguise)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Damage: {{amount}}",
     "activateCost": "Activate — {{cost}}",
@@ -260,6 +262,7 @@
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
     "endTurn": "End turn",
+    "passAll": "Pass All",
     "stopPassing": "Stop passing",
     "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
     "passing": "Passing…",
@@ -364,6 +367,34 @@
       "on": "Always on",
       "off": "Always off"
     }
+  },
+  "markers": {
+    "keywords": "Keywords",
+    "statuses": "Statuses",
+    "keywordsOf": "Keywords of {{name}}",
+    "statusesOf": "Statuses of {{name}}",
+    "statusesWithAffected": "Statuses of {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} of {{total}}",
+    "affectedMembers_many": "{{count}} of {{total}}",
+    "affectedMembers_one": "{{count}} of {{total}}",
+    "affectedMembers_other": "{{count}} of {{total}}",
+    "close": "Close",
+    "printed": "Printed",
+    "granted": "Granted",
+    "goaded": "Goaded",
+    "goadedBy": "Goaded by {{players}}",
+    "playerAtSeat": "{{name}} (Seat {{seat}})",
+    "suspected": "Suspected",
+    "solved": "Case solved",
+    "unsolved": "Case unsolved",
+    "phasedOut": "Phased out",
+    "ringBearer": "Ring-bearer",
+    "unblockable": "Can't be blocked",
+    "paired": "Paired",
+    "fanMember": "{{name}} #{{position}}",
+    "classLevels": "Class level",
+    "classLevel": "Class level {{level}}"
   },
   "permanent": {
     "expandGroup": "Expand {{name}} group",
@@ -1334,6 +1365,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",
@@ -2327,6 +2360,12 @@
       },
       "more": "Pay once more ({{total}} total)",
       "stop": "Stop at {{declared}}"
+    },
+    "bargain": {
+      "question": "Bargain this spell?",
+      "pay": "Bargain this spell",
+      "description": "Sacrifice an artifact, enchantment, or token",
+      "without": "Continue without bargaining"
     },
     "buyback": {
       "question": "Pay buyback {{cost}}?",

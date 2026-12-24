@@ -204,6 +204,8 @@
     "showMore": "{{count}} weitere anzeigen",
     "showLess": "Weniger anzeigen",
     "fromSource": "(von {{source}})",
+    "fromCloak": "(durch Tarnen)",
+    "fromDisguise": "(durch Verkleidung)",
     "basePT": "(Basis {{power}}/{{toughness}})",
     "damage": "Schaden: {{amount}}",
     "activateCost": "Aktivieren — {{cost}}",
@@ -260,6 +262,7 @@
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
     "endTurn": "Zug beenden",
+    "passAll": "Durchpassen",
     "stopPassing": "Nicht passen",
     "passToEndTooltip": "Gib die Priorität weiter ab, bis dieser Zug endet, sofern keine Wahl, kein Stopp und keine volle Kontrolle unterbrechen. Wirkt ein anderer Spieler einen Zauberspruch oder aktiviert eine Fähigkeit, die keine Manafähigkeit ist, erhältst du Priorität; bei „Weniger Stopps“ nur, wenn du darauf antworten kannst. Tastenkürzel: Eingabe.",
     "passing": "Passe…",
@@ -364,6 +367,34 @@
       "on": "Immer an",
       "off": "Immer aus"
     }
+  },
+  "markers": {
+    "keywords": "Schlüsselwörter",
+    "statuses": "Status",
+    "keywordsOf": "{{name}}: Schlüsselwörter",
+    "statusesOf": "{{name}}: Status",
+    "statusesWithAffected": "Status von {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} von {{total}}",
+    "affectedMembers_many": "{{count}} von {{total}}",
+    "affectedMembers_one": "{{count}} von {{total}}",
+    "affectedMembers_other": "{{count}} von {{total}}",
+    "close": "Schließen",
+    "printed": "Aufgedruckt",
+    "granted": "Verliehen",
+    "goaded": "Angestachelt",
+    "goadedBy": "Angestachelt von {{players}}",
+    "playerAtSeat": "{{name}} (Platz {{seat}})",
+    "suspected": "Verdächtigt",
+    "solved": "Fall gelöst",
+    "unsolved": "Fall ungelöst",
+    "phasedOut": "Destabilisiert",
+    "ringBearer": "Ringträger",
+    "unblockable": "Kann nicht geblockt werden",
+    "paired": "Gebunden",
+    "fanMember": "{{name}} Nr. {{position}}",
+    "classLevels": "Klassenstufe",
+    "classLevel": "Klassenstufe {{level}}"
   },
   "permanent": {
     "expandGroup": "{{name}}-Gruppe aufklappen",
@@ -1298,6 +1329,8 @@
       "continueRun": "Run fortsetzen",
       "backToLobby": "Zurück zur Lobby",
       "rematch": "Revanche",
+      "saveLog": "Spielprotokoll speichern",
+      "saveReplay": "Wiederholung speichern",
       "viewBoard": "Spielfeld ansehen",
       "showResults": "Ergebnis anzeigen",
       "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen",
@@ -2286,6 +2319,12 @@
       },
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
+    },
+    "bargain": {
+      "question": "Diesen Zauberspruch verhandeln?",
+      "pay": "Diesen Zauberspruch verhandeln",
+      "description": "Opfere ein Artefakt, eine Verzauberung oder einen Spielstein",
+      "without": "Ohne Verhandeln fortfahren"
     },
     "buyback": {
       "question": "Rückkaufkosten von {{cost}} bezahlen?",

@@ -1013,6 +1013,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(OPTION_HASH_SET),
         ),
         (
+            "src/types/game_state.rs",
+            "DetachedStagedEntry",
+            None,
+            "pre_entry_battlefield",
+            "Option<HashSet>",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
             "src/game/effects/choose_one_of.rs",
             "PromptRequest",
             None,
@@ -1091,6 +1099,27 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "applied",
         "HashSet",
         Classification::Canonical(HASH_SET),
+    );
+
+    let id = owner_id(
+        "src/game/combat.rs",
+        "BattlefieldGoadSources",
+        None,
+        "transients",
+    );
+    assert!(
+        specs
+            .insert(
+                id.clone(),
+                OwnerSpec {
+                    shape: "HashMap",
+                    classification: Classification::DeserializeOnlyOrRuntime,
+                    map_key_types: &["ObjectId"],
+                    numeric_deserializer: None,
+                },
+            )
+            .is_none(),
+        "duplicate owner spec: {id}"
     );
 
     for owner in NUMERIC_MAP_ROUND_TRIP_OWNERS {

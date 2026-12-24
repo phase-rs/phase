@@ -4383,7 +4383,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     d.push(("mode".into(), "until lose".into()));
                     push_flipper(&mut d);
                 }
-                CoinFlipRun::Exactly { count } => {
+                CoinFlipRun::Exactly { count, call } => {
+                    if !call.is_called() {
+                        d.push(("call".into(), "face only".into()));
+                    }
                     if !flips.is_single_flip() {
                         d.push(("count".into(), format!("{count:?}")));
                     }
@@ -11708,14 +11711,6 @@ enum StructuralFeature {
     /// target cards from your graveyard into your library", Transcendent
     /// Dragon's ", then you may cast it without paying its mana cost".
     CounterExileRiderTailDropped,
-    /// CR 615.7: several sources of one simultaneous damage instruction can deal damage to one
-    /// recipient (Allies at Last: "each deal damage equal to their power to target creature";
-    /// Rakdos Charm: "Each creature deals 1 damage to its controller"). A limited shield there
-    /// ("Prevent the next 4 damage") may be split among those sources, as the recipient's
-    /// controller chooses; the engine offers which source's damage the shield meets first and
-    /// spends it on that damage in full. The card parses, and with no limited shield on a shared
-    /// recipient it works, so nothing else in coverage can see it.
-    SharedShieldSplitUnoffered,
     /// CR 614.6 + CR 615.5 + CR 616.1: a combat damage substitute can move a chosen or
     /// filtered permanent other than its own source off the battlefield during the modified
     /// damage event. Combat may run another recipient's prevention rider before that move,
@@ -11746,7 +11741,6 @@ impl StructuralFeature {
             }
             InertProtectionQualityGrant => "structural:inert_protection_quality_grant",
             CounterExileRiderTailDropped => "structural:counter_exile_rider_tail_dropped",
-            SharedShieldSplitUnoffered => "structural:shared_shield_split_unoffered",
             DamageSubstituteCrossRecipientOrder => {
                 "structural:damage_substitute_cross_recipient_order"
             }
@@ -11779,11 +11773,6 @@ impl StructuralFeature {
             // `event_source_lift_referent_stops::transcendent_dragon_does_not_run_the_cast_coverage_reports_as_a_gap`
             // (Transcendent Dragon's cast is never offered).
             CounterExileRiderTailDropped => FeatureSupport::Unhandled,
-            // MEASURED UNHANDLED: `damage_substitution_replacements`
-            // (`a_batch_keeps_a_shared_shield_for_the_players_choice`: Mending Hands meets the
-            // Hill Giant's or the Rumbling Baloth's damage in full, giving 3/20 or 0/23; the
-            // 2-and-2 split, 2/21, is never offered).
-            SharedShieldSplitUnoffered => FeatureSupport::Unhandled,
             DamageSubstituteCrossRecipientOrder => FeatureSupport::Unhandled,
         }
     }
@@ -12213,19 +12202,6 @@ fn extract_ability_features_with_token_statics(
     if counter_exile_rider_drops_its_tail(def) {
         emit_structural(features, StructuralFeature::CounterExileRiderTailDropped);
     }
-    // CR 615.7: several sources of one instruction can hit one shielded recipient.
-    if matches!(
-        &*def.effect,
-        Effect::EachDealsDamageEqualToPower { .. }
-            | Effect::EachSourceDealsDamage { .. }
-            | Effect::DealDamage {
-                damage_source: Some(crate::types::ability::DamageSource::EachTarget),
-                ..
-            }
-    ) {
-        emit_structural(features, StructuralFeature::SharedShieldSplitUnoffered);
-    }
-
     // Condition
     if let Some(ref cond) = def.condition {
         emit_structural(features, StructuralFeature::Condition);
@@ -15394,7 +15370,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                                     && effective_lower.contains("spell"))))
                 }
                 Effect::CastCopyOfCard { .. } => {
-                    effective_lower.contains("copy") && effective_lower.contains("cast the copy")
+                    effective_lower.contains("copy")
+                        && (effective_lower.contains("cast the copy")
+                            || effective_lower.contains("from among the copies")
+                            || effective_lower.contains("of the copies"))
                 }
                 // CR 701.26b: single-target untap (legacy `Effect::Untap`) —
                 // "Untap this creature during each other player's untap step"
@@ -17786,7 +17765,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::AddTargetReplacement {
                 replacement: Box::new(repl),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         )
     }
@@ -18246,48 +18225,45 @@ mod tests {
         }
     }
 
-    /// CR 615.7: a damage instruction whose several sources can hit one recipient (Allies at
-    /// Last, Coordinated Clobbering's "They each deal damage", Rakdos Charm's third mode) is fenced as `shared_shield_split_unoffered`; a fight,
-    /// whose two sources each hit the other (Pit Fight), is not.
+    /// CR 615.7: all three simultaneous damage forms reach the shared shield choice.
     #[test]
-    fn a_shared_recipient_damage_instruction_is_a_coverage_gap() {
-        const TAG: &str = "structural:shared_shield_split_unoffered";
-        type Case = (&'static str, &'static str, &'static [&'static str], bool);
-        let cards: [Case; 4] = [
+    fn a_shared_recipient_damage_instruction_has_no_coverage_gap() {
+        let cards = [
             (
                 "Coordinated Clobbering",
                 "Tap one or two target untapped creatures you control. They each deal damage equal to their power to target creature an opponent controls.",
                 &["Sorcery"],
-                true,
             ),
             (
                 "Allies at Last",
                 "Affinity for Allies (This spell costs {1} less to cast for each Ally you control.)\nUp to two target creatures you control each deal damage equal to their power to target creature an opponent controls.",
                 &["Instant"],
-                true,
             ),
             (
                 "Rakdos Charm",
                 "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
                 &["Instant"],
-                true,
-            ),
-            (
-                "Pit Fight",
-                "Target creature you control fights another target creature. (Each deals damage equal to its power to the other.)",
-                &["Instant"],
-                false,
             ),
         ];
-        for (name, oracle, types, fenced) in cards {
+        for (name, oracle, types) in cards {
             let face = counter_rider_face(name, oracle, &[], types);
-            let mut features = HashMap::new();
-            extract_card_features(&face, &mut features);
-            assert_eq!(
-                features.get(TAG),
-                fenced.then_some(&FeatureSupport::Unhandled),
-                "{name}"
+            assert!(
+                face.abilities
+                    .iter()
+                    .any(|def| ability_tree_any(def, &|node| matches!(
+                        &*node.effect,
+                        Effect::EachDealsDamageEqualToPower { .. }
+                            | Effect::EachSourceDealsDamage { .. }
+                            | Effect::DealDamage {
+                                damage_source: Some(
+                                    crate::types::ability::DamageSource::EachTarget
+                                ),
+                                ..
+                            }
+                    ))),
+                "{name}: missing simultaneous damage"
             );
+            assert_eq!(card_face_gaps(&face), Vec::<String>::new(), "{name}");
         }
     }
 
@@ -18384,7 +18360,6 @@ mod tests {
     #[test]
     fn a_combat_damage_rider_choice_is_not_a_coverage_gap() {
         use crate::types::ability::SubAbilityLink;
-        const STRUCTURAL: &str = "ResolverFeature:structural:";
         for (name, oracle, keywords, types) in COMBAT_DAMAGE_RIDER_CASES {
             let mut face = counter_rider_face(name, oracle, keywords, types);
             // Reach guard: the parse holds its damage shield: a damage replacement with an action
@@ -18428,19 +18403,6 @@ mod tests {
             }
             assert_eq!(card_face_gaps(&face), expected_gaps, "{name}");
         }
-        // Instrument control: the structural family is reported where it applies (Rakdos Charm's
-        // `shared_shield_split_unoffered`), so the negative above is not vacuous.
-        let rakdos_charm = counter_rider_face(
-            "Rakdos Charm",
-            "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
-            &[],
-            &["Instant"],
-        );
-        let gaps = card_face_gaps(&rakdos_charm);
-        assert!(
-            gaps.iter().any(|gap| gap.starts_with(STRUCTURAL)),
-            "Rakdos Charm: a structural resolver gap: {gaps:?}"
-        );
     }
 
     /// CR 608.2c + CR 614.1a: the card-level verdict. Transcendent Dragon's
@@ -18530,7 +18492,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(decline_only.clone()),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             )),
             "a stranded return in a decline-only payload must strand"
@@ -19917,6 +19879,7 @@ mod tests {
             source_id: ObjectId(1),
             controller: PlayerId(0),
             attach_to: TokenHostRequest::NotRequested,
+            copied_face: None,
         };
         let details = |attack_request: TokenAttackRequest| {
             let mut repl = ReplacementDefinition::new(ReplacementEvent::CreateToken);
@@ -21343,6 +21306,7 @@ mod tests {
         let many = Effect::FlipCoins {
             flips: CoinFlipRun::Exactly {
                 count: count.clone(),
+                call: Default::default(),
             },
             win_effect: branch(),
             lose_effect: branch(),
@@ -22416,6 +22380,82 @@ mod tests {
                 result.gap_details
             );
         }
+    }
+
+    /// CR 702.29e: Sojourner's Companion, built through the production
+    /// MTGJSON→face path, is audited by `audit_semantic` with no finding and reads
+    /// supported with no gap in the coverage report. The in-tree counterpart of
+    /// `cargo semantic-audit` and of the card's `cargo coverage` row.
+    #[test]
+    fn sojourners_companion_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Sojourner's Companion";
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-oracle".to_string()),
+                scryfall_id: Some("sojourners-companion-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // The audit is live for this face. The appended line is synthetic, not card
+        // text: Sojourner's Companion prints only the two lines above, so no printed
+        // line can show the audit reporting a drop. It is the only silent drop, so
+        // the card's own two lines are covered.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach-guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
     }
 
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`
@@ -25035,7 +25075,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     replacement: Box::new(
                         ReplacementDefinition::new(ReplacementEvent::Draw).mode(mode.clone()),
                     ),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ));
             let mut effect_owned_subtype_missing = Vec::new();
@@ -25116,7 +25156,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                             decline: Some(Box::new(decline)),
                         }),
                 ),
-                target: TargetFilter::Any,
+                target: TargetFilter::Any.into(),
             },
         );
 
@@ -25294,6 +25334,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(payload("flip_coins_win")),
                     lose_effect: None,
@@ -25305,6 +25346,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(payload("flip_coins_lose")),

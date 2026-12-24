@@ -322,7 +322,7 @@ impl Board {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()
@@ -373,6 +373,7 @@ impl Board {
                 player,
                 results,
                 keep_count,
+                ..
             } = &self.state().waiting_for
             else {
                 panic!("required Krark keep choice: {:?}", self.state().waiting_for);

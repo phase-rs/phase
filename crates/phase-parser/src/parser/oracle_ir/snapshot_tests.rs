@@ -893,6 +893,33 @@ fn questing_beast() {
 }
 
 #[test]
+fn surgical_extraction_ir_and_lowered() {
+    let (ir, lowered) = parse_two_layer(
+        "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+        "Surgical Extraction",
+        &["Instant"],
+        &[],
+    );
+    assert!(ir
+        .items
+        .iter()
+        .any(|item| matches!(&item.node, OracleNodeIr::Spell(_))));
+    let [spell] = lowered.abilities.as_slice() else {
+        panic!("expected a single lowered spell: {:?}", lowered.abilities);
+    };
+    assert!(matches!(spell.effect.as_ref(), Effect::TargetOnly { .. }));
+    assert!(!ability_has_unimplemented(spell));
+    assert!(ir.diagnostics.is_empty(), "{:?}", ir.diagnostics);
+    assert!(
+        lowered.parse_warnings.is_empty(),
+        "{:?}",
+        lowered.parse_warnings
+    );
+    insta::assert_json_snapshot!("surgical_extraction_ir", &ir);
+    insta::assert_json_snapshot!("surgical_extraction_lowered", &lowered);
+}
+
+#[test]
 fn call_forth_the_tempest() {
     let (ir, lowered) = parse_two_layer_with_keywords(
         "Cascade, cascade (When you cast this spell, exile cards from the top of your library until you exile a nonland card that costs less. You may cast it without paying its mana cost. Put the exiled cards on the bottom of your library in a random order. Then do it again.)\nCall Forth the Tempest deals damage to each creature your opponents control equal to the total mana value of other spells you've cast this turn.",

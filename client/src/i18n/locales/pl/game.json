@@ -204,6 +204,8 @@
     "showMore": "Pokaż {{count}} więcej",
     "showLess": "Pokaż mniej",
     "fromSource": "(od {{source}})",
+    "fromCloak": "(z ukrycia)",
+    "fromDisguise": "(z przebrania)",
     "basePT": "(bazowo {{power}}/{{toughness}})",
     "damage": "Obrażenia: {{amount}}",
     "activateCost": "Aktywuj — {{cost}}",
@@ -260,6 +262,7 @@
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "endTurn": "Zakończ turę",
+    "passAll": "Pasuj dalej",
     "stopPassing": "Nie pasuj",
     "passToEndTooltip": "Przekazuj priorytet aż do końca tej tury, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Gdy inny gracz rzuci czar lub aktywuje zdolność inną niż zdolność many, otrzymasz priorytet; w trybie „Mniej zatrzymań” tylko wtedy, gdy możesz odpowiedzieć. Skrót: Enter.",
     "passing": "Pasowanie…",
@@ -364,6 +367,34 @@
       "on": "Zawsze wł.",
       "off": "Zawsze wył."
     }
+  },
+  "markers": {
+    "keywords": "Słowa kluczowe",
+    "statuses": "Stany",
+    "keywordsOf": "{{name}}: słowa kluczowe",
+    "statusesOf": "{{name}}: stany",
+    "statusesWithAffected": "Stany karty {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} karty z {{total}}",
+    "affectedMembers_many": "{{count}} kart z {{total}}",
+    "affectedMembers_one": "{{count}} karta z {{total}}",
+    "affectedMembers_other": "{{count}} karty z {{total}}",
+    "close": "Zamknij",
+    "printed": "Wydrukowane",
+    "granted": "Przyznane",
+    "goaded": "Podjudzony",
+    "goadedBy": "Podjudzony przez {{players}}",
+    "playerAtSeat": "{{name}} (Miejsce {{seat}})",
+    "suspected": "Podejrzany",
+    "solved": "Sprawa rozwiązana",
+    "unsolved": "Sprawa nierozwiązana",
+    "phasedOut": "Poza fazą",
+    "ringBearer": "Powiernik Pierścienia",
+    "unblockable": "Nie może być blokowany",
+    "paired": "Sparowany",
+    "fanMember": "{{name}} nr {{position}}",
+    "classLevels": "Poziom klasy",
+    "classLevel": "Poziom klasy {{level}}"
   },
   "permanent": {
     "expandGroup": "Rozwiń grupę {{name}}",
@@ -1298,6 +1329,8 @@
       "continueRun": "Kontynuuj rozgrywkę",
       "backToLobby": "Powrót do lobby",
       "rematch": "Rewanż",
+      "saveLog": "Zapisz dziennik gry",
+      "saveReplay": "Zapisz powtórkę",
       "viewBoard": "Zobacz pole bitwy",
       "showResults": "Pokaż wyniki",
       "reviewBanner": "Koniec gry: przegląd pola bitwy",
@@ -2286,6 +2319,12 @@
       },
       "more": "Zapłać jeszcze raz (łącznie {{total}})",
       "stop": "Zakończ na {{declared}}"
+    },
+    "bargain": {
+      "question": "Negocjować to zaklęcie?",
+      "pay": "Negocjuj to zaklęcie",
+      "description": "Poświęć artefakt, urok lub żeton",
+      "without": "Kontynuuj bez negocjacji"
     },
     "buyback": {
       "question": "Zapłacić koszt wykupu {{cost}}?",
