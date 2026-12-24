@@ -9,10 +9,9 @@
 //! must drive the trigger onto the stack as `auto_advance` enters
 //! `Phase::PreCombatMain` (CR 603.6 / CR 603.2b).
 //!
-//! These tests pin the end-to-end flow against real parsed card data: load
-//! Ripples of Undeath from the database, place it on the battlefield, run
-//! `auto_advance` from `Phase::Untap`, and assert the Mill effect lands the
-//! trigger on the stack with the expected `Effect::Mill` resolution shape.
+//! These tests drive Ripples of Undeath, and the reveal-path mandatory pick
+//! (Tracker's Instincts), through the production entry points, from database
+//! records or live-parsed Oracle text.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -758,6 +757,21 @@ fn trackers_instincts_keeps_nothing_when_no_creature_is_revealed() {
         below,
         ..
     } = cast_trackers_instincts(false);
+
+    // The caster's client confirms an exact pick only once `keep_count` cards are selected.
+    let client_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P0);
+    assert!(
+        matches!(
+            client_view.waiting_for,
+            WaitingFor::DigChoice {
+                keep_count: 0,
+                up_to: false,
+                ..
+            }
+        ),
+        "the prompt must be confirmable with nothing selected, got {:?}",
+        client_view.waiting_for
+    );
 
     runner
         .act(GameAction::SelectCards { cards: vec![] })

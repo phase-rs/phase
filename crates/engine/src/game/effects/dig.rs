@@ -313,8 +313,12 @@ pub(super) fn resolve_with_look(
 
     let keep_count = if raw_keep_num == u32::MAX as usize {
         selectable_cards.len()
-    } else {
+    } else if is_up_to {
         raw_keep_count
+    } else {
+        // CR 609.3: an exact pick demands only as many cards as the filter
+        // lets the player keep, so one with nothing eligible confirms empty.
+        raw_keep_count.min(selectable_cards.len())
     };
     // CR 701.20e + CR 608.2h: the count viewers without private access see —
     // the printed count clamped by the public pile size (`raw_keep_count`
