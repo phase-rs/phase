@@ -244,10 +244,12 @@ fn standings(
     // with its last member.
     let finish_of = |player: PlayerId| {
         let side = topology::winning_side(state, player);
-        let last_out = side
-            .iter()
-            .filter_map(|member| departure_index(departures, *member))
-            .max();
+        let last_out = departures.iter().rposition(|departure| {
+            departure
+                .players
+                .iter()
+                .any(|departed| side.contains(&departed.player))
+        });
         if side.iter().any(|member| winners.contains(member)) {
             Finish::Won
         } else if side.iter().any(is_in)
