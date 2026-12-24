@@ -700,12 +700,9 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                     // never appear in `combat.attackers` for `DefendingPlayer`),
                     // resolved via the shared event-context target resolver.
                     PlayerFilter::OpponentAttackingEnchantedPlayer => {
-                        crate::game::players::is_opponent(state, controller, p.id)
-                            && enchanted_player_anchor(state, source_id).is_some_and(|enchanted| {
-                                crate::game::combat::player_is_attacking_player(
-                                    state, p.id, enchanted,
-                                )
-                            })
+                        enchanted_player_anchor(state, source_id).is_some_and(|enchanted| {
+                            is_opponent_attacking_player(state, controller, p.id, enchanted)
+                        })
                     }
                     PlayerFilter::HighestSpeed => {
                         crate::game::speed::effective_speed(state, p.id)
@@ -882,6 +879,15 @@ pub(crate) fn matches_player_scope_in_trigger_context(
 /// the aura host resolution stays in one authoritative place. Returns `None`
 /// when the source isn't attached to a player (defensive — the parser only
 /// stamps `OpponentAttackingEnchantedPlayer` on the curse cycle's aura riders).
+///
+/// This answers from the source's object id alone. While that object is on the
+/// battlefield it reads the current attachment: nobody for an unattached source,
+/// and the new host for one that left and returned (CR 400.7). Once the object
+/// has left, it reads the latest departure record. Every caller of
+/// `matches_player_scope` gets this reading, including the damage and speed
+/// recipient collectors, which no printed card reaches with this scope. A
+/// resolving `player_scope` rider goes through [`player_scope_members`] instead,
+/// which reads the player latched when the ability triggered.
 pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
     match crate::game::targeting::resolve_event_context_target_for_event_or_state(
         state,
@@ -892,6 +898,18 @@ pub(crate) fn enchanted_player_anchor(state: &GameState, source_id: ObjectId) ->
         TargetRef::Player(pid) => Some(pid),
         TargetRef::Object(_) => None,
     }
+}
+
+/// CR 508.6 + CR 102.2 + CR 102.3: whether `player` is an opponent of
+/// `controller` who is attacking `attacked`, read from live combat (CR 506.4).
+fn is_opponent_attacking_player(
+    state: &GameState,
+    controller: PlayerId,
+    player: PlayerId,
+    attacked: PlayerId,
+) -> bool {
+    crate::game::players::is_opponent(state, controller, player)
+        && crate::game::combat::player_is_attacking_player(state, player, attacked)
 }
 
 /// CR 109.4 + CR 109.5: Evaluate the controlled-permanent count predicate of
@@ -4149,6 +4167,15 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                     .is_some_and(|sub| sub.sub_link == SubAbilityLink::SequentialSibling)
             {
                 sibling_tail_deferred.sub_ability = None;
+            }
+            if matches!(sibling_tail_deferred.effect, Effect::CopySpell { .. }) {
+                // CR 608.2c + CR 614.1a: the copy's condition was judged once, for the
+                // copy event every parked copy belongs to.
+                sibling_tail_deferred.condition = None;
+                // CR 608.2c: only the last copy is followed by the instruction after the copy.
+                if iteration + 1 < total_iterations {
+                    sibling_tail_deferred.sub_ability = None;
+                }
             }
             let iter_effective = &sibling_tail_deferred;
             let progress = match within_counted_repeat_iteration(state, |state| {
@@ -35923,6 +35950,12 @@ fn resolve_chain_body(
                     if publishes_created_union {
                         return Ok(progress);
                     }
+                    // CR 608.2c + CR 614.1a: the parked copies own the instruction after the copy.
+                    if next_iteration < iterations
+                        && matches!(effective.effect, Effect::CopySpell { .. })
+                    {
+                        return Ok(progress);
+                    }
                     if per_object {
                         // CR 608.2c: the following instruction is owned by the
                         // repetition's final iteration — parked by the resumed
@@ -39119,6 +39152,23 @@ pub(crate) fn player_scope_members(
             .get(*index as usize)
             .copied()
             .map(|chosen| apnap.into_iter().filter(|pid| *pid == chosen).collect())
+            .unwrap_or_default(),
+        // CR 608.2c + CR 508.3b: "that player" is the player enchanted when the
+        // ability triggered, latched on `trigger_source`. The Curse may since be
+        // unattached (CR 704.5p), gone, or returned as a new object (CR 400.7),
+        // and none of that changes who was attacked.
+        PlayerFilter::OpponentAttackingEnchantedPlayer => ability
+            .trigger_source
+            .as_ref()
+            .and_then(|source| source.attached_to?.as_player())
+            .map(|enchanted| {
+                apnap
+                    .into_iter()
+                    .filter(|pid| {
+                        is_opponent_attacking_player(state, ability.controller, *pid, enchanted)
+                    })
+                    .collect()
+            })
             .unwrap_or_default(),
         _ => apnap
             .into_iter()

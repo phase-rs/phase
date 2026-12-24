@@ -188,6 +188,8 @@ struct CarriedSpan {
 struct CarryingIndex {
     faces: Vec<SourceKey>,
     keys: Vec<(NodeKey, PeriodReach)>,
+    /// The keys of the carried cycles whose members are all triggers.
+    answered: Vec<NodeKey>,
 }
 
 impl CarryingIndex {
@@ -511,6 +513,8 @@ pub(crate) struct PlayTrace {
     /// Each node's first play, since the node last read legal, that its pending read found
     /// consumed or made from a source that has ceased to exist and was not made again.
     spent_from: im::HashMap<usize, usize>,
+    /// Each consumed node named `Restored`, with its first play since: `None` until that play.
+    restored: im::HashMap<usize, Option<usize>>,
     pending_reads: im::Vector<PendingRead>,
     named: im::Vector<NamedSpan>,
     /// The first named span no window has read.
@@ -598,6 +602,7 @@ impl PlayTrace {
             optional_triggers: im::HashSet::new(),
             consumed: im::HashSet::new(),
             spent_from: im::HashMap::new(),
+            restored: im::HashMap::new(),
             pending_reads: im::Vector::new(),
             named: im::Vector::new(),
             unread: 0,
@@ -659,6 +664,9 @@ impl PlayTrace {
             // CR 117.1a + CR 117.1b: casting a spell or activating an ability is optional.
             self.last_optional = Some(at);
             self.last_play = Some(at);
+            if self.restored.get(&node) == Some(&None) {
+                self.restored.insert(node, Some(at));
+            }
             if locus != PlayLocus::Unread {
                 self.pending_reads.push_back(PendingRead {
                     node,
@@ -902,10 +910,24 @@ fn refresh_carrying(
     }
     meter!(engine_b_rebuilds += 1);
     let mut keys = Vec::new();
+    let mut answered = Vec::new();
     for cycle in candidate_cycles_from_sources(&sources) {
         let Some(reach) = PeriodReach::of_axes(&cycle.unbounded) else {
             continue;
         };
+        // A cycle with a play member repeats only with that play.
+        if cycle
+            .members
+            .iter()
+            .all(|origin| matches!(origin.slot, AbilitySlot::Trigger(_)))
+        {
+            answered.extend(
+                cycle
+                    .members
+                    .iter()
+                    .filter_map(|origin| origin_key(objects[origin.source], origin.slot)),
+            );
+        }
         keys.extend(
             cycle
                 .members
@@ -914,7 +936,14 @@ fn refresh_carrying(
                 .map(|key| (key, reach)),
         );
     }
-    carrying.insert(seat, CarryingIndex { faces, keys });
+    carrying.insert(
+        seat,
+        CarryingIndex {
+            faces,
+            keys,
+            answered,
+        },
+    );
 }
 
 /// The trace's key for an Engine B node: a spell's cast, an activated ability's definition, or a
@@ -2019,7 +2048,7 @@ impl FrameBase {
     }
 
     /// Whether the frame's top node resolving at `depth` over `beneath` is the frame again rather
-    /// than a point inside its period (CR 603.6a: a printed trigger can resolve more than once a
+    /// than a point inside its period (CR 603.2: a printed trigger can resolve more than once a
     /// period); at another depth the frame may hold accumulation beneath, which the replay's end
     /// admits.
     fn admits(
@@ -2262,6 +2291,18 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
                 }
                 if read_legality(state, holder, &remade.unwrap_or(locus)) == Some(true) {
                     trace.spent_from.remove(&node);
+                    if cause == NamingCause::Restored && trace.consumed.contains(&node) {
+                        // CR 732.1b: the period a restoration closes runs from the node's first
+                        // play since the restoration before, and is asked ahead of its tail.
+                        if let Some(&Some(first)) = trace.restored.get(&node) {
+                            if first < start {
+                                trace
+                                    .named
+                                    .push_back(NamedSpan::in_window(first, end, cause));
+                            }
+                        }
+                        trace.restored.insert(node, None);
+                    }
                     trace
                         .named
                         .push_back(NamedSpan::in_window(start, end, cause));
@@ -2291,13 +2332,14 @@ pub(crate) fn name_window(state: &mut GameState) -> Vec<NamedSpan> {
 
 /// Names `holder`'s carried spans, in the order their keys last occurred, once each comes round:
 /// with a trigger on top, when it is the carried trigger and its resolution asked an optional
-/// answer in the span; with an empty stack, when the carried play is legal now. Nothing is asked
+/// answer in the span, or its cycle is all triggers and the span holds an optional answer and no
+/// play; with an empty stack, when the carried play is legal now. Nothing is asked
 /// while a play of the span is on the stack. A named carried span ends.
 fn name_carried(state: &GameState, holder: PlayerId, trace: &mut PlayTrace) {
     let mut kept = im::Vector::new();
     for span in std::mem::take(&mut trace.carried) {
         let cause = (span.seat == holder && !play_on_stack(state, &span.trace))
-            .then(|| carried_cause(state, holder, &span))
+            .then(|| carried_cause(state, holder, &span, &trace.carrying))
             .flatten();
         let Some(cause) = cause else {
             kept.push_back(span);
@@ -2315,11 +2357,25 @@ fn name_carried(state: &GameState, holder: PlayerId, trace: &mut PlayTrace) {
     trace.carried = kept;
 }
 
-fn carried_cause(state: &GameState, holder: PlayerId, span: &CarriedSpan) -> Option<NamingCause> {
+fn carried_cause(
+    state: &GameState,
+    holder: PlayerId,
+    span: &CarriedSpan,
+    carrying: &im::HashMap<PlayerId, CarryingIndex>,
+) -> Option<NamingCause> {
     let node = span.trace.find(&span.key)?;
+    // CR 732.1b + CR 732.2a: a carried trigger's period holding an optional answer and no play is
+    // one its player may shortcut; its key's return in a later window is the recurrence.
+    let answered_only = || {
+        span.trace.last_optional.is_some()
+            && span.trace.last_play.is_none()
+            && carrying
+                .get(&span.seat)
+                .is_some_and(|index| index.answered.contains(&span.key))
+    };
     match state.stack.back() {
         Some(top) => (trigger_node(state, top, 0).as_ref() == Some(&span.key)
-            && span.trace.optional_triggers.contains(&node))
+            && (span.trace.optional_triggers.contains(&node) || answered_only()))
         .then_some(NamingCause::TriggerTop),
         None => {
             // CR 500.7 + CR 732.2a: an extra-turn period comes round in the step it began in.
@@ -3032,7 +3088,7 @@ mod tests {
         }
     }
 
-    /// CR 104.4b + CR 603.6a + CR 732.2a: a trigger resolving twice a period at the frame's depth
+    /// CR 104.4b + CR 603.2 + CR 732.2a: a trigger resolving twice a period at the frame's depth
     /// starts its span at the resolution with the frame's entry beneath it, for a mandatory
     /// recurrence and for an optional trigger alike.
     #[test]
@@ -3090,5 +3146,97 @@ mod tests {
                 "{top}"
             );
         }
+    }
+
+    /// CR 732.1b + CR 732.2a: a carried trigger's span holding an optional answer and no play is
+    /// named at the trigger's return when its cycle is all triggers; a play in the span, a cycle
+    /// with a play, or only mandatory answers names nothing. No card text is exercised.
+    #[test]
+    fn a_carried_trigger_span_with_an_optional_answer_and_no_play_is_named() {
+        let mut state = GameState::new_two_player(1);
+        state.stack.push_back(StackEntry {
+            id: ObjectId(1),
+            source_id: ObjectId(1),
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: ObjectId(1),
+                ability: effect(ObjectId(1)),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        let key = NodeKey::Unkeyed(0);
+        let entry = |kind| TraceEntry {
+            seat: PlayerId(0),
+            kind,
+            depth: 0,
+            prompt: PromptClass::Other,
+            next_object_id: 0,
+            pile_disclosure: None,
+        };
+        let answer = |optional| EntryKind::Answer {
+            action: GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            optional,
+            asked_by: None,
+            cost_move: None,
+            point: None,
+            ordered: None,
+            trigger_source: None,
+        };
+        let span = |kinds: Vec<EntryKind>| {
+            let mut trace = PlayTrace::new(WindowKey::of(&state));
+            trace.intern(key.clone());
+            for kind in kinds {
+                trace.append(None, entry(kind), None);
+            }
+            CarriedSpan {
+                key: key.clone(),
+                seat: PlayerId(0),
+                reach: PeriodReach::Combat,
+                trace,
+            }
+        };
+        let carrying = |answered: Vec<NodeKey>| {
+            im::HashMap::unit(
+                PlayerId(0),
+                CarryingIndex {
+                    answered,
+                    ..CarryingIndex::default()
+                },
+            )
+        };
+        let cause =
+            |kinds, answered| carried_cause(&state, PlayerId(0), &span(kinds), &carrying(answered));
+        let play = EntryKind::Play {
+            action: GameAction::PassPriority,
+            node: 0,
+            locus: PlayLocus::Unread,
+        };
+        let resolution = EntryKind::Resolution { node: 0 };
+        let optional = || vec![resolution.clone(), answer(AnswerOptionality::Optional)];
+        assert_eq!(
+            cause(optional(), vec![key.clone()]),
+            Some(NamingCause::TriggerTop)
+        );
+        assert_eq!(cause(optional(), vec![]), None);
+        let mut played = optional();
+        played.push(play);
+        assert_eq!(cause(played, vec![key.clone()]), None);
+        assert_eq!(
+            cause(
+                vec![resolution.clone(), answer(AnswerOptionality::Mandatory)],
+                vec![key.clone()]
+            ),
+            None
+        );
     }
 }

@@ -7683,12 +7683,14 @@ pub enum ControllerRef {
     /// watches objects controlled by the enchanted player.
     EnchantedPlayer,
     /// CR 102.1: Filter controller is the active player — the player whose turn
-    /// it is. Exactly one player at any time (unlike `Opponent`, which matches
-    /// every opponent in multiplayer). Resolved live from `state.active_player`
-    /// via `controller_ref_player`. Powers "the active player controls" subjects
-    /// and the card-assembly-bound punisher target on cards that coerce the turn
-    /// player (Siren's Call, Maddening Imp), cast/activated only during an
-    /// opponent's turn.
+    /// it is. On objects, exactly one player at any time (unlike `Opponent`,
+    /// which matches every opponent in multiplayer), resolved live from
+    /// `state.active_player` via `controller_ref_player`. Powers "the active
+    /// player controls" subjects and the card-assembly-bound punisher target on
+    /// cards that coerce the turn player (Siren's Call, Maddening Imp),
+    /// cast/activated only during an opponent's turn.
+    /// CR 805.4a: in a live spell filter it is the caster's-turn test (Defense
+    /// Grid), which every member of the active team passes on a shared team turn.
     ActivePlayer,
     /// CR 109.4 + CR 611.2c: a player id SNAPSHOTTED at resolution — the lowered
     /// form the dynamic siblings above collapse to once the resolving ability is
@@ -17414,7 +17416,9 @@ pub enum PlayerFilter {
     /// `GameState::player_attacked_player_this_combat`. It is kind-preserving
     /// (CR 506.3: a creature attacking that player's planeswalker or battle is
     /// not attacking that player), and an attacker removed from combat drops out
-    /// (CR 506.4).
+    /// (CR 506.4). A resolving `player_scope` rider takes the anchor latched
+    /// when the ability triggered (`ResolvedAbility::trigger_source`), in
+    /// `player_scope_members`.
     OpponentAttackingEnchantedPlayer,
     /// All players.
     All,
