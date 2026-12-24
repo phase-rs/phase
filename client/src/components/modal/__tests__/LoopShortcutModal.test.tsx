@@ -40,10 +40,30 @@ import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutMod
 // direction fires. The rest of the module is left ORIGINAL, so the preview seam the rows below
 // drive is the real implementation.
 const dispatchMock = vi.hoisted(() => vi.fn());
+// The dispatch pipeline's idle state, driven by the rows.
+const dispatchIdle = vi.hoisted(() => {
+  let idle = true;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => idle,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (value: boolean) => {
+      idle = value;
+      for (const listener of listeners) listener();
+    },
+  };
+});
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
   dispatchAction: dispatchMock,
   dispatchInteraction: vi.fn(),
+  isDispatchIdle: dispatchIdle.read,
+  subscribeDispatchIdle: dispatchIdle.subscribe,
 }));
 
 const useManaSymbolImage = vi.hoisted(() => vi.fn());
@@ -3071,5 +3091,114 @@ describe("LoopShortcutModal period statement", () => {
         expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
       }
     }
+  });
+});
+
+const IN_FLIGHT = "Applying the answer…";
+const SHORTEN_EXPLAIN =
+  "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.";
+
+describe("LoopShortcutModal — in-flight status, Shorten line and read-only view", () => {
+  beforeEach(() => {
+    dispatchMock.mockReset();
+    vi.mocked(dispatchInteraction).mockReset();
+  });
+  afterEach(() => {
+    act(() => dispatchIdle.set(true));
+    cleanup();
+    useMultiplayerStore.setState({ activePlayerId: null });
+    useGameStore.setState({ gameMode: null });
+  });
+
+  const respondWindow = () =>
+    seed(
+      buildRespondToShortcutWaitingFor({ proposal: { count: { Fixed: 9 } } }),
+      {},
+      respondInteraction({ minIteration: 0, maxIteration: 3 }),
+    );
+
+  it("states the in-flight status and holds both answers until the dispatch is idle", () => {
+    respondWindow();
+    render(<RespondToShortcutModal />);
+    const accept = screen.getByRole("button", { name: "Accept" });
+    const shorten = screen.getByRole("button", { name: "Shorten it" });
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+
+    act(() => dispatchIdle.set(false));
+    expect(screen.getByText(IN_FLIGHT)).toHaveAttribute("role", "status");
+    expect(accept).toBeDisabled();
+    expect(shorten).toBeDisabled();
+    fireEvent.click(accept);
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: "Number of iterations" }), { key: "Enter" });
+    expect(dispatchMock).not.toHaveBeenCalled();
+
+    act(() => dispatchIdle.set(true));
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+    expect(accept).toBeEnabled();
+    fireEvent.click(accept);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "RespondToShortcut", data: { response: "Accept" } });
+  });
+
+  it("explains Shorten only where Shorten is offered", () => {
+    respondWindow();
+    render(<RespondToShortcutModal />);
+    expect(screen.getByRole("button", { name: "Shorten it" })).toBeInTheDocument();
+    expect(screen.getByText(SHORTEN_EXPLAIN)).toBeInTheDocument();
+    cleanup();
+
+    for (const view of [null, respondInteraction({ minIteration: 4, maxIteration: 3 })]) {
+      seed(buildRespondToShortcutWaitingFor(), {}, view);
+      render(<RespondToShortcutModal />);
+      expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Shorten it" })).toBeNull();
+      expect(screen.queryByText(SHORTEN_EXPLAIN)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("shows a seat that cannot answer the proposal read-only, with the in-flight status", () => {
+    seed(
+      buildRespondToShortcutWaitingFor({
+        player: 2,
+        proposal: { proposer: 0, count: { Fixed: 7 }, shortened_by: 1 },
+      }),
+      { turn_decision_controller: null, active_player: 0 },
+      // A published reply spec the view must not read: a non-submitter never receives one.
+      respondInteraction({ minIteration: 0, maxIteration: 3 }),
+    );
+    render(<RespondToShortcutModal />);
+
+    expect(screen.getByText("Loop Shortcut Proposed")).toBeInTheDocument();
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Repeat at most 7 times.")).toBeInTheDocument();
+    expect(screen.getByText("Shortened by P2.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Shorten it" })).toBeNull();
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.queryByText(SHORTEN_EXPLAIN)).toBeNull();
+    expect(document.querySelector(".dialog-actions")).toBeNull();
+
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+    act(() => dispatchIdle.set(false));
+    expect(screen.getByText(IN_FLIGHT)).toHaveAttribute("role", "status");
+    act(() => dispatchIdle.set(true));
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+
+    for (const button of screen.queryAllByRole("button")) fireEvent.click(button);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(dispatchInteraction).not.toHaveBeenCalled();
+  });
+
+  it("states no shortening on an unshortened proposal, and shows a spectator the same view", () => {
+    seed(buildRespondToShortcutWaitingFor({ player: 1, proposal: { proposer: 0 } }), {
+      turn_decision_controller: null,
+      active_player: 0,
+    });
+    useGameStore.setState({ gameMode: "spectate" });
+    render(<RespondToShortcutModal />);
+
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P2 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Shortened by/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
   });
 });

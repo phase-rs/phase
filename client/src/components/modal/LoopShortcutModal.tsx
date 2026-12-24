@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -24,8 +24,13 @@ import type {
   PreviewRequestId,
   ViewerInteraction,
 } from "../../adapter/generated/interaction";
-import type { IterationCount, ResourceAxis, WaitingFor } from "../../adapter/types.ts";
-import { dispatchInteraction, previewInteractionResponse } from "../../game/dispatch.ts";
+import type { IterationCount, PlayerId, ResourceAxis, WaitingFor } from "../../adapter/types.ts";
+import {
+  dispatchInteraction,
+  isDispatchIdle,
+  previewInteractionResponse,
+  subscribeDispatchIdle,
+} from "../../game/dispatch.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -930,7 +935,8 @@ export function RespondToShortcutModal() {
   // side's key carries.
   const replyId = useGameStore((s) => shortcutReplyInteractionId(s.viewerInteraction));
 
-  if (waitingFor?.type !== "RespondToShortcut" || !canAct) return null;
+  if (waitingFor?.type !== "RespondToShortcut") return null;
+  if (!canAct) return <RespondToShortcutWatch data={waitingFor.data} />;
 
   // The key, for the same reason `DeclareShortcutModal` carries one: the body below holds a typed
   // place across renders, and the transport may deliver a second responder window without the
@@ -939,13 +945,54 @@ export function RespondToShortcutModal() {
   return <RespondToShortcut key={replyId ?? "no-reply"} data={waitingFor.data} />;
 }
 
-function RespondToShortcut({
-  data,
-}: {
-  data: Extract<WaitingFor, { type: "RespondToShortcut" }>["data"];
-}) {
+type RespondData = Extract<WaitingFor, { type: "RespondToShortcut" }>["data"];
+
+function seatLabel(t: TFunction<"game">, player: PlayerId): string {
+  return t("lifeTotal.playerLabel", { seat: player + 1 });
+}
+
+/** Permanently mounted, so assistive technology announces the text when it appears. */
+function DispatchStatus({ idle }: { idle: boolean }) {
+  const { t } = useTranslation("game");
+  return (
+    <p role="status" aria-live="polite" className="min-h-5 text-sm text-cyan-300">
+      {idle ? "" : t("comboShortcut.inFlight")}
+    </p>
+  );
+}
+
+/** CR 732.2b: the proposal as every seat that cannot answer it sees it, read-only. */
+function RespondToShortcutWatch({ data }: { data: RespondData }) {
+  const { t } = useTranslation("game");
+  const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
+  const { proposal } = data;
+  return (
+    <DialogShell
+      title={t("comboShortcut.respondTitle")}
+      subtitle={t("comboShortcut.watchSubtitle", {
+        proposer: seatLabel(t, proposal.proposer),
+        responder: seatLabel(t, data.player),
+      })}
+      size="md"
+    >
+      <div className="flex flex-col gap-3 px-3 py-3 lg:px-5 lg:py-5">
+        <CountLine count={proposal.count} />
+        <FamilyBadges axes={proposal.unbounded} />
+        {proposal.shortened_by !== undefined && (
+          <p className="text-sm text-slate-300">
+            {t("comboShortcut.shortenedBy", { player: seatLabel(t, proposal.shortened_by) })}
+          </p>
+        )}
+        <DispatchStatus idle={idle} />
+      </div>
+    </DialogShell>
+  );
+}
+
+function RespondToShortcut({ data }: { data: RespondData }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
   // Both selectors return a reference INTO store state (or null), so both are `Object.is`-stable.
   const spec = useGameStore((s) => shortcutReplySpec(s.viewerInteraction));
   const publishedCandidates = useGameStore((s) => shortcutReplyCandidates(s.viewerInteraction));
@@ -967,6 +1014,7 @@ function RespondToShortcut({
   // it will drive is refused at the responder's seam with the window intact, so the responder is
   // told and can answer again. This modal holds no budget of its own.
   const chosen = offersShorten ? parseAmount(raw, minIteration, maxIteration) : null;
+  const canShorten = chosen !== null && idle;
 
   const handleAccept = useCallback(() => {
     dispatch({ type: "RespondToShortcut", data: { response: "Accept" } });
@@ -977,7 +1025,7 @@ function RespondToShortcut({
     // the footer button's `onClick`, and the box's Enter (`onSubmit`, which `AmountInput` calls
     // unconditionally and deliberately does not re-guard). It reads the same predicate the
     // button's `disabled` reads, so the guard and the button state cannot drift.
-    if (chosen === null) return;
+    if (chosen === null || !canShorten) return;
     dispatch({
       type: "RespondToShortcut",
       data: { response: { Shorten: { at_iteration: chosen } } },
@@ -1033,7 +1081,10 @@ function RespondToShortcut({
     <div className="dialog-actions flex flex-col gap-3 sm:flex-row sm:justify-end">
       <button
         onClick={handleAccept}
-        className="min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400"
+        disabled={!idle}
+        className={`min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 ${
+          idle ? "" : "cursor-not-allowed opacity-50 hover:bg-cyan-500"
+        }`}
       >
         {t("comboShortcut.accept")}
       </button>
@@ -1041,9 +1092,9 @@ function RespondToShortcut({
       {offersShorten && (
         <button
           onClick={handleShorten}
-          disabled={chosen === null}
+          disabled={!canShorten}
           className={`min-h-11 rounded-[16px] border border-white/8 bg-white/5 px-6 py-2 font-semibold text-slate-200 transition hover:bg-white/8 ${
-            chosen === null ? "cursor-not-allowed opacity-50 hover:bg-white/5" : ""
+            canShorten ? "" : "cursor-not-allowed opacity-50 hover:bg-white/5"
           }`}
         >
           {t("comboShortcut.shorten")}
@@ -1105,6 +1156,10 @@ function RespondToShortcut({
             aria labels are the count picker's own: the named place becomes the proposal's new
             count, so the number in this box IS a number of iterations. No `setMaximum` label, so
             that optional control stays off. */}
+        {/* CR 732.2b + CR 732.2c: what naming a place commits the responder to. */}
+        {offersShorten && (
+          <p className="text-xs text-slate-400">{t("comboShortcut.shortenExplain")}</p>
+        )}
         {offersShorten && (
           <AmountInput
             raw={raw}
@@ -1119,6 +1174,7 @@ function RespondToShortcut({
             }}
           />
         )}
+        <DispatchStatus idle={idle} />
       </div>
     </DialogShell>
   );
