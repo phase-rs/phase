@@ -13,8 +13,8 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 // returns the Bolt from the drawn pending-cast copy in a 260 ms "stack-transfer"
 // flight (boardMotion.ts BOARD_SPELL_FADE_MS, spellCast.ts); during it the real
 // card is painted at opacity 0 but stays hit-testable (useFlightVeil.ts,
-// useClickPointerType.ts). Each test stops the page's clock before it cancels and
-// steps it until that state appears, so the flight waits for the press however
+// useClickPointerType.ts). Each return-flight test stops the page's clock before it
+// cancels and steps it until that state appears, so the flight waits for the press however
 // slow the runner is. With the clock stopped it cannot land by itself: the press
 // has to end it, before the same press casts the card again.
 //
@@ -306,8 +306,9 @@ async function cardPressPoint(page: Page, cardSelector: string): Promise<PressPo
 
 /** The press landed on the returning card and ended its flight: the clock is
  *  still stopped, so the flight did not land by itself, and no recast was sent
- *  yet that could have cut it. The card is painted, and only one copy of it
- *  exists in the pressed surface. Then the clock runs on. The snapshot's DOM node
+ *  yet that could have cut it. The card is painted (in the drawer this is what
+ *  tells the press apart from the drawer closing, which cuts the flight too) and
+ *  only one copy of it exists in the pressed surface. Then the clock runs on. The snapshot's DOM node
  *  counts (stackEntries, pendingHolds) are diagnostics only: they are read the
  *  instant the veil lifts, while the cancelled spell's stack entry is still
  *  mounted for its exit animation, so they cannot assert emptiness there. */
