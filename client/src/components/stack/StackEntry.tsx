@@ -440,7 +440,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const reduced = useReducedMotion();
   const instantArrival = isSpell && (animationSpeed <= 0 || reduced);
   // CR 707.10: a copy of a spell is a spell that no card represents. The engine
-  // marks it as a token (CR 707.10f) or, for a copy made to be cast, as a copy.
+  // marks it as a token or, for a copy of a card made to be cast (CR 707.12), as a copy.
   const spellObj = isSpell ? objects?.[entry.id] : undefined;
   const markedAsCopy = spellObj?.is_token === true || spellObj?.is_copy === true;
   // CR 704.5e: a copy ceases to exist as it leaves the stack, before its card has faded; the tag stays on that card.
@@ -1077,7 +1077,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           same badge is shown here from the same engine-provided projection. */}
       <UnimplementedMechanicsBadge mechanics={sourceObj?.unimplemented_mechanics} variant="corner" />
 
-      {/* A copy was not cast: say so for as long as it is on the stack. */}
+      {/* No card represents a copy: say so for as long as it is on the stack. */}
       {isSpellCopy && (
         <span
           data-testid="stack-copy-badge"

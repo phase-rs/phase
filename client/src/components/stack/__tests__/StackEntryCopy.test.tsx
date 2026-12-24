@@ -233,6 +233,25 @@ describe("a copied spell lifts off the original", () => {
     expect(panel.style.overflow).toBe("clip");
   });
 
+  it("shows the end of a pile that began to scroll during the flight", async () => {
+    vi.stubGlobal("getComputedStyle", (node: HTMLElement) => {
+      const overflow = node.style.overflow || (node.dataset.scrolls ? "auto" : "hidden");
+      return { overflowX: overflow, overflowY: overflow };
+    });
+    useGameStore.setState({ announcedEvents: [copied(20)] });
+    const { container } = render(<div><Entry id={12} /><Entry id={20} /></div>);
+    const pile = container.firstElementChild as HTMLElement;
+    await waitFor(() => expect(animate).toHaveBeenCalledTimes(1));
+    expect(pile.style.overflow).toBe("visible");
+    pile.dataset.scrolls = "yes";
+    vi.spyOn(pile, "scrollHeight", "get").mockReturnValue(900);
+
+    (animate.mock.results[0].value as Animation).onfinish?.({} as AnimationPlaybackEvent);
+
+    expect(pile.style.overflow).toBe("");
+    expect(pile.scrollTop).toBe(900);
+  });
+
   it("stays hidden when the layout motion clears the card's inline visibility", async () => {
     // What framer-motion does to an entry whose pile changes size.
     const rule = /\[data-copy-peel="waiting"\] \{\s*visibility: hidden !important;/;

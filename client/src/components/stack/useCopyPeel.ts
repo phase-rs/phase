@@ -197,6 +197,8 @@ function fly(card: HTMLElement, original: HTMLElement, speed: number, landed: ()
       if (open.owners > 0) continue;
       node.style.overflow = open.was;
       openNodes.delete(node);
+      // A pile that outgrew its room meanwhile could not scroll to its end while it was open.
+      if (/auto|scroll/.test(getComputedStyle(node).overflowY)) node.scrollTop = node.scrollHeight;
     }
   };
   const glow = (size: number) => `drop-shadow(0 0 ${size}px #67e8f9)`;
