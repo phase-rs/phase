@@ -2727,6 +2727,12 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "payQuestion": "Payer {{cost}} ?",
+    "payPlayerQuestion": "Faire payer {{cost}} à {{player}} ?",
+    "pay": "Payer {{cost}}",
+    "dontPay": "Ne pas payer",
+    "payPlayer": "Faire payer {{cost}} à {{player}}",
+    "declinePlayer": "Faire refuser le paiement à {{player}}",
     "step": {
       "lookAtTop_one": "Regarder {{count}} carte",
       "lookAtTop_few": "Regarder {{count}} cartes",

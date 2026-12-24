@@ -9,6 +9,8 @@ import { renderDescription } from "../../utils/description.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../card/CardTextReference.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
+import { isDisplayableManaCost, manaCostToShards } from "../../viewmodel/costLabel.ts";
+import { promptOccurrence } from "../../viewmodel/promptOccurrence.ts";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 function RulesPreview({ name, text }: {
@@ -56,18 +58,80 @@ type OptionalEffectWaitingFor = Extract<
 interface OptionalEffectModalProps {
   waitingFor: OptionalEffectWaitingFor;
   presentation?: ChoicePresentation;
+  fallbackSource?: ChoicePresentation["source"];
   promptIdentity?: string;
   objects?: GameState["objects"];
   dispatch: (action: GameAction) => void | Promise<void>;
 }
 
-export function OptionalEffectModalContent(props: OptionalEffectModalProps) {
+function fields(value: unknown, ...keys: string[]) {
+  return value != null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function text(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function validId(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// Treat the entire payment projection as one unit, including its preview and
+// step list. The filtered wait remains authoritative for legacy dispatch.
+function validateOptionalPrompt(props: OptionalEffectModalProps): OptionalEffectModalProps {
+  const { presentation: view, waitingFor: wait } = props;
+  if (!view) return props;
+  const { question, outcomes, source, interaction_id: id } = view;
+  if (question?.type !== "PayResolutionMana"
+    && ["DrawCards", "ShuffleLibrary", "Generic"].includes(question?.type)
+    && Array.isArray(outcomes) && !outcomes.some(o =>
+      o?.label?.type === "ResolutionPayment" || o?.remembered_label?.type === "ResolutionPayment")) return props;
+
+  const occurrence = promptOccurrence(id);
+  const authorized = fields(source, "name", "object_id") && source && text(source.name)
+    && (source.object_id === null || (validId(source.object_id) && source.object_id === wait.data.source_id))
+    && (!wait.data.source_display_name || source.name === wait.data.source_display_name) ? source : null;
+  const keyed = wait.type === "OptionalEffectChoice" && wait.data.may_trigger_key != null;
+  if (wait.type === "OptionalEffectChoice" && question?.type === "PayResolutionMana"
+    && fields(view, "question", "source", "trigger_events", "done_steps", "later_steps", "outcomes", "default_answer",
+      ...(id === undefined ? [] : ["interaction_id"]))
+    && (id === undefined || occurrence !== undefined) && source === authorized
+    && fields(question, "type", "payer", "cost", "description")
+    && text(question.description) && question.description === wait.data.description
+    && (question.payer?.type === "You" ? fields(question.payer, "type")
+      : question.payer?.type === "Player" && fields(question.payer, "type", "id")
+        && validId(question.payer.id) && question.payer.id === wait.data.player)
+    && fields(question.cost, "type", "generic", "shards") && isDisplayableManaCost(question.cost)
+    && !question.cost.shards.includes("X")
+    && Array.isArray(view.trigger_events) && view.trigger_events.every(event =>
+      text(event?.label) && fields(event, "label", ...(validId(event.object_id) ? ["object_id"] : []),
+        ...(validId(event.player) ? ["player"] : [])))
+    && Array.isArray(view.done_steps) && !view.done_steps.length
+    && Array.isArray(view.later_steps) && !view.later_steps.length && view.default_answer === null
+    && Array.isArray(outcomes) && outcomes.length === 2
+    && (["Accept", "Decline"] as const).every((answer, index) => {
+      const row = outcomes[index];
+      return fields(row, "answer", "label", "remembered_label", "tone") && row.tone === "neutral"
+        && fields(row.answer, "type") && row.answer?.type === answer
+        && fields(row.label, "type", "answer") && row.label?.type === "ResolutionPayment"
+        && fields(row.label.answer, "type") && row.label.answer?.type === answer
+        && (keyed ? fields(row.remembered_label, "type") && row.remembered_label?.type === `Always${answer}`
+          : row.remembered_label === null);
+    })) return props;
+
+  return { ...props, presentation: undefined, promptIdentity: occurrence ?? props.promptIdentity, fallbackSource: authorized };
+}
+
+export function OptionalEffectModalContent(input: OptionalEffectModalProps) {
+  const props = validateOptionalPrompt(input);
   const occurrence = props.presentation?.interaction_id ?? props.promptIdentity;
   return <OptionalEffectPrompt key={occurrence} {...props} />;
 }
 
 function OptionalEffectPrompt({
   presentation,
+  fallbackSource,
   promptIdentity,
   waitingFor,
   objects,
@@ -86,13 +150,14 @@ function OptionalEffectPrompt({
     setSameCard(false);
   }, [legacyPrompt]);
 
-  const sourceId = presentation ? presentation.source?.object_id : waitingFor.data.source_id;
+  const source = presentation ? presentation.source : fallbackSource;
+  const sourceId = source === undefined ? waitingFor.data.source_id : source?.object_id;
   const sourceObj = sourceId == null ? undefined : objects?.[sourceId];
   // Use the source name recorded by the engine. The copied dies trigger is
   // detected using the source's characteristics before it left the battlefield
   // (CR 603.10a). The recorded name survives the card returning to its printed name.
   const sourceName =
-    presentation?.source?.name ??
+    source?.name ??
     waitingFor.data.source_display_name ??
     sourceObj?.name ??
     t("optionalEffect.sourceFallback");
@@ -103,11 +168,16 @@ function OptionalEffectPrompt({
   const previewObj = presentation?.rules_text ? sourceObj : decisionSubjectObj ?? sourceObj;
   const question = presentation?.question;
   const rawDescription = question
-    ? question.type === "Generic" ? question.description : undefined
+    ? question.type === "Generic" || question.type === "PayResolutionMana" ? question.description : undefined
     : waitingFor.data.description;
   const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
+  const cost = question?.type === "PayResolutionMana"
+    ? manaCostToShards(question.cost).map(shard => `{${shard}}`).join("") || "{0}" : "";
   const questionText = (() => {
     switch (question?.type) {
+      case "PayResolutionMana":
+        return question.payer.type === "You" ? t("choicePrompt.payQuestion", { cost })
+          : t("choicePrompt.payPlayerQuestion", { cost, player: seat(question.payer.id) });
       case "ShuffleLibrary":
         return question.library.type === "You"
           ? t("choicePrompt.shuffleQuestion")
@@ -131,6 +201,14 @@ function OptionalEffectPrompt({
       : t("choicePrompt.drawPlayer", { player: seat(player.id), count });
   const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
+      case "ResolutionPayment": {
+        const accept = label.answer.type === "Accept";
+        if (question?.type === "PayResolutionMana" && question.payer.type === "Player") {
+          const player = seat(question.payer.id);
+          return accept ? t("choicePrompt.payPlayer", { player, cost }) : t("choicePrompt.declinePlayer", { player });
+        }
+        return accept ? t("choicePrompt.pay", { cost }) : t("choicePrompt.dontPay");
+      }
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
         return label.library.type === "You"
@@ -160,7 +238,7 @@ function OptionalEffectPrompt({
     }
   };
   const descriptionSourceName =
-    presentation?.source?.name ?? waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
+    source?.name ?? waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
   const description = rawDescription
     ? renderDescription(rawDescription, descriptionSourceName)
     : undefined;
@@ -189,7 +267,7 @@ function OptionalEffectPrompt({
               : t("choicePrompt.step.lookAtTopPlayer", { player: seat(library.id), count }),
             state: "done" as const,
           })),
-          { label: questionText, state: "current" },
+          { label: question?.type === "PayResolutionMana" ? <RichLabel text={questionText} size="xs" /> : questionText, state: "current" },
           ...(presentation.later_steps ?? []).map(({ player, count }) => ({
             label: drawText(player, count),
             state: "later" as const,

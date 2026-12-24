@@ -1539,7 +1539,7 @@ fn reject_h7() {
     }
 }
 
-mod transport;
+pub(super) mod transport;
 #[test]
 fn repeatable_transport() {
     use engine::types::actions::GameAction;

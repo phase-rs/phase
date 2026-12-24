@@ -12,7 +12,7 @@ import { DialogShell } from "./DialogShell.tsx";
 import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export interface ChoiceStepView {
-  label: string;
+  label: ReactNode;
   state: "done" | "current" | "later";
 }
 

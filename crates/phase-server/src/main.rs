@@ -60281,6 +60281,7 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::interaction::InteractionSubmission;
         use engine::types::player::PlayerId;
         struct Server<'a> {
+            manager: &'a mut SessionManager,
             session: &'a mut GameSession,
             tokens: Vec<String>,
             db: &'a engine::database::card_db::CardDatabase,
@@ -60288,6 +60289,22 @@ mod auto_pass_refusal_wire_tests {
         impl transport::Transport for Server<'_> {
             fn install(&mut self, state: GameState) {
                 self.session.state = state;
+            }
+            fn reconnect(&mut self, seat: PlayerId) {
+                let now = std::time::Instant::now();
+                let code = &self.session.game_code;
+                self.manager.record_disconnect(code, seat, now);
+                self.session.mark_disconnected_at(seat, now);
+                assert!(!self.session.connected[usize::from(seat.0)]);
+                let token = &self.tokens[usize::from(seat.0)];
+                assert_eq!(self.session.player_for_token(token), Some(seat));
+                assert!(matches!(
+                    self.manager
+                        .attempt_reconnect(&self.session.game_code, seat, now),
+                    server_core::reconnect::ReconnectResult::Ok { .. }
+                ));
+                self.session.mark_connected_at(seat, now);
+                assert!(self.session.connected[usize::from(seat.0)]);
             }
             fn state(&self) -> GameState {
                 self.session.state.clone()
@@ -60359,6 +60376,7 @@ mod auto_pass_refusal_wire_tests {
             );
         }
         let mut host = Server {
+            manager: &mut manager,
             session: &mut session,
             tokens,
             db: &db,

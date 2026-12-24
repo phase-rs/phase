@@ -2727,6 +2727,12 @@
     "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
+    "payQuestion": "Zapłacić {{cost}}?",
+    "payPlayerQuestion": "Czy {{player}} ma zapłacić {{cost}}?",
+    "pay": "Zapłać {{cost}}",
+    "dontPay": "Nie płać",
+    "payPlayer": "Niech {{player}} zapłaci {{cost}}",
+    "declinePlayer": "Niech {{player}} odmówi",
     "step": {
       "lookAtTop_one": "Spójrz na {{count}} kartę",
       "lookAtTop_few": "Spójrz na {{count}} karty",

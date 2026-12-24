@@ -2768,6 +2768,12 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "payQuestion": "Pay {{cost}}?",
+    "payPlayerQuestion": "Have {{player}} pay {{cost}}?",
+    "pay": "Pay {{cost}}",
+    "dontPay": "Don't pay",
+    "payPlayer": "Have {{player}} pay {{cost}}",
+    "declinePlayer": "Have {{player}} decline",
     "step": {
       "lookAtTop_one": "Look at {{count}}",
       "lookAtTop_few": "Look at {{count}}",
