@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Generate the engine's dated Commander AI deck manifest from tracked sources."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import re

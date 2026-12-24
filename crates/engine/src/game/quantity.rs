@@ -31565,7 +31565,7 @@ mod tests {
             &mut state,
             pending,
             None,
-            vec![true],
+            vec![crate::types::ability::CoinFlipResult::Won],
             &mut events,
         )
         .expect("resuming after the keep choice must not error");
