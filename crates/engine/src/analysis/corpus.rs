@@ -3152,7 +3152,7 @@ pub(crate) struct Response {
     pub(crate) target: &'static str,
 }
 
-/// Whether P1 keeps its [`Response`] in hand or casts it.
+/// Whether a seat keeps its spell in hand or casts it, such as P1's [`Response`].
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Stance {

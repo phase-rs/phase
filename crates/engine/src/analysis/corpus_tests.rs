@@ -2564,37 +2564,12 @@ fn three_seat_drain_offer(db: &CardDatabase, bolt: corpus::Stance) -> Option<Gam
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    let cast = |runner: &mut GameRunner, id: ObjectId| {
-        let card_id = runner.state().objects.get(&id)?.card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: id,
-                card_id,
-                targets: Vec::new(),
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .ok()
-    };
     let floor = match bolt {
         corpus::Stance::Holds => 0,
         corpus::Stance::Casts => {
             runner.act(GameAction::PassPriority).ok()?;
             runner.act(GameAction::PassPriority).ok()?;
-            cast(&mut runner, bolt_id)?;
-            while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-                let at_p1 = crate::ai_support::legal_actions(runner.state())
-                    .into_iter()
-                    .find(|action| match action {
-                        GameAction::ChooseTarget { target } => {
-                            *target == Some(TargetRef::Player(P1))
-                        }
-                        GameAction::SelectTargets { targets } => {
-                            targets.as_slice() == [TargetRef::Player(P1)]
-                        }
-                        _ => false,
-                    })?;
-                runner.act(at_p1).ok()?;
-            }
+            runner.cast(bolt_id).target_player(P1).commit();
             runner.act(GameAction::PassPriority).ok()?;
             1
         }
@@ -2637,7 +2612,7 @@ fn three_seat_drain_offer(db: &CardDatabase, bolt: corpus::Stance) -> Option<Gam
         if settle(&mut runner)? {
             return Some(runner);
         }
-        cast(&mut runner, gravecrawler)?;
+        runner.cast(gravecrawler).commit();
         if settle(&mut runner)? {
             return Some(runner);
         }
