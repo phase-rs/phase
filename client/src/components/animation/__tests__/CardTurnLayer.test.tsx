@@ -499,7 +499,7 @@ describe("CardTurnLayer", () => {
     // As the board styles them: by their place in the tile, and by a measured fit.
     const rules = document.createElement("style");
     rules.textContent = `.permanent-card-face > .counted-keyword-strip { top: 21px; }
-      .permanent-status-pill[data-status-fit="icon"] { padding-left: 3px; }`;
+      .permanent-status-pill[data-status-fit="icon"] { padding-left: 3px; visibility: visible; }`;
     document.head.append(rules);
     tile(1).insertAdjacentHTML("beforeend", `<div class="counted-keyword-strip"></div>
       <div class="permanent-status-lane"><span class="permanent-status-pill" data-status-fit="icon"></span></div>`);
