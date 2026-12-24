@@ -3941,6 +3941,7 @@ fn a_resident_rider_from_another_recipient_is_not_lost() {
                         count,
                         actor,
                         instruction_lead: _,
+                        zone: _,
                         battlefield_incarnation: _,
                     } if *object_id == hydra => Some((*count, *actor)),
                     _ => None,

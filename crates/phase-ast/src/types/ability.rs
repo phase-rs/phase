@@ -7683,12 +7683,14 @@ pub enum ControllerRef {
     /// watches objects controlled by the enchanted player.
     EnchantedPlayer,
     /// CR 102.1: Filter controller is the active player — the player whose turn
-    /// it is. Exactly one player at any time (unlike `Opponent`, which matches
-    /// every opponent in multiplayer). Resolved live from `state.active_player`
-    /// via `controller_ref_player`. Powers "the active player controls" subjects
-    /// and the card-assembly-bound punisher target on cards that coerce the turn
-    /// player (Siren's Call, Maddening Imp), cast/activated only during an
-    /// opponent's turn.
+    /// it is. On objects, exactly one player at any time (unlike `Opponent`,
+    /// which matches every opponent in multiplayer), resolved live from
+    /// `state.active_player` via `controller_ref_player`. Powers "the active
+    /// player controls" subjects and the card-assembly-bound punisher target on
+    /// cards that coerce the turn player (Siren's Call, Maddening Imp),
+    /// cast/activated only during an opponent's turn.
+    /// CR 805.4a: in a live spell filter it is the caster's-turn test (Defense
+    /// Grid), which every member of the active team passes on a shared team turn.
     ActivePlayer,
     /// CR 109.4 + CR 611.2c: a player id SNAPSHOTTED at resolution — the lowered
     /// form the dynamic siblings above collapse to once the resolving ability is
@@ -11074,6 +11076,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -11957,6 +11960,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -14562,6 +14566,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16355,6 +16360,10 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_ordinal: Option<u32>,
     },
+    /// CR 702.122c + CR 400.7: the number of crew-ledger pairs this turn on
+    /// `relation`'s side of the source incarnation; a pair still counts after its
+    /// other object has left.
+    CrewHistoryCount { relation: CrewRelation },
     /// CR 702.51c: Number of creatures that convoked the source spell or the
     /// spell that became the source permanent. Reads `GameObject::convoked_creatures`;
     /// ETB replacement contexts resolve against the entering object.
@@ -16619,6 +16628,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -16788,6 +16798,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ColorsInCommandersColorIdentity
             | QuantityRef::CommanderCastFromCommandZoneCount
@@ -16908,6 +16919,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity
@@ -17414,7 +17426,9 @@ pub enum PlayerFilter {
     /// `GameState::player_attacked_player_this_combat`. It is kind-preserving
     /// (CR 506.3: a creature attacking that player's planeswalker or battle is
     /// not attacking that player), and an attacker removed from combat drops out
-    /// (CR 506.4).
+    /// (CR 506.4). A resolving `player_scope` rider takes the anchor latched
+    /// when the ability triggered (`ResolvedAbility::trigger_source`), in
+    /// `player_scope_members`.
     OpponentAttackingEnchantedPlayer,
     /// All players.
     All,
@@ -17898,6 +17912,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::DungeonsCompleted | QuantityRef::CostXPaid | QuantityRef::KickerCount
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
@@ -23450,6 +23465,26 @@ pub struct UnlessPayModifier {
     /// Who must pay — resolved via TargetFilter at trigger resolution time.
     /// Typically TargetFilter::TriggeringPlayer for "that player".
     pub payer: TargetFilter,
+    /// CR 702.21a + CR 118.12a: Typed origin of this payment. Written only for
+    /// Ward, so a printed "unless" cost keeps its serialized card-data shape.
+    #[serde(default, skip_serializing_if = "UnlessPaymentKind::is_unless")]
+    pub kind: UnlessPaymentKind,
+}
+
+/// CR 702.21a + CR 118.12a: Whether an unless payment originates from the Ward
+/// keyword or from a printed "unless" cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlessPaymentKind {
+    Ward,
+    #[default]
+    Unless,
+}
+
+impl UnlessPaymentKind {
+    fn is_unless(&self) -> bool {
+        matches!(self, Self::Unless)
+    }
 }
 
 /// Forward-compatible deserializer for `UnlessPayModifier::cost` and
@@ -32043,6 +32078,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
@@ -44822,6 +44858,12 @@ pub enum TriggerCondition {
     /// CR 400.7 + CR 508.1 + CR 603.4: True only when this exact source
     /// incarnation attacked during the current combat.
     SourceAttackedThisCombat,
+    /// CR 400.7 + CR 509.1g + CR 603.4: True only when this combat's block
+    /// history holds this exact source incarnation as a blocker. Only declared
+    /// blocks are recorded today; an effect can also make a creature on the
+    /// battlefield block (CR 509.3a). A creature put onto the battlefield
+    /// blocking never "blocked" (CR 509.4).
+    SourceBlockedThisCombat,
     /// CR 701.54a/d + CR 603.4: "if you chose a creature other than ~ as your
     /// Ring-bearer" (Aragorn, Company Leader). True when the triggering
     /// `GameEvent::RingTemptsYou` event's immutable `chosen_bearer` snapshot
@@ -45489,6 +45531,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::ChoseOtherRingBearer
             | TriggerCondition::ChoseRingBearer
             | TriggerCondition::EchoDue
@@ -45631,6 +45674,7 @@ impl TriggerCondition {
             | TriggerCondition::DuringPlayersTurn { .. }
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
+            | TriggerCondition::SourceBlockedThisCombat
             | TriggerCondition::EchoDue
             | TriggerCondition::MinCoAttackers {
                 scope: CoAttackerScope::Any,

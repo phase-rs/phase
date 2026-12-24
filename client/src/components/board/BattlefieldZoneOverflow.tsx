@@ -45,8 +45,6 @@ interface BattlefieldZoneOverflowProps {
   /** Mark inline opponent cards so the action rail's hint keeps clear of them. */
   opponentCards?: boolean;
   multiplayerOpponent?: boolean;
-  /** This row is the viewer's lowest battlefield row, the one against the hand strip. */
-  viewerBottomRow?: boolean;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -92,7 +90,6 @@ export function BattlefieldZoneOverflow({
   renderInlineRow,
   opponentCards = false,
   multiplayerOpponent = false,
-  viewerBottomRow = false,
 }: BattlefieldZoneOverflowProps) {
   const { t } = useTranslation("game");
   const [open, setOpen] = useState(false);
@@ -167,7 +164,6 @@ export function BattlefieldZoneOverflow({
     dividerBeforeIndex={dividerBeforeIndex} className={className}
     splitOverview={splitOverview} opponentCards={opponentCards}
     fitted={fitted} overflow={launcher} reserveBlock={!renderInlineRow}
-    viewerBottomRow={viewerBottomRow}
     // Your own creatures never go behind a pile: you pick them one by one to attack and block, so they stay and scroll.
     scrollFallback={isCreatures && !opponentCards
       ? <CreatureOverview groups={groups} objectIds={objectIds} onOpen={() => setOpen(true)} />
@@ -873,11 +869,12 @@ function BattlefieldZoneDrawer({
       />
       <div
         ref={panelRef}
+        data-battlefield-drawer={side}
         role="dialog"
         aria-modal="true"
         aria-label={t(`battlefieldOverflow.${zone}.title`, { count: objectCount })}
         tabIndex={-1}
-        className={`absolute top-0 flex h-full w-[min(22rem,85vw)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
+        className={`absolute top-0 flex h-full w-[var(--battlefield-drawer-width)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
           side === "left" ? "left-0 border-r" : "right-0 border-l"
         }`}
       >
@@ -913,6 +910,7 @@ function BattlefieldZoneDrawer({
             groups={groups}
             rowType={zone}
             fixedSize={zone === "creatures"}
+            showExpandedPileCount={zone === "creatures"}
             dividerBeforeIndex={dividerBeforeIndex}
             className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
           />

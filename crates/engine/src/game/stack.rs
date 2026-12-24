@@ -1302,6 +1302,7 @@ pub(super) fn restore_alternative_spell_face_before_zone_delivery(
         object_id,
         Vec::new(),
         super::zones::ExitLkiScope::Latest,
+        None,
     );
     restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }
@@ -13810,6 +13811,7 @@ mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);
