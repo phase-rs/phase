@@ -384,6 +384,10 @@ impl EtaliCast {
     }
 
     fn pay_and_resolve(&mut self, spent: u32) {
+        self.pay_and_resolve_to(spent, Zone::Graveyard);
+    }
+
+    fn pay_and_resolve_to(&mut self, spent: u32, zone: Zone) {
         self.act(GameAction::PassPriority);
         let state = self.r.state();
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
@@ -401,7 +405,7 @@ impl EtaliCast {
         );
         self.r.resolve_top();
         self.assert_finished();
-        assert_eq!(self.zone(self.spell), Zone::Graveyard);
+        assert_eq!(self.zone(self.spell), zone);
     }
 
     fn zone(&self, id: ObjectId) -> Zone {
@@ -603,5 +607,83 @@ fn etali_offers_fling_with_conspire_if_simian_spirit_guide_pays_the_tax() {
         cast.pay_and_resolve(1);
         assert_eq!(cast.zone(wort), Zone::Graveyard);
         assert_eq!(cast.r.life(P1), 17);
+    }
+}
+
+// CR 702.66a: Hogaak costs {2} against the Statue and has convoke and delve. No
+// creature can be tapped, so two cards from the graveyard pay for it.
+#[test]
+fn etali_offers_hogaak_if_delve_pays_without_a_creature_to_tap() {
+    let db = shared_card_db().unwrap();
+    for cards in [2, 1] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        let delved: Vec<_> = (0..cards)
+            .map(|_| s.add_real_card(P0, BEARS, Zone::Graveyard, db))
+            .collect();
+        let mut cast = exile_with_etali(s, "Hogaak, Arisen Necropolis", &[]);
+        if cards == 1 {
+            cast.assert_finished();
+            continue;
+        }
+        cast.accept();
+        for &object_id in &delved {
+            assert_eq!(
+                cast.r.state().waiting_for,
+                WaitingFor::ManaPayment {
+                    player: P0,
+                    convoke_mode: Some(ConvokeMode::Convoke)
+                }
+            );
+            cast.act(GameAction::TapForConvoke {
+                object_id,
+                mana_type: ManaType::Colorless,
+            });
+        }
+        cast.pay_and_resolve_to(0, Zone::Battlefield);
+        for id in delved {
+            assert_eq!(cast.zone(id), Zone::Exile);
+        }
+    }
+}
+
+// CR 702.42a + CR 702.78a + CR 601.2g: Solar Tide's entwine cost is to sacrifice
+// two lands. Conspire is offered before it, so nothing asks about Thalia's {1}
+// before the payment. Evolving Wilds has no mana ability.
+#[test]
+fn etali_offers_entwined_solar_tide_with_conspire_if_simian_spirit_guide_pays_the_tax() {
+    let db = shared_card_db().unwrap();
+    for with_guide in [true, false] {
+        let mut s = GameScenario::new();
+        let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        s.add_real_card(P0, "Raiding Schemes", Zone::Battlefield, db);
+        let giant = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+        let lands = [(); 2].map(|()| s.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db));
+        let guide = with_guide.then(|| s.add_real_card(P0, GUIDE, Zone::Hand, db));
+        let mut cast = exile_with_etali(s, "Solar Tide", &[]);
+        let Some(guide) = guide else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        cast.act(GameAction::SelectModes {
+            indices: vec![0, 1],
+        });
+        let prompt = &cast.r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::PayCost {
+                player: P0, kind: PayCostKind::Sacrifice, choices, count: 2, min_count: 2, ..
+            } if choices.len() == 2 && lands.iter().all(|id| choices.contains(id))),
+            "expected the entwine cost, got {prompt:?}"
+        );
+        cast.act(GameAction::SelectCards {
+            cards: lands.to_vec(),
+        });
+        cast.activate(None, guide);
+        cast.pay_and_resolve(1);
+        for id in [lands[0], lands[1], thalia, giant] {
+            assert_eq!(cast.zone(id), Zone::Graveyard);
+        }
+        assert_eq!(cast.zone(guide), Zone::Exile);
     }
 }

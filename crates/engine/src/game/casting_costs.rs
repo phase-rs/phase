@@ -19469,7 +19469,7 @@ pub(super) fn mana_refusal_is_final(
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> bool {
     // The cast asks the planner without regard to what is held.
-    (held.is_empty() && !payment_opens_unplanned(state, player, pending))
+    (held.is_empty() && payment_asks_planner(state, player, pending))
         || (mana_sources::reserved_offer_coverage(state, player, pending.object_id, cost, held)
             == mana_sources::ManaCoverage::Complete
             && !super::casting::reserved_assignment_payable(
@@ -19484,72 +19484,128 @@ pub(super) fn mana_refusal_is_final(
             ))
 }
 
-/// CR 601.2g: whether an automatic cast of `pending` can reach its mana payment
-/// without asking the planner, so the player can pay by hand. An ordinary cast
-/// asks in [`classify_payment_route`], and about its own additional cost in
-/// [`required_declaration_offerable`]. These go straight to the payment step:
-/// convoke, improvise, waterbend, delve, assist, an announced {X}, and a cost
-/// paid together with the mana that nothing asked about.
-fn payment_opens_unplanned(state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
+/// CR 601.2g: whether an automatic cast of `pending` is known to ask the payment
+/// planner before its mana payment can open, so that a "no" reverses the cast.
+/// Only these two ways count. Any other cast may let its player pay by hand and
+/// keeps the offer.
+///
+/// - [`classify_payment_route`] asks once all other costs are paid. Convoke,
+///   improvise, waterbend, delve, assist, an announced {X} and a cost paid
+///   together with the mana open the payment without it.
+/// - [`required_declaration_offerable`] asks after the targets about the spell's
+///   required cost, with the costs of its modes and imposed ones, or about each
+///   cost it can choose from. It doesn't if X or a keyword's cost comes first.
+fn payment_asks_planner(state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
     let object_id = pending.object_id;
+    let spell = &state.objects[&object_id];
+    let keywords = super::casting::effective_spell_keywords_for(
+        state,
+        player,
+        object_id,
+        pending.casting_variant == CastingVariant::Fuse,
+    );
     if available_tap_payment(state, player, object_id, pending.casting_variant).is_some()
-        || super::casting::effective_spell_keywords_for(
-            state,
-            player,
-            object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-        .contains(&Keyword::Assist)
+        || keywords.contains(&Keyword::Assist)
         || pending_announces_x(pending)
         || has_tapped_replicate_reservation(state, pending)
         || !pending.deferred_sacrificed_permanents.is_empty()
         || pending.deferred_hand_discard_cost.is_some()
         || pending.deferred_life_gain_cost.is_some()
     {
-        return true;
+        return false;
     }
-    // The spell's own cost isn't asked about if its X is announced before the
-    // targets (Eliminate the Competition) or if conspire or casualty comes first.
-    let own_cost_unasked = (pending.ability.chosen_x.is_none()
-        && required_additional_cost_can_declare_x(state, player, object_id).is_some())
-        || (!pending.keyword_queue_before_targets
-            && !build_effective_additional_cost_queue(state, player, object_id).is_empty());
-    let own_costs: &[AbilityCost] = match &state.objects[&object_id].additional_cost {
-        Some(AdditionalCost::Required(cost)) if own_cost_unasked => std::slice::from_ref(cost),
-        Some(AdditionalCost::Choice(costs)) if own_cost_unasked => costs,
-        _ => &[],
+
+    // Eliminate the Competition announces X first, and conspire comes before
+    // Fling's sacrifice.
+    let declared_after_targets = (pending.ability.chosen_x.is_some()
+        || required_additional_cost_can_declare_x(state, player, object_id).is_none())
+        && (pending.keyword_queue_before_targets
+            || build_effective_additional_cost_queue(state, player, object_id).is_empty());
+    let own_costs_known = declared_after_targets
+        || spell
+            .additional_cost
+            .iter()
+            .flat_map(mandatory_costs)
+            .all(cost_is_paid_before_the_mana);
+
+    // The costs of modes (Solar Tide's entwine) and imposed costs join a required
+    // cost, but follow any other additional cost unasked.
+    let joins_required_cost = declared_after_targets
+        && matches!(
+            spell.additional_cost,
+            None | Some(AdditionalCost::Required(_))
+        );
+    let other_costs_known = joins_required_cost || {
+        let modes_known = if pending.ability.context.chosen_modes.is_empty() {
+            let entwine = spell.modal.as_ref().and_then(|m| m.entwine_cost.as_deref());
+            let escalate = keywords.iter().find_map(|keyword| match keyword {
+                Keyword::Escalate(cost) => Some(cost),
+                _ => None,
+            });
+            entwine
+                .into_iter()
+                .chain(escalate)
+                .all(cost_is_paid_before_the_mana)
+        } else {
+            modal_declared_non_mana_additional_cost(state, player, object_id, &pending.ability)
+                .as_ref()
+                .is_none_or(cost_is_paid_before_the_mana)
+        };
+        modes_known
+            && (!static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
+                || super::functioning_abilities::game_functioning_statics(state).all(|(_, def)| {
+                    match &def.mode {
+                        StaticMode::ImposeAdditionalCost { cost, .. } => {
+                            cost_is_paid_before_the_mana(cost)
+                        }
+                        _ => true,
+                    }
+                }))
     };
-    let parked = match &pending.additional_cost_flow {
-        Some(AdditionalCost::Required(cost)) => Some(cost),
-        _ => None,
-    };
-    own_costs
-        .iter()
-        .chain(parked)
-        .chain(&pending.deferred_required_additional_cost)
-        .any(cost_is_paid_with_the_mana)
+
+    // Costs already parked on the cast are paid without another question.
+    own_costs_known
+        && other_costs_known
+        && pending
+            .additional_cost_queue
+            .iter()
+            .map(|instance| &instance.cost)
+            .chain(&pending.additional_cost_flow)
+            .flat_map(mandatory_costs)
+            .chain(&pending.deferred_required_additional_cost)
+            .all(cost_is_paid_before_the_mana)
 }
 
-/// CR 601.2g + CR 601.2h: whether the payment step pays a part of `cost`, after
-/// the mana abilities.
-fn cost_is_paid_with_the_mana(cost: &AbilityCost) -> bool {
-    let mut found = false;
-    cost.for_each_cost_node(&mut |node| {
-        found |= match node {
-            AbilityCost::Sacrifice(_) | AbilityCost::Waterbend { .. } => true,
-            AbilityCost::Discard {
-                count,
-                filter,
-                selection,
-                self_scope,
-            } => {
-                !selection.is_chosen()
-                    || is_whole_hand_discard(count, filter, *selection, *self_scope)
-            }
-            _ => node.player_recipient_cost().is_some(),
-        };
-    });
-    found
+/// The costs of `cost` that the caster has to pay, or to choose from. An optional
+/// cost is asked about when it is offered.
+fn mandatory_costs(cost: &AdditionalCost) -> &[AbilityCost] {
+    match cost {
+        AdditionalCost::Required(cost) => std::slice::from_ref(cost),
+        AdditionalCost::Choice(costs) => costs,
+        AdditionalCost::Optional { .. } | AdditionalCost::Kicker { .. } => &[],
+    }
+}
+
+/// CR 601.2h: whether `cost` is known to be paid in full before the mana payment
+/// opens. The payment step pays a sacrifice, for example.
+fn cost_is_paid_before_the_mana(cost: &AbilityCost) -> bool {
+    match cost {
+        AbilityCost::Mana { cost } => !cost_has_x(cost),
+        AbilityCost::PayLife { .. }
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::TapCreatures { .. } => true,
+        AbilityCost::Discard {
+            count,
+            filter,
+            selection,
+            self_scope,
+        } => {
+            selection.is_chosen() && !is_whole_hand_discard(count, filter, *selection, *self_scope)
+        }
+        AbilityCost::Composite { costs } => costs.iter().all(cost_is_paid_before_the_mana),
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
