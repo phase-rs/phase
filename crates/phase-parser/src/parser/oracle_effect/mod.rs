@@ -16705,8 +16705,8 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
 
     // Digital-only Alchemy (no CR entry): dynamic "+X/+X / +X/+0, where X
     // is …" (Rothga, Bonded Engulfer; Dragonborn Immolator; Mephit's
-    // Enthusiasm). Tried before the fixed arms: disjoint (fixed deltas
-    // reject X), so existing cards are untouched.
+    // Enthusiasm). Tried before the fixed arms, whose delta grammar rejects
+    // X. Existing dynamic forms share the zero clamp.
     if let Some(effect) = try_parse_perpetual_modify_pt_dynamic(tp) {
         return Some(effect);
     }
