@@ -2776,7 +2776,7 @@ mod tests {
         count: u32,
         cost: ManaCost,
     ) -> ObjectId {
-        use engine::types::keywords::Keyword;
+        use engine::types::keywords::{Keyword, SuspendCount};
         let object_id = create_object(
             state,
             CardId(2000),
@@ -2791,7 +2791,10 @@ mod tests {
             subtypes: Vec::new(),
         };
         object.mana_cost = ManaCost::NoCost;
-        let suspend = Keyword::Suspend { count, cost };
+        let suspend = Keyword::Suspend {
+            count: SuspendCount::Fixed(count),
+            cost,
+        };
         object.keywords.push(suspend.clone());
         object.base_keywords.push(suspend);
         object_id
@@ -2994,6 +2997,7 @@ mod tests {
                             engine::types::ability::TypedFilter::creature()
                                 .controller(engine::types::ability::ControllerRef::You),
                         ),
+                        direction: engine::types::ability::TapStateChange::Tap,
                     },
                 ],
             },

@@ -7,6 +7,7 @@
 //! applies to that population, not to the parent's target.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -168,8 +169,14 @@ fn damage_from_your_own_ring_bearer_to_wraiths_is_prevented() {
 
     // Before the Ring tempts, the Wumpus is no Ring-bearer: its damage lands.
     runner.activate(wumpus, 0).resolve();
-    assert_eq!(runner.state().objects[&wraith].damage_marked, 1);
-    assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&wraith].damage_marked(Reader::Outside),
+        1
+    );
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
+        1
+    );
 
     // CR 701.54a: the Ring tempts P0, who chooses the Wumpus.
     tempt_onto(&mut runner, escape, wumpus);
@@ -178,17 +185,17 @@ fn damage_from_your_own_ring_bearer_to_wraiths_is_prevented() {
     // The quality is not player-relative, so P0's own Ring-bearer counts.
     runner.activate(wumpus, 0).resolve();
     assert_eq!(
-        runner.state().objects[&wraith].damage_marked,
+        runner.state().objects[&wraith].damage_marked(Reader::Outside),
         1,
         "the Ring-bearer's damage to the Wraith is prevented"
     );
     assert_eq!(
-        runner.state().objects[&lord].damage_marked,
+        runner.state().objects[&lord].damage_marked(Reader::Outside),
         1,
         "Lord of the Nazgûl is itself a Wraith: only the first ping landed"
     );
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         2,
         "a creature without protection still takes the damage"
     );
@@ -558,7 +565,7 @@ fn synchronized_charge_grants_every_creature_you_control_with_counters_not_only_
 
     assert_eq!(
         runner.state().objects[&target]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .sum::<u32>(),
         2,
@@ -635,7 +642,10 @@ fn a_dead_ring_bearers_trigger_cannot_target_a_wraith() {
         "the dead Ring-bearer's trigger must not target Lord of the Nazgûl: {offered:?}"
     );
     assert!(offered.contains(&TargetRef::Object(bystander)));
-    assert_eq!(runner.state().objects[&bystander].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 /// Pass priority once for whoever holds it.

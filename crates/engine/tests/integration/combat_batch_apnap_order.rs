@@ -21,6 +21,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, TargetRef};
@@ -578,7 +579,7 @@ fn redirected_recipient_reorders_outstanding_prompts_by_apnap() {
         "P1's damage redirects away; protection prevents the rest"
     );
     assert_eq!(
-        fixture.runner.state().objects[&fixture.host].damage_marked,
+        fixture.runner.state().objects[&fixture.host].damage_marked(Reader::Outside),
         0,
         "the redirected damage is prevented by the Emissary protection"
     );
@@ -704,7 +705,7 @@ fn redirected_damage_survives_original_recipient_conceding_at_replacement_pause(
     assert!(runner.state().pending_replacement.is_none());
     assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&host].damage_marked,
+        runner.state().objects[&host].damage_marked(Reader::Outside),
         2,
         "Furnace doubles 2 to 4, then Gisela prevents 2; the remaining 2 must land"
     );

@@ -25,6 +25,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{ObjectId, LEGACY_INCARNATION};
 use engine::types::keywords::{Keyword, ProtectionTarget};
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -208,6 +209,7 @@ struct EquipOutcome {
     vanguard: ObjectId,
     equip_entry: ObjectId,
     events: Vec<GameEvent>,
+    log_entries: Vec<GameLogEntry>,
 }
 
 /// P0 equips Bonesplitter onto Elite Vanguard (it resolves), then equips it
@@ -480,10 +482,10 @@ fn equip_then(change: EquipChange) -> EquipOutcome {
     );
     assert_priority(&runner, P0, "the second equip waits for both passes");
     pass(&mut runner);
-    let events = runner
+    let settled = runner
         .act(GameAction::PassPriority)
-        .expect("P1 passes priority")
-        .events;
+        .expect("P1 passes priority");
+    let events = settled.events;
     assert!(
         events.iter().any(
             |e| matches!(e, GameEvent::StackResolved { object_id, .. } if *object_id == equip_entry)
@@ -498,6 +500,7 @@ fn equip_then(change: EquipChange) -> EquipOutcome {
         vanguard,
         equip_entry,
         events,
+        log_entries: settled.log_entries,
     }
 }
 
@@ -714,6 +717,25 @@ fn equip_does_not_attach_to_a_creature_that_was_flickered() {
 
     let outcome = equip_then(EquipChange::Flickered);
     assert_equip_did_not_resolve(&outcome, "Ephemerate flickered the Bears");
+    let rows: Vec<_> = outcome
+        .log_entries
+        .iter()
+        .filter(|row| row.category == LogCategory::Stack)
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("expected exactly one equip failure row: {rows:?}");
+    };
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::CardName {
+                name: "Bonesplitter".into(),
+                object_id: outcome.blade
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
+        ]
+    );
 }
 
 /// CR 608.2b ("Other changes to the game state may cause a target to no longer

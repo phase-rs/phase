@@ -5,18 +5,20 @@ use std::sync::LazyLock;
 
 use engine::database::CardDatabase;
 use engine::game::coverage::{
-    analyze_coverage, card_face_coverage_with_subtypes, card_face_gaps, CardCoverageResult,
-    GapDetail, GapDiagnosis, ENTRY_CONSUMER_GAP, ENTRY_PROJECTION_GAP,
+    analyze_coverage, card_face_coverage, card_face_coverage_with_subtypes, card_face_gaps,
+    CardCoverageResult, GapDetail, GapDiagnosis, ENTRY_CONSUMER_GAP, ENTRY_PROJECTION_GAP,
 };
 use engine::game::deck_loading::default_scheme_deck_entries;
 use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
+use engine::types::ability::TargetFilter;
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::format::{GameFormat, SelectedFormat};
+use engine::types::triggers::TriggerMode;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
 
@@ -648,6 +650,321 @@ fn metalworker_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:dropped_qualifier"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Chromatic Orrery's `missing_effect` row is retired: its spend-as-any-color
+/// static now affects only its controller, and the engine performs every printed
+/// clause. Runtime evidence lives in `payment_surplus_certificate.rs`.
+#[test]
+fn chromatic_orrery_stale_census_row_is_retired() {
+    const KEY: &str = "chromatic orrery";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Chromatic Orrery fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    // CR 109.5: "you" is the controller, so the fixture frees nobody else's mana.
+    let [spend] = face.static_abilities.as_slice() else {
+        panic!("expected one static, got {:?}", face.static_abilities);
+    };
+    assert_eq!(spend.affected, Some(TargetFilter::Controller));
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+const SAND_SCOUT_KEY: &str = "sand scout";
+const SAND_SCOUT_ORACLE: &str = "When this creature enters, if an opponent controls more lands than you, search your library for a Desert card, put it onto the battlefield tapped, then shuffle.\nWhenever one or more land cards are put into your graveyard from anywhere, create a 1/1 red, green, and white Sand Warrior creature token. This ability triggers only once each turn.";
+
+/// Sand Scout is not in the committed fixture, so build its face through the
+/// production MTGJSON -> Oracle path from its verbatim Oracle text and printed
+/// type line ({1}{W} Creature — Human Scout, 2/2).
+fn sand_scout_face() -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let card = AtomicCard {
+        name: "Sand Scout".to_string(),
+        mana_cost: Some("{1}{W}".to_string()),
+        colors: vec!["W".to_string()],
+        color_identity: vec!["W".to_string()],
+        power: Some("2".to_string()),
+        toughness: Some("2".to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(SAND_SCOUT_ORACLE.to_string()),
+        layout: "normal".to_string(),
+        type_line: Some("Creature — Human Scout".to_string()),
+        types: vec!["Creature".to_string()],
+        subtypes: vec!["Human".to_string(), "Scout".to_string()],
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 2.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&card, None)
+}
+
+/// Sand Scout's land-to-graveyard trigger parses gap-free (same supported shape
+/// as Crawling Sensation / The Gitrog Monster / Titania, Voice of Gaea), so the
+/// historical `other` census row no longer describes the card and is retired.
+/// Runtime witness: `sand_scout_land_graveyard_token.rs`.
+#[test]
+fn sand_scout_stale_census_row_is_retired() {
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(SAND_SCOUT_KEY),
+        None,
+        "the stale row is retired"
+    );
+
+    let face = sand_scout_face();
+    let coverage = card_face_coverage(&face);
+    assert!(
+        coverage.is_supported(),
+        "Sand Scout must be fully supported, gaps: {:?}",
+        coverage.gap_handlers()
+    );
+    assert!(coverage.gaps.is_empty());
+    assert!(card_face_gaps(&face).is_empty());
+
+    let raw: Map<String, Value> = [(
+        SAND_SCOUT_KEY.to_string(),
+        serde_json::to_value(&face).unwrap(),
+    )]
+    .into_iter()
+    .collect();
+    let baseline = report(&database(&raw));
+    assert!(baseline[SAND_SCOUT_KEY].supported);
+    assert!(baseline[SAND_SCOUT_KEY].gap_details.is_empty());
+
+    let old = one_row(SAND_SCOUT_KEY, MisparseClass::Other);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[SAND_SCOUT_KEY].supported);
+    assert_eq!(handlers(&before[SAND_SCOUT_KEY]), ["Misparse:other"]);
+    assert_eq!(
+        serde_json::to_value(&before[SAND_SCOUT_KEY].parse_details).unwrap(),
+        serde_json::to_value(&baseline[SAND_SCOUT_KEY].parse_details).unwrap(),
+        "stamping the old row leaves parse_details unchanged"
+    );
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(
+        restored, raw,
+        "restoring the committed registry clears the old marker"
+    );
+}
+
+/// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
+/// Equipment, attach it to this creature.") is retired: both clauses now parse
+/// and behave per Oracle (`thieving_skydiver_kicked_steal`).
+#[test]
+fn thieving_skydiver_census_row_is_retired() {
+    const KEY: &str = "thieving skydiver";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the census row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Thieving Skydiver fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongObject);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_object"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Shoreline Looter: "draw a card. Then discard a card unless there are seven
+/// or more cards in your graveyard." The parse already draws unconditionally
+/// and gates only the discard, read as the ability resolves (CR 603.5); the
+/// Threshold ability word adds no trigger condition (CR 207.2c). Runtime
+/// evidence (six cards, seven cards, and reaching seven in response) lives in
+/// `later_instruction_unless_bindings.rs`.
+#[test]
+fn shoreline_looter_stale_census_row_is_retired() {
+    const KEY: &str = "shoreline looter";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Shoreline Looter fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Benthic Biomancer: "Whenever one or more +1/+1 counters are put on this
+/// creature, draw a card, then discard a card." The parse is a `CounterAdded`
+/// trigger on itself, filtered to +1/+1 counters, that draws and then
+/// discards. Runtime evidence (Adapt, two counters in one event, separate
+/// placements, a -1/-1 counter, counters on another creature, entering with a
+/// counter per CR 122.6) lives in `benthic_biomancer_counter_loot.rs`.
+#[test]
+fn benthic_biomancer_stale_census_row_is_retired() {
+    const KEY: &str = "benthic biomancer";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Benthic Biomancer fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::TriggerWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Showdown of the Skalds: "II, III — Whenever you cast a spell this turn, put
+/// a +1/+1 counter on target creature you control." Each chapter creates a
+/// delayed spell-cast trigger that lasts until the end of that turn. Runtime
+/// evidence (every spell that turn, none on a later turn, the watcher outliving
+/// the sacrificed Saga, an opponent's spell, and chapter I's play window) lives
+/// in `showdown_of_the_skalds_chapter_spell_watch.rs`.
+#[test]
+fn showdown_of_the_skalds_stale_census_row_is_retired() {
+    const KEY: &str = "showdown of the skalds";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Showdown of the Skalds fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongDuration);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_duration"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Jaws, Relentless Predator: "Whenever a noncreature artifact is sacrificed or
+/// destroyed, Jaws deals 1 damage to each opponent." The line now lowers to a
+/// `Sacrificed` and a `Destroyed` trigger (CR 603.2); the destroy leg used to be
+/// dropped. Runtime evidence (destroying and sacrificing Mind Stone, an
+/// opponent's Mind Stone, an artifact creature) lives in
+/// `jaws_sacrificed_or_destroyed_trigger.rs`.
+#[test]
+fn jaws_relentless_predator_census_row_is_retired() {
+    const KEY: &str = "jaws, relentless predator";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Jaws, Relentless Predator fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let modes: Vec<_> = face.triggers.iter().map(|t| t.mode.clone()).collect();
+    assert_eq!(
+        modes,
+        [
+            TriggerMode::DamageDone,
+            TriggerMode::Sacrificed,
+            TriggerMode::Destroyed
+        ]
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::TriggerWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
@@ -1408,15 +1725,13 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
     // These are spellings a user may type into a deck request, resolved by the
     // engine to the printed card; they are inputs to name resolution, not printed names.
     const PALADIN_CLAUSE: &str = "Whenever this creature attacks and isn't blocked, it assigns no combat damage this turn and defending player loses 4 life.";
-    const ANNEX_CLAUSES: [&str; 2] = [
-        "If you control a Demon, each opponent loses 2 life and you gain 2 life.",
-        "Otherwise, you lose 2 life.",
-    ];
-    let db = printed_pool(&["plains", "lim-dûl's paladin", "unholy annex"]);
+    const ROOM_CLAUSES: [&str; 1] =
+        ["When you unlock this door, manifest dread, then put three +1/+1 counters on that creature."];
+    let db = printed_pool(&["plains", "lim-dûl's paladin", "weight room"]);
 
     // Exact spelling first: the reference for the alias and composite rows.
     let exact_paladin = verdict_coverage(&db, &["Lim-Dûl's Paladin"]);
-    let exact_annex = verdict_coverage(&db, &["Unholy Annex"]);
+    let exact_room = verdict_coverage(&db, &["Weight Room"]);
     assert_census_gap(
         &db,
         unsupported_named(&exact_paladin, "Lim-Dûl's Paladin"),
@@ -1426,10 +1741,10 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
     );
     assert_census_gap(
         &db,
-        unsupported_named(&exact_annex, "Unholy Annex"),
-        "unholy annex",
-        MisparseClass::WrongPlayer,
-        &ANNEX_CLAUSES,
+        unsupported_named(&exact_room, "Weight Room"),
+        "weight room",
+        MisparseClass::WrongObject,
+        &ROOM_CLAUSES,
     );
     assert_eq!(
         exact_paladin.unsupported_cards[0].entry_names,
@@ -1437,8 +1752,8 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
         "the exact deck states its own spelling"
     );
     assert_eq!(
-        exact_annex.unsupported_cards[0].entry_names,
-        ["Unholy Annex"],
+        exact_room.unsupported_cards[0].entry_names,
+        ["Weight Room"],
         "the exact deck states its own spelling"
     );
 
@@ -1456,16 +1771,16 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
         "an alias spelling publishes the same unsupported card"
     );
     // Composite spelling: the front face names the stored face.
-    let composite = verdict_coverage(&db, &["Unholy Annex // Ritual Chamber"]);
+    let composite = verdict_coverage(&db, &["Weight Room // Moldering Gym"]);
     assert_eq!(composite.unsupported_cards.len(), 1);
     assert_eq!(
         composite.unsupported_cards[0].entry_names,
-        ["Unholy Annex // Ritual Chamber"],
+        ["Weight Room // Moldering Gym"],
         "a composite deck states its own spelling"
     );
     assert_eq!(
         without_entry_names(&composite.unsupported_cards[0]),
-        without_entry_names(&exact_annex.unsupported_cards[0]),
+        without_entry_names(&exact_room.unsupported_cards[0]),
         "a composite spelling publishes the same unsupported card"
     );
 
@@ -1494,21 +1809,21 @@ fn deck_compatibility_census_clauses_survive_alias_and_composite_spellings() {
 /// card, and that card states each requested spelling so the deck editor can
 /// key its reason lookup by the entry the user typed. The four spellings are
 /// the whole name, the spaced composite, the glued composite and the
-/// single-slash composite — the route is resolution, not layout. Ritual
-/// Chamber, the Room's other printed door, is supported, so its absence below
+/// single-slash composite — the route is resolution, not layout. Moldering
+/// Gym, the Room's other printed door, is supported, so its absence below
 /// is a budget result and not an upstream short circuit.
 #[test]
 fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() {
     // These are spellings a user may type into a deck request, resolved by the
     // engine to the printed card; they are inputs to name resolution, not printed names.
-    let db = printed_pool(&["unholy annex", "ritual chamber"]);
+    let db = printed_pool(&["weight room", "moldering gym"]);
     let spellings = [
-        "Unholy Annex",
-        "Unholy Annex // Ritual Chamber",
-        "Unholy Annex//Ritual Chamber",
-        "Unholy Annex/Ritual Chamber",
+        "Weight Room",
+        "Weight Room // Moldering Gym",
+        "Weight Room//Moldering Gym",
+        "Weight Room/Moldering Gym",
     ];
-    let deck: Vec<&str> = spellings.into_iter().chain(["Ritual Chamber"]).collect();
+    let deck: Vec<&str> = spellings.into_iter().chain(["Moldering Gym"]).collect();
     let coverage = verdict_coverage(&db, &deck);
     // Reach: the supported door resolved and counted in the same coverage.
     assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
@@ -1516,12 +1831,12 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
         !coverage
             .unsupported_cards
             .iter()
-            .any(|card| card.name == "Ritual Chamber"),
-        "Ritual Chamber is supported, so it carries no reason row"
+            .any(|card| card.name == "Moldering Gym"),
+        "Moldering Gym is supported, so it carries no reason row"
     );
     assert_eq!(coverage.unsupported_cards.len(), 1);
-    let annex = unsupported_named(&coverage, "Unholy Annex");
-    assert_eq!(annex.copies, 4, "four listing rows, one card");
+    let room = unsupported_named(&coverage, "Weight Room");
+    assert_eq!(room.copies, 4, "four listing rows, one card");
     let expected: Vec<String> = spellings
         .iter()
         .map(|spelling| spelling.to_string())
@@ -1529,7 +1844,7 @@ fn deck_compatibility_entry_names_cover_every_spelling_of_a_double_named_card() 
         .into_iter()
         .collect();
     assert_eq!(
-        annex.entry_names, expected,
+        room.entry_names, expected,
         "every requested spelling, sorted, byte-exact"
     );
 }
@@ -1658,7 +1973,7 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
         "absolving lammasu",
         "arcane adaptation",
         "gríma, saruman's footman",
-        "unholy annex",
+        "weight room",
     ];
     let mut sorted: Vec<&String> = fixture().keys().collect();
     sorted.sort();

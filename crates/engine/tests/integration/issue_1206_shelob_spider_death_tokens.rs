@@ -41,7 +41,7 @@ fn destroy_with_lethal_damage(
         .objects
         .get_mut(&object_id)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);

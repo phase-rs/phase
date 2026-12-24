@@ -2,9 +2,12 @@
 //! each turn costs {2} less to cast and can be cast as though it had flash.") and The Blue Spirit
 //! ("You may cast the first creature spell you cast each turn as though it had flash.") let only
 //! the first creature spell each turn be cast at instant speed. Both sources are built from
-//! their Oracle text so the permission comes from the parser at test time.
+//! their Oracle text so the permission comes from the parser at test time. The Teferi, Mage of
+//! Zhalfir tests cover casting: other effects that look for a card with flash outside the
+//! battlefield read only the card's own keywords today.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AdditionalCost, QuantityExpr, TargetRef};
@@ -847,6 +850,254 @@ fn teferi_mage_of_zhalfir_creature_spell_gains_the_flash_keyword() {
     assert_upkeep_cast_snapshot_flash(&mut runner, bears, true);
 }
 
+/// Priority for `caster` during P0's turn at `phase`, with Teferi, Mage of Zhalfir under
+/// `teferi`'s control if named. `setup` adds the cards; its library cards stay on top.
+fn zhalfir_board<T>(
+    phase: Phase,
+    caster: PlayerId,
+    teferi: Option<PlayerId>,
+    setup: impl FnOnce(&mut GameScenario, &CardDatabase) -> T,
+) -> (GameRunner, T) {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(phase);
+    if let Some(controller) = teferi {
+        scenario.add_creature_from_oracle(
+            controller,
+            "Teferi, Mage of Zhalfir",
+            3,
+            4,
+            TEFERI_MAGE_OF_ZHALFIR,
+        );
+    }
+    let ids = setup(&mut scenario, db);
+    for player in [P0, P0, P1, P1] {
+        scenario.add_real_card(player, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    give_priority(&mut runner, caster);
+    (runner, ids)
+}
+
+/// Passes P0's priority if `caster` is P1.
+fn give_priority(runner: &mut GameRunner, caster: PlayerId) {
+    if caster == P1
+        && matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+    {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn add_floating(runner: &mut GameRunner, player: PlayerId, color: ManaType, count: usize) {
+    for unit in floating(color, count) {
+        runner.state_mut().add_mana_to_pool(player, unit);
+    }
+}
+
+fn offered(runner: &GameRunner, spell: ObjectId) -> bool {
+    engine::ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell))
+}
+
+fn library_top(runner: &GameRunner, player: PlayerId) -> Option<ObjectId> {
+    runner.state().players[player.0 as usize]
+        .library
+        .front()
+        .copied()
+}
+
+fn has_flash_as_cast(runner: &GameRunner, spell: ObjectId) -> bool {
+    runner.state().objects[&spell]
+        .cast_spell_keywords
+        .contains(&Keyword::Flash)
+}
+
+/// `caster` controls Future Sight, with Grizzly Bears on top of their library and its mana
+/// floating.
+fn future_sight_bears(
+    phase: Phase,
+    caster: PlayerId,
+    teferi: Option<PlayerId>,
+) -> (GameRunner, ObjectId) {
+    let (runner, bears) = zhalfir_board(phase, caster, teferi, |scenario, db| {
+        scenario.add_real_card(caster, "Future Sight", Zone::Battlefield, db);
+        scenario.with_mana_pool(caster, floating(ManaType::Green, 2));
+        scenario.add_real_card(caster, "Grizzly Bears", Zone::Library, db)
+    });
+    assert_eq!(library_top(&runner, caster), Some(bears));
+    (runner, bears)
+}
+
+/// `caster` resolves Outrageous Robbery for the opponent's Grizzly Bears and has one of their
+/// own in hand, with mana for both floating. Returns the stolen Bears, then their own.
+fn robbed_bears(
+    phase: Phase,
+    caster: PlayerId,
+    teferi: PlayerId,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let opponent = if caster == P0 { P1 } else { P0 };
+    let (mut runner, (robbery, stolen, own)) =
+        zhalfir_board(phase, caster, Some(teferi), |scenario, db| {
+            scenario.with_mana_pool(caster, floating(ManaType::Black, 3));
+            (
+                scenario.add_real_card(caster, "Outrageous Robbery", Zone::Hand, db),
+                scenario.add_real_card(opponent, "Grizzly Bears", Zone::Library, db),
+                scenario.add_real_card(caster, "Grizzly Bears", Zone::Hand, db),
+            )
+        });
+    runner.cast(robbery).x(1).target_player(opponent).resolve();
+    let card = &runner.state().objects[&stolen];
+    assert_eq!((card.zone, card.owner), (Zone::Exile, opponent));
+    assert_eq!(pool(&runner, caster), 0);
+    give_priority(&mut runner, caster);
+    add_floating(&mut runner, caster, ManaType::Green, 4);
+    (runner, stolen, own)
+}
+
+// CR 108.3 + CR 702.8a: P1 owns the card on top of P1's library, so Teferi gives it flash there.
+#[test]
+fn teferi_lets_an_owned_creature_card_be_cast_from_the_library_on_an_opponents_turn() {
+    let (mut runner, bears) = future_sight_bears(Phase::Upkeep, P1, Some(P1));
+    assert!(offered(&runner, bears));
+    assert_upkeep_cast_snapshot_flash(&mut runner, bears, true);
+    assert_eq!(pool(&runner, P1), 0, "the mana cost is paid");
+    assert_ne!(library_top(&runner, P1), Some(bears));
+    runner.advance_until_stack_empty();
+    let permanent = &runner.state().objects[&bears];
+    assert_eq!(
+        (permanent.zone, permanent.controller),
+        (Zone::Battlefield, P1)
+    );
+    assert_eq!(
+        (runner.state().active_player, runner.state().phase),
+        (P0, Phase::Upkeep)
+    );
+}
+
+// CR 302.1: Future Sight changes where a creature card may be cast from, not when.
+#[test]
+fn future_sight_alone_does_not_let_a_creature_card_be_cast_on_an_opponents_turn() {
+    let (mut runner, bears) = future_sight_bears(Phase::Upkeep, P1, None);
+    assert!(!offered(&runner, bears));
+    assert!(!cast(&mut runner, bears));
+    assert_eq!(library_top(&runner, P1), Some(bears));
+    assert_eq!(pool(&runner, P1), 2);
+
+    // Reach guard: the same cards at sorcery timing.
+    let (mut runner, bears) = future_sight_bears(Phase::PreCombatMain, P0, None);
+    assert!(offered(&runner, bears));
+    assert!(cast(&mut runner, bears));
+    assert!(on_stack(&runner, bears));
+}
+
+// CR 108.3 + CR 109.5: P1 may cast the stolen Bears, but P0 owns it, so P1's Teferi gives it
+// nothing.
+#[test]
+fn teferi_gives_no_flash_to_an_opponents_card_his_controller_may_cast() {
+    let (mut runner, stolen, own) = robbed_bears(Phase::Upkeep, P1, P1);
+    assert!(!offered(&runner, stolen));
+    assert!(!cast(&mut runner, stolen));
+    assert_eq!(runner.state().objects[&stolen].zone, Zone::Exile);
+    assert_eq!(pool(&runner, P1), 4);
+
+    // Reach guard: the Bears P1 owns has flash in the same window.
+    assert_upkeep_cast_snapshot_flash(&mut runner, own, true);
+    assert_eq!(pool(&runner, P1), 2);
+}
+
+// CR 108.3 + CR 109.5: P0 casts P1's Bears, which has flash only if P1 controls Teferi.
+#[test]
+fn teferi_flash_follows_the_owner_not_the_caster() {
+    for (teferi, has_flash) in [(P0, false), (P1, true)] {
+        let (mut runner, stolen, _) = robbed_bears(Phase::PreCombatMain, P0, teferi);
+        assert!(cast(&mut runner, stolen));
+        assert!(on_stack(&runner, stolen));
+        assert_eq!(runner.state().objects[&stolen].owner, P1);
+        assert_eq!(
+            has_flash_as_cast(&runner, stolen),
+            has_flash,
+            "Teferi's controller: {teferi:?}"
+        );
+    }
+}
+
+// CR 108.2 + CR 707.12: Shiko's copy of Grizzly Bears is a spell its controller owns, but not a
+// card.
+#[test]
+fn teferi_gives_no_flash_to_a_cast_copy_of_a_card() {
+    let (mut runner, (shiko, own)) =
+        zhalfir_board(Phase::PreCombatMain, P0, Some(P0), |scenario, db| {
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+            let mana = [
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Red,
+                ManaType::White,
+            ];
+            scenario.with_mana_pool(
+                P0,
+                mana.into_iter()
+                    .flat_map(|color| floating(color, 1))
+                    .collect(),
+            );
+            (
+                scenario.add_real_card(P0, "Shiko, Paragon of the Way", Zone::Hand, db),
+                scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+            )
+        });
+    runner.cast(shiko).resolve();
+    let mut copy = None;
+    for _ in 0..24 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                runner
+                    .choose_first_legal_target()
+                    .expect("target the Bears in the graveyard");
+                continue;
+            }
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => GameAction::SelectCards {
+                cards: cards.clone(),
+            },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::Priority { .. } => {
+                let state = runner.state();
+                copy = state
+                    .stack
+                    .iter()
+                    .map(|entry| entry.id)
+                    .find(|id| state.objects.get(id).is_some_and(|spell| spell.is_copy));
+                if copy.is_some() {
+                    break;
+                }
+                GameAction::PassPriority
+            }
+            other => panic!("unexpected prompt while resolving Shiko: {other:?}"),
+        };
+        runner.act(action).expect("the action is legal");
+    }
+    let copy = copy.expect("the cast copy is on the stack");
+    let spell = &runner.state().objects[&copy];
+    assert_eq!((spell.name.as_str(), spell.owner), ("Grizzly Bears", P0));
+    assert!(!has_flash_as_cast(&runner, copy));
+
+    // Reach guard: with the copy on the stack, only flash lets P0 cast the Bears card in hand.
+    add_floating(&mut runner, P0, ManaType::Green, 2);
+    assert!(cast(&mut runner, own));
+    assert!(on_stack(&runner, copy) && on_stack(&runner, own));
+    assert!(has_flash_as_cast(&runner, own));
+}
+
 fn cast_with(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) -> bool {
     let card_id = runner.state().objects[&spell].card_id;
     runner
@@ -898,7 +1149,13 @@ fn assert_priority(runner: &GameRunner) {
 fn assert_prototyped_through_prayers(runner: &GameRunner, fleshgorger: ObjectId) {
     assert!(on_stack(runner, fleshgorger));
     let object = &runner.state().objects[&fleshgorger];
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert_eq!(
         object.mana_cost,
         ManaCost::Cost {
@@ -1468,7 +1725,7 @@ fn kick_and_resolve(runner: &mut GameRunner, gnarlid: ObjectId) {
     assert_eq!(gnarlid.zone, Zone::Battlefield);
     assert_eq!(
         gnarlid
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&2)
     );

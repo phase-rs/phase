@@ -10,6 +10,7 @@
 //! to the player is replaced (CR 510.1c + CR 702.19b).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ReplacementMode, TargetRef};
 use engine::types::actions::GameAction;
@@ -385,7 +386,11 @@ fn counters_on(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

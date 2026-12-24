@@ -13,6 +13,7 @@ use super::planechase::{
 };
 use super::triggers::process_triggers;
 use crate::database::synthesis::synthesize_planechase;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, Duration, Effect, PlayerScope, QuantityExpr, ResolvedAbility,
     RestrictionExpiry, StaticDefinition, TargetFilter, TriggerDefinition,
@@ -1230,10 +1231,10 @@ fn two_streams_anchor_statics_apply_from_command_zone() {
         Zone::Battlefield,
     );
     creature.card_types.core_types.push(CoreType::Creature);
-    creature.base_power = Some(1);
-    creature.base_toughness = Some(1);
-    creature.power = Some(1);
-    creature.toughness = Some(1);
+    creature.set_copiable_base_power(Some(1));
+    creature.set_copiable_base_toughness(Some(1));
+    creature.set_power(Some(1));
+    creature.set_toughness(Some(1));
     state.objects.insert(creature_id, creature);
     state.battlefield.push_back(creature_id);
 
@@ -1253,7 +1254,11 @@ fn two_streams_anchor_statics_apply_from_command_zone() {
 
     // Anthem: the P1 (red-waterfall) creature is +2/+0 with haste.
     let bear = state.objects.get(&creature_id).unwrap();
-    assert_eq!(bear.power, Some(3), "red-waterfall creature must get +2/+0");
+    assert_eq!(
+        bear.power(Reader::Outside),
+        Some(3),
+        "red-waterfall creature must get +2/+0"
+    );
     assert!(
         bear.has_keyword(&Keyword::Haste),
         "red-waterfall creature must gain haste"

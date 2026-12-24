@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
@@ -11,7 +12,7 @@ export function PayAmountChoiceUI() {
   const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isPayAmount = waitingFor?.type === "PayAmountChoice";

@@ -908,6 +908,16 @@ export class WasmAdapter
     }
   }
 
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    this.assertInitialized("getAiLoopKeyProposal");
+    try {
+      if (this.engine) return await this.engine.getAiLoopKeyProposal(seats);
+      return await this.fallback!.getAiLoopKeyProposal(seats);
+    } catch (err) {
+      throw await classifyEngineErrorAsync(err, this.takePanic);
+    }
+  }
+
   async getAiTacticalActionProposal(
     difficulty: string,
     playerId: number,
@@ -1565,7 +1575,9 @@ export class WasmAdapter
    * the same authoritative `validate_deck_for_format` the engine runs at game
    * creation.
    *
-   * For gate callers only (today: the P2P host's per-guest deck-kick check).
+   * For gate callers only (today: the P2P host's per-guest deck-kick check,
+   * the draft match deck check in `stores/draftStore.ts`, and the imported-deck
+   * launch format choice in `services/deckImport.ts`).
    * UI-hint callers must keep using {@link checkDeckCompatibility}: that one
    * deliberately answers "no opinion" for a Custom format, because the engine
    * genuinely cannot evaluate Custom legality yet — the honest answer for a
@@ -2023,6 +2035,7 @@ interface MainThreadFallback {
   ): Promise<ViewerTransitionSnapshot>;
   getAiActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiTacticalActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
+  getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null>;
   getAiActionProposalWithDiagnostics(
     difficulty: string,
     playerId: number,
@@ -2306,6 +2319,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     getAiTacticalActionProposal: (difficulty: string, playerId: number) =>
       enqueue(() => (wasm.get_ai_tactical_action_proposal(difficulty, playerId) ?? null) as AiActionProposal | null),
+
+    getAiLoopKeyProposal: (seats: readonly number[]) =>
+      enqueue(() => (wasm.get_ai_loop_key_proposal(Uint8Array.from(seats)) ?? null) as AiActionProposal | null),
 
     buildLlmDecisionRequest: (
       difficulty: string,

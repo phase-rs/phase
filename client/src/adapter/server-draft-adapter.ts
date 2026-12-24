@@ -38,6 +38,7 @@ import {
   type SetupFrameMessage,
 } from "../services/setupConfirmation";
 import i18n from "i18next";
+import { noteAdapterEvent } from "../animation/announcedEvents";
 import { isValidWebSocketUrl } from "../services/serverDetection";
 import { captureSubmissionArtPreferences, submitDeckList } from "../services/deckSubmission";
 import {
@@ -68,7 +69,14 @@ import type {
   DraftKind,
   SharedStackPileDecision,
 } from "./draft-adapter";
-import { draftViewPresentation, draftViewPrompt, draftViewSessionId, sameDraftPrompt } from "./draft-adapter";
+import {
+  draftViewPresentation,
+  draftViewPrompt,
+  draftViewSessionId,
+  prepareWorkspacePolicy,
+  sameDraftPrompt,
+  workspacePolicyPrepared,
+} from "./draft-adapter";
 import {
   classifyDraft27Compatibility,
   Draft27IncompatibilityError,
@@ -928,6 +936,12 @@ export class ServerDraftAdapter implements EngineAdapter {
   private listeners: ServerDraftAdapterEventListener[] = [];
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  /**
+   * The revision of the newest create, join or reconnect. Each allocates one
+   * before awaiting the workspace policy; a newer attempt or `dispose`
+   * supersedes it, and a superseded attempt never attaches.
+   */
+  private attachmentAttempt = 0;
   private _serverInfo: ServerInfo | null = null;
   /** Undefined uses the best-effort shared default; explicit providers prepare before dialing. */
   private readonly stateCodecProvider: StateCodecSessionProvider | null | undefined;
@@ -1016,6 +1030,7 @@ export class ServerDraftAdapter implements EngineAdapter {
   }
 
   private emit(event: ServerDraftAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -1301,10 +1316,36 @@ export class ServerDraftAdapter implements EngineAdapter {
 
   // ── Draft lifecycle methods ────────────────────────────────────────
 
-  async createDraft(settings: CreateDraftSettings): Promise<void> {
+  /**
+   * Prepare the draft engine's workspace policy before an attachment can
+   * deliver its first view (awaiting only while it is unprepared). The
+   * returned check is run synchronously with the attachment that follows: it
+   * confirms this attempt is still the adapter's newest (a later attempt or
+   * `dispose` supersedes it) and the caller's owner is still current. A stale attempt rejects there,
+   * before it claims a request, writes a credential or opens a socket.
+   */
+  private beginAttachmentAttempt(isOwnerCurrent?: () => boolean): {
+    prepared: Promise<void> | null;
+    assertCurrent(): void;
+  } {
+    const attempt = ++this.attachmentAttempt;
+    return {
+      prepared: workspacePolicyPrepared() ? null : prepareWorkspacePolicy(),
+      assertCurrent: () => {
+        if (attempt !== this.attachmentAttempt || (isOwnerCurrent !== undefined && !isOwnerCurrent())) {
+          throw new AdapterError("WS_CLOSED", "Draft attachment was superseded before it opened", true);
+        }
+      },
+    };
+  }
+
+  async createDraft(settings: CreateDraftSettings, isOwnerCurrent?: () => boolean): Promise<void> {
     if (!isValidWebSocketUrl(this.serverUrl)) {
       throw new AdapterError("WS_ERROR", "Invalid WebSocket URL", false);
     }
+    const attempt = this.beginAttachmentAttempt(isOwnerCurrent);
+    if (attempt.prepared) await attempt.prepared;
+    attempt.assertCurrent();
     return new Promise<void>((resolve, reject) => {
       const requestId = this.mintDraftRequestId();
       this.beginAttachment({ type: "init", init: { kind: "create", requestId, resolve, reject } }, { kind: "ready", frame: {
@@ -1400,7 +1441,11 @@ export class ServerDraftAdapter implements EngineAdapter {
     draftCode: string,
     displayName: string,
     password?: string,
+    isOwnerCurrent?: () => boolean,
   ): Promise<DraftPlayerView> {
+    const attempt = this.beginAttachmentAttempt(isOwnerCurrent);
+    if (attempt.prepared) await attempt.prepared;
+    attempt.assertCurrent();
     return new Promise<DraftPlayerView>((resolve, reject) => {
       if (!this.claimDraftAction("JoinDraft", resolve, reject, "AwaitingReply", null)) return;
 
@@ -2279,7 +2324,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       events: data.events ?? [],
       log_entries: data.log_entries,
       // A reply older than the applied revision is not applied: the board read is a newer one.
-      ...(regresses ? { delivery: "advanced" as const } : {}),
+      ...(regresses ? { delivery: "advanced" as const, stale: true as const } : {}),
     });
     this.emit({ type: "actionPendingChanged", pending: false });
   }
@@ -3090,7 +3135,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           const stale = this.takeSubmission(sourceSocket, msg.command_id);
           if (stale) {
             // The cached board is newer than this frame's: not this command's pair.
-            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced" });
+            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced", stale: true });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
           break;
@@ -3431,7 +3476,19 @@ export class ServerDraftAdapter implements EngineAdapter {
    * stored `credential`; one already holding a different seat refuses it
    * before opening anything.
    */
-  async reconnectDraft(credential?: NativeDraftCredential): Promise<void> {
+  async reconnectDraft(credential?: NativeDraftCredential, isOwnerCurrent?: () => boolean): Promise<void> {
+    // The seat checks need nothing prepared: refuse at once, as before.
+    const heldSeat = this.draftCode !== null || this.draftToken !== null;
+    if (credential && heldSeat
+      && (this.draftCode !== credential.draftCode || this.draftToken !== credential.playerToken)) {
+      throw new AdapterError("PHASE_ERROR", "This adapter holds a different draft seat", false);
+    }
+    if (!(credential ?? (this.draftCode && this.draftToken))) {
+      throw new AdapterError("WS_ERROR", "No draft session to reconnect to", false);
+    }
+    const attempt = this.beginAttachmentAttempt(isOwnerCurrent);
+    if (attempt.prepared) await attempt.prepared;
+    attempt.assertCurrent();
     if (credential) {
       if (this.draftCode === null && this.draftToken === null) {
         this.draftCode = credential.draftCode;
@@ -3540,6 +3597,7 @@ export class ServerDraftAdapter implements EngineAdapter {
 
   dispose(): void {
     this.disposed = true;
+    this.attachmentAttempt += 1;
     if (this.pingInterval) {
       clearInterval(this.pingInterval);
       this.pingInterval = null;

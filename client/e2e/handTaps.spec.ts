@@ -137,6 +137,12 @@ async function sweepHand(page: Page) {
     let tappable = 0;
     let highest: { x: number; y: number; id: string } | undefined;
     const unseen = new Set<string>();
+    // The slim bar's glass runs over the hand's lower edge (the approved bar, served as 6183): the cards show through it,
+    // and a tap there belongs to the bar. What a card owes a finger is its visible part above the bar's top edge.
+    const bar = document.querySelector("[data-player-bar-slot]");
+    const row = document.querySelector("[data-two-mains]");
+    const barTop = bar ? Math.min(bar.getBoundingClientRect().top, row?.getBoundingClientRect().top ?? Infinity) : Infinity;
+    const above = new Map<string, number>();
     const wrong = new Set<string>();
     const overlapped = new Set<string>();
     for (const [x, y, card] of points) {
@@ -148,6 +154,7 @@ async function sweepHand(page: Page) {
       }
       if (taken) {
         tappable++;
+        if (y < barTop) above.set(card.dataset.objectId ?? "", (above.get(card.dataset.objectId ?? "") ?? 0) + 1);
         // A finger is not a pixel: a touch screen snaps a tap near an edge to the neighbouring card.
         const solid = card.matches("[data-hand-card]") && [[-12, 0], [12, 0], [0, 12], [0, -2]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest(fan) === card);
         if (card.matches("[data-zone-fan-card]") && cards.some((other) => {
@@ -161,11 +168,15 @@ async function sweepHand(page: Page) {
       // A control inside a scaled rail can reach a fraction of a pixel past its buttons: that is the button's edge, not an empty box.
       if (hit && Array.from(hit.querySelectorAll("button"), (button) => button.getBoundingClientRect())
         .some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1)) continue;
+      if (bar && hit && (bar.contains(hit) || row?.contains(hit))) continue;
       let node = hit;
       while (node && !node.contains(card) && !paints(node)) node = node.parentElement;
       if (!node || node.contains(card)) unseen.add(`${hit?.tagName.toLowerCase()}.${hit?.getAttribute("class")}`.slice(0, 120));
     }
-    return { tappable, highest, unseen: [...unseen], wrong: [...wrong], overlapped: [...overlapped].sort() };
+    // With a bar, every hand card must take taps on a real stretch of itself above the bar (8 probes 4px apart is 32px of it).
+    const hand = cards.filter((card) => card.matches("[data-hand-card]")).map((card) => card.dataset.objectId ?? "");
+    const barred = bar ? hand.filter((id) => (above.get(id) ?? 0) < 8) : [];
+    return { tappable, highest, unseen: [...unseen], wrong: [...wrong], overlapped: [...overlapped].sort(), barred };
   });
 }
 
@@ -200,9 +211,10 @@ for (const size of sizes.filter((entry) => process.env.PHASE_E2E_FULL || default
 
     test(`every part of ${size.hand} hand cards that shows takes the tap`, async ({ page }) => {
       await loadBoard(page, size.hand, size.seats);
-      const { tappable, highest, unseen, wrong } = await sweepHand(page);
+      const { tappable, highest, unseen, wrong, barred } = await sweepHand(page);
       expect(wrong).toEqual([]);
       expect(unseen).toEqual([]);
+      expect(barred, "hand cards with under 8 tap probes above the bar").toEqual([]);
       expect(tappable).toBeGreaterThan(500);
       await expectRailButtonsTappable(page);
 
@@ -256,7 +268,9 @@ test.describe("the rail keeps its own taps, desktop", () => {
     await page.mouse.down();
     await page.mouse.move(from.x - 200, from.y - 100, { steps: 10 });
     await page.mouse.up();
-    await expect.poll(async () => Math.round(before.x - (await rail.boundingBox())!.x)).toBeGreaterThan(150);
+    // The drag from the corner grows the rail by 1.56x about its right edge, so its left edge travels 0.56 of its width.
+    // Main's rail is 344px wide at 1920 (191px of travel); the approved panel beside the slim bar (6170, 6183) is 200px (111px).
+    await expect.poll(async () => Math.round(before.x - (await rail.boundingBox())!.x)).toBeGreaterThan(100);
   });
 });
 
@@ -304,19 +318,18 @@ for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1
       });
       expect(Object.keys(shared), "faces overlap with each kind on top").toEqual(expect.arrayContaining(["hand", "wing"]));
       const touches = await page.context().newCDPSession(page);
-      // A real hold at a shared point previews the card painted on top there. A hand card's preview closes on release; a wing card's
-      // stays until the next gesture.
-      for (const [points, closes] of [[shared.hand, true], [shared.wing, false]] as const) {
+      // A real hold at a shared point previews the card painted on top there, and either kind closes on release: the holder owns
+      // the hold, so no second gesture is needed to dismiss it.
+      for (const points of [shared.hand, shared.wing]) {
         const point = points[Math.floor(points.length / 2)];
         await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
         const preview = page.locator("[data-card-preview]").first();
         await expect(preview).toBeVisible();
         expect(await preview.innerHTML()).toContain(point.name.trim().split(/\n|\{/)[0].slice(0, 12));
         await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        if (closes) await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
       }
       // And a drag that starts on the shared point of the wing completes over the hand: the card is cast.
-      // (On a fresh board: the first touch after a wing preview only closes it.)
       await loadBoard(page, 7, 2, true);
       await page.waitForTimeout(1000);
       const from = shared.wing[Math.floor(shared.wing.length / 2)];
@@ -367,7 +380,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         return [];
       }));
     // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
-    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^Pass turn$/];
+    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^End turn$/];
     let shared = await readShared();
     await expect.poll(async () => {
       shared = await readShared();
@@ -378,7 +391,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
 
     // And they act: a real tap at the shared point of each control opens or switches what it should.
     const at = (pattern: RegExp) => shared.find((entry) => pattern.test(entry.name))!;
-    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^Pass turn$/);
+    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^End turn$/);
     const modeChip = page.getByRole("button", { name: /^Priority control/ });
     await page.touchscreen.tap(mode.x, mode.y);
     await expect(modeChip).toHaveAttribute("aria-expanded", "true");
@@ -389,7 +402,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     await page.touchscreen.tap(manual.x, manual.y);
     await expect.poll(() => manualButton.getAttribute("aria-pressed")).not.toBe(before);
     await page.touchscreen.tap(pass.x, pass.y);
-    await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "End turn", exact: true })).toHaveCount(0);
     await page.touchscreen.tap(drawer.x, drawer.y);
     await expect(page.getByText("Hand (12)", { exact: true })).toBeVisible();
   });
@@ -431,5 +444,23 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       await press();
       await expect(page.locator("body")).toHaveAttribute("data-pressed", "card");
     });
+
+    if (!touch) {
+      test("the slim HUD plate takes nothing while gated, and works again after", async ({ page }) => {
+        await loadBoard(page, 7);
+        const grid = page.locator("[data-board-grid]");
+        const plate = page.locator("[data-board-grid] [data-player-bar-slot] [data-hud-plate]");
+        const box = (await plate.boundingBox())!;
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const takesPointer = () => page.evaluate(({ x, y }) =>
+          Boolean(document.elementFromPoint(x, y)?.closest("[data-hud-plate]")), at);
+
+        expect(await takesPointer()).toBe(true);
+        await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+        expect(await takesPointer()).toBe(false);
+        await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+        expect(await takesPointer()).toBe(true);
+      });
+    }
   });
 }

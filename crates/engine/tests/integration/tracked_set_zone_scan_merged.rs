@@ -14,6 +14,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     CardPlayMode, CastingPermission, Duration, Effect, TargetFilter, ThisWayCause,
@@ -1108,7 +1109,7 @@ fn black_widow_grant_reaches_only_the_exiled_nonland_card() {
     );
     assert_eq!(
         state.objects[&widow]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

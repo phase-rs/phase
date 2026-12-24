@@ -18,6 +18,7 @@
 //! - CR 608.2d / the printed ruling → with all ten on it the ability still
 //!   triggers, and places nothing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::keywords::KeywordKind;
@@ -75,7 +76,7 @@ fn counters_after_begin_combat(preset: &[CounterType]) -> HashMap<CounterType, u
         .objects
         .get(&giant)
         .expect("Giant stays on the battlefield")
-        .counters
+        .counters(Reader::Outside)
         .iter()
         .filter(|(_, count)| **count > 0)
         .map(|(kind, count)| (kind.clone(), *count))

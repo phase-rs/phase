@@ -23,6 +23,7 @@
 //! CR 613.7: continuous type-change from a static ability (timestamp/layers).
 //! CR 702.12: indestructible.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::layers::evaluate_layers;
@@ -71,12 +72,12 @@ fn gideon_blackblade_is_turn_conditional_creature() {
         obj.card_types.supertypes = vec![Supertype::Legendary];
         obj.card_types.subtypes = vec!["Gideon".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(4);
+        obj.set_loyalty(Some(4));
     }
 
     // ----- Assertion 3: the static parsed (not dropped to Unimplemented) -----
@@ -117,9 +118,13 @@ fn gideon_blackblade_is_turn_conditional_creature() {
         "Gideon must remain a Planeswalker (CR 205.1b 'still a planeswalker'), got {:?}",
         obj.card_types.core_types
     );
-    assert_eq!(obj.power, Some(4), "Gideon's animated power must be 4");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(4),
+        "Gideon's animated power must be 4"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(4),
         "Gideon's animated toughness must be 4"
     );

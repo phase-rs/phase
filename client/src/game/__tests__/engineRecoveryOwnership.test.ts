@@ -359,14 +359,14 @@ describe("a choice that finds the engine lost goes to recovery", () => {
     expect(reasons).toEqual(["interaction"]);
   });
 
-  it("restores the save for a lost direct store dispatch and never replays it", async () => {
+  it("restores the save for a lost action and never replays it", async () => {
     const trusted = board(3);
     save("mode", trusted);
     const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockRejectedValue(lost());
     const adapter = buildEngineAdapterMock(trusted, { submitAction });
     seat(adapter, "mode", board(5), 50);
 
-    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+    await expect(dispatchAction(pass)).resolves.toBeUndefined();
 
     expect(submitAction).toHaveBeenCalledOnce();
     expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
@@ -391,24 +391,24 @@ describe("a choice that finds the engine lost goes to recovery", () => {
     });
     seat(adapter, "snapshot", board(5), 60);
 
-    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+    await expect(dispatchAction(pass)).resolves.toBeUndefined();
 
     expect(submitAction).toHaveBeenCalledOnce();
     expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
     expect(useGameStore.getState().gameState?.turn_number).toBe(3);
   });
 
-  it("shows the reload prompt when the direct dispatch's restore fails", async () => {
+  it("shows the reload prompt when the action's restore fails", async () => {
     const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockRejectedValue(lost());
     const adapter = buildEngineAdapterMock(board(5), { submitAction });
     seat(adapter, "no-save", board(5));
     const reasons: string[] = [];
     const off = onEngineLost((event) => reasons.push(event.reason));
 
-    await expect(useGameStore.getState().dispatch(pass)).resolves.toEqual([]);
+    await expect(dispatchAction(pass)).rejects.toThrow("engine state lost");
     off();
 
-    expect(reasons).toEqual(["dispatch"]);
+    expect(reasons).toEqual(["submitAction"]);
   });
 });
 
@@ -423,7 +423,7 @@ describe("a recovery overlapping a restore, an import or leaving the game", () =
       submitAction: vi.fn(() => new Promise<SubmitResult>((_, reject) => { fail = reject; })),
     });
     seat(adapter, "late", board(5));
-    const dispatching = useGameStore.getState().dispatch(pass);
+    const dispatching = dispatchAction(pass);
     await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
     // The debug panel's restore keeps the adapter and the generation.
@@ -431,7 +431,7 @@ describe("a recovery overlapping a restore, an import or leaving the game", () =
     // The held error finally comes back, after the restore.
     fail(lost());
 
-    await expect(dispatching).resolves.toEqual([]);
+    await expect(dispatching).resolves.toBeUndefined();
     expect(adapter.restoreState).toHaveBeenCalledOnce();
     expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
     expect(useGameStore.getState().gameState?.turn_number).toBe(7);
@@ -603,28 +603,28 @@ describe("a request, a takeover and a recovery that overlap", () => {
     return { recovery, release: hold.resolve };
   }
 
-  it("publishes nothing from a direct dispatch that spans a checkpoint restore", async () => {
+  it("publishes nothing from an action that spans a checkpoint restore", async () => {
     const checkpoint = board(7);
     const result = deferred<SubmitResult>();
     const adapter = buildEngineAdapterMock(checkpoint, {
       submitAction: vi.fn(() => result.promise),
     });
     seat(adapter, "spans", board(5));
-    const dispatching = useGameStore.getState().dispatch(pass);
+    const dispatching = dispatchAction(pass);
     await vi.waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
 
     // The debug panel's restore keeps the adapter and the generation.
     await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
     result.resolve({ events: [SENTINEL_EVENT] });
 
-    await expect(dispatching).resolves.toEqual([]);
+    await expect(dispatching).resolves.toBeUndefined();
     const after = useGameStore.getState();
     expect(after.events).toEqual([]);
     expect(after.stateHistory).toEqual([]);
     expect(after.gameState?.turn_number).toBe(7);
   });
 
-  it("drops a lost-state error from a direct dispatch whose session moved on, instead of throwing it", async () => {
+  it("drops a lost-state error from an action whose session moved on, instead of throwing it", async () => {
     const failRead = controlled<EngineSnapshot>();
     let reads = 0;
     const adapter = buildEngineAdapterMock(board(5), {
@@ -634,12 +634,12 @@ describe("a request, a takeover and a recovery that overlap", () => {
       }))),
     });
     seat(adapter, "moved", board(5), 130);
-    const dispatching = useGameStore.getState().dispatch(pass);
+    const dispatching = dispatchAction(pass);
     await vi.waitFor(() => expect(adapter.getSnapshot).toHaveBeenCalledOnce());
 
     useGameStore.setState({ gameSessionGeneration: 131 });
     failRead.reject(lost());
-    await expect(dispatching).resolves.toEqual([]);
+    await expect(dispatching).resolves.toBeUndefined();
     expect(adapter.restoreState).not.toHaveBeenCalled();
   });
 

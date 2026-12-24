@@ -48,12 +48,14 @@ use crate::types::zones::Zone;
 /// beside the other copy accessors so AI policies ask that single authority
 /// instead of re-deriving a battlefield scan.
 pub use crate::game::engine_replacement::find_copy_targets;
+pub use crate::game::period_confirm::{DefuseBudget, Performability, PeriodVerdict};
 pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
     balanced_pile_partition, candidate_actions, candidate_actions_broad, candidate_actions_exact,
-    candidate_actions_with_probe, retarget_actions, ActionMetadata, CandidateAction, TacticalClass,
-    DISTINCT_NAME_CANDIDATE_CAP,
+    candidate_actions_with_probe, preview_announced_division_score, retarget_actions,
+    ActionMetadata, CandidateAction, TacticalClass, DISTINCT_NAME_CANDIDATE_CAP,
+    MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 pub use combat_withdrawal::{
     activation_may_yield_combat_withdrawal, combat_withdrawal_fact_for_current_target,
@@ -141,32 +143,40 @@ pub fn validated_candidate_actions_for_semantic_owner(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let mut actions = pipeline.apply(
-        state,
-        candidates::candidate_actions_for_semantic_owner_with_probe(state, semantic_owner, None),
-    );
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let mut actions = pipeline.apply(
+            state,
+            candidates::candidate_actions_for_semantic_owner_with_probe(
+                state,
+                semantic_owner,
+                None,
+            ),
+        );
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 pub fn validated_candidate_actions_with_probe(
     state: &GameState,
     probe: Option<&crate::game::casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let candidates = {
-        let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
-            crate::game::perf_counters::LegalityClonePhase::Generation,
-        );
-        candidate_actions_with_probe(state, probe)
-    };
-    let mut actions = pipeline.apply_with_probe(state, candidates, probe);
-    // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
-    // iteration order leaking into AI tie-breaking downstream. Ordered via the
-    // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let candidates = {
+            let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
+                crate::game::perf_counters::LegalityClonePhase::Generation,
+            );
+            candidate_actions_with_probe(state, probe)
+        };
+        let mut actions = pipeline.apply_with_probe(state, candidates, probe);
+        // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
+        // iteration order leaking into AI tie-breaking downstream. Ordered via the
+        // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 /// CR 701.23a + CR 608.2c: A `SelectCards` answering a library search is legal
@@ -1020,6 +1030,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        ..
                     },
                 choices,
                 ..
@@ -1040,6 +1051,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        ..
                     },
                 choices,
                 count,
@@ -1073,19 +1085,26 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
-            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+            selection_mismatch(chosen, cards, exact)
+                || (*up_to && chosen.len() > *count)
+                || (*up_to && chosen.len() < *min_count)
         }
         // Turtle Team-Up: like DiscardChoice, plus the contribution floor
         // (Krang's minimum) when `up_to`.
@@ -1176,12 +1195,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (
@@ -1623,6 +1637,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -1873,8 +1888,258 @@ pub fn shortened_priority_state(
     })
 }
 
-/// The place an AI responder shortens at: one repetition, so the proposer sees their loop land
-/// before the AI answers it (a play-style choice, not a rule).
+/// CR 732.2b: whether the proposer of the sequence `window`'s responder window offers can still
+/// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
+/// `RespondToShortcut` window.
+pub fn period_performability(
+    window: &GameState,
+    frame: &GameState,
+    budget: &mut DefuseBudget,
+) -> Option<Performability> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    Some(crate::game::period_confirm::performability(
+        window,
+        frame,
+        &proposal.period,
+        proposal.proposer,
+        budget,
+    ))
+}
+
+/// CR 732.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
+/// the seat that answers there, and who performs the proposed sequence after its answer.
+#[derive(Debug, Clone)]
+pub struct ZeroPlace {
+    pub shorten: GameAction,
+    pub place: GameState,
+    pub seat: PlayerId,
+    pub stop: ZeroPlaceStop,
+}
+
+/// One answer at a zero place: its actions from the place frame, the state where its seat next
+/// holds priority, and the stack entries in that state the place frame did not hold.
+#[derive(Debug, Clone)]
+pub struct ZeroPlaceAnswer {
+    pub actions: Vec<GameAction>,
+    pub end: GameState,
+    pub entries: Vec<ObjectId>,
+}
+
+/// Who performs the proposed sequence, and how far the stack settles before it is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroPlaceStop {
+    /// CR 732.2a: a recorded period, its plays made above `floor`.
+    Loop { proposer: PlayerId, floor: usize },
+    /// The pre-cast route, performed by resolving the offer's spell.
+    Precast { caster: PlayerId },
+}
+
+impl ZeroPlaceStop {
+    pub fn holder(self) -> PlayerId {
+        match self {
+            ZeroPlaceStop::Loop { proposer, .. } => proposer,
+            ZeroPlaceStop::Precast { caster } => caster,
+        }
+    }
+
+    /// CR 117.3b + CR 117.3d: a priority the holder holds with none of `entries` on the stack, and
+    /// for a period, the stack no higher than its floor (CR 405.5).
+    pub fn settled(self, state: &GameState, entries: &[ObjectId]) -> bool {
+        let floor_ok = match self {
+            ZeroPlaceStop::Loop { floor, .. } => state.stack.len() <= floor,
+            ZeroPlaceStop::Precast { .. } => true,
+        };
+        state.waiting_for
+            == WaitingFor::Priority {
+                player: self.holder(),
+            }
+            && floor_ok
+            && !state.stack.iter().any(|entry| entries.contains(&entry.id))
+    }
+}
+
+/// How many of the seat's prompts an answer may answer after its first action.
+const ANSWER_PROMPT_LIMIT: usize = 8;
+
+/// CR 732.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
+/// or the breakpoint the live pre-cast offer issued to `seat` (every pre-cast breakpoint precedes
+/// the route). `None` for any other window.
+pub fn zero_place_shorten(
+    window: &GameState,
+    seat: PlayerId,
+) -> Option<(GameAction, ZeroPlaceStop)> {
+    match &window.waiting_for {
+        WaitingFor::RespondToShortcut {
+            player, proposal, ..
+        } if *player == seat && proposal.shortening_places().contains(&0) => Some((
+            GameAction::RespondToShortcut {
+                response: crate::analysis::loop_check::ShortcutResponse::Shorten {
+                    at_iteration: 0,
+                },
+            },
+            ZeroPlaceStop::Loop {
+                proposer: proposal.proposer,
+                floor: proposal.period.floor(),
+            },
+        )),
+        WaitingFor::RespondToPrecastCopyShortcut { player, epoch, .. } if *player == seat => {
+            let offer = window.precast_shortcut_runtime.offer.as_ref()?;
+            let breakpoint = offer.breakpoints.iter().find(|b| b.owner == seat)?;
+            Some((
+                GameAction::PrecastCopyShortcut {
+                    epoch: *epoch,
+                    response: crate::types::actions::PrecastCopyShortcutResponse::Shorten {
+                        breakpoint_id: breakpoint.id,
+                    },
+                },
+                ZeroPlaceStop::Precast {
+                    caster: offer.caster,
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// CR 732.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
+/// it reaches; [`ZeroPlace::first_answer`] searches its answers.
+pub fn zero_place(window: &GameState, seat: PlayerId) -> Option<ZeroPlace> {
+    let (shorten, stop) = zero_place_shorten(window, seat)?;
+    let place = shortened_priority_state(window, seat, &shorten)?;
+    Some(ZeroPlace {
+        shorten,
+        place,
+        seat,
+        stop,
+    })
+}
+
+/// Admits the options of a state the zero-place search expands.
+type AnswerAdmit<'a> = dyn FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction> + 'a;
+/// Accepts an answer the zero-place search reaches, spending from the search's budget.
+type AnswerProof<'a> = dyn FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool + 'a;
+
+impl ZeroPlace {
+    /// CR 732.2b + CR 732.2c: the first answer at the place, searched depth first, that `proven`
+    /// accepts: a priority action other than the pass and a mana ability, then each option at each
+    /// of the seat's prompts that follow, up to the seat's next priority (CR 117.3c); `admit`
+    /// filters the options of every state expanded, the place included.
+    /// Each state expanded and each option applied spends one trial of `budget`, which `proven`
+    /// shares; once a trial is refused the search ends with `None`.
+    pub fn first_answer(
+        &self,
+        budget: &mut DefuseBudget,
+        mut admit: impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
+        mut proven: impl FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool,
+    ) -> Option<ZeroPlaceAnswer> {
+        let _probe = crate::game::engine::SimulationProbeGuard::enter();
+        match self.search(
+            self.place.clone(),
+            Vec::new(),
+            budget,
+            &mut admit,
+            &mut proven,
+        ) {
+            std::ops::ControlFlow::Break(found) => found,
+            std::ops::ControlFlow::Continue(()) => None,
+        }
+    }
+
+    /// Searches on from `state`, which the answer `actions` reached; `Break(None)` once the budget
+    /// refuses a trial. A path reaching another seat's decision is no answer.
+    fn search(
+        &self,
+        state: GameState,
+        actions: Vec<GameAction>,
+        budget: &mut DefuseBudget,
+        admit: &mut AnswerAdmit<'_>,
+        proven: &mut AnswerProof<'_>,
+    ) -> std::ops::ControlFlow<Option<ZeroPlaceAnswer>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let at_place = actions.is_empty();
+        if !at_place {
+            if state.waiting_for == (WaitingFor::Priority { player: self.seat }) {
+                let entries = (state.stack.iter())
+                    .map(|entry| entry.id)
+                    .filter(|id| !self.place.stack.iter().any(|entry| entry.id == *id))
+                    .collect();
+                let answer = ZeroPlaceAnswer {
+                    actions,
+                    end: state,
+                    entries,
+                };
+                return if proven(&answer, budget) {
+                    Break(Some(answer))
+                } else {
+                    Continue(())
+                };
+            }
+            if actions.len() > ANSWER_PROMPT_LIMIT
+                || state.waiting_for.acting_player() != Some(self.seat)
+            {
+                return Continue(());
+            }
+        }
+        if !budget.spend() {
+            return Break(None);
+        }
+        let options: Vec<CandidateAction> = validated_candidate_actions(&state)
+            .into_iter()
+            .filter(|candidate| {
+                if at_place {
+                    candidate.action != GameAction::PassPriority
+                        && !activates_mana_ability(&state, &candidate.action)
+                } else {
+                    candidate.action != GameAction::CancelCast
+                }
+            })
+            .collect();
+        for option in admit(&state, options).into_iter().map(|c| c.action) {
+            if !budget.spend() {
+                return Break(None);
+            }
+            let mut next = state.clone();
+            if crate::game::engine::apply_as_current_for_simulation(&mut next, option.clone())
+                .is_ok()
+            {
+                let mut longer = actions.clone();
+                longer.push(option);
+                self.search(next, longer, budget, admit, proven)?;
+            }
+        }
+        Continue(())
+    }
+}
+
+/// CR 732.2a: the proposer's recorded answer to the prompt `state` holds, when the prompt admits
+/// it; `None` unless `window` is a `RespondToShortcut` window.
+pub fn recorded_answer(window: &GameState, state: &GameState) -> Option<GameAction> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    let legal = legal_actions(state);
+    proposal
+        .period
+        .proposer_answers(proposal.proposer, state)
+        .find(|action| legal.contains(action))
+}
+
+/// Whether, at `frame`, the spell `window` offers has left the stack or its caster has lost the
+/// last matching magecraft observer. Without the observer the spell can still be copied, but the
+/// copies no longer drain. `false` without a live offer.
+pub fn precast_defused(window: &GameState, frame: &GameState) -> bool {
+    let Some(offer) = window.precast_shortcut_runtime.offer.as_ref() else {
+        return false;
+    };
+    !frame.stack.iter().any(|entry| entry.id == offer.spell_id)
+        || !crate::game::precast_copy_shortcut::has_fixed_magecraft_observer(frame, offer.caster)
+}
+
+/// The place an AI responder shortens at when it proves no stop at its zero place: one
+/// repetition, so the proposer sees their loop land before the AI answers it (a play-style
+/// choice, not a rule).
 pub const AI_SHORTEN_PLACE: u32 = 1;
 
 fn auto_passes_initial_priority_by_default(state: &GameState) -> bool {
@@ -2627,6 +2892,15 @@ fn with_flat_legal_actions<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        with_flat_legal_actions_inner(state, finish)
+    })
+}
+
+fn with_flat_legal_actions_inner<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -3066,7 +3340,14 @@ fn collect_activation_block_reasons_for_object(
 /// hand stays private; graveyard and exile sources can authorize another seat.
 ///
 /// Bounded by [`MAX_ACTIVATION_BLOCK_TOTAL`]. Returns a map, never a `Result`.
+/// Runs in one shared untap-witness search budget/memo scope so a display
+/// refresh cannot repeat the bounded BFS per ability outside the legal-action
+/// snapshot's scope.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
+}
+
+fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     // CR 117.1b: only actionable at priority.
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
@@ -5327,6 +5608,62 @@ mod tests {
         }
     }
 
+    /// An up-to `DiscardChoice` over two cards with floor `min_count`.
+    fn up_to_discard_prompt(min_count: usize, cards: Vec<ObjectId>) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
+    #[test]
+    fn floored_discard_choice_candidates_and_validity_honor_min_count() {
+        let mut state = GameState::new_two_player(42);
+        let a = create_object(&mut state, CardId(1), PlayerId(0), "A".into(), Zone::Hand);
+        let b = create_object(&mut state, CardId(2), PlayerId(0), "B".into(), Zone::Hand);
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => Some(cards),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.waiting_for = up_to_discard_prompt(1, vec![a, b]);
+        let floored = selections(&state);
+        assert!(!floored.is_empty(), "the floored prompt has candidates");
+        assert!(
+            floored.iter().all(|cards| !cards.is_empty()),
+            "no empty selection below the floor: {floored:?}"
+        );
+        assert!(floored.iter().any(|cards| cards.len() == 2));
+        let empty = GameAction::SelectCards { cards: vec![] };
+        assert!(cheap_reject_candidate(&state, &empty));
+        assert!(!cheap_reject_candidate(
+            &state,
+            &GameAction::SelectCards { cards: vec![a] }
+        ));
+
+        state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
+        assert!(selections(&state).iter().any(|cards| cards.is_empty()));
+        assert!(!cheap_reject_candidate(&state, &empty));
+    }
+
     #[test]
     fn search_guards_share_distinct_subset_and_count_boundaries() {
         let mut state = GameState::new_two_player(42);
@@ -5447,6 +5784,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5498,6 +5836,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5673,14 +6012,16 @@ mod tests {
             "Extracted helper must ignore standalone mana abilities"
         );
 
+        use crate::game::game_object::ObjectIncarnationRefExt;
         use crate::types::ability::KeywordAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
         state.stack.push_back(StackEntry {
             id: ObjectId(100),
             source_id: land,
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: land,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&land]),
                     paid_creature_ids: Vec::new(),
                 },
             },

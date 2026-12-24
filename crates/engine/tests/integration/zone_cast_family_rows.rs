@@ -1,6 +1,7 @@
 //! Cast and zone-ledger writes journaled as resolved commands, re-applied from the journal.
 
 use engine::analysis::repetition_delta::slice_between;
+use engine::game::object_reads::Reader;
 use engine::game::period_batch::apply_slice;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1001,7 +1002,9 @@ fn a_copied_counter_keeper_keeps_its_counters_as_it_dies() {
         .iter()
         .any(|definition| keeps_counters(&definition.mode)));
     assert_eq!(
-        copy.counters.get(&CounterType::Plus1Plus1).copied(),
+        copy.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1)
     );
 
@@ -1025,14 +1028,14 @@ fn a_copied_counter_keeper_keeps_its_counters_as_it_dies() {
     let end = runner.state().clone();
     assert_eq!(
         end.objects[&spark]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)
     );
     assert_eq!(
-        reapplied(&start, &end).objects[&spark].counters,
-        end.objects[&spark].counters
+        reapplied(&start, &end).objects[&spark].counters(Reader::Outside),
+        end.objects[&spark].counters(Reader::Outside)
     );
 }
 
@@ -1491,7 +1494,10 @@ fn a_mutated_pile_component_forgets_its_cast_as_it_dies() {
     assert_eq!(card.colors_spent_to_cast.green, 0);
     assert_eq!(card.mana_spent_to_cast_amount, 0);
     assert_eq!(
-        (card.layer_base_power, card.layer_base_toughness),
+        (
+            card.layer_base_power(Reader::Outside),
+            card.layer_base_toughness(Reader::Outside)
+        ),
         (Some(4), Some(4))
     );
 }

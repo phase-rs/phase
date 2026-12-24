@@ -24,6 +24,7 @@
 //! stash a fixture would carry a state production never has.
 
 use engine::game::morph::apply_face_down_creature_characteristics;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::snapshot_object_base_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::FaceDownProfile;
@@ -123,7 +124,7 @@ fn bile_blight_spares_a_nameless_sibling_of_a_nameless_target() {
         "CR 201.2a: a nameless target names no sibling, so the mass leg spares it"
     );
     assert_eq!(
-        state.objects[&sibling].toughness,
+        state.objects[&sibling].toughness(Reader::Outside),
         Some(2),
         "the spared sibling keeps its uneffected 2/2 body"
     );
@@ -155,13 +156,17 @@ fn bile_blight_still_sweeps_named_same_name_siblings() {
 
     let state = runner.state();
     assert_eq!(
-        state.objects[&target].toughness,
+        state.objects[&target].toughness(Reader::Outside),
         Some(2),
         "the target shrinks"
     );
-    assert_eq!(state.objects[&twin].toughness, Some(2), "the twin shrinks");
     assert_eq!(
-        state.objects[&other].toughness,
+        state.objects[&twin].toughness(Reader::Outside),
+        Some(2),
+        "the twin shrinks"
+    );
+    assert_eq!(
+        state.objects[&other].toughness(Reader::Outside),
         Some(5),
         "a differently named creature is untouched"
     );

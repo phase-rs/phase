@@ -12,7 +12,7 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   const { classic, cardVfx, landings, pace, stepEffects, vfxQuality } = context;
 
   const { player_id, source_ids, total_damage, hit_count } = event.data;
-  const to = classic.playerHudPosition(player_id);
+  const to = classic.damageTargetPosition({ Player: player_id }, false) ?? classic.playerHudPosition(player_id);
   const fromPoints = source_ids
     .slice(0, DAMAGE_FLURRY_SOURCE_SAMPLE_LIMIT)
     .map((sourceId) => classic.objectPosition(sourceId))

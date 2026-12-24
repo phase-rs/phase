@@ -1,4 +1,5 @@
 use crate::game::effects::life::{apply_life_difference, life_total_difference};
+use crate::game::object_reads::Reader;
 use crate::game::static_abilities::{player_has_cant_gain_life, player_has_cant_lose_life};
 use crate::types::ability::{
     ContinuousModification, Duration, Effect, EffectError, EffectKind, PtStat, ResolvedAbility,
@@ -53,8 +54,8 @@ pub fn resolve(
         return Ok(());
     };
     let stat_value = match stat {
-        PtStat::Power => source.power,
-        PtStat::Toughness => source.toughness,
+        PtStat::Power => source.power(Reader::Ability),
+        PtStat::Toughness => source.toughness(Reader::Ability),
         PtStat::TotalPowerToughness => {
             return Err(EffectError::InvalidParam(
                 "total power and toughness is not exchangeable as a single stat".to_string(),
@@ -167,8 +168,8 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -212,7 +213,14 @@ mod tests {
                     .contains(&ContinuousModification::SetToughness { value: 25 })
         }));
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&source).unwrap().toughness, Some(25));
+        assert_eq!(
+            state
+                .objects
+                .get(&source)
+                .unwrap()
+                .toughness(Reader::Outside),
+            Some(25)
+        );
     }
 
     /// CR 701.12a: "your life total" form exchanges the controller's life with
@@ -237,7 +245,14 @@ mod tests {
 
         assert_eq!(state.players[0].life, 13);
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&source).unwrap().toughness, Some(4));
+        assert_eq!(
+            state
+                .objects
+                .get(&source)
+                .unwrap()
+                .toughness(Reader::Outside),
+            Some(4)
+        );
     }
 
     /// CR 701.12a + CR 119.7: All-or-nothing. If the player can't gain life and

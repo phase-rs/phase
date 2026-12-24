@@ -40,6 +40,7 @@ fn discard_source(name: &str) -> CardFace {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )];
     f

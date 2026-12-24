@@ -32,6 +32,7 @@
 //! pre-existing gap outside this change's seam.
 
 use engine::game::combat::{can_block_pair, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityKind, Effect};
@@ -158,16 +159,16 @@ fn desert_entry_creates_two_three_color_sand_warrior_tokens() {
 
     for token in &tokens {
         assert_eq!(
-            token.power,
+            token.power(Reader::Outside),
             Some(1),
             "`create two 1/1 ...` sets the token's power — got {:?}",
-            token.power
+            token.power(Reader::Outside)
         );
         assert_eq!(
-            token.toughness,
+            token.toughness(Reader::Outside),
             Some(1),
             "`create two 1/1 ...` sets the token's toughness — got {:?}",
-            token.toughness
+            token.toughness(Reader::Outside)
         );
 
         assert_eq!(
@@ -282,7 +283,10 @@ fn godsire_activation_creates_an_eight_eight_beast_exactly_red_green_white() {
         beast.card_types.subtypes
     );
     assert_eq!(
-        (beast.power, beast.toughness),
+        (
+            beast.power(Reader::Outside),
+            beast.toughness(Reader::Outside)
+        ),
         (Some(8), Some(8)),
         "the printed `8/8` defines the token's size"
     );

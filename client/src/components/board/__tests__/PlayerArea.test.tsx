@@ -93,6 +93,36 @@ describe("PlayerArea", () => {
     ).toBeInTheDocument();
   });
 
+  it("leaves the viewer's own command cell empty only when the page draws the commander in the rail", () => {
+    const commander = buildCommanderGameObject({
+      owner: 0,
+      controller: 0,
+      name: "Own Commander",
+    });
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: [
+          buildPlayer({ id: 0, life: 40 }),
+          buildPlayer({ id: 1, life: 40 }),
+        ],
+        objects: buildObjectMap(commander),
+        next_object_id: 102,
+        next_timestamp: 2,
+        format_config: buildCommanderFormatConfig(),
+        command_zone: [commander.id],
+        commander_damage: [],
+      }),
+      legalActions: [],
+      spellCosts: {},
+    });
+
+    const { container, rerender } = render(<PlayerArea playerId={0} mode="full" />);
+    expect(container.querySelector("[data-command-dock]")).not.toBeNull();
+
+    rerender(<PlayerArea playerId={0} mode="full" commandInRail />);
+    expect(container.querySelector("[data-command-dock]")).toBeNull();
+  });
+
   it("renders command-zone commanders without commander damage", () => {
     const commander = buildCommanderGameObject({
       owner: 1,

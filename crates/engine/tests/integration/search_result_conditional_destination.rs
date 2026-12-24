@@ -2,6 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -1717,7 +1718,7 @@ fn declined_search_damage_all_keeps_independent_player_audience() {
         for id in [first, second] {
             assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
             assert_eq!(
-                runner.state().objects[&id].damage_marked,
+                runner.state().objects[&id].damage_marked(Reader::Outside),
                 object_damage,
                 "{label}"
             );
@@ -1898,27 +1899,32 @@ fn declined_search_keeps_described_counter_survivors() {
             // CR 701.10e: each existing counter kind doubles; the typed sibling
             // changes only the named kind. Hostile objects already have counters.
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&survivor].counters(Reader::Outside)
+                    [&CounterType::Plus1Plus1],
                 4
             );
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Lore],
+                runner.state().objects[&survivor].counters(Reader::Outside)[&CounterType::Lore],
                 if typed { 3 } else { 6 }
             );
             for id in [other, another, opponent] {
                 assert_eq!(
-                    runner.state().objects[&id].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                     2
                 );
-                assert_eq!(runner.state().objects[&id].counters[&CounterType::Lore], 3);
+                assert_eq!(
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Lore],
+                    3
+                );
             }
             if accept {
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&found].counters(Reader::Outside)
+                        [&CounterType::Plus1Plus1],
                     4
                 );
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Lore],
+                    runner.state().objects[&found].counters(Reader::Outside)[&CounterType::Lore],
                     if typed { 3 } else { 6 }
                 );
             }
@@ -2381,7 +2387,7 @@ fn declined_search_impossible_counter_unit_keeps_later_player_work() {
             .unwrap();
         assert_eq!(runner.state().players[0].life, 23);
         assert_eq!(
-            runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().objects[&found].zone, Zone::Library);
@@ -2525,11 +2531,11 @@ fn declined_search_keeps_chosen_counter_target_and_player_double_roles() {
             );
         }
         assert_eq!(
-            runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             if counters { 4 } else { 2 }
         );
         assert_eq!(
-            runner.state().objects[&other].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&other].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().players[0].life, if life { 40 } else { 20 });
@@ -2709,7 +2715,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         // scalars and repeats still remove only that dependent instruction.
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2717,7 +2723,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         );
         for id in [twin, other, found, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -3217,7 +3223,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3225,7 +3231,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
         );
         for id in [other, found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -3847,7 +3853,7 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
             assert_optional_prompt(&runner);
             assert_eq!(runner.state().players[1].life, 21);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 1
             );
             runner
@@ -3855,11 +3861,11 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
                 .unwrap();
             let object_index = usize::from(!object_first);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 if index == object_index { 3 } else { 1 }
             );
             assert!(!runner.state().objects[&other]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
             assert_eq!(runner.state().players[0].life, 23);
             assert_eq!(runner.state().players[1].life, 21);
@@ -4383,13 +4389,13 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
         for id in [found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);

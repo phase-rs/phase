@@ -37,8 +37,8 @@ fn fleshgorger_ward_prompts_for_its_power_at_resolution_and_charges_the_opponent
             .objects
             .get_mut(&fleshgorger)
             .expect("Fleshgorger remains on the battlefield");
-        object.base_power = Some(3);
-        object.power = Some(3);
+        object.set_copiable_base_power(Some(3));
+        object.set_power(Some(3));
     }
     runner.advance_until_stack_empty();
 

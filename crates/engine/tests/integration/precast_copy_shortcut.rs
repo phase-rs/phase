@@ -1,6 +1,7 @@
 //! Production-path regression coverage for the finite, pre-cast Witherbloom
 //! Apprentice + Chain of Smog shortcut.
 
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -1147,6 +1148,85 @@ fn precast_shorten_is_refused_with_no_usable_mana_source_and_no_other_action() {
                 .expect("accepting stays available");
         }
     }
+}
+
+/// CR 732.2b: P1's zero place on the route is the breakpoint the offer issued it. Lightning Bolt
+/// ("Lightning Bolt deals 3 damage to any target.") on Witherbloom Apprentice defuses the route
+/// once it resolves; at the place, with the Apprentice alive and Chain of Smog on the stack, it is
+/// not defused.
+#[test]
+fn pd1_bolting_the_apprentice_defuses_the_precast_route() {
+    use engine::ai_support::{
+        precast_defused, recorded_answer, shortened_priority_state, zero_place_shorten,
+        ZeroPlaceStop,
+    };
+    let (mut runner, chain) = setup_shortcut_holding(3, |seat| {
+        if seat == P1 {
+            BOLT_AND_MOUNTAIN
+        } else {
+            NOTHING
+        }
+    });
+    let epoch = cast_to_offer(&mut runner, chain);
+    let breakpoint = respond_up_to(&mut runner, epoch, P1);
+    let window = runner.state().clone();
+    let shorten = shorten_action(epoch, breakpoint);
+    let stop = ZeroPlaceStop::Precast { caster: P0 };
+    assert_eq!(
+        zero_place_shorten(&window, P1),
+        Some((shorten.clone(), stop))
+    );
+    assert_eq!(recorded_answer(&window, &window), None);
+    let apprentice = (window.battlefield.iter().copied())
+        .find(|id| window.objects[id].name == "Witherbloom Apprentice")
+        .expect("the Apprentice");
+
+    let place = shortened_priority_state(&window, P1, &shorten).expect("P1's breakpoint place");
+    assert!(place.stack.iter().any(|entry| entry.id == chain));
+    assert!(place.battlefield.contains(&apprentice));
+    assert!(!precast_defused(&window, &place));
+
+    runner.act(shorten).expect("P1 shortens at its breakpoint");
+    let WaitingFor::RespondToPrecastCopyShortcut { epoch, .. } = runner.state().waiting_for else {
+        panic!("{:?}", runner.state().waiting_for);
+    };
+    runner.act(accept_action(epoch)).expect("P2 accepts");
+    let bolt = (runner.state().players[1].hand.iter().copied())
+        .find(|id| runner.state().objects[id].name == "Lightning Bolt")
+        .expect("P1's Bolt");
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Bolt at the place");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(apprentice)),
+        })
+        .expect("target the Apprentice");
+    let entries: Vec<ObjectId> = (runner.state().stack.iter())
+        .filter(|entry| entry.source_id == bolt)
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(entries.len(), 1);
+
+    // CR 117.3d: P1 and P2 pass, so P0 holds priority with Bolt on the stack.
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("a pass");
+    }
+    assert!(!stop.settled(runner.state(), &entries));
+    // CR 117.4 + CR 117.3b: P0's pass completes the round, Bolt resolves, and the active player,
+    // the caster, holds priority.
+    runner.act(GameAction::PassPriority).expect("a pass");
+    let s = runner.state();
+    assert!(stop.settled(s, &entries));
+    assert!(s.stack.iter().any(|entry| entry.id == chain));
+    assert!(!s.battlefield.contains(&apprentice));
+    assert!(precast_defused(&window, s));
 }
 
 /// The responder `viewer`'s typed exact choices at a pre-cast response window: the opportunity's
@@ -3461,10 +3541,22 @@ fn precast_shorten_with_only_a_payable_x_morph_requires_the_completed_flip() {
         );
         pass_until(&mut runner, |state| state.stack.len() == 2);
         let object = &runner.state().objects[&bane];
-        assert_eq!((object.power, object.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(2))
+        );
         let apprentice = battlefield_object_named(&runner, P0, "Witherbloom Apprentice");
         let object = &runner.state().objects[&apprentice];
-        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
     }
 }
 

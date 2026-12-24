@@ -8,6 +8,7 @@
 //! any counter, of any kind and from any source, was put on Wakka this turn.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -70,7 +71,7 @@ fn board() -> Board {
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)

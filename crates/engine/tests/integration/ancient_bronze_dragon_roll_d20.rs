@@ -20,6 +20,7 @@
 //! target creatures), and asserts each chosen creature gains exactly the d20
 //! result (1..=20) in +1/+1 counters — NOT the combat damage (6).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -100,13 +101,13 @@ fn ancient_bronze_dragon_reflexive_counts_equal_d20_result() {
         .state()
         .objects
         .get(&bear_a)
-        .and_then(|o| o.counters.get(&plus1).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&plus1).copied())
         .unwrap_or(0);
     let count_b = runner
         .state()
         .objects
         .get(&bear_b)
-        .and_then(|o| o.counters.get(&plus1).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&plus1).copied())
         .unwrap_or(0);
 
     eprintln!("d20 roll = {rolled}, counters: a={count_a}, b={count_b}");

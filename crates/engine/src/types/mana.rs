@@ -570,6 +570,7 @@ fn ability_tag_rank(value: AbilityTag) -> u8 {
         AbilityTag::PowerUp => 6,
         AbilityTag::Equip => 7,
         AbilityTag::Augment => 8,
+        AbilityTag::Modular => 9,
     }
 }
 
@@ -1639,12 +1640,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let spent = pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&spell))
@@ -1672,12 +1675,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&elf_spell))
@@ -1739,12 +1744,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&goblin_spell))

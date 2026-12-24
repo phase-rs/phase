@@ -18,6 +18,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use engine::game::object_reads::Reader;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -139,7 +140,7 @@ fn build_state(db: &CardDatabase) -> GameState {
         let obj = state.objects.get_mut(&id).expect("battlefield object");
         obj.summoning_sick = false;
         if obj.name == "Vivid Marsh" {
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 2);
         }
     }

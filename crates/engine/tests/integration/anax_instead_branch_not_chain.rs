@@ -60,7 +60,7 @@ fn kill_and_resolve(runner: &mut GameRunner, victim: ObjectId) {
         .objects
         .get_mut(&victim)
         .expect("victim exists")
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);

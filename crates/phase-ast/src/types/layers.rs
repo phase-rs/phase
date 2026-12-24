@@ -194,7 +194,7 @@ impl ContinuousModification {
             | ContinuousModification::AddChosenColor { .. } => Layer::Color,
             // CR 613.4d: Switch P/T is applied in layer 7d.
             ContinuousModification::SwitchPowerToughness => Layer::SwitchPT,
-            ContinuousModification::AssignDamageFromToughness
+            ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage => unreachable!(
                 "combat-damage assignment rule modifications are applied after layer evaluation"
@@ -368,6 +368,7 @@ mod tests {
                     static_definitions: Default::default(),
                     room_halves: None,
                     prepare_face: None,
+                    solve_condition: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),

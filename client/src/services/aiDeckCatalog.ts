@@ -115,8 +115,8 @@ export function catalogRequestKey(
  * audit panel and MyDecks chips use — so the filter has data for the decks
  * that carry no manual tag (feed decks, untagged precons, most saved
  * decks), which would otherwise all surface as `null` and be excluded by
- * every bracket selection. The estimate is a floor (B2–B4; B1/B5 are
- * manual-only), so a manual tag above it is expected, not a conflict.
+ * every bracket selection. The estimate is a floor (B2–B5; B1 is
+ * self-declared), so a manual tag above it is expected, not a conflict.
  *
  * Pre-game metadata only: the value filters the candidate pool and never
  * reaches the Rust game loop (seats send `declaredBracket`). The estimate is meaningful only for the

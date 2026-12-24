@@ -914,7 +914,7 @@ fn modification_can_add_keyword_kind(
         | ContinuousModification::AddStaticMode { .. }
         | ContinuousModification::GrantStaticAbility { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController
@@ -1096,8 +1096,8 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        ContinuousModification, ControllerRef, CostDerivation, Duration, FilterProp, QuantityExpr,
-        StaticCondition, StaticDefinition, TargetFilter, TypedFilter,
+        ContinuousModification, ControllerRef, CostDerivation, DamageAssignmentBasis, Duration,
+        FilterProp, QuantityExpr, StaticCondition, StaticDefinition, TargetFilter, TypedFilter,
     };
     use crate::types::identifiers::CardId;
     use crate::types::keywords::{
@@ -2692,10 +2692,18 @@ mod tests {
             }
         }
 
-        // Combat-assignment rule modifications.
+        // Combat-assignment rule modifications. No printed card pairs one with a
+        // keyword grant to a graveyard card; the nearest printed cards are Doran,
+        // the Siege Tower and Loot, the Anomaly. Every variant is listed because
+        // `ContinuousModification::layer()` panics on all of them.
         let combat_assignment = || {
             vec![
-                ContinuousModification::AssignDamageFromToughness,
+                ContinuousModification::AssignDamageFrom {
+                    basis: DamageAssignmentBasis::Toughness,
+                },
+                ContinuousModification::AssignDamageFrom {
+                    basis: DamageAssignmentBasis::PositivePower,
+                },
                 ContinuousModification::AssignDamageAsThoughUnblocked,
                 ContinuousModification::AssignNoCombatDamage,
             ]

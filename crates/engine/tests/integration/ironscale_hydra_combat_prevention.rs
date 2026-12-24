@@ -16,6 +16,7 @@
 //! simultaneously put a +1/+1 counter on it") — tracked as Command Zone #172.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -41,7 +42,7 @@ const IRONSCALE: &str = "If a creature would deal combat damage to this creature
 /// Count of +1/+1 counters on an object (CR 122.1), `0` if absent.
 fn plus1_counters(runner: &GameRunner, obj: ObjectId) -> u32 {
     runner.state().objects[&obj]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -133,7 +134,7 @@ fn ironscale_single_blocker_prevents_and_adds_one_counter() {
     );
 
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "CR 615.1a: the blocker's 3 combat damage to the Hydra must be prevented"
     );
@@ -191,7 +192,7 @@ fn ironscale_gang_block_adds_one_counter_per_source_creature() {
         "CR 615.5 + ruling: one +1/+1 counter per source creature whose damage was prevented"
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "CR 615.1a: both blockers' combat damage to the Hydra must be prevented"
     );
@@ -232,12 +233,12 @@ fn ironscale_blocking_trampler_takes_lethal_assignment_and_excess_hits_player() 
          and the player-recipient damage is not prevented"
     );
     assert_eq!(
-        runner.state().objects[&trampler].damage_marked,
+        runner.state().objects[&trampler].damage_marked(Reader::Outside),
         5,
         "the Hydra's own combat damage to the trampler must land"
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         0,
         "CR 615.1a: the trampler's assigned combat damage to the Hydra must be prevented"
     );
@@ -351,7 +352,7 @@ fn ironscale_noncombat_damage_is_dealt_then_combat_damage_is_prevented() {
         outcome.final_waiting_for()
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         1,
         "noncombat damage from a creature is not combat damage and must be dealt"
     );
@@ -365,7 +366,7 @@ fn ironscale_noncombat_damage_is_dealt_then_combat_damage_is_prevented() {
         outcome.final_waiting_for()
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         3,
         "noncombat damage from a noncreature spell must be dealt"
     );
@@ -382,7 +383,7 @@ fn ironscale_noncombat_damage_is_dealt_then_combat_damage_is_prevented() {
         "reach guard: the blocker took the Hydra's combat damage"
     );
     assert_eq!(
-        runner.state().objects[&hydra].damage_marked,
+        runner.state().objects[&hydra].damage_marked(Reader::Outside),
         3,
         "CR 615.1a: the blocker's combat damage must be prevented (no new damage marked)"
     );
@@ -417,7 +418,7 @@ fn ironscale_two_hydras_each_rider_binds_its_own_host() {
 
     for (label, hydra) in [("attacking", attacker), ("blocking", defender)] {
         assert_eq!(
-            runner.state().objects[&hydra].damage_marked,
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
             0,
             "the {label} Hydra's shield must prevent the other Hydra's combat damage"
         );
@@ -428,7 +429,7 @@ fn ironscale_two_hydras_each_rider_binds_its_own_host() {
         );
         assert_eq!(runner.state().objects[&hydra].zone, Zone::Battlefield);
         assert_eq!(
-            runner.state().objects[&hydra].power,
+            runner.state().objects[&hydra].power(Reader::Outside),
             Some(6),
             "the {label} Hydra is 6/6 with its counter"
         );
@@ -494,7 +495,10 @@ fn ironscale_counter_order_is_asked_inside_the_batch() {
         assert_eq!(combat.prompts.len(), 1, "prompts: {:?}", combat.prompts);
         assert_eq!(offered(&combat.prompts[0]), offered(&[scales, season]));
         assert_eq!(prevented(&combat.events), 1);
-        assert_eq!(runner.state().objects[&hydra].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(
             plus1_counters(&runner, hydra),
             if scales_first { 4 } else { 3 }
@@ -580,7 +584,10 @@ fn a_damage_order_then_a_rider_order_in_one_portion() {
         assert_eq!(offered(&combat.prompts[0]), offered(&[hydra, furnace]));
         assert_eq!(offered(&combat.prompts[1]), offered(&[scales, season]));
         assert_eq!(prevented(&combat.events), 1);
-        assert_eq!(runner.state().objects[&hydra].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(
             plus1_counters(&runner, hydra),
             if scales_first { 4 } else { 3 }
@@ -753,7 +760,10 @@ fn double_strike_asks_a_rider_order_in_each_damage_step() {
         assert_eq!(combat.prompts.len(), if with_scales { 2 } else { 0 });
         // Reach guard: the Swiftblade's damage was prevented in both steps.
         assert_eq!(prevented(&combat.events), 2);
-        assert_eq!(runner.state().objects[&hydra].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&hydra].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
         assert_eq!(plus1_counters(&runner, hydra), expected);
 

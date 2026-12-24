@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
-import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { liveAttackKey, readAttackTargetDraft } from "../../game/choiceDraft.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -16,6 +17,7 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
@@ -28,6 +30,7 @@ import {
 } from "../../utils/combat.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { PeekTab } from "../modal/DialogShell.tsx";
+import { PEEK_RESTORE_BESIDE_MENU, PEEK_RESTORE_TAB } from "../modal/peekTabGeometry.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import type { TooltipTouch } from "../ui/GameplayTooltip.tsx";
 
@@ -82,13 +85,16 @@ const TARGET_SIZE = "pointer-coarse:min-h-11";
  *   fill buckets fast. Confirm stays disabled until Unassigned is empty, since
  *   every declared attacker must be given a target.
  *
+ * Closing the window keeps the targets, so a player can go back to the board for another attacker,
+ * or after the engine refused the attack, and carry on (`readAttackTargetDraft`).
+ *
  * Frontend display layer only: it merely arranges the attacker→target choices
  * the player makes and hands the flat array to the engine, which validates it.
  *
  * Layout mirrors {@link DialogShell}: a `relative` wrapper hosts the `PeekTab`
  * as a sibling OUTSIDE the `overflow-hidden` card, and the card is a flex column
  * with a pinned header, a single scrollable body, and a pinned footer. Keeping
- * the tab out of the scroll container is what stops its ~12px `translate-x-1/3`
+ * the tab out of the scroll container is what stops its ~12px
  * overhang from forcing a stray horizontal scrollbar; making the body the only
  * scroll region keeps the actions on-screen and any needed scrollbar thin.
  *
@@ -106,13 +112,21 @@ export function AttackTargetPicker({
   onCancel,
 }: AttackTargetPickerProps) {
   const { t } = useTranslation(["game", "common"]);
-  const [mode, setMode] = useState<"all" | "distribute">("all");
+  const [kept] = useState(() => readAttackTargetDraft(selectedAttackers));
+  const [mode, setMode] = useState<"all" | "distribute">(kept?.mode ?? "all");
   const [peeked, setPeeked] = useState(false);
-  // Every attacker starts in the Unassigned bucket (null). Keyed by attacker
+  // Every attacker without a kept target starts in the Unassigned bucket (null). Keyed by attacker
   // ObjectId so a stack's members can land on different targets.
   const [assignments, setAssignments] = useState<AssignmentMap>(
-    () => new Map(selectedAttackers.map((id) => [id, null] as const)),
+    () => kept?.assignments ?? new Map(selectedAttackers.map((id) => [id, null] as const)),
   );
+  // The game and the board go on while the dialog is open. A creature taken out of the attack gives
+  // up its target, as it does in the kept draft, and so does one whose target the engine no longer
+  // offers it (an opponent conceded). Every other choice stays.
+  const keeps = ([id, target]: [ObjectId, AttackTarget | null]) => selectedAttackers.includes(id)
+    && (target === null || attackTargetsForAttacker(id, validTargetsByAttacker, validTargets)
+      .some((offered) => attackTargetKey(offered) === attackTargetKey(target)));
+  if (![...assignments].every(keeps)) setAssignments(new Map([...assignments].filter(keeps)));
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
   const titleId = useId();
@@ -144,6 +158,20 @@ export function AttackTargetPicker({
       if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [openerRef]);
+
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
+  const setAttackTargetDraft = useUiStore(s => s.setAttackTargetDraft);
+  function keepTargets() {
+    // The live key: the choices already follow whatever changed while the window was open.
+    const key = liveAttackKey();
+    setAttackTargetDraft(key === null ? null : { key, mode, assignments });
+  }
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -215,11 +243,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;
@@ -300,6 +329,7 @@ export function AttackTargetPicker({
     // `attackAllTargets` is already the intersection of every selected
     // attacker's engine-provided legal set, so any offered target is legal for
     // all of them (CR 508.1c). No client legality re-check.
+    keepTargets();
     onConfirm(selectedAttackers.map((id) => [id, target]));
   }
 
@@ -395,6 +425,7 @@ export function AttackTargetPicker({
   /** Cancel hands focus back to the opener; submit does not (see the effect). */
   function handleCancel() {
     cancelRequested.current = true;
+    keepTargets();
     onCancel();
   }
 
@@ -408,6 +439,7 @@ export function AttackTargetPicker({
       const target = assignments.get(id);
       return target ? [[id, target]] : [];
     });
+    keepTargets();
     onConfirm(attacks);
   }
 
@@ -415,12 +447,21 @@ export function AttackTargetPicker({
     ? { x: "calc(100vw - 32px)" }
     : { x: 0 };
 
-  const sidePadding = mode === "all" ? "px-8" : "px-4 sm:px-6";
+  // Leave 4px between a target and Peek. With the full 12px overhang
+  // this takes the drawn width (at least 36px) minus 4px. Below 452px
+  // the 420px card may have less than 16px beside it, so account for
+  // the overlay's 0.75rem gutter instead. Distribute can fill its column.
+  const sidePadding = mode === "all"
+    ? "px-8 pointer-coarse:px-[max(32px,2.25rem_-_4px)] @max-[452px]:pointer-coarse:px-[max(2.25rem,48px_-_0.75rem)]"
+    : "px-4 sm:px-6";
+  const rowPadding = mode === "all"
+    ? sidePadding
+    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)]`;
 
   return createPortal(
     <>
       <motion.div
-        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)]`}
+        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[calc(env(safe-area-inset-left,0px)_+_0.75rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.75rem)]`}
         style={{ ...SCREEN_ZOOM, pointerEvents: peeked ? "none" : undefined }}
         animate={slideTransform}
         transition={
@@ -431,7 +472,7 @@ export function AttackTargetPicker({
       >
         {/* Wrapper: positioning context for the PeekTab, which sits at the
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
-            (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
+            (overflow-x-hidden), so the tab's ~12px overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
             lived inside the scroll container. Mirrors DialogShell, including
             being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
@@ -486,7 +527,7 @@ export function AttackTargetPicker({
                 `overflow-x-auto`); the card's `overscroll-contain` stops a mobile
                 scroll from chaining to the board behind; `thin-scrollbar` keeps any
                 needed scrollbar unobtrusive. */}
-            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${sidePadding}`}>
+            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${rowPadding}`}>
               {mode === "all" ? (
                 /* Attack All mode: one button per target every selected attacker
                    can legally attack (the engine-provided intersection). */
@@ -764,7 +805,7 @@ export function AttackTargetPicker({
             </div>
 
             {/* Footer — pinned actions, so Confirm/Cancel never scroll away */}
-            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${sidePadding}`}>
+            <div className={`shrink-0 border-t border-white/10 pb-5 pt-3 ${rowPadding}`}>
               {mode === "distribute" && (
                 <>
                   <button
@@ -786,10 +827,17 @@ export function AttackTargetPicker({
               </button>
             </div>
           </div>
-          <PeekTab onClick={() => setPeeked(true)} />
+          <PeekTab onClick={() => setPeeked(true)} placement="tight" />
         </div>
       </motion.div>
-      {peeked && <RestoreTab onClick={() => setPeeked(false)} />}
+      {/* The column's box as a size container, so the tab can tell how tall the column is below the
+          top safe-area inset and the connection banner (the padding keeps both out of the queried
+          height). */}
+      {peeked && (
+        <div className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.floatingOverlay} pt-[calc(env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] [container-type:size]`}>
+          <RestoreTab onClick={() => setPeeked(false)} />
+        </div>
+      )}
     </>,
     host,
   );
@@ -825,7 +873,8 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         scale: { delay: 0.1, duration: 0.2 },
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
-      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
+      data-peek-tab=""
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl pointer-events-auto ${PEEK_RESTORE_TAB} ${PEEK_RESTORE_BESIDE_MENU} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

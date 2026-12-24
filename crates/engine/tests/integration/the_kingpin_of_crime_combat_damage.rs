@@ -32,7 +32,8 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityKind, ContinuousModification, ControllerRef, Duration, Effect, FilterProp, TargetFilter,
+    AbilityKind, ContinuousModification, ControllerRef, DamageAssignmentBasis, Duration, Effect,
+    FilterProp, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -68,7 +69,7 @@ fn attack_and_decide(runner: &mut GameRunner, attacker: ObjectId, pay: bool) {
         .expect("decide optional pay-2-life");
 
     // The continuous effect (if paid) is now registered; recompute layers so the
-    // affected creatures pick up `assigns_damage_from_toughness` before damage.
+    // affected creatures pick up the `Toughness` assignment basis before damage.
     evaluate_layers(runner.state_mut());
 
     // Advance through the remaining priority passes to combat damage. No blockers.
@@ -139,8 +140,8 @@ fn kingpin_paid_four_two_fails_filter_assigns_power() {
     attack_and_decide(&mut runner, attacker, true);
 
     let obj = runner.state().objects.get(&attacker).expect("attacker");
-    assert!(
-        !obj.assigns_damage_from_toughness,
+    assert_eq!(
+        obj.damage_assignment_basis, None,
         "4/2 (power > toughness) must NOT be granted toughness-based assignment"
     );
     assert_eq!(
@@ -173,8 +174,8 @@ fn kingpin_declined_two_four_assigns_power_damage() {
         "declining the optional cost must not deduct life"
     );
     let obj = runner.state().objects.get(&attacker).expect("attacker");
-    assert!(
-        !obj.assigns_damage_from_toughness,
+    assert_eq!(
+        obj.damage_assignment_basis, None,
         "declining the cost must not grant toughness-based assignment"
     );
     assert_eq!(
@@ -189,7 +190,7 @@ fn kingpin_declined_two_four_assigns_power_damage() {
 /// effect lapses at that turn's cleanup step.
 ///
 /// Discriminates the duration: if the grant were permanent (or had no expiry),
-/// `assigns_damage_from_toughness` would still be set after the turn rolls over;
+/// `damage_assignment_basis` would still be set after the turn rolls over;
 /// this asserts it is cleared. Mirrors the Doran +X/+X-lapse test, which passes
 /// priority until `turn_number` advances and then asserts the modification is
 /// gone (no second combat needed, avoiding deck-out edge cases on a minimal
@@ -211,8 +212,9 @@ fn kingpin_effect_lapses_after_end_of_turn() {
         16,
         "the turn it is paid, the 2/4 assigns its toughness (4)"
     );
-    assert!(
-        runner.state().objects[&attacker].assigns_damage_from_toughness,
+    assert_eq!(
+        runner.state().objects[&attacker].damage_assignment_basis,
+        Some(DamageAssignmentBasis::Toughness),
         "grant must be live during the turn it was paid"
     );
 
@@ -233,14 +235,16 @@ fn kingpin_effect_lapses_after_end_of_turn() {
 
     evaluate_layers(runner.state_mut());
     assert!(
-        !runner.state().objects[&attacker].assigns_damage_from_toughness,
-        "until-end-of-turn grant must have lapsed at cleanup — flag cleared next turn"
+        runner.state().objects[&attacker]
+            .damage_assignment_basis
+            .is_none(),
+        "until-end-of-turn grant must have lapsed at cleanup — basis cleared next turn"
     );
 }
 
 /// Parser-level guard: the plural surface form of the damage-by-toughness
 /// predicate now lowers to a `GenericEffect` carrying
-/// `AssignDamageFromToughness` with a `controller=You` + toughness>power filter
+/// `AssignDamageFrom { basis: Toughness }` with a `controller=You` + toughness>power filter
 /// and an `UntilEndOfTurn` duration — never `Effect::Unimplemented`.
 ///
 /// This locks the exact gap that was closed; it is a shape test that backs the
@@ -265,8 +269,10 @@ fn kingpin_clause_lowers_to_assign_damage_from_toughness() {
         .expect("one continuous static ability");
     assert!(
         stat.modifications
-            .contains(&ContinuousModification::AssignDamageFromToughness),
-        "plural clause must carry AssignDamageFromToughness, got {:?}",
+            .contains(&ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness
+            }),
+        "plural clause must carry AssignDamageFrom {{ basis: Toughness }}, got {:?}",
         stat.modifications
     );
     let affected = stat.affected.as_ref().expect("affected filter");

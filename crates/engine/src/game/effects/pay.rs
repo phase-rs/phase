@@ -613,6 +613,7 @@ fn trigger_event_amount_for_x_payment(state: &GameState) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::game::zones::create_object;
@@ -1739,8 +1740,8 @@ mod tests {
         );
         let target = state.objects.get_mut(&target_id).unwrap();
         target.card_types.core_types.push(CoreType::Creature);
-        target.toughness = Some(6);
-        target.power = Some(2);
+        target.set_toughness(Some(6));
+        target.set_power(Some(2));
 
         state.players[0].energy = 9;
         state.players[0].energy_paid_or_lost_this_turn = u32::MAX - 4;
@@ -1840,7 +1841,10 @@ mod tests {
             "the payment exactly fills the tally"
         );
         assert_eq!(
-            state.objects.get(&target_id).map(|o| o.damage_marked),
+            state
+                .objects
+                .get(&target_id)
+                .map(|o| o.damage_marked(Reader::Outside)),
             Some(4),
             "the printed shape deals the chosen amount"
         );
@@ -1872,8 +1876,8 @@ mod tests {
         );
         let target = state.objects.get_mut(&target_id).unwrap();
         target.card_types.core_types.push(CoreType::Creature);
-        target.toughness = Some(2);
-        target.power = Some(2);
+        target.set_toughness(Some(2));
+        target.set_power(Some(2));
 
         // Player 0 starts with 3 energy (after a prior GainEnergy step in the chain).
         state.players[0].energy = 3;
@@ -1936,7 +1940,10 @@ mod tests {
 
         assert_eq!(state.players[0].energy, 1, "two energy consumed");
         assert_eq!(
-            state.objects.get(&target_id).map(|o| o.damage_marked),
+            state
+                .objects
+                .get(&target_id)
+                .map(|o| o.damage_marked(Reader::Outside)),
             Some(2),
             "Galvanic Discharge dealt 2 damage (the chosen amount)"
         );

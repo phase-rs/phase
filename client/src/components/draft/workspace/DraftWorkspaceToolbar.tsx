@@ -2,36 +2,44 @@ import type { ReactNode, Ref } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { DraftWorkspaceCapabilities } from "../../../adapter/draft-adapter";
-import { PopoverMenu, popoverMenuItemClass } from "../../menu/PopoverMenu";
-import { DeckTypeCounts } from "./DeckTypeCounts";
+import { PopoverMenu } from "../../menu/PopoverMenu";
+import { DeckTypeCounts, type DeckTypeCountsProps } from "./DeckTypeCounts";
+import { PoolOrderingControls } from "./PoolOrderingControls";
 import {
   DRAFT_WORKSPACE_COLUMN_MAX,
   DRAFT_WORKSPACE_COLUMN_MIN,
+  type DraftBoardOrdering,
   type DraftBoardPreferences,
   type DraftBoardRows,
-  type DraftBoardSort,
 } from "./workspacePreferences";
 
 interface DraftWorkspaceToolbarProps {
   heading?: string;
-  deckTypeCounts?: { creatures: number; lands: number };
+  deckTypeCounts?: DeckTypeCountsProps["counts"];
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
   preferences: DraftBoardPreferences;
+  arrangementPending?: boolean;
   capabilities: DraftWorkspaceCapabilities;
   minusRef?: Ref<HTMLButtonElement>;
   interactionLocked?: boolean;
   phoneMode?: boolean;
   phoneLayoutDialog?: boolean;
+  /** Where the desktop layout controls render: in the toolbar row, or behind a
+   *  Layout button for a narrow board such as the desktop Deck rail. */
+  layoutControls?: "inline" | "popover";
+  /** The name of the button that opens the layout controls; "Layout" unless given. */
+  layoutControlsLabel?: string;
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
-  responsiveDraftGrouping?: boolean;
   compactPhoneDraft?: boolean;
   compactDeckTypeCounts?: boolean;
   builderTouchVisualToolbar?: boolean;
   visualColumnCapValue?: number;
   visualColumnCapMax?: number;
   onVisualColumnCapChange?(next: number): void;
+  /** Re-sorts the board by a new grouping and order; without it the ordering controls are disabled. */
+  onResort?(next: DraftBoardOrdering): void;
   onChange(next: DraftBoardPreferences): void;
 }
 
@@ -41,26 +49,40 @@ export function DraftWorkspaceToolbar({
   deckControls,
   trailingControls,
   preferences,
+  arrangementPending = false,
   capabilities,
   minusRef,
   interactionLocked = false,
   phoneMode = false,
   phoneLayoutDialog = false,
+  layoutControls = "inline",
+  layoutControlsLabel,
   phonePortraitDeckToolbar = false,
   tabletMode = false,
-  responsiveDraftGrouping = false,
   compactPhoneDraft = false,
   compactDeckTypeCounts = false,
   builderTouchVisualToolbar = false,
   visualColumnCapValue,
   visualColumnCapMax,
   onVisualColumnCapChange,
+  onResort,
   onChange,
 }: DraftWorkspaceToolbarProps) {
   const { t } = useTranslation("draft");
-  const sorts: DraftBoardSort[] = capabilities.rarity_group_order === null
-    ? ["cmc", "color", "type"]
-    : ["cmc", "color", "rarity", "type"];
+  const disabled = interactionLocked || arrangementPending;
+  const layoutLabel = layoutControlsLabel ?? t("workspace.layout.label");
+  const orderingControls = (presentation: "select" | "popover" | "buttons", close?: () => void) => (
+    <PoolOrderingControls
+      value={preferences}
+      hasRarity={capabilities.rarity_group_order !== null}
+      disabled={disabled || onResort === undefined}
+      presentation={presentation}
+      onChange={(next) => {
+        onResort?.(next);
+        close?.();
+      }}
+    />
+  );
   const setRows = (rows: DraftBoardRows) => onChange({ ...preferences, rows });
   const rowControls = (
     <div
@@ -72,10 +94,10 @@ export function DraftWorkspaceToolbar({
         <button
           key={rows}
           type="button"
-          disabled={interactionLocked}
+          disabled={disabled}
           aria-pressed={preferences.rows === rows}
           onClick={() => setRows(rows)}
-          className={`min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors ${preferences.rows === rows ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
+          className={`min-h-9 rounded-[6px] px-3 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${preferences.rows === rows ? "bg-jade/15 text-jade-text ring-1 ring-jade/35" : "text-fg-muted hover:bg-white/[0.06] hover:text-fg"}`}
         >
           {t(`workspace.rows.${rows}`)}
         </button>
@@ -83,11 +105,11 @@ export function DraftWorkspaceToolbar({
     </div>
   );
   const showHeadersControl = (
-    <label className="inline-flex min-h-9 items-center gap-2 text-sm text-fg-muted">
+    <label className="inline-flex min-h-9 items-center gap-2 text-sm text-fg-muted has-disabled:opacity-40">
       <input
         type="checkbox"
         className="accent-jade"
-        disabled={interactionLocked}
+        disabled={disabled}
         checked={preferences.showHeaders}
         onChange={(event) => onChange({ ...preferences, showHeaders: event.target.checked })}
       />
@@ -99,7 +121,7 @@ export function DraftWorkspaceToolbar({
       <button
         ref={minusRef}
         type="button"
-        disabled={interactionLocked || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
+        disabled={disabled || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount - 1 })}
         aria-label={t("workspace.columns.removeFinal")}
         title={t("workspace.columns.removeFinal")}
@@ -112,7 +134,7 @@ export function DraftWorkspaceToolbar({
       </output>
       <button
         type="button"
-        disabled={interactionLocked || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
+        disabled={disabled || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount + 1 })}
         aria-label={t("workspace.columns.add")}
         title={t("workspace.columns.add")}
@@ -127,7 +149,7 @@ export function DraftWorkspaceToolbar({
       <button
         ref={minusRef}
         type="button"
-        disabled={interactionLocked || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
+        disabled={disabled || preferences.columnCount <= DRAFT_WORKSPACE_COLUMN_MIN}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount - 1 })}
         aria-label={t("workspace.columns.removeFinal")}
         className="h-8 w-8 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"
@@ -139,7 +161,7 @@ export function DraftWorkspaceToolbar({
       </output>
       <button
         type="button"
-        disabled={interactionLocked || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
+        disabled={disabled || preferences.columnCount >= DRAFT_WORKSPACE_COLUMN_MAX}
         onClick={() => onChange({ ...preferences, columnCount: preferences.columnCount + 1 })}
         aria-label={t("workspace.columns.add")}
         className="h-8 w-8 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"
@@ -156,7 +178,7 @@ export function DraftWorkspaceToolbar({
       <div role="group" aria-label={t("workspace.layout.maxPerRow")} className="flex items-center justify-center gap-2">
         <button
           type="button"
-          disabled={interactionLocked || visualColumnCapValue <= 1}
+          disabled={disabled || visualColumnCapValue <= 1}
           onClick={() => onVisualColumnCapChange(visualColumnCapValue - 1)}
           aria-label={t("workspace.layout.decreaseMaxPerRow")}
           className="h-11 w-11 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"
@@ -168,7 +190,7 @@ export function DraftWorkspaceToolbar({
         </output>
         <button
           type="button"
-          disabled={interactionLocked || visualColumnCapValue >= visualColumnCapMax}
+          disabled={disabled || visualColumnCapValue >= visualColumnCapMax}
           onClick={() => onVisualColumnCapChange(visualColumnCapValue + 1)}
           aria-label={t("workspace.layout.increaseMaxPerRow")}
           className="h-11 w-11 rounded-[6px] border border-hairline text-lg text-fg-muted disabled:cursor-not-allowed disabled:opacity-35"
@@ -177,6 +199,18 @@ export function DraftWorkspaceToolbar({
         </button>
       </div>
     );
+  // Inside the Layout dialog the ordering choices are buttons, so no nested
+  // dropdown has to open over the dialog.
+  const desktopLayoutControls = (close?: () => void) => (
+    <>
+      {close === undefined ? orderingControls("select") : (
+        <div data-layout-sort-options className="w-full">{orderingControls("buttons", close)}</div>
+      )}
+      {rowControls}
+      {columnControls}
+      {showHeadersControl}
+    </>
+  );
   const phoneVisualTrailingControls = compactPhoneDraft ? (
     <div data-phone-draft-visual-trailing className="flex min-w-0 flex-nowrap items-center gap-1">
       {deckTypeCounts !== undefined && (
@@ -190,6 +224,8 @@ export function DraftWorkspaceToolbar({
   return (
     <div
       role="toolbar"
+      tabIndex={-1}
+      aria-busy={arrangementPending}
       aria-label={t("workspace.toolbar.label")}
       className={`flex ${compactPhoneDraft ? "flex-nowrap" : "flex-wrap"} items-center border-b border-hairline ${compactPhoneDraft ? "gap-1 px-1 py-1" : `gap-3 ${phonePortraitDeckToolbar ? "px-2" : "px-4"} py-1.5`} shadow-[inset_0_-1px_0_rgba(0,0,0,0.2)] ${phoneMode ? "sticky top-0 z-20 bg-slate-950" : "bg-white/[0.035]"}`}
     >
@@ -198,7 +234,7 @@ export function DraftWorkspaceToolbar({
       )}
       {phoneLayoutDialog ? (
         <PopoverMenu
-          ariaLabel={t("workspace.layout.label")}
+          ariaLabel={layoutLabel}
           variant="dialog"
           menuWidthPx={256}
           renderTrigger={({ ref, open, toggle }) => (
@@ -207,105 +243,59 @@ export function DraftWorkspaceToolbar({
               type="button"
               aria-haspopup="dialog"
               aria-expanded={open}
-              aria-label={t("workspace.layout.label")}
+              aria-label={layoutLabel}
               disabled={interactionLocked}
               onClick={toggle}
               className={`inline-flex min-h-9 items-center rounded-[6px] border border-hairline bg-slate-950/72 text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 disabled:cursor-not-allowed disabled:opacity-40 ${compactPhoneDraft ? "min-h-11 gap-1 px-2 text-xs" : "gap-2 px-3 text-sm"}`}
             >
-              <span>{t("workspace.layout.label")}</span>
+              <span>{layoutLabel}</span>
             </button>
           )}
         >
           {(close) => (
-            <div className="flex flex-col gap-2 p-2">
+            <div aria-busy={arrangementPending} className="flex flex-col gap-2 p-2">
               <h3 className="text-center text-sm font-semibold text-fg">{t("workspace.layout.columns")}</h3>
               {layoutColumnControls}
-              <div className="border-t border-hairline pt-2">
-                <p className="mb-1 text-center text-sm font-semibold text-fg">{t("workspace.layout.maxPerRow")}</p>
-                {layoutCapControls}
-              </div>
-              <div className="border-t border-hairline pt-2">
-                <h3 className="mb-1 text-center text-sm font-semibold text-fg">
-                  {t("workspace.sort.label")}{responsiveDraftGrouping ? ":" : ""}
-                </h3>
-                <div data-layout-sort-options className="grid grid-cols-2 gap-1.5">
-                  {sorts.map((sort) => (
-                    <button
-                      key={sort}
-                      type="button"
-                      aria-pressed={preferences.sort === sort}
-                      className={`${popoverMenuItemClass} justify-center text-center`}
-                      onClick={() => {
-                        onChange({ ...preferences, sort });
-                        close();
-                      }}
-                    >
-                      {t(`workspace.sort.${sort}`)}
-                    </button>
-                  ))}
+              {layoutCapControls && (
+                <div className="border-t border-hairline pt-2">
+                  <p className="mb-1 text-center text-sm font-semibold text-fg">{t("workspace.layout.maxPerRow")}</p>
+                  {layoutCapControls}
                 </div>
+              )}
+              <div data-layout-sort-options className="border-t border-hairline pt-2">
+                {orderingControls("buttons", close)}
               </div>
             </div>
           )}
         </PopoverMenu>
       ) : phoneMode ? (
+        orderingControls("popover")
+      ) : layoutControls === "popover" ? (
         <PopoverMenu
-          ariaLabel={t("workspace.sort.label")}
-          menuWidthPx={176}
+          ariaLabel={layoutLabel}
+          variant="dialog"
+          menuWidthPx={320}
           renderTrigger={({ ref, open, toggle }) => (
             <button
               ref={ref}
               type="button"
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={open}
-              aria-label={t("workspace.sort.label")}
               disabled={interactionLocked}
               onClick={toggle}
               className="inline-flex min-h-9 items-center gap-2 rounded-[6px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <span>{t("workspace.sort.label")}</span>
-              <span aria-hidden="true">▼</span>
+              {layoutLabel}
             </button>
           )}
         >
-          {(close) => sorts.map((sort) => (
-            <button
-              key={sort}
-              type="button"
-              role="menuitemradio"
-              aria-checked={preferences.sort === sort}
-              className={popoverMenuItemClass}
-              onClick={() => {
-                onChange({ ...preferences, sort });
-                close();
-              }}
-            >
-              {t(`workspace.sort.${sort}`)}
-            </button>
-          ))}
+          {(close) => (
+            <div aria-busy={arrangementPending} data-layout-popover-controls className="flex flex-col items-start gap-3 p-3">
+              {desktopLayoutControls(close)}
+            </div>
+          )}
         </PopoverMenu>
-      ) : (
-        <>
-          <label className="flex min-w-0 max-w-full items-center gap-2 text-sm text-fg-muted">
-            <span className="shrink-0">{t("workspace.sort.label")}</span>
-            <select
-              aria-label={t("workspace.sort.label")}
-              title={t("workspace.sort.label")}
-              value={preferences.sort}
-              className="min-h-9 min-w-0 max-w-48 rounded-[8px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 focus:border-jade/40 focus:outline-none focus:ring-2 focus:ring-jade/20"
-              onChange={(event) => onChange({ ...preferences, sort: event.target.value as DraftBoardSort })}
-              disabled={interactionLocked}
-            >
-              {sorts.map((sort) => (
-                <option key={sort} value={sort}>{t(`workspace.sort.${sort}`)}</option>
-              ))}
-            </select>
-          </label>
-          {rowControls}
-          {columnControls}
-          {showHeadersControl}
-        </>
-      )}
+      ) : desktopLayoutControls()}
       {builderTouchVisualToolbar ? (
         <>
           {deckControls}

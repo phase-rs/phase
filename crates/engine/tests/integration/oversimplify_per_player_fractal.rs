@@ -44,6 +44,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::{create_object, move_to_zone};
 use engine::parser::parse_oracle_text;
@@ -84,10 +85,10 @@ fn add_creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(power);
-    obj.toughness = Some(toughness);
-    obj.base_power = Some(power);
-    obj.base_toughness = Some(toughness);
+    obj.set_power(Some(power));
+    obj.set_toughness(Some(toughness));
+    obj.set_copiable_base_power(Some(power));
+    obj.set_copiable_base_toughness(Some(toughness));
     // Ensure the battlefield list reflects the live creature.
     if !state.battlefield.contains(&id) {
         state.battlefield.push_back(id);
@@ -254,12 +255,12 @@ fn oversimplify_per_player_fractal_counters_match_exiled_power() {
     // P0:7 / P1:3 and the asserts fail. Each token must also survive SBAs
     // (a 0/0 with N counters is N/N).
     let p0_counters = p0_token
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
     let p1_counters = p1_token
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -297,7 +298,7 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<TokenView> {
                 object.controller,
                 object.owner,
                 object
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -669,7 +670,12 @@ fn oversimplify_player_without_a_fractal_places_nothing() {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.counters.values().any(|&count| count > 0))
+        .filter(|object| {
+            object
+                .counters(Reader::Outside)
+                .values()
+                .any(|&count| count > 0)
+        })
         .map(|object| object.name.as_str())
         .collect();
     assert_eq!(countered, ["Fractal"], "no other permanent has counters");
@@ -771,7 +777,12 @@ fn oversimplify_remaining_player_without_a_fractal_places_nothing_after_a_pause(
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.counters.values().any(|&count| count > 0))
+        .filter(|object| {
+            object
+                .counters(Reader::Outside)
+                .values()
+                .any(|&count| count > 0)
+        })
         .map(|object| object.name.as_str())
         .collect();
     assert_eq!(countered, ["Fractal"], "no other permanent has counters");
@@ -799,6 +810,7 @@ fn oversimplify_remaining_player_without_a_fractal_places_nothing_after_a_pause(
 ///   (CR 608.2c), whatever link it was parsed with.
 mod constructed {
     use engine::game::effects::resolve_ability_chain;
+    use engine::game::object_reads::Reader;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zones::create_object;
     use engine::types::ability::{
@@ -1047,7 +1059,7 @@ mod constructed {
                 (
                     object.owner,
                     object
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),

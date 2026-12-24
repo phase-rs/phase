@@ -2,6 +2,7 @@
 //! the +1/+1 counter rider uses the prevented event's recipient.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{ShieldKind, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -143,14 +144,17 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
     counters.sort_by_key(|(id, _)| id.0);
     assert_eq!(counters, vec![(attacker, 60), (other_attacker, 3)]);
     assert_eq!(
-        runner.state().objects[&attacker].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&attacker].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         88
     );
     assert_eq!(
-        runner.state().objects[&vigor].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&vigor].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
-    assert_eq!(runner.state().objects[&attacker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
+        0
+    );
     assert!(
         runner.state().resolution_stack.is_empty(),
         "completed riders must not leave false paused drains"
@@ -177,11 +181,11 @@ fn vigor_thirty_blockers_complete_prevention_riders_and_reach_next_turn() {
     ));
     assert!(runner.state().resolution_stack.is_empty());
     assert_eq!(
-        runner.state().objects[&attacker].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&attacker].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         88
     );
     assert_eq!(
-        runner.state().objects[&vigor].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&vigor].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
 }

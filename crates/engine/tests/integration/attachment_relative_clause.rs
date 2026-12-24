@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -213,7 +214,10 @@ fn archon_uses_the_attached_auras_current_controller_and_excludes_itself() {
     // CR 613.4b + CR 613.4c: Sword's bonus applies after the base setter.
     let bear = &outcome.state().objects[&ours];
     assert_eq!(
-        (bear.layer_base_power, bear.layer_base_toughness),
+        (
+            bear.layer_base_power(Reader::Outside),
+            bear.layer_base_toughness(Reader::Outside)
+        ),
         (Some(4), Some(4))
     );
     outcome.assert_power_toughness(ours, 5, 5);
@@ -279,7 +283,9 @@ fn kaima_goads_and_counts_only_opponents_creatures_enchanted_by_our_aura() {
         "our creature wearing our Aura must not be goaded"
     );
     assert_eq!(
-        objects[&kaima].counters.get(&CounterType::Plus1Plus1),
+        objects[&kaima]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
 }

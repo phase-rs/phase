@@ -5,6 +5,7 @@
 //! artifact stays a creature that can attack, on that turn and on later turns.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -65,8 +66,19 @@ fn assert_robot(runner: &GameRunner, id: ObjectId) {
         object.card_types
     );
     assert_eq!(object.card_types.subtypes, vec!["Robot".to_string()]);
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
-    assert_eq!(object.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&3)
+    );
 }
 
 #[test]

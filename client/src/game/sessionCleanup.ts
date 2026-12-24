@@ -19,9 +19,8 @@ import { useUiStore } from "../stores/uiStore.ts";
  * `lastCommittedSeq`, so a commit landing afterwards still wins the store's own
  * `seq` gate. `processAction` (via `isDispatchContextCurrent`) and
  * `processRemoteUpdateInner` (via `isCurrentDispatchGeneration`) capture the
- * dispatch generation. `dispatchInteraction` now captures that generation and
- * its bound session, checking both after its submit and snapshot awaits. Those
- * three paths can no longer re-populate the prompts this function just cleared.
+ * dispatch generation. Those two paths can no longer re-populate the prompts
+ * this function just cleared.
  *
  * `restoreGameState` still commits outside the generation gate and can write after
  * this clear. Closing that remaining race requires changing its restore path, not
@@ -42,6 +41,7 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   });
   useUiStore.getState().setPendingAbilityChoice(null);
   useUiStore.getState().setEnchantmentsDialogPlayer(null);
+  useUiStore.getState().setSchemesDialogOpen(false);
   useUiStore.getState().setAttachmentFanHost(null);
   useUiStore.setState({
     mobileHandGesture: null,

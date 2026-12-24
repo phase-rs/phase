@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::layers::flush_layers;
@@ -466,7 +467,7 @@ fn activate_grimoire(priest: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId,
         .objects
         .get_mut(&source)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(study, 3);
     runner
         .act(GameAction::ActivateAbility {

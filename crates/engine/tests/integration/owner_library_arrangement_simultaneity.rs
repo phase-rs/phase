@@ -6,6 +6,7 @@
 //! players and objects still in the game.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -529,7 +530,13 @@ fn hallowed_burial_interleaves_components_with_an_ordinary_creature() {
         let permanent = &runner.state().objects[&host];
         assert_eq!(permanent.merged_components, [rider, host]);
         assert_eq!(permanent.name, "Sea-Dasher Octopus");
-        assert_eq!((permanent.power, permanent.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                permanent.power(Reader::Outside),
+                permanent.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert!(runner.state().battlefield.contains(&host));
         assert!(!runner.state().battlefield.contains(&rider));
     };
@@ -649,7 +656,13 @@ fn hallowed_burial_interleaves_components_with_an_ordinary_creature() {
         })
         .expect("the merged permanent departs");
     assert_eq!(departed.name, "Sea-Dasher Octopus");
-    assert_eq!((departed.power, departed.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            departed.power.read(Reader::Outside),
+            departed.toughness.read(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(runner.state().objects[&host].name, "Nyxborn Courser");
     assert_arrangement_finished(&runner);
     assert_arrangement_finished(&alternate);

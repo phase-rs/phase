@@ -2,6 +2,7 @@
 //! produces for ordinary triggers, once each.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -395,7 +396,7 @@ fn syphon_flesh_completion_after_a_concession_observes_its_zombies_and_not_the_l
     assert_settled(state);
     assert_eq!(
         state.objects[&tyrant]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
@@ -480,13 +481,13 @@ fn open_the_vaults_staged_entry_observes_the_discard_and_the_counter_once() {
     assert_eq!(state.objects[&swamp].zone, Zone::Graveyard);
     assert_eq!(
         state.objects[&worker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     assert_eq!(
         state.objects[&ascendancy]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("growth".to_string())),
         Some(&1)
     );

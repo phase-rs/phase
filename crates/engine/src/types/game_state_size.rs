@@ -266,6 +266,11 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! #12011 measured 16,928 B on x86_64-unknown-linux-gnu (`nightly-2026-11-18`,
+//! merged with `main` at `88a3ddbe20`). Lazily boxing the staged library shuffle
+//! capture stack and boxing the lexical replacement-destruction consult
+//! brought `GameState` to 16,896 B, at the existing ceiling.
+//!
 //! With Toy Boat's boxed `say_payment` (8 B inline) merged alongside
 //! `priority_passing_returns` (#12051), x86_64 Linux measured 16,912 B. Boxing
 //! `pending_search_found_batch` (88 B inline, parked only across a search-found
@@ -285,6 +290,10 @@
 //! ceiling. Boxing `taken_trigger_run` (72 B inline, set only by an accepted
 //! shortcut take and cleared at a later priority window) brings it to 16,832 B.
 //!
+//! With #12011 merged with `main` at `cdfedca31a`, a `size_of::<GameState>()`
+//! probe measured 16,800 B on x86_64-unknown-linux-gnu (nightly-2026-11-19).
+//! The merged ceiling is 16,800.next_multiple_of(256) + 256 = 17,152 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!
@@ -294,7 +303,7 @@
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<crate::types::game_state::GameState>() <= 17_408,
+        size_of::<crate::types::game_state::GameState>() <= 17_152,
         "GameState grew past its stack budget. It is moved by value through the \
          phase-server action + AI path, so an overrun is an uncatchable \
          guard-page abort, not a panic. Re-run the -Zprint-type-sizes command in \

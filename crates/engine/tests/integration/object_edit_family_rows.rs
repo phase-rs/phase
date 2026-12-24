@@ -5,6 +5,7 @@
 use engine::analysis::repetition_delta::{condition_two_residual_for_tests, slice_between};
 use engine::game::combat::AttackTarget;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::period_batch::{
     apply_slice, BatchRefusal, CommandRefusal, PerformEveryRepetition,
 };
@@ -206,8 +207,8 @@ fn the_smaug_residual_holds_no_marked_damage() {
     assert_eq!(captures.len(), 3, "reach: every repetition captured");
     for capture in &captures {
         assert_eq!(
-            capture.end.objects[&smaug].damage_marked,
-            capture.start.objects[&smaug].damage_marked + 1,
+            capture.end.objects[&smaug].damage_marked(Reader::Outside),
+            capture.start.objects[&smaug].damage_marked(Reader::Outside) + 1,
             "reach: the Devil marks 1 on Smaug each repetition"
         );
     }
@@ -245,7 +246,7 @@ fn the_smaug_take_applies_its_middle_repetitions() {
         .filter(|id| state.objects[*id].is_token && state.objects[*id].controller == P0)
         .count();
     assert_eq!(treasures, 1);
-    assert_eq!(state.objects[&smaug].damage_marked, 6);
+    assert_eq!(state.objects[&smaug].damage_marked(Reader::Outside), 6);
 }
 
 /// P0's `attacker` attacks and P1's Smaug the Impenetrable ("Flying, indestructible, haste")
@@ -269,7 +270,7 @@ fn deathtouch_combat_damage_marks_and_flags_through_the_journal() {
     let (before, after, smaug) = blocked_by_smaug("Acidic Slime");
     let live = &after.objects[&smaug];
     assert_eq!(live.zone, Zone::Battlefield);
-    assert_eq!(live.damage_marked, 2);
+    assert_eq!(live.damage_marked(Reader::Outside), 2);
     let edits = object_edits(&before, &after, smaug);
     assert!(edits.contains(&marked(0, 2)), "{edits:?}");
     assert!(
@@ -281,7 +282,10 @@ fn deathtouch_combat_damage_marks_and_flags_through_the_journal() {
         "{edits:?}"
     );
     let replayed = &reapplied(&before, &after).objects[&smaug];
-    assert_eq!(replayed.damage_marked, live.damage_marked);
+    assert_eq!(
+        replayed.damage_marked(Reader::Outside),
+        live.damage_marked(Reader::Outside)
+    );
     assert_eq!(
         replayed.dealt_deathtouch_damage,
         live.dealt_deathtouch_damage
@@ -325,10 +329,17 @@ fn flame_spill_at_myr() -> (GameState, GameState, GameState, ObjectId) {
 fn an_excess_redirect_marks_only_the_lethal_portion_through_the_journal() {
     let (before, _, after, myr) = flame_spill_at_myr();
     assert_eq!(after.objects[&myr].zone, Zone::Battlefield);
-    assert_eq!(after.objects[&myr].damage_marked, 1, "reach");
+    assert_eq!(
+        after.objects[&myr].damage_marked(Reader::Outside),
+        1,
+        "reach"
+    );
     assert_eq!(after.players[1].life, before.players[1].life - 3, "reach");
     assert_eq!(object_edits(&before, &after, myr), [marked(0, 1)]);
-    assert_eq!(reapplied(&before, &after).objects[&myr].damage_marked, 1);
+    assert_eq!(
+        reapplied(&before, &after).objects[&myr].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 /// CR 120.3e + CR 120.6: Flame Spill's resolution slice re-applied onto its own frame with Myr
@@ -337,7 +348,11 @@ fn an_excess_redirect_marks_only_the_lethal_portion_through_the_journal() {
 #[test]
 fn a_replayed_mark_refuses_a_grown_amount() {
     let (_, on_stack, after, myr) = flame_spill_at_myr();
-    assert_eq!(after.objects[&myr].damage_marked, 1, "reach");
+    assert_eq!(
+        after.objects[&myr].damage_marked(Reader::Outside),
+        1,
+        "reach"
+    );
     let slice = slice_between(&on_stack, &after).expect("one turn's journal extends the other");
     assert_eq!(
         apply_slice(&mut on_stack.clone(), &slice),
@@ -345,7 +360,11 @@ fn a_replayed_mark_refuses_a_grown_amount() {
         "reach: the slice applies from its own frame"
     );
     let mut grown = on_stack.clone();
-    grown.objects.get_mut(&myr).expect("Myr").damage_marked = after.objects[&myr].damage_marked;
+    grown
+        .objects
+        .get_mut(&myr)
+        .expect("Myr")
+        .set_damage_marked(after.objects[&myr].damage_marked(Reader::Outside));
     let refused = apply_slice(&mut grown, &slice);
     assert!(
         matches!(
@@ -408,11 +427,13 @@ fn infect_deathtouch_damage_flags_through_the_journal() {
     let live = &after.objects[&smaug];
     assert_eq!(live.zone, Zone::Battlefield);
     assert_eq!(
-        live.counters.get(&CounterType::Minus1Minus1).copied(),
+        live.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1)
+            .copied(),
         Some(4),
         "reach: infect damage took the counter arm"
     );
-    assert_eq!(live.damage_marked, 0);
+    assert_eq!(live.damage_marked(Reader::Outside), 0);
     let edits = object_edits(&before, &after, smaug);
     assert!(
         edits.contains(&status(
@@ -455,10 +476,10 @@ fn regeneration_heals_and_taps_through_the_journal() {
     let live = &after.objects[&bears];
     assert_eq!(live.zone, Zone::Battlefield);
     assert!(live.tapped);
-    assert_eq!(live.damage_marked, 0);
+    assert_eq!(live.damage_marked(Reader::Outside), 0);
     let replayed = &reapplied(&before, &after).objects[&bears];
     assert!(replayed.tapped);
-    assert_eq!(replayed.damage_marked, 0);
+    assert_eq!(replayed.damage_marked(Reader::Outside), 0);
     assert!(!replayed.dealt_deathtouch_damage);
 }
 
@@ -487,8 +508,11 @@ fn umbra_armor_heals_through_the_journal() {
         .clone();
     assert_eq!(after.objects[&bears].zone, Zone::Battlefield);
     assert_eq!(after.objects[&umbra].zone, Zone::Graveyard, "reach");
-    assert_eq!(after.objects[&bears].damage_marked, 0);
-    assert_eq!(reapplied(&before, &after).objects[&bears].damage_marked, 0);
+    assert_eq!(after.objects[&bears].damage_marked(Reader::Outside), 0);
+    assert_eq!(
+        reapplied(&before, &after).objects[&bears].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 508.1f + CR 702.20a: Grizzly Bears becomes tapped as it attacks; Serra Angel ("Flying /

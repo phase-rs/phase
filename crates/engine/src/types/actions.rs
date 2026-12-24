@@ -5,7 +5,7 @@ use super::counter::CounterType;
 use super::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, CombatDamageAssignmentMode,
     CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemovalResponse,
-    MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
+    LoopRecordingKey, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
     ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
 };
 use super::identifiers::{CardId, ObjectId};
@@ -918,9 +918,10 @@ pub enum GameAction {
     ChooseCounterMoveDistribution {
         selections: Vec<CounterMoveChoice>,
     },
-    /// CR 107.1c + CR 608.2d: Submit the resolution-time "remove any number of
-    /// counters" selection (Rhys, the Evermore; Tetravus). Answers a
-    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election.
+    /// CR 107.1c + CR 608.2d: Submit the resolution-time counter-removal
+    /// selection (Rhys, the Evermore; Tetravus; Thrull Parasite). Answers a
+    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election
+    /// only when the effect lets the player choose how many to remove.
     ChooseCountersToRemove {
         response: CounterRemovalResponse,
     },
@@ -1134,6 +1135,13 @@ pub enum GameAction {
     RevokeResolveAllConsent {
         epoch: u64,
         representative: PlayerId,
+    },
+    /// CR 732.2a: report the acting player's loop-recording key in
+    /// `LoopDetectionMode::Tournament`. Legal in any WaitingFor state and routed to
+    /// the acting player, like the other preference actions. Last, so the derived
+    /// `GameActionKind` ordering of the existing variants stays stable.
+    SetLoopRecordingKey {
+        key: LoopRecordingKey,
     },
 }
 
@@ -2191,6 +2199,7 @@ impl GameAction {
                     action: super::un_actions::UnAction::SetEnabled { .. },
                 }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::ReorderHand { .. }
         )
     }
@@ -2339,6 +2348,7 @@ impl GameAction {
             | Self::SetPriorityPassingMode { .. }
             | Self::UnAction { .. }
             | Self::SetTriggerOrderTemplate { .. }
+            | Self::SetLoopRecordingKey { .. }
             | Self::ChooseCountersToRemove { .. }
             | Self::SubmitPayAmount { .. }
             | Self::ChooseX { .. }
@@ -2714,6 +2724,7 @@ impl GameAction {
                 | GameAction::SetReplacementAutoChoice { .. }
             | GameAction::UnAction { .. }
             | GameAction::SetTriggerOrderTemplate { .. }
+            | GameAction::SetLoopRecordingKey { .. }
             | GameAction::AssignCombatDamage { .. }
             | GameAction::AssignBlockerDamage { .. }
             | GameAction::DistributeAmong { .. }

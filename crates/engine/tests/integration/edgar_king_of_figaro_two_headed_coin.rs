@@ -21,6 +21,7 @@
 //! LOSS that the run reports as a WIN is Edgar's fixed result, which is what
 //! makes each runtime assertion revert-failing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_wins_first_coin_flip_set_each_turn;
 use engine::game::visibility::filter_state_for_viewer;
@@ -78,7 +79,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()
@@ -210,7 +211,7 @@ fn cast_pinned(
 
 fn luck_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("luck".to_string()))
         .copied()
         .unwrap_or(0)
@@ -687,6 +688,16 @@ fn ral_zarek_ultimate_is_one_fixed_set() {
         vec![(P0, W); 5],
         "all five coins of the set are won"
     );
+    // CR 705.3: the indicated result grants the win even though Ral only reads the face.
+    for event in outcome.events() {
+        if matches!(event, GameEvent::CoinFlipped { .. }) {
+            let wire = serde_json::to_value(event).expect("serialize a settled coin flip");
+            assert_eq!(
+                wire["data"]["reading"],
+                serde_json::json!({"type": "FaceOnly", "face": "Heads", "result": "Won"})
+            );
+        }
+    }
     assert_eq!(runner.state().extra_turns.len(), 5, "five extra turns");
     assert_eq!(
         luck_counters(&runner, chance),

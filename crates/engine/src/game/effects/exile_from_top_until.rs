@@ -1,5 +1,6 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ObjectProperty, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -25,10 +26,11 @@ use crate::types::zones::Zone;
 ///   Hideous Laughter / Dream Harvest / Improvisation Capstone (CR 202.3 +
 ///   CR 107.3e). Every exiled card contributes `property` (mana value /
 ///   power / toughness) to a running sum; the loop ends as soon as the
-///   comparator vs the threshold is satisfied. No hit card is injected — the
-///   sub_ability chain (if any) sees the per-resolution exile-link channel
-///   via `TargetFilter::ExiledBySource` (Improvisation Capstone's "you may
-///   cast any number of spells from among them").
+///   comparator vs the threshold is satisfied. No hit card is injected.
+///   Source-linked consumers such as Improvisation Capstone ("you may cast any
+///   number of spells from among them") read the linked batch via
+///   `TargetFilter::ExiledBySource`. Dream Harvest's detached player-scope
+///   tail reads the tracked set published by the player-scope driver.
 ///
 /// In both modes:
 ///
@@ -258,10 +260,12 @@ pub fn resolve(
     //   skipped, but the downstream cleanup still runs
     //   (CR 608.2c + CR 701.13a).
     //
-    // * CumulativeThreshold: there is no single hit card. The sub_ability
-    //   chain (if any) reads from `TargetFilter::ExiledBySource` to address
-    //   the whole exiled set (Improvisation Capstone, Dream Harvest). Run it
-    //   with the original target list intact.
+    // * CumulativeThreshold: there is no single hit card. Source-linked
+    //   consumers such as Improvisation Capstone read the linked batch
+    //   (`TargetFilter::ExiledBySource`). Dream Harvest's detached
+    //   player-scope tail reads the tracked set published by the player-scope
+    //   driver. Run the sub_ability chain (if any) with the original target
+    //   list intact.
     if let Some(ref sub) = ability.sub_ability {
         match until {
             UntilCondition::NextMatches { .. } => {
@@ -468,11 +472,11 @@ fn extract_property(state: &GameState, obj_id: ObjectId, property: ObjectPropert
         return 0;
     };
     match property {
-        ObjectProperty::Power => obj.power.unwrap_or(0),
+        ObjectProperty::Power => obj.power(Reader::Ability).unwrap_or(0),
         // CR 202.3d + CR 202.3e + CR 709.4b: combined MV for a split card off the
         // stack (X treated as 0 off the stack, chosen half on the stack).
         ObjectProperty::ManaValue => i32::try_from(obj.effective_mana_value()).unwrap_or(i32::MAX),
-        ObjectProperty::Toughness => obj.toughness.unwrap_or(0),
+        ObjectProperty::Toughness => obj.toughness(Reader::Ability).unwrap_or(0),
         // CR 107.4a + CR 202.1: colored mana symbols of `color` in the cost.
         ObjectProperty::ManaSymbolCount(color) => i32::try_from(
             crate::game::devotion::count_cost_color_symbols(&obj.mana_cost, color),

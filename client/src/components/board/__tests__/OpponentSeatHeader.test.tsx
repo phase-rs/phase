@@ -15,6 +15,12 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { OpponentSeatHeader } from "../OpponentSeatHeader.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function targetSelectionWaitingFor(legalPlayers: number[]): WaitingFor {
   const targets: TargetRef[] = legalPlayers.map((player) => ({ Player: player }));
   return buildTargetSelectionWaitingFor({
@@ -69,6 +75,7 @@ function createHordeGameState(waitingFor: WaitingFor) {
 
 describe("OpponentSeatHeader", () => {
   beforeEach(() => {
+    dispatchActionMock.mockClear();
     // `useCanActForWaitingState` short-circuits on EITHER `gameMode === "spectate"`
     // OR `isSpectator`, and the two live in different module-singleton stores that
     // persist across tests in this file. Both are reset here, not only in
@@ -83,10 +90,8 @@ describe("OpponentSeatHeader", () => {
   });
 
   it("targets the opponent when the whole legal target plate is clicked", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useGameStore.setState({
-      dispatch,
       gameState: createGameState(waitingFor),
       waitingFor,
     });
@@ -95,17 +100,15 @@ describe("OpponentSeatHeader", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
 
-    expect(dispatch).toHaveBeenCalledWith({
+    expect(dispatchActionMock).toHaveBeenCalledWith({
       type: "ChooseTarget",
       data: { target: { Player: 1 } },
     });
   });
 
   it("does not target when the opponent player is not legal", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([2]);
     useGameStore.setState({
-      dispatch,
       gameState: createGameState(waitingFor),
       waitingFor,
     });
@@ -115,7 +118,7 @@ describe("OpponentSeatHeader", () => {
     fireEvent.click(screen.getByTestId("opponent-seat-header-1"));
 
     expect(screen.queryByRole("button", { name: "Target Opp 2" })).not.toBeInTheDocument();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
   it("surfaces player-attached Auras (curses) for parity with the legacy HUD", () => {
@@ -222,10 +225,8 @@ describe("OpponentSeatHeader", () => {
   });
 
   it("keeps the seat clickable while the clock stays inert during a legal target prompt", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useGameStore.setState({
-      dispatch,
       gameState: createHordeGameState(waitingFor),
       waitingFor,
     });
@@ -235,7 +236,7 @@ describe("OpponentSeatHeader", () => {
     // The clock must not intercept the click the full-area target button owns.
     expect(screen.getByTestId("horde-clock-1").parentElement).toHaveClass("pointer-events-none");
     fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
-    expect(dispatch).toHaveBeenCalledWith({
+    expect(dispatchActionMock).toHaveBeenCalledWith({
       type: "ChooseTarget",
       data: { target: { Player: 1 } },
     });
@@ -248,11 +249,9 @@ describe("OpponentSeatHeader", () => {
   // at all is a false live-looking affordance. The two seated targeting tests
   // above are this row's reach guards.
   it("offers no target control to a spectating client", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useMultiplayerStore.setState({ isSpectator: true });
     useGameStore.setState({
-      dispatch,
       gameMode: "spectate",
       gameState: createGameState(waitingFor),
       waitingFor,
@@ -263,7 +262,7 @@ describe("OpponentSeatHeader", () => {
     fireEvent.click(screen.getByTestId("opponent-seat-header-1"));
 
     expect(screen.queryByRole("button", { name: "Target Opp 2" })).not.toBeInTheDocument();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
   // V12 row (c) — CR 723.1 turn control; CR 723.3: only control of the player
@@ -284,10 +283,8 @@ describe("OpponentSeatHeader", () => {
     }
 
     it("offers the real seat that the perspective seat sees as an opponent", () => {
-      const dispatch = vi.fn();
       const waitingFor = targetSelectionWaitingFor([0]);
       useGameStore.setState({
-        dispatch,
         gameState: turnControlState(waitingFor),
         waitingFor,
       });
@@ -296,7 +293,7 @@ describe("OpponentSeatHeader", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Target Opp 1" }));
 
-      expect(dispatch).toHaveBeenCalledWith({
+      expect(dispatchActionMock).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
       });
@@ -306,10 +303,8 @@ describe("OpponentSeatHeader", () => {
     // this header does not render. Without it, the row above could pass because
     // every header became clickable under turn control.
     it("stays inert when the engine names a seat this header does not render", () => {
-      const dispatch = vi.fn();
       const waitingFor = targetSelectionWaitingFor([1]);
       useGameStore.setState({
-        dispatch,
         gameState: turnControlState(waitingFor),
         waitingFor,
       });
@@ -319,7 +314,7 @@ describe("OpponentSeatHeader", () => {
       fireEvent.click(screen.getByTestId("opponent-seat-header-0"));
 
       expect(screen.queryByRole("button", { name: "Target Opp 1" })).not.toBeInTheDocument();
-      expect(dispatch).not.toHaveBeenCalled();
+      expect(dispatchActionMock).not.toHaveBeenCalled();
     });
   });
 

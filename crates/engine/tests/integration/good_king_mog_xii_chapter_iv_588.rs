@@ -15,6 +15,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -96,7 +97,7 @@ fn good_king_mog_chapter_iv_counters_only_other_moogles_you_control() {
     let state = runner.state();
     assert_eq!(
         state.objects[&ally_moogle]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -105,25 +106,25 @@ fn good_king_mog_chapter_iv_counters_only_other_moogles_you_control() {
     );
     assert!(
         !state.objects[&mog]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "Good King Mog (source) excluded by Another"
     );
     assert!(
         !state.objects[&non_moogle]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "non-Moogle creature you control must not receive counters"
     );
     assert!(
         !state.objects[&opp_moogle]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "opponent Moogle must not receive counters"
     );
     assert!(
         !state.objects[&land]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "land must not receive counters"
     );

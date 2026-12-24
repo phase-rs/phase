@@ -14,6 +14,7 @@
 //!   {2}. If they don't, you may copy that spell. You may choose new targets
 //!   for the copy.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -246,7 +247,7 @@ fn wandering_archaic_declined_payment_lets_controller_copy_spell() {
         "resolution must settle with an empty stack"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         4,
         "the original Shock plus the accepted copy must deal 2 + 2 = 4 damage"
     );
@@ -301,7 +302,7 @@ fn wandering_archaic_paid_payment_suppresses_copy() {
         "resolution must settle with an empty stack"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         2,
         "paying the tax must suppress the copy — only the original Shock's 2 damage lands"
     );

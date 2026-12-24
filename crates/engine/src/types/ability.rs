@@ -1,6 +1,7 @@
 pub use phase_ast::types::ability::*;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde::de;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -2386,7 +2387,7 @@ impl AwaitedDamageRecipient {
 
 /// CR 608.2c + CR 614.9: what a damage instruction did, as its direct child
 /// reads it (`SpellContext::direct_damage_result`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum DamageInstructionResult {
     /// The instruction has dealt its damage. `recipient` is the single object
@@ -2395,6 +2396,9 @@ pub enum DamageInstructionResult {
     Dealt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recipient: Option<ObjectIncarnationRef>,
+        /// `Some([])` is a measured empty result; `None` is unrecorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exact_recipients: Option<Arc<Vec<ObjectIncarnationRef>>>,
     },
     /// CR 616.1 + CR 608.2c: The instruction paused before all of its damage
     /// settled, and this child awaits completion. Accumulates the instruction's
@@ -2406,6 +2410,8 @@ pub enum DamageInstructionResult {
         excess: Option<i32>,
         #[serde(default)]
         recipient: AwaitedDamageRecipient,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exact_recipients: Option<Arc<Vec<ObjectIncarnationRef>>>,
         /// CR 701.14a + CR 120.10: When the awaiting parent was `Effect::Fight`,
         /// its scalar/excess channel tracks only excess dealt to this fought
         /// creature (`FightExcessOnFoughtCreature`), never the fighting subject.
@@ -2470,8 +2476,8 @@ pub struct SpellContext {
     /// captured when an instruction first rebinds its acting controller to a participant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolving_controller: Option<PlayerId>,
-    /// CR 400.7 + CR 603.7c: The announced occurrence a death watcher names.
-    /// The queued firing retains it to follow the recorded departure's split
+    /// CR 400.7 + CR 603.7c: The occurrence a damage or death watcher names.
+    /// A queued death firing retains it to follow the recorded departure's split
     /// components. The move's target pin still names the graveyard arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delayed_watch_incarnation: Option<ObjectIncarnationRef>,
@@ -2861,6 +2867,10 @@ pub struct SpellContext {
     /// viewer states: it is the ability's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
+    /// CR 113.7a: the card a copy showed when this ability was activated, or when this delayed
+    /// ability was created. Only the token lookup reads it, so no viewer gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<Box<PrintedCardRef>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -3262,11 +3272,8 @@ pub enum CopyTargetPurpose {
 
 /// Typed payload for activated keyword abilities resolved from the stack.
 ///
-/// CR 113.3b requires activated abilities to go on the stack. CR 113.7a
-/// requires last-known-information carry-through when the source leaves
-/// its zone. Cost-payment snapshots (e.g. `Station::snapshot_power`) are
-/// captured at announcement time so resolution is safe even if the paid
-/// creature leaves the battlefield.
+/// CR 113.7 + CR 400.7: the source of each activation is the permanent
+/// whose ability was activated, even if it leaves and returns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum KeywordAction {
@@ -3274,7 +3281,7 @@ pub enum KeywordAction {
     Equip {
         /// CR 400.7: the permanent whose ability was activated. Legacy bare ids
         /// cannot identify a permanent to move.
-        #[serde(alias = "equipment_id", serialize_with = "serialize_equip_pin")]
+        #[serde(alias = "equipment_id", serialize_with = "serialize_keyword_pin")]
         equipment: ObjectIncarnationRef,
         /// CR 702.6a + CR 601.2c + CR 400.7: the creature chosen as the target,
         /// pinned to the incarnation it had when it was chosen. A creature that
@@ -3283,35 +3290,40 @@ pub enum KeywordAction {
         /// decodes to `LEGACY_INCARNATION` in either field. Checked restore
         /// refuses a pending Equip with either incarnation unknown. Completed
         /// actions may retain these ids in the rules journal.
-        #[serde(alias = "target_creature_id", serialize_with = "serialize_equip_pin")]
+        #[serde(alias = "target_creature_id", serialize_with = "serialize_keyword_pin")]
         target_creature: ObjectIncarnationRef,
     },
     /// CR 702.122a: the Vehicle becomes an artifact creature until end of turn.
     /// Paid-creature ids are captured for logging and trigger context only.
     Crew {
-        vehicle_id: ObjectId,
+        #[serde(alias = "vehicle_id", serialize_with = "serialize_keyword_pin")]
+        source: ObjectIncarnationRef,
         paid_creature_ids: Vec<ObjectId>,
     },
     /// CR 702.171a: this permanent becomes saddled until end of turn.
-    /// Paid-creature ids are captured for logging and trigger context only.
+    /// CR 702.171c + CR 707.10: the riders are the creatures tapped to pay
+    /// for the original activation. The engine retains them until the
+    /// original or a copy reports the payment at resolution.
     Saddle {
-        mount_id: ObjectId,
+        #[serde(alias = "mount_id", serialize_with = "serialize_keyword_pin")]
+        source: ObjectIncarnationRef,
         paid_creature_ids: Vec<ObjectId>,
     },
     /// CR 702.184a: put charge counters on the Spacecraft equal to the tapped
-    /// creature's power. The power value is snapshot at cost-payment time so
-    /// resolution is stable under CR 113.7a even if the paid creature leaves
-    /// the battlefield between announcement and resolution.
+    /// creature's power.
     Station {
-        spacecraft_id: ObjectId,
+        #[serde(alias = "spacecraft_id", serialize_with = "serialize_keyword_pin")]
+        source: ObjectIncarnationRef,
         paid_creature_id: ObjectId,
-        snapshot_power: i32,
+        /// CR 702.184a + CR 702.184c: the exact contribution, at least 0
+        /// (CR 107.1b); u32 like the charge counters it places.
+        snapshot_power: u32,
     },
 }
 
-// Keep historical Equip ids bare when re-exporting a checkpoint. JavaScript
+// Keep historical keyword ids bare when re-exporting a checkpoint. JavaScript
 // would round the u64::MAX sentinel past the u64 range.
-fn serialize_equip_pin<S: Serializer>(
+fn serialize_keyword_pin<S: Serializer>(
     pin: &ObjectIncarnationRef,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -3531,8 +3543,10 @@ mod parent_target_missing_reason_tests {
             let mut state = GameState::new_two_player(7);
             state.park_ability_continuation(PendingContinuation::new(Box::new(ability), &state));
             state.last_parent_target_missing_reason = Some(reason);
+            state.last_searched_zone_owner = Some(PlayerId(1));
             let json = serde_json::to_value(&state).unwrap();
             assert!(json.get("last_parent_target_missing_reason").is_none());
+            assert!(json.get("last_searched_zone_owner").is_none());
             let restored: GameState = serde_json::from_value(json).unwrap();
             assert_eq!(
                 restored
@@ -3543,6 +3557,7 @@ mod parent_target_missing_reason_tests {
                 Some(reason)
             );
             assert_eq!(restored.last_parent_target_missing_reason, None);
+            assert_eq!(restored.last_searched_zone_owner, None);
         }
     }
 }
@@ -4303,6 +4318,8 @@ pub struct ResolvedAbility {
     /// CR 608.2d: Optional effect — controller prompted before execution.
     #[serde(default)]
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "omit_printed_clause")]
+    pub printed_clause: PrintedClauseBinding,
     /// CR 608.2d + CR 614.17b: set when this instruction's optional counter
     /// placement was accepted; its recipient must be able to receive the
     /// counters. Kept on the node so later instructions do not inherit it.
@@ -4761,6 +4778,7 @@ impl PartialEq for ResolvedAbility {
             context: a_context,
             optional_targeting: a_optional_targeting,
             optional: a_optional,
+            printed_clause: _,
             accepted_counter_placement: a_accepted_counter_placement,
             optional_player: a_optional_player,
             optional_for: a_optional_for,
@@ -4849,6 +4867,7 @@ impl PartialEq for ResolvedAbility {
             context: b_context,
             optional_targeting: b_optional_targeting,
             optional: b_optional,
+            printed_clause: _,
             accepted_counter_placement: b_accepted_counter_placement,
             optional_player: b_optional_player,
             optional_for: b_optional_for,
@@ -5530,6 +5549,7 @@ impl ResolvedAbility {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -5677,6 +5697,13 @@ impl ResolvedAbility {
 
     pub(crate) fn attach_attachment_candidates(&self) -> &[ObjectIncarnationRef] {
         self.context.attach_target_bindings.attachment_candidates()
+    }
+
+    pub(crate) fn clear_printed_clauses(&mut self) {
+        self.printed_clause = Default::default();
+        for (_, child) in self.child_links_mut() {
+            child.clear_printed_clauses();
+        }
     }
 
     /// Stamp or clear one cast coordinate on every complete ability graph
@@ -6528,6 +6555,14 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 113.7a: keep the copied card with every branch of the ability.
+    pub(crate) fn set_copied_face_recursive(&mut self, face: Option<PrintedCardRef>) {
+        self.context.copied_face = face.clone().map(Box::new);
+        for (_, child) in self.child_links_mut() {
+            child.set_copied_face_recursive(face.clone());
+        }
+    }
+
     /// CR 607.1 + CR 113.7a: single read authority for the provenance of the
     /// ability this stack object came from on its source — the activated fact
     /// latched at announcement, else the trigger definition occurrence it was
@@ -7296,7 +7331,7 @@ impl ResolvedAbility {
             .is_some_and(|condition| condition.is_instead_override())
         {
             if let Some(base) = self.else_ability.as_deref_mut() {
-                base.context.direct_damage_result = result;
+                base.context.direct_damage_result = result.clone();
                 base.context.damage_delivery_owner = owner;
             }
         }
@@ -7328,6 +7363,17 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.set_amassed_army_object_recursive(snapshot.clone());
         }
+    }
+
+    /// CR 608.2c + CR 109.5: a reader of this ability with "that player"
+    /// (`ControllerRef::ScopedPlayer` and the other scoped-player references) bound
+    /// to `player`, for evaluating one player's filter or quantity. The controller
+    /// is unchanged, so "you" keeps its meaning; the chain, its children and its
+    /// trigger binding are untouched (unlike `set_scoped_player_recursive`).
+    pub fn scoped_to_player(&self, player: PlayerId) -> Self {
+        let mut scoped = self.clone();
+        scoped.scoped_player = Some(player);
+        scoped
     }
 
     /// Bind the current player for a `player_scope` resolution pass across the
@@ -7425,15 +7471,16 @@ impl ResolvedAbility {
         }
     }
 
-    /// Marks only the first source-ordered `if you do` gate in a suspended
-    /// continuation. A paid resolution-time cast completes one
-    /// optional instruction; later, independent optional instructions must not
-    /// inherit that result.
+    /// Marks the first source-ordered node whose condition reads
+    /// `OptionalEffectPerformed` in either polarity ("If you do" / "If you
+    /// don't") or a composite `And`/`Or` in a suspended continuation. A paid
+    /// resolution-time cast completes one optional instruction; later,
+    /// independent optional instructions must not inherit that result.
     pub fn set_first_optional_effect_performed_gate(&mut self, performed: bool) -> bool {
         if self
             .condition
             .as_ref()
-            .is_some_and(AbilityCondition::is_optional_effect_performed)
+            .is_some_and(AbilityCondition::reads_optional_effect_performed)
         {
             self.context.optional_effect_performed = performed;
             return true;
@@ -7451,18 +7498,20 @@ impl ResolvedAbility {
     }
 
     /// CR 608.2c: Does any node in this local ability chain carry an
-    /// `EffectOutcome { OptionalEffectPerformed }` ("if you do") gate? Mirrors the
+    /// `EffectOutcome { OptionalEffectPerformed }` gate, in either polarity
+    /// ("If you do" / "If you don't") or a composite `And`/`Or`? Mirrors the
     /// traversal of [`Self::set_optional_effect_performed_recursive`] (self →
     /// sub-ability → else-branch). Used at the paid during-resolution cast-commit
     /// point to gate the retroactive latch: only a stashed continuation carrying
     /// such a rider (Conduit of Worlds' "If you do, you can't cast additional
-    /// spells this turn") is stamped, so the shared cast-finalize path does not
-    /// misfire on a during-resolution cast without an "if you do" rider (Cascade,
-    /// Discover) or on a normal hand cast.
+    /// spells this turn"; Chandra, Torch of Defiance's and Vaan, Street Thief's
+    /// "If you don't, …") is stamped, so the shared cast-finalize path does not
+    /// misfire on a during-resolution cast without an optional-effect rider
+    /// (Cascade, Discover) or on a normal hand cast.
     pub fn has_optional_effect_performed_gate(&self) -> bool {
         self.condition
             .as_ref()
-            .is_some_and(AbilityCondition::is_optional_effect_performed)
+            .is_some_and(AbilityCondition::reads_optional_effect_performed)
             || self
                 .child_links()
                 .any(|(_, child)| child.has_optional_effect_performed_gate())
@@ -7770,6 +7819,64 @@ impl ResolvedAbility {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damage_rider_decodes_legacy_saved_operands_and_results() {
+        use serde_json::{from_value, json, to_value};
+
+        for (wire, expected) in [
+            (json!({"type":"Any"}), TargetFilter::Any),
+            (
+                json!({"type":"ParentTargetSlot","index":1}),
+                TargetFilter::ParentTargetSlot { index: 1 },
+            ),
+            (
+                json!({"type":"TrackedSet","id":0}),
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+            ),
+        ] {
+            let saved = json!({
+                "type": "AddTargetReplacement",
+                "replacement": ReplacementDefinition::new(crate::types::replacements::ReplacementEvent::Moved),
+                "target": wire,
+            });
+            let effect: Effect = from_value(saved.clone()).unwrap();
+            assert_eq!(to_value(&effect).unwrap()["target"], wire);
+            assert!(matches!(effect, Effect::AddTargetReplacement { target, .. }
+                if target.filter() == Some(&expected)));
+        }
+
+        let pin = ObjectIncarnationRef::of(ObjectId(9), 3);
+        for (wire, expected) in [
+            (
+                json!({"type":"Dealt","recipient":pin}),
+                DamageInstructionResult::Dealt {
+                    recipient: Some(pin),
+                    exact_recipients: None,
+                },
+            ),
+            (
+                json!({"type":"AwaitingDelivery","amount":2,"recipient":{"type":"Single","recipient":pin}}),
+                DamageInstructionResult::AwaitingDelivery {
+                    amount: 2,
+                    excess: None,
+                    recipient: AwaitedDamageRecipient::Single { recipient: pin },
+                    exact_recipients: None,
+                    fight_fought_creature: None,
+                },
+            ),
+            (
+                json!({"type":"ContinuationPortion"}),
+                DamageInstructionResult::ContinuationPortion,
+            ),
+        ] {
+            let result: DamageInstructionResult = from_value(wire.clone()).unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(to_value(&result).unwrap(), wire);
+        }
+    }
     use crate::types::events::GameEvent;
     use crate::types::game_state::{DelayedTrigger, GameState, ZoneChangeRecord};
     use crate::types::zones::{EtbTapState, Zone};
@@ -8487,6 +8594,78 @@ mod tests {
         );
     }
 
+    /// CR 608.2c: "If you don't" is the negated optional-effect-performed gate
+    /// (Chandra, Torch of Defiance; Vaan, Street Thief). The cast-commit latch
+    /// must stamp the first source-ordered gate that reads the signal in either
+    /// polarity or inside a composite, while a later independent gate stays
+    /// untouched and a non-optional `EffectOutcome` signal is never a gate.
+    #[test]
+    fn first_optional_effect_gate_latches_negated_and_composite_gates() {
+        let positive = AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        };
+        let negated = AbilityCondition::Not {
+            condition: Box::new(positive.clone()),
+        };
+        let unrelated_quantity = AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Fixed { value: 1 },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let composite = AbilityCondition::And {
+            conditions: vec![negated, unrelated_quantity],
+        };
+
+        for root_condition in [
+            AbilityCondition::Not {
+                condition: Box::new(positive.clone()),
+            },
+            composite,
+        ] {
+            let mut first = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            first.condition = Some(root_condition);
+            let mut second = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            second.condition = Some(positive.clone());
+            first.sub_ability = Some(Box::new(second));
+
+            assert!(
+                first.has_optional_effect_performed_gate(),
+                "reach guard: the chain carries a gate that reads OptionalEffectPerformed"
+            );
+            assert!(first.set_first_optional_effect_performed_gate(true));
+            assert!(first.context.optional_effect_performed);
+            assert!(
+                !first
+                    .sub_ability
+                    .as_ref()
+                    .expect("second independent gate exists")
+                    .context
+                    .optional_effect_performed,
+                "the first causal gate consumes the latch; a later independent gate stays untouched"
+            );
+        }
+
+        for non_reading in [
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::Guessed {
+                    outcome: GuessOutcome::Correct,
+                },
+            },
+            AbilityCondition::EffectOutcome {
+                signal: EffectOutcomeSignal::RevealUntilMatched,
+            },
+        ] {
+            let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+            ability.condition = Some(non_reading);
+            assert!(
+                !ability.has_optional_effect_performed_gate(),
+                "a different EffectOutcome signal is not an optional-effect-performed gate"
+            );
+            assert!(!ability.set_first_optional_effect_performed_gate(true));
+            assert!(!ability.context.optional_effect_performed);
+        }
+    }
+
     #[test]
     fn resolved_ability_serializes_and_roundtrips() {
         let ability = ResolvedAbility::new(
@@ -8820,6 +8999,7 @@ mod tests {
             runner.state_mut().current_trigger_event = Some(GameEvent::CardsDrawn {
                 player_id: P0,
                 count: 1,
+                hand_slot: None,
             });
 
             assert!(
@@ -9820,4 +10000,38 @@ mod chain_description_backfill_tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InstructionCardTypeBinding {
     pub answer: Option<CoreType>,
+}
+
+#[cfg(test)]
+mod exact_damage_receipt_serde_tests {
+    use super::*;
+    use crate::types::identifiers::ObjectId;
+
+    /// CR 608.2c: a save made after a paused instruction has already dealt some
+    /// of its damage keeps who was dealt it.
+    #[test]
+    fn recorded_recipients_survive_a_round_trip() {
+        let pin = ObjectIncarnationRef {
+            object_id: ObjectId(7),
+            incarnation: 2,
+        };
+        let pins = std::sync::Arc::new(vec![pin]);
+        for result in [
+            DamageInstructionResult::Dealt {
+                recipient: Some(pin),
+                exact_recipients: Some(pins.clone()),
+            },
+            DamageInstructionResult::AwaitingDelivery {
+                amount: 2,
+                excess: None,
+                recipient: AwaitedDamageRecipient::Single { recipient: pin },
+                exact_recipients: Some(pins.clone()),
+                fight_fought_creature: None,
+            },
+        ] {
+            let saved = serde_json::to_string(&result).expect("save");
+            let restored: DamageInstructionResult = serde_json::from_str(&saved).expect("restore");
+            assert_eq!(restored, result);
+        }
+    }
 }

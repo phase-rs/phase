@@ -69,10 +69,11 @@ import { DiscordIcon, GoogleIcon } from "../ui/ProviderIcons";
 import { VisualPackManager } from "./visual-packs/VisualPackManager.tsx";
 import { OfflinePreparationSection } from "./OfflinePreparationSection.tsx";
 import { LlmOpponentsSection } from "./LlmOpponentsSection.tsx";
+import { DeckBuilderLayoutSection } from "./DeckBuilderLayoutSection.tsx";
 
 import { TroubleshootingDialog } from "../help/TroubleshootingDialog";
 
-export type SettingsHighlight = "board-background";
+export type SettingsHighlight = "board-background" | "deck-builder";
 
 interface PreferencesModalProps {
   onClose: () => void;
@@ -160,6 +161,9 @@ const BOARD_BACKGROUND_GROUPS: BoardBackgroundGroup[] = [
   },
 ];
 
+/** The ring a highlighted section flashes when the popup opens at it. */
+const HIGHLIGHT_RING_CLASS = "shadow-[0_0_0_2px_rgba(56,189,248,0.8),0_0_24px_rgba(56,189,248,0.35)]";
+
 const SETTINGS_MENU_CLASS =
   "min-h-[44px] rounded-[14px] py-2 text-base sm:min-h-0 sm:text-sm";
 
@@ -174,15 +178,17 @@ export function PreferencesModal({
   const troubleshootingButtonRef = useRef<HTMLButtonElement>(null);
   const setFlexEditMode = useUiStore((s) => s.setFlexEditMode);
   const boardBackgroundRef = useRef<HTMLDivElement | null>(null);
+  const deckBuilderRef = useRef<HTMLDivElement | null>(null);
   const visualTabRef = useRef<HTMLButtonElement>(null);
   const dataTabRef = useRef<HTMLButtonElement>(null);
-  const [highlightFlash, setHighlightFlash] = useState(highlight === "board-background");
+  const [highlightFlash, setHighlightFlash] = useState(highlight !== undefined);
 
   useEffect(() => {
-    if (highlight !== "board-background") return;
+    if (highlight === undefined) return;
     // Scroll the highlighted section into view and flash a ring outline briefly.
     const frame = requestAnimationFrame(() => {
-      boardBackgroundRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const target = highlight === "deck-builder" ? deckBuilderRef : boardBackgroundRef;
+      target.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
     const timer = window.setTimeout(() => setHighlightFlash(false), 1800);
     return () => {
@@ -564,9 +570,7 @@ export function PreferencesModal({
                   <div
                     ref={boardBackgroundRef}
                     className={`-m-1 rounded-[16px] p-1 transition-shadow duration-500 ${
-                      highlightFlash
-                        ? "shadow-[0_0_0_2px_rgba(56,189,248,0.8),0_0_24px_rgba(56,189,248,0.35)]"
-                        : ""
+                      highlightFlash && highlight === "board-background" ? HIGHLIGHT_RING_CLASS : ""
                     }`}
                   >
                     <SettingGroup label={t("gameplay.boardBackground")}>
@@ -836,6 +840,21 @@ export function PreferencesModal({
                     </button>
                   </SettingGroup>
                 </SettingsSection>
+              )}
+
+              {/* Beside the draft preview settings: how the Limited deck builder lays out. */}
+              {activeTab === "visual" && (
+                <div
+                  ref={deckBuilderRef}
+                  data-settings-section="deck-builder"
+                  className={`-m-1 rounded-[22px] p-1 transition-shadow duration-500 ${
+                    highlightFlash && highlight === "deck-builder" ? HIGHLIGHT_RING_CLASS : ""
+                  }`}
+                >
+                  <SettingsSection title={t("deckBuilder.title")}>
+                    <DeckBuilderLayoutSection />
+                  </SettingsSection>
+                </div>
               )}
 
               {activeTab === "combat" && (

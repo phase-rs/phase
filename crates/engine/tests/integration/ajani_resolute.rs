@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{AbilityCost, AbilityTag};
 use engine::types::counter::CounterType;
@@ -40,8 +41,14 @@ fn zero_ability_adds_one_loyalty_to_its_source() {
     outcome.assert_life_delta(P0, 1);
 
     // CR 201.5c + CR 306.5c: only the source gains one loyalty counter.
-    assert_eq!(runner.state().objects[&ajani].loyalty, Some(3));
-    assert_eq!(runner.state().objects[&decoy].loyalty, Some(5));
+    assert_eq!(
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&decoy].loyalty(Reader::Outside),
+        Some(5)
+    );
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         outcome.final_waiting_for(),
@@ -92,11 +99,15 @@ fn liliana_exhaust_puts_counter_on_its_source() {
     // CR 201.5c + CR 608.2c: the next instruction places its counter on Liliana.
     let objects = &runner.state().objects;
     assert_eq!(
-        objects[&liliana].counters.get(&CounterType::Plus1Plus1),
+        objects[&liliana]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     assert_eq!(
-        objects[&chosen].counters.get(&CounterType::Plus1Plus1),
+        objects[&chosen]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         None
     );
     // CR 603.6a + CR 701.17a: the returned creature triggers the two-card mill.

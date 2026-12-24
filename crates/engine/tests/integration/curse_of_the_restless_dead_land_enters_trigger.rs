@@ -19,6 +19,7 @@
 //!     sacrifice it at end of combat."
 use engine::game::effects::attach::attach_to_player;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
 use engine::game::triggers::{drain_order_triggers_with_identity, process_triggers};
@@ -58,8 +59,8 @@ fn zombie_token_count(
                 obj.zone == Zone::Battlefield
                     && obj.controller == player
                     && obj.is_token
-                    && obj.power == Some(2)
-                    && obj.toughness == Some(2)
+                    && obj.power(Reader::Outside) == Some(2)
+                    && obj.toughness(Reader::Outside) == Some(2)
                     && obj.card_types.subtypes.iter().any(|s| s == "Zombie")
                     && obj.color.contains(&ManaColor::Black)
                     && obj.has_keyword(&Keyword::Decayed)

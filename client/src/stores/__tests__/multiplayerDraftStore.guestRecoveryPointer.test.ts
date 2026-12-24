@@ -24,6 +24,12 @@ const harness = vi.hoisted(() => ({
   privateSaveGate: null as Promise<void> | null,
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   joinRoom: harness.joinRoom,
@@ -381,7 +387,7 @@ describe("guest recovery pointer publication", () => {
     await expect(joined).resolves.toEqual({ status: "opened" });
     const hostPeerId = hostPeerIdFor("ABCDE");
     const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
-    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true, addable_cards: ["Plains", "Island", "Forest", "Mountain", "Swamp"] };
     await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
     const store = useMultiplayerDraftStore.getState();
 
@@ -446,7 +452,7 @@ describe("guest recovery pointer publication", () => {
     await expect(joined).resolves.toEqual({ status: "opened" });
     const host = hostPeerIdFor("ABCDE");
     const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
-    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true, addable_cards: ["Plains", "Island", "Forest", "Mountain", "Swamp"] };
     await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
 
     async function submit(name: string) {

@@ -4,6 +4,7 @@
 //! CR 601.2b make X the value announced while casting the spell, so the token's
 //! power and toughness must resolve from the cast ability's chosen X.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -51,8 +52,8 @@ fn slime_molding_x_four_creates_four_four_ooze() {
     );
     let token = tokens[0];
     assert_eq!(token.name, "Ooze");
-    assert_eq!(token.power, Some(4));
-    assert_eq!(token.toughness, Some(4));
+    assert_eq!(token.power(Reader::Outside), Some(4));
+    assert_eq!(token.toughness(Reader::Outside), Some(4));
     assert!(
         token
             .card_types

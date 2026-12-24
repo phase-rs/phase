@@ -21,6 +21,7 @@
 //! per-policy trace.
 
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, ContinuousModification, Effect, ReplacementMode, TargetFilter,
 };
@@ -454,7 +455,10 @@ fn project_hand_card(
             engine::game::quantity::resolve_quantity(state, &count, player, id).max(0) as u32;
         if amount > 0 {
             if let Some(object) = state.objects.get_mut(&id) {
-                *object.counters.entry(counter_type.clone()).or_insert(0) += amount;
+                *object
+                    .counters_mut(Reader::Outside)
+                    .entry(counter_type.clone())
+                    .or_insert(0) += amount;
             }
             applied_entry_counters.push((counter_type, amount));
         }

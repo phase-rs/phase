@@ -16,6 +16,7 @@
 //! CR 603.2: "This ability triggers only once each turn" is modeled by
 //! `TriggerConstraint::OncePerTurn { spent_by: TriggerLimitSpend::Triggering }`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -80,7 +81,10 @@ fn dina_draws_when_you_sacrifice_a_creature() {
             .state()
             .objects
             .get(&counter_target)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         3,
         "counters must equal the sacrificed creature's power"

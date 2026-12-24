@@ -1,6 +1,7 @@
 //! CR 115.9b: Danitha, Spear of Agony checks the current targets of each spell
 //! its controller casts against the two target classes in its Oracle text.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -39,7 +40,7 @@ fn settle(runner: &mut GameRunner) {
 
 fn plus_one_plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -233,7 +234,10 @@ fn danitha_distinguishes_opponents_and_teammates_in_two_headed_giant() {
         .target_object(opponent_creature)
         .resolve();
     settle(&mut runner);
-    assert_eq!(runner.state().objects[&opponent_creature].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&opponent_creature].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(
         plus_one_plus_one_counters(&runner, danitha),
         1,
@@ -245,7 +249,10 @@ fn danitha_distinguishes_opponents_and_teammates_in_two_headed_giant() {
         .target_object(teammate_creature)
         .resolve();
     settle(&mut runner);
-    assert_eq!(runner.state().objects[&teammate_creature].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&teammate_creature].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(
         plus_one_plus_one_counters(&runner, danitha),
         1,

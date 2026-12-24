@@ -26,6 +26,7 @@
 //! added and the unless-payment prompt surfaces with its engine-minted instance.
 
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
@@ -159,7 +160,7 @@ fn toy_boat_demands_one_saying_per_age_counter() {
 
     assert_eq!(
         runner.state().objects[&toy_boat]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Age)
             .copied(),
         Some(2),
@@ -219,7 +220,7 @@ fn toy_boat_demands_three_sayings_with_two_preloaded_counters() {
 
     assert_eq!(
         runner.state().objects[&toy_boat]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Age)
             .copied(),
         Some(3),

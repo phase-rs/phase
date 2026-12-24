@@ -21,6 +21,7 @@ use super::support::shared_card_db;
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect};
@@ -61,7 +62,7 @@ fn board(life: i32, db: &CardDatabase, additional_cards: &[(PlayerId, &str, Zone
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     assert_eq!(
         runner.state().objects[&feeder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -192,24 +193,24 @@ fn accepted_three_feeder_cycles_publish_only_archangels_outer_growth() {
     let after = board.runner.state();
     assert_eq!(life(after), life(&before) + 6);
     assert_eq!(
-        after.objects[&board.feeder].counters,
-        before.objects[&board.feeder].counters
+        after.objects[&board.feeder].counters(Reader::Outside),
+        before.objects[&board.feeder].counters(Reader::Outside)
     );
     assert_eq!(
         after.objects[&angel]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
         before.objects[&angel]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
             + 3
     );
-    let p = before.objects[&angel].power.unwrap() + 3;
-    let t = before.objects[&angel].toughness.unwrap() + 3;
+    let p = before.objects[&angel].power(Reader::Outside).unwrap() + 3;
+    let t = before.objects[&angel].toughness(Reader::Outside).unwrap() + 3;
     let glows: Vec<_> = result
         .events
         .iter()
@@ -282,7 +283,7 @@ fn shortened_priority_state_skips_cosmetic_publication() {
         .unwrap();
     let counters = |state: &GameState, id: ObjectId| {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -294,15 +295,15 @@ fn shortened_priority_state_skips_cosmetic_publication() {
     // CR 122.1a + CR 613.4c: printed 0/0 and 3/4 plus actual counters are independent endpoints.
     assert_eq!(
         (
-            before.objects[&board.feeder].power,
-            before.objects[&board.feeder].toughness
+            before.objects[&board.feeder].power(Reader::Outside),
+            before.objects[&board.feeder].toughness(Reader::Outside)
         ),
         (Some(f), Some(f))
     );
     assert_eq!(
         (
-            before.objects[&angel].power,
-            before.objects[&angel].toughness
+            before.objects[&angel].power(Reader::Outside),
+            before.objects[&angel].toughness(Reader::Outside)
         ),
         (Some(3 + a), Some(4 + a))
     );
@@ -316,13 +317,16 @@ fn shortened_priority_state_skips_cosmetic_publication() {
         assert_eq!(counters(state, angel), angel_counters + 1);
         assert_eq!(
             (
-                state.objects[&board.feeder].power,
-                state.objects[&board.feeder].toughness
+                state.objects[&board.feeder].power(Reader::Outside),
+                state.objects[&board.feeder].toughness(Reader::Outside)
             ),
             (Some(f), Some(f))
         );
         assert_eq!(
-            (state.objects[&angel].power, state.objects[&angel].toughness),
+            (
+                state.objects[&angel].power(Reader::Outside),
+                state.objects[&angel].toughness(Reader::Outside)
+            ),
             (Some(4 + a), Some(5 + a))
         );
         for id in [board.feeder, angel] {

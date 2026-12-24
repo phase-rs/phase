@@ -12,6 +12,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // `import("@wasm/draft")`, so importing it loads no wasm.
 vi.mock("../draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../draft-adapter")>()),
+  // The host registers names-only decks through the engine's registration.
+  resolveDeckRegistration: (await import("../../test/helpers/draftWorkspaceEngineFake")).resolveDeckRegistrationFake,
   DraftAdapter: vi.fn().mockImplementation(function () {
     return { boosterPackPoolForGame: vi.fn(async () => null) };
   }),
@@ -273,6 +275,135 @@ describe("P2PDraftHost Bo3", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  describe("intergame clocks across a retained storage failure", () => {
+    const binding: DraftMatchBinding = {
+      podId: "draft-1", matchId: "bo3-1", round: 1, sessionKey: "session", lease: "lease", nonce: "nonce", revision: 0, matchAuthoritySeat: 1,
+    };
+    const launch = (seat: number): Extract<DraftMatchLaunch, { type: "HumanGuest" }> => ({
+      type: "HumanGuest",
+      matchId: "bo3-1",
+      matchRoomCode: "room",
+      round: 1,
+      localSeat: seat,
+      opponentSeat: seat === 1 ? 2 : 1,
+      opponentName: "Opponent",
+      matchHostPeerId: "room",
+      localDeck: { main_deck: [seat === 1 ? "Plains" : "Island"], sideboard: ["Negate"], commander: [] },
+      matchConfig: { match_type: "Bo3" },
+      binding,
+    });
+
+    function spyOnHost(host: object, method: string) {
+      return vi.spyOn(host as Record<string, (...args: never[]) => unknown>, method);
+    }
+
+    type ClockHost = {
+      bo3State: Map<string, unknown>;
+      launchDigests: Map<string, Map<number, string>>;
+      matchDecks: Map<string, Map<number, { main_deck: string[]; sideboard: string[]; commander: string[] }>>;
+      matchLaunches: Map<string, Map<number, DraftMatchLaunch>>;
+      guestSessions: Map<number, { send: (message: DraftP2PMessage) => void; close: () => void }>;
+      intergameCommands: { snapshot: () => DraftIntergameCommand[] };
+      startSideboardTimer: (matchId: string) => void;
+      startPlayDrawTimer: (matchId: string) => void;
+      persistSessionStrict: () => Promise<void>;
+      enqueueAuthoritativeMutation: <T>(operation: () => Promise<T>) => Promise<T>;
+      resolvePlayDrawChoice: (matchId: string, playFirst: boolean) => Promise<void>;
+      mutationQueue: Promise<void>;
+      resultState: { kind: string };
+    };
+
+    function clockFixture(kind: "sideboard" | "playdraw") {
+      const host = new P2PDraftHost(
+        { id: "host" } as never, () => () => {},
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+        "Traditional", 8, "Host", "Swiss", "Competitive", undefined, "bo3-pod", "ABCDE",
+      );
+      const sent = new Map<number, DraftP2PMessage[]>([[1, []], [2, []]]);
+      const launch1 = launch(1);
+      const launch2 = launch(2);
+      const priv = host as unknown as ClockHost;
+      priv.bo3State.set("bo3-1", {
+        seatA: 1, seatB: 2, submittedA: kind === "playdraw", submittedB: kind === "playdraw",
+        loserSeat: 1, gameNumber: 2, score: { p0_wins: 0, p1_wins: 1, draws: 0 },
+        decks: [
+          { seat: 1, main: [{ name: "Plains", count: 1 }], sideboard: [{ name: "Negate", count: 1 }] },
+          { seat: 2, main: [{ name: "Island", count: 1 }], sideboard: [{ name: "Negate", count: 1 }] },
+        ],
+      });
+      priv.launchDigests.set("bo3-1", new Map([
+        [1, draftIntergameDigest(launch1)],
+        [2, draftIntergameDigest(launch2)],
+      ]));
+      priv.matchDecks.set("bo3-1", new Map([[1, launch1.localDeck], [2, launch2.localDeck]]));
+      priv.matchLaunches.set("bo3-1", new Map([[1, launch1], [2, launch2]]));
+      for (const seat of [1, 2]) {
+        priv.guestSessions.set(seat, { send: (message) => sent.get(seat)!.push(message), close: () => {} });
+      }
+      return { host, priv, sent };
+    }
+
+    for (const kind of ["sideboard", "playdraw"] as const) {
+      it(`issues the ${kind} default through the ledger once a retained failure has healed`, async () => {
+        vi.useFakeTimers();
+        try {
+          const { host, priv, sent } = clockFixture(kind);
+          const save = spyOnHost(host, "saveOwnedSnapshot")
+            .mockRejectedValueOnce(new Error("storage busy") as never)
+            .mockResolvedValue(undefined as never);
+          await expect(priv.persistSessionStrict()).rejects.toThrow("storage busy");
+          expect(priv.resultState.kind).not.toBe("clean");
+
+          if (kind === "sideboard") priv.startSideboardTimer("bo3-1");
+          else priv.startPlayDrawTimer("bo3-1");
+          await vi.advanceTimersByTimeAsync(kind === "sideboard" ? 70_000 : 20_000);
+          await priv.mutationQueue;
+
+          expect(save.mock.calls.length).toBeGreaterThanOrEqual(2);
+          expect(priv.resultState.kind).toBe("clean");
+          expect(sent.get(1)).toContainEqual(expect.objectContaining({ type: "draft_bo3_intergame_authorized" }));
+          expect(priv.intergameCommands.snapshot().length).toBeGreaterThan(0);
+          expect(priv.intergameCommands.snapshot().every((command) => command.status === "Executing")).toBe(true);
+          await host.dispose();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    }
+
+    for (const gameEnds of [false, true]) {
+      it(gameEnds
+        ? "does not run a sideboard expiry queued behind work that ended its game"
+        : "runs a sideboard expiry queued behind unrelated work", async () => {
+        vi.useFakeTimers();
+        try {
+          const { host, priv } = clockFixture("sideboard");
+          spyOnHost(host, "saveOwnedSnapshot").mockResolvedValue(undefined as never);
+          const expiry = spyOnHost(host, "autoSubmitSideboards")
+            .mockResolvedValue(undefined as never);
+          let release!: () => void;
+          const gate = new Promise<void>((resolve) => { release = resolve; });
+          const held = priv.enqueueAuthoritativeMutation(async () => {
+            await gate;
+            if (gameEnds) await priv.resolvePlayDrawChoice("bo3-1", true);
+          });
+          priv.startSideboardTimer("bo3-1");
+          await vi.advanceTimersByTimeAsync(60_000);
+          // The expiry is queued behind the held mutation.
+          expect(expiry).not.toHaveBeenCalled();
+          release();
+          await held;
+          await priv.mutationQueue;
+          expect(priv.bo3State.has("bo3-1")).toBe(!gameEnds);
+          expect(expiry).toHaveBeenCalledTimes(gameEnds ? 0 : 1);
+          await host.dispose();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    }
   });
 
   describe("BO3-03: no timer in Casual", () => {

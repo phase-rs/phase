@@ -10,10 +10,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useReducedMotion } from "framer-motion";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { attackSlidePx, attackStepPx, useAttackRoom } from "../../animation/attackSlide.ts";
 
 import type { AttackerInfo, GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { canPickBlocker, canToggleBlock, replaceBlockGroup, useBlockDraft } from "../../game/choiceDraft.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../viewmodel/battlefieldProps";
@@ -34,15 +38,25 @@ import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
 import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
-import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
-import { KEEP_SCALED_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { KEEP_SCALED_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
 
 interface GroupedPermanentProps {
   group: GroupedPermanentType;
   rowType: BattlefieldRowType;
   renderMode: GroupRenderMode;
+  /** A fitted lane can show a participating copy without losing the group's coverage. */
+  representativeId?: ObjectId;
+  /** A mixed fallback front represents the group without advancing its members. */
+  pileAttack?: "advancing" | "stationary";
+  /** When a fitted row folds, its total replaces the representative's group count. */
+  rowTotal?: PermanentCount & { memberIds: readonly ObjectId[] };
+  /** List the group size in the drawer even during a forced expansion. */
+  showExpandedPileCount?: boolean;
+  /** The player's own expansion is open and may be collapsed right now. */
+  canCollapse?: boolean;
   onExpand: () => void;
 }
 
@@ -63,51 +77,20 @@ interface CollapsedPickerPosition {
   maxHeight: number;
 }
 
-function waitingForPlayer(waitingFor: WaitingFor | null | undefined): number | null {
-  switch (waitingFor?.type) {
-    case "TargetSelection":
-    case "DeclareAttackers":
-    case "DeclareBlockers":
-    case "EquipTarget":
-    case "CopyTargetChoice":
-    case "ExploreChoice":
-    case "PopulateChoice":
-    case "ReturnAsAuraTarget":
-    case "ChooseTokenHost":
-    case "TriggerTargetSelection":
-    case "RetargetChoice":
-    case "ChooseObjectsSelection":
-    case "PayCost":
-    case "EffectZoneChoice":
-    case "WardSacrificeChoice":
-    case "UnlessBounceChoice":
-    case "ChooseRingBearer":
-    case "BlightChoice":
-    case "UnlessBlightChoice":
-    case "CrewVehicle":
-    case "StationTarget":
-    case "SaddleMount":
-    case "HarmonizeTapChoice":
-    case "KeepWithinTotalPowerChoice":
-    case "KeepExactPermanentsChoice":
-    case "UntapChoice":
-    case "ChooseUntapSubset":
-      return waitingFor.data.player;
-    default:
-      return null;
-  }
-}
-
 export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   group,
   rowType,
   renderMode,
+  representativeId = group.ids[0],
+  pileAttack = "advancing",
+  rowTotal,
+  showExpandedPileCount = false,
+  canCollapse = true,
   onExpand,
 }: GroupedPermanentProps) {
   const { t } = useTranslation("game");
   const [pickerOpen, setPickerOpen] = useState(false);
   const collapsedAnchorRef = useRef<HTMLDivElement | null>(null);
-  const playerId = usePlayerId();
   const { offer, assignments: blockerAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
@@ -128,22 +111,42 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const {
     boardChoiceObjectIds,
     committedAttackerIds,
+    committedBlockerIds,
     validAttackerIds,
     validTargetObjectIds,
   } = useBoardInteractionState();
+  const perspectivePlayerId = usePerspectivePlayerId();
+  const compact = isCompactHeight;
+  const reduced = useReducedMotion() === true;
+  const animationSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
+  const pileStill = reduced || !(animationSpeed > 0);
+  const pileObject = gameObjects?.[representativeId];
+  // Only a counted pile moves as one object. Expanded/staggered members use
+  // PermanentCard's own clearance-limited attack step.
+  const pileAttacking = pileAttack === "advancing" && renderMode === "collapsed" && group.ids.every(id => committedAttackerIds.has(id)
+    || (combatMode === "attackers" && selectedAttackers.includes(id)));
+  // What is measured is the pile's card, which turns inside the pile; the wrapper around it is what steps.
+  const pileCardRef = useRef<HTMLElement | null>(null);
+  const setPileVisual = useCallback((visual: HTMLDivElement | null) => {
+    pileCardRef.current = visual?.querySelector<HTMLElement>("[data-permanent-card]") ?? null;
+  }, []);
+  const pileDirection = pileObject?.controller === perspectivePlayerId ? -1 : 1;
+  const pileAngle = permanentTapAngle(compact, tapRotation);
+  // Measured as a single card is: already turned when a small tilt arrives with the declaration.
+  const { room: pileRoom } = useAttackRoom(pileCardRef, pileAttacking, pileDirection, pileObject?.tapped || pileAngle <= 45 ? pileAngle : 0);
+  const pileStep = attackStepPx(pileRoom, attackSlidePx(compact));
+  const pileTransform = pileAttacking ? `translateY(${pileDirection * pileStep}px)` : undefined;
 
   const pickerContext = useMemo<PickerContext | null>(() => {
-    if (renderMode !== "collapsed") return null;
+    if (renderMode !== "collapsed" || !canActForWaitingState) return null;
 
     const boardChoice = getBoardChoiceView(waitingFor, gameObjects);
-    if (boardChoice && canActForWaitingState) {
+    if (boardChoice) {
       const eligibleIds = group.ids.filter((id) => boardChoiceObjectIds.has(id));
       return eligibleIds.length > 0
         ? { mode: "boardChoice", eligibleIds, choice: boardChoice }
         : null;
     }
-
-    if (waitingForPlayer(waitingFor) !== playerId) return null;
 
     if (combatMode === "attackers") {
       const eligibleIds = group.ids.filter((id) => validAttackerIds.has(id));
@@ -202,7 +205,6 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     group.ids,
     offer,
     pendingBlocker,
-    playerId,
     renderMode,
     validAttackerIds,
     validTargetObjectIds,
@@ -229,40 +231,32 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     ? group.ids.filter((id) => directBlockers.has(id)).length
     : 0;
   const canOpenPicker = pickerContext != null;
-  const countTouchClass = `touch-hit touch-group-count${battlefieldCardDisplay === "art_crop" ? " touch-group-count-art" : ""}`;
 
+  const committedBlockerCount = group.ids.filter((id) => committedBlockerIds.has(id)).length;
+  const hasPendingBlocker = combatMode === "blockers"
+    && pendingBlocker !== null && group.ids.includes(pendingBlocker);
   const aggregateRingClass =
-    selectedAttackerCount > 0 || assignedBlockerCount > 0 || committedAttackerCount > 0
-      ? "ring-2 ring-orange-500 shadow-[0_0_12px_3px_rgba(249,115,22,0.7)]"
+    selectedAttackerCount > 0 || committedAttackerCount > 0
+      ? ATTACK_RING
+      : assignedBlockerCount > 0 || committedBlockerCount > 0 || hasPendingBlocker
+        ? BLOCK_RING
       : selectedTapCount > 0
         ? "ring-2 ring-emerald-400 shadow-[0_0_14px_4px_rgba(52,211,153,0.55)]"
+        : pickerContext?.mode === "attackers"
+          ? ATTACK_MARK
+          : pickerContext?.mode === "blockers"
+            ? BLOCK_MARK
         : canOpenPicker
-          ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+          ? TARGET_MARK
           : "";
+  const countValue = group.isUnboundedPile ? "∞" : group.count;
 
   if (renderMode === "single") {
-    // SHOULD-FIX #1 (singleton trap): getGroupRenderMode returns "single" for
-    // count <= 1, which normally renders no count badge. The ∞ semantics are
-    // COUNT-INDEPENDENT (an accepted object-growth pile is ∞ regardless of how many
-    // members are currently visible), so a single-member pile must still show ∞.
-    if (group.isUnboundedPile) {
-      return (
-        <div className="relative" data-board-surface="">
-          <PermanentCard objectId={group.ids[0]} />
-          <span className="game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500">
-            ∞
-          </span>
-        </div>
-      );
-    }
-    if (group.representative?.isMelded) {
-      return (
-        <MeldedCardFrame>
-          <PermanentCard objectId={group.ids[0]} />
-        </MeldedCardFrame>
-      );
-    }
-    return <PermanentCard objectId={group.ids[0]} />;
+    // An accepted unbounded pile is ∞ even when only one member is visible.
+    const face = <PermanentCard objectId={representativeId}
+      statusMemberIds={rowTotal?.memberIds}
+      countBadge={rowTotal ?? (group.isUnboundedPile ? { kind: "pile", value: countValue } : undefined)} />;
+    return group.representative?.isMelded ? <MeldedCardFrame>{face}</MeldedCardFrame> : face;
   }
 
   if (renderMode === "expanded") {
@@ -275,54 +269,41 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           ? { rowGap: `calc(0.25rem + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).block})` }
           : undefined}
       >
-        {group.ids.map((id) => (
-          <PermanentCard key={id} objectId={id} />
+        {!canCollapse && showExpandedPileCount && (
+          <span className="basis-full text-xs font-bold tabular-nums text-slate-300">
+            {group.isUnboundedPile ? "∞" : `×${group.count}`}
+          </span>
+        )}
+        {group.ids.map((id, index) => (
+          <PermanentCard key={id} objectId={id} countBadge={index === 0 && canCollapse ? {
+            kind: "collapse",
+            value: countValue,
+            action: { run: onExpand, label: t("permanent.collapseGroup", { name: group.name }) },
+          } : undefined} />
         ))}
-        {/* Collapse affordance anchored to the same screen position the
-            expand badge occupied before expansion, so users return to a
-            stacked group via the spot they clicked to expand it. */}
-        <button
-          type="button"
-          onClick={onExpand}
-          style={KEEP_SCALED_TAP_SIZE}
-          className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black`}
-          aria-label={t("permanent.collapseGroup", { name: group.name })}
-          title={t("permanent.collapseGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : group.count}
-        </button>
       </div>
     );
   }
 
+  const expandAction = { run: onExpand, label: t("permanent.expandGroup", { name: group.name }) };
+
   if (renderMode === "collapsed") {
     return (
-      <div ref={collapsedAnchorRef} className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
-        <div className={`relative rounded-lg ${aggregateRingClass}`}>
+      <div ref={collapsedAnchorRef} data-group-shell="" className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
+        <div ref={setPileVisual} data-group-visual="" className="relative flex"
+          style={{ transform: pileTransform, transition: pileStill ? "none" : "transform 220ms cubic-bezier(.3,.8,.3,1)" }}>
           <PermanentCard
-            objectId={group.ids[0]}
+            objectId={representativeId}
             coveredIds={group.ids}
+            movesWithPile
+            pileRingClass={aggregateRingClass}
+            statusMemberIds={rowTotal?.memberIds ?? group.ids}
+            keywordMemberIds={group.ids}
+            countBadge={rowTotal ?? { kind: "pile", value: countValue, action: expandAction }}
+            pileAttack={pileAttacking ? "advancing" : "stationary"}
             onPrimaryClickOverride={canOpenPicker ? () => setPickerOpen(true) : undefined}
           />
-          {aggregateRingClass && (
-            <div
-              aria-hidden
-              className={`pointer-events-none absolute inset-[-3px] z-30 rounded-xl ${aggregateRingClass}`}
-            />
-          )}
         </div>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onExpand();
-          }}
-          className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
-          style={KEEP_TAP_SIZE}
-          aria-label={t("permanent.expandGroup", { name: group.name })}
-        >
-          {group.isUnboundedPile ? "∞" : `×${group.count}`}
-        </button>
         {canOpenPicker && (
           <button
             type="button"
@@ -331,7 +312,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               setPickerOpen((open) => !open);
             }}
           style={KEEP_SCALED_TAP_SIZE}
-            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
+            className="game-scaled-chrome absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300 [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:left-1/2 [@media(pointer:coarse)]:before:top-1/2 [@media(pointer:coarse)]:before:h-[44px] [@media(pointer:coarse)]:before:w-full [@media(pointer:coarse)]:before:min-w-[44px] [@media(pointer:coarse)]:before:-translate-x-1/2 [@media(pointer:coarse)]:before:-translate-y-1/2 [@media(pointer:coarse)]:before:content-['']"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}
           >
@@ -366,19 +347,25 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   }
 
   const staggerPx = groupStaggerPx(rowType);
-  // Each member sits in its own stacking context, so the layer a small tilt takes (PermanentCard) must be on that wrapper too.
-  const tiltLayer = groupTilted && permanentTapAngle(isCompactHeight, tapRotation) <= 45 ? TILTED_CARD_Z_INDEX : 0;
+  const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
+  const tiltLayer = groupTilted && tapAngle <= 45 ? TILTED_CARD_Z_INDEX : 0;
+  const tiltInset = groupHoldsTapRoom
+    ? tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", tapAngle, 1).inline
+    : undefined;
+  const frontIndex = group.ids.reduce((front, id, i) =>
+    manaPaymentPreviewSourceIds.includes(id) ? i : front, group.ids.length - 1);
 
   return (
     <div
-      className="relative"
+      className="permanent-count-slot relative isolate"
       data-board-surface=""
+      data-staggered-group=""
       style={{
+        ...permanentCountSlotStyle(battlefieldCardDisplay, gameObjects?.[group.ids[0]]?.tapped ? tapAngle : 0, tiltInset, countValue),
+        zIndex: tiltLayer || undefined,
         // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
         // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
-        paddingRight: groupHoldsTapRoom
-          ? `calc(${(group.count - 1) * staggerPx}px + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).inline})`
-          : `${(group.count - 1) * staggerPx}px`,
+        paddingRight: tiltInset === undefined ? `${(group.count - 1) * staggerPx}px` : `calc(${(group.count - 1) * staggerPx}px + 2 * ${tiltInset})`,
       }}
     >
       {/* Each card staggered to the right, last card on top */}
@@ -388,12 +375,16 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           className="absolute top-0"
           style={{
             left: `${i * staggerPx}px`,
-            // A preview source must rise above unselected cards in this local
-            // stacking context; its own outline cannot escape this wrapper.
+            // Each member keeps its own stacking context, including the mana preview lift.
             zIndex: tiltLayer + (manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i),
           }}
         >
-          <PermanentCard objectId={id} />
+          <PermanentCard
+            objectId={id}
+            countBadge={i === 0 ? "fan" : undefined}
+            statusMemberIds={i === frontIndex ? group.ids : null}
+            keywordMemberIds={group.ids}
+          />
         </div>
       ))}
 
@@ -409,21 +400,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             : { width: "var(--card-w)", height: "var(--card-h)" }
         }
       />
-
-      {/* Count badge — orange glow during blocker mode to hint at expansion */}
-      <button
-        type="button"
-        onClick={onExpand}
-        className={`${countTouchClass} game-scaled-chrome absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white transition-colors hover:bg-black ${
-          combatMode === "blockers"
-            ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
-            : "ring-1 ring-gray-500"
-        }`}
-        style={KEEP_TAP_SIZE}
-        aria-label={`Expand ${group.name} group`}
-      >
-        {group.isUnboundedPile ? "∞" : group.count}
-      </button>
+      <PermanentCountBadge kind="fan" value={countValue} action={expandAction} highlight={combatMode === "blockers" ? "blockers" : undefined} />
     </div>
   );
 });

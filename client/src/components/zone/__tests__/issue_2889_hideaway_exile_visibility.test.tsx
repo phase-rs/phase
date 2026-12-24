@@ -86,10 +86,7 @@ function makeState(
 }
 
 describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
-  const dispatch = vi.fn(async () => []);
-
   beforeEach(() => {
-    dispatch.mockClear();
     useUiStore.setState({
       inspectedObjectId: null,
       previewSticky: false,
@@ -153,7 +150,6 @@ describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -200,7 +196,6 @@ describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -243,7 +238,6 @@ describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -275,7 +269,6 @@ describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
 
@@ -330,7 +323,6 @@ describe("ZoneViewer exile face-down visibility (issue #2889)", () => {
       legalActions: [],
       legalActionsByObject: {},
       spellCosts: {},
-      dispatch,
       gameMode: "ai",
     });
     usePreferencesStore.setState({ cardPreviewMode: "follow" });

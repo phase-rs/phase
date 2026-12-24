@@ -6,6 +6,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::database::synthesis::{merge_extracted_keywords, synthesize_all};
 use engine::game::deck_loading::{load_deck_into_state, DeckEntry, DeckPayload, PlayerDeckPayload};
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns;
@@ -734,15 +735,18 @@ fn step_entry_targeted_trigger_surfaces_prompt_and_syncs_priority_player() {
 /// Matrix Row 6 + Hostile 6a:
 /// Loading decks with `The Wizardly Barge` (`Kindred Artifact — Wizard Vehicle`)
 /// via `load_deck_into_state` (no `CardDatabase`) excludes `"Vehicle"` from
-/// `state.all_creature_types` while retaining `"Wizard"`. Consequently,
+/// `state.all_creature_types` while retaining its creature types. Consequently,
 /// `Universal Automaton` (Changeling) in P0's graveyard is NOT targetable as a
 /// Vehicle by `Greasefang, Okiba Boss` (while `Parhelion II` IS).
 #[test]
 fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_deck() {
+    // A made-up creature type beside Wizard, so only reading this face can supply it.
+    let mut barge = the_wizardly_barge_face();
+    barge.card_type.subtypes.push("Testwizard".to_string());
     let make_deck_state = |include_parhelion_in_deck: bool| {
         let mut main_deck = vec![
             DeckEntry {
-                card: the_wizardly_barge_face(),
+                card: barge.clone(),
                 count: 1,
             },
             DeckEntry {
@@ -784,8 +788,8 @@ fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_
     // --- Positive + negative vocabulary & targeting with Parhelion II + Universal Automaton ---
     let mut state = make_deck_state(true);
     assert!(
-        state.all_creature_types.iter().any(|t| t == "Wizard"),
-        "reach-guard: Wizard from The Wizardly Barge must be in all_creature_types"
+        state.all_creature_types.iter().any(|t| t == "Testwizard"),
+        "reach-guard: The Wizardly Barge's creature types must be in all_creature_types"
     );
     assert!(
         !state
@@ -879,7 +883,7 @@ fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_
     assert!(hostile_state
         .all_creature_types
         .iter()
-        .any(|t| t == "Wizard"));
+        .any(|t| t == "Testwizard"));
     let h_greasefang = find_p0(&hostile_state, "Greasefang, Okiba Boss");
     let h_automaton = find_p0(&hostile_state, "Universal Automaton");
     let mut h_events = Vec::new();
@@ -932,7 +936,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Kindred, CoreType::Artifact],
-                subtypes: vec!["Wizard".to_string(), "Vehicle".to_string()],
+                subtypes: vec!["Testwizard".to_string(), "Vehicle".to_string()],
             },
             Some((3, 3)),
             &["Crew"],
@@ -944,14 +948,14 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Land, CoreType::Creature],
-                subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
+                subtypes: vec!["Forest".to_string(), "Testdryad".to_string()],
             },
             Some((1, 1)),
             &[],
             "",
         ),
         build_real_face(
-            "Lowercase Vehicle Kindred",
+            "Uppercase Vehicle Kindred",
             ManaCost::Cost {
                 shards: Vec::new(),
                 generic: 2,
@@ -959,7 +963,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Kindred, CoreType::Artifact],
-                subtypes: vec!["vehicle".to_string(), "Pilot".to_string()],
+                subtypes: vec!["VEHICLE".to_string(), "Testpilot".to_string()],
             },
             None,
             &[],
@@ -989,7 +993,7 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
             CardType {
                 supertypes: Vec::new(),
                 core_types: vec![CoreType::Artifact, CoreType::Creature],
-                subtypes: vec!["customgadget".to_string(), "Rat".to_string()],
+                subtypes: vec!["Customgadget".to_string(), "Testrat".to_string()],
             },
             Some((2, 2)),
             &[],
@@ -1005,10 +1009,17 @@ fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtype
     }
     let db = CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
         .expect("CardDatabase loads test faces");
-    assert_eq!(
-        db.creature_type_vocabulary(),
-        &["Dryad", "Pilot", "Rat", "Wizard"]
-    );
+    let vocabulary = db.creature_type_vocabulary();
+    // Made-up creature types: only the mixed faces can supply them, so each shows its
+    // face was read.
+    for creature_type in ["Testdryad", "Testpilot", "Testrat", "Testwizard"] {
+        assert!(vocabulary.iter().any(|t| t == creature_type));
+    }
+    for noncreature_type in ["Forest", "Vehicle", "CustomGadget"] {
+        assert!(!vocabulary
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(noncreature_type)));
+    }
 }
 
 /// Production-path step-entry target-lock & CR 117.3a priority regression
@@ -1129,7 +1140,7 @@ fn begin_combat_halana_targets_angelic_cub_while_sentinel_pauses_and_resolves_on
     assert_eq!(runner.state().stack.len(), 2);
     assert_eq!(
         runner.state().objects[&cub]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1150,7 +1161,7 @@ fn begin_combat_halana_targets_angelic_cub_while_sentinel_pauses_and_resolves_on
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&cub]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1363,9 +1374,18 @@ fn untap_pandorica_delayed_trigger_joins_upkeep_batch_across_target_pause_and_re
             !runner.state().objects[&phased_bear].is_phased_out(),
             "The Pandorica's delayed trigger must resolve once and phase Grizzly Bears back in"
         );
-        assert_eq!(runner.state().objects[&hill_giant].power, Some(1));
-        assert_eq!(runner.state().objects[&hill_giant].toughness, Some(2));
-        assert_eq!(runner.state().objects[&runeclaw].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&hill_giant].power(Reader::Outside),
+            Some(1)
+        );
+        assert_eq!(
+            runner.state().objects[&hill_giant].toughness(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            runner.state().objects[&runeclaw].power(Reader::Outside),
+            Some(2)
+        );
     }
 }
 
@@ -1487,7 +1507,7 @@ fn place_priority_batch_order_pause_does_not_double_collect_persistent_delayed_t
     );
     assert_eq!(
         runner.state().objects[&pridemate]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1869,7 +1889,7 @@ fn yurlok_pre_entry_mana_loss_joins_begin_combat_apnap_batch_before_sentinel() {
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1878,7 +1898,7 @@ fn yurlok_pre_entry_mana_loss_joins_begin_combat_apnap_batch_before_sentinel() {
     );
     assert_eq!(
         runner.state().objects[&yurlok]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1979,7 +1999,7 @@ fn yurlok_pre_entry_mana_loss_survives_paused_mana_replacement_into_begin_combat
     assert!(runner.state().objects[&yurlok].tapped);
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2155,7 +2175,7 @@ fn yurlok_pre_entry_mana_loss_joins_declare_attackers_batch() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2299,7 +2319,7 @@ fn yurlok_pre_entry_mana_loss_joins_combat_damage_batch() {
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2530,7 +2550,7 @@ fn non_active_yurlok_mana_loss_in_declare_blockers_returns_priority_to_active_pl
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2634,7 +2654,7 @@ fn non_active_yurlok_mana_loss_in_combat_damage_returns_priority_to_active_playe
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2725,7 +2745,7 @@ fn non_active_yurlok_mana_loss_in_declare_attackers_returns_priority_to_active_p
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2808,7 +2828,7 @@ fn non_active_yurlok_mana_loss_in_cleanup_returns_priority_to_active_player() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -3085,7 +3105,7 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

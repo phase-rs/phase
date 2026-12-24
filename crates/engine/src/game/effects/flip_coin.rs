@@ -9,9 +9,10 @@ use crate::game::replacement::{self, ReplacementResult};
 #[cfg(test)]
 use crate::types::ability::AbilityDefinition;
 use crate::types::ability::{
-    CoinFlipResult, CoinFlipRun, Effect, EffectError, EffectKind, ResolvedAbility, TargetRef,
+    CoinFlipCall, CoinFlipResult, CoinFlipRun, Effect, EffectError, EffectKind, ResolvedAbility,
+    TargetRef,
 };
-use crate::types::events::GameEvent;
+use crate::types::events::{flip_result, CoinFlipReading, GameEvent};
 use crate::types::game_state::{
     GameState, ResolutionCoinFlip, ResolvingTriggerContext, WaitingFor,
 };
@@ -98,6 +99,29 @@ pub(crate) fn flip_actual(state: &mut GameState) -> CoinFlipResult {
     })
 }
 
+/// CR 705.2 + CR 705.3: Only the settled coin supplies an event and a resolution
+/// result. An uncalled flip without an indicated win replaces any prior result
+/// with neither, so a later “if you lose the flip” cannot read a stale loss.
+fn record_flip(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    flipper: PlayerId,
+    won_or_heads: bool,
+    call: Option<CoinFlipCall>,
+    indicated: Option<CoinFlipResult>,
+) {
+    let reading = call.map(|call| CoinFlipReading::from_outcome(call, won_or_heads, indicated));
+    events.push(GameEvent::CoinFlipped {
+        player_id: flipper,
+        won: won_or_heads,
+        reading,
+    });
+    crate::game::ledger::record_resolution_coin_flip(
+        state,
+        flip_result(won_or_heads, reading).map(|result| ResolutionCoinFlip { flipper, result }),
+    );
+}
+
 /// CR 705.1 + CR 614.1a: Route one logical coin flip through the CR 614
 /// replacement pipeline before touching the RNG, mirroring `draw`/`scry`/`mill`.
 ///
@@ -111,6 +135,7 @@ pub(crate) fn flip_actual(state: &mut GameState) -> CoinFlipResult {
 fn flip_through_replacement(
     state: &mut GameState,
     player: PlayerId,
+    call: Option<CoinFlipCall>,
     set: &mut FlipSet,
     events: &mut Vec<GameEvent>,
 ) -> CoinFlipOutcome {
@@ -172,20 +197,7 @@ fn flip_through_replacement(
     // flip settles inline rather than asking for the keep choice.
     if count == 1 || fixed.is_some() {
         let won = results[0];
-        events.push(GameEvent::CoinFlipped {
-            player_id: player,
-            won,
-        });
-        // CR 705.2: record the flipper's result so a `WhileCondition` loop gate
-        // ("if you lose the flip, repeat this process") can read it after the
-        // resolution's tail runs. Overwrite-on-produce, mirroring reveal tracking.
-        crate::game::ledger::record_resolution_coin_flip(
-            state,
-            Some(ResolutionCoinFlip {
-                flipper: player,
-                result: CoinFlipResult::from_won(won),
-            }),
-        );
+        record_flip(state, events, player, won, call, fixed);
         CoinFlipOutcome::Resolved(won)
     } else {
         // CR 614.1a + CR 705.1: Krark's Thumb — keep one, ignore the rest. The
@@ -195,6 +207,7 @@ fn flip_through_replacement(
             player,
             results,
             keep_count: 1,
+            call,
         });
         CoinFlipOutcome::Suspended
     }
@@ -304,6 +317,7 @@ struct FlipRun<'a> {
     source_id: ObjectId,
     controller: PlayerId,
     flipper: PlayerId,
+    call: Option<CoinFlipCall>,
     chain_root_targets: &'a [TargetRef],
     win_effect: Option<&'a ResolvedAbility>,
     lose_effect: Option<&'a ResolvedAbility>,
@@ -568,7 +582,13 @@ fn drive_flip_run(
                         PendingCoinFlipKind::UntilLoss { wins_so_far }
                     }
                 };
-                step = match flip_through_replacement(state, run.flipper, &mut set, events) {
+                step = match flip_through_replacement(
+                    state,
+                    run.flipper,
+                    run.call,
+                    &mut set,
+                    events,
+                ) {
                     CoinFlipOutcome::Resolved(won) => {
                         settle_flip(state, run, &start, kind_after, won, events)?
                     }
@@ -685,11 +705,17 @@ pub fn resolve(
 
     // CR 107.1b + CR 608.2h: the flip count is resolved once, in the ability's
     // context, when the run starts; a negative result becomes zero.
-    let kind = match flips {
-        CoinFlipRun::Exactly { count } => PendingCoinFlipKind::Exactly {
-            remaining: resolve_quantity_with_targets(state, count, ability).max(0) as u32,
-        },
-        CoinFlipRun::UntilLoss => PendingCoinFlipKind::UntilLoss { wins_so_far: 0 },
+    let (kind, call) = match flips {
+        CoinFlipRun::Exactly { count, call } => (
+            PendingCoinFlipKind::Exactly {
+                remaining: resolve_quantity_with_targets(state, count, ability).max(0) as u32,
+            },
+            *call,
+        ),
+        CoinFlipRun::UntilLoss => (
+            PendingCoinFlipKind::UntilLoss { wins_so_far: 0 },
+            CoinFlipCall::Called,
+        ),
     };
 
     // CR 608.2c: a single flip reports `EffectResolved` once its branch has left
@@ -709,6 +735,7 @@ pub fn resolve(
         source_id: ability.source_id,
         controller: ability.controller,
         flipper,
+        call: Some(call),
         chain_root_targets: &ability.context.chain_root_targets,
         win_effect: branches.and_then(|branches| branches.won.as_ref()),
         lose_effect: branches.and_then(|branches| branches.lost.as_ref()),
@@ -738,6 +765,7 @@ pub fn resolve(
 pub fn resume_after_keep(
     state: &mut GameState,
     pending: PendingCoinFlip,
+    call: Option<CoinFlipCall>,
     kept: Vec<bool>,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EffectError> {
@@ -757,19 +785,7 @@ pub fn resume_after_keep(
     // the flipper (the player who flipped), not necessarily the source's
     // controller (Mirrored Depths / Planar Chaos, "that player flips a coin").
     let won = kept[0];
-    events.push(GameEvent::CoinFlipped {
-        player_id: flipper,
-        won,
-    });
-    // CR 705.2: record the kept flip's result for the flipper (not the source's
-    // controller) so a `WhileCondition` loop gate reads the surviving flip.
-    crate::game::ledger::record_resolution_coin_flip(
-        state,
-        Some(ResolutionCoinFlip {
-            flipper,
-            result: CoinFlipResult::from_won(won),
-        }),
-    );
+    record_flip(state, events, flipper, won, call, None);
     // CR 705.3: the kept flip happened, so the flipper's "first time … each turn"
     // window is spent. Already recorded when its set began; idempotent here so a
     // state saved before the per-turn record existed resumes with it spent.
@@ -782,6 +798,7 @@ pub fn resume_after_keep(
         source_id,
         controller,
         flipper,
+        call,
         chain_root_targets: &chain_root_targets,
         win_effect: win_effect.as_deref(),
         lose_effect: lose_effect.as_deref(),
@@ -951,6 +968,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 5 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -977,6 +995,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 0 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -1015,6 +1034,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 4 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(win_effect),
                 lose_effect: None,
@@ -1064,6 +1084,7 @@ mod tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 8 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(win_effect),
                 lose_effect: None,
@@ -1125,10 +1146,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(3);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(3));
         obj.back_face = Some(BackFaceData {
             is_swap_snapshot: false,
             trigger_printed_origins: Vec::new(),
@@ -1698,7 +1719,7 @@ mod tests {
         let flip = events
             .iter()
             .find_map(|e| match e {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .expect("a coin was flipped");
@@ -1760,7 +1781,8 @@ mod tests {
                 e,
                 GameEvent::CoinFlipped {
                     player_id: PlayerId(1),
-                    won: false
+                    won: false,
+                    ..
                 }
             )),
             "expected P1 to lose the flip, events: {events:?}"
@@ -1840,7 +1862,8 @@ mod tests {
                 current,
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
-                        count: QuantityExpr::Fixed { value: 1 }
+                        count: QuantityExpr::Fixed { value: 1 },
+                        ..
                     },
                     flipper: TargetFilter::Controller,
                     ..
@@ -1950,6 +1973,59 @@ mod tests {
             event_won.map(CoinFlipResult::from_won),
             "recorded result must match the CoinFlipped event"
         );
+    }
+
+    #[test]
+    fn known_neither_coin_flip_clears_the_previous_resolution_result() {
+        use crate::types::ability::{CoinFace, QuantityExpr, TargetFilter};
+
+        let mut state = GameState::new_two_player(42);
+        let flipper = PlayerId(0);
+        let ability = |flips| {
+            ResolvedAbility::new(
+                Effect::FlipCoins {
+                    flips,
+                    win_effect: None,
+                    lose_effect: None,
+                    flipper: TargetFilter::Controller,
+                },
+                vec![],
+                ObjectId(1),
+                flipper,
+            )
+        };
+        let mut events = Vec::new();
+        resolve(&mut state, &ability(CoinFlipRun::single()), &mut events).unwrap();
+        let before = state
+            .resolution_coin_flip
+            .expect("called flip sets the ledger");
+        assert_eq!(before.flipper, flipper);
+        resolve(
+            &mut state,
+            &ability(CoinFlipRun::Exactly {
+                count: QuantityExpr::Fixed { value: 1 },
+                call: CoinFlipCall::FaceOnly,
+            }),
+            &mut events,
+        )
+        .unwrap();
+        // CR 705.2: No win or loss is published to a reader in this resolution.
+        let reading = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                GameEvent::CoinFlipped { reading, .. } => *reading,
+                _ => None,
+            })
+            .expect("the uncalled coin settles");
+        assert!(matches!(
+            reading,
+            CoinFlipReading::FaceOnly {
+                face: CoinFace::Heads | CoinFace::Tails,
+                result: None,
+            }
+        ));
+        assert_eq!(state.resolution_coin_flip, None);
     }
 
     /// CR 705.2 + CR 608.2c: end-to-end runtime proof of the new primitive — a
@@ -2469,6 +2545,7 @@ mod tests {
             let ability = bound_coin(
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
+                        call: CoinFlipCall::Called,
                         count: QuantityExpr::Ref {
                             qty: QuantityRef::HandSize {
                                 player: PlayerScope::Controller,
@@ -2551,6 +2628,7 @@ mod tests {
         let outcome = resume_after_keep(
             &mut state,
             pending_until_lose(MAX_FLIPS - 1),
+            None,
             vec![true],
             &mut events,
         )
@@ -2579,6 +2657,7 @@ mod tests {
         let outcome = resume_after_keep(
             &mut state,
             pending_until_lose(MAX_FLIPS - 2),
+            None,
             vec![true],
             &mut events,
         )
@@ -2637,6 +2716,7 @@ mod tests {
             &ability(Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 3 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -2656,6 +2736,7 @@ mod tests {
             &ability(Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 0 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: None,
                 lose_effect: None,
@@ -2802,7 +2883,8 @@ mod branch_context_tests {
                 event,
                 GameEvent::CoinFlipped {
                     player_id: P0,
-                    won: false
+                    won: false,
+                    ..
                 }
             )
         })
@@ -2830,7 +2912,7 @@ mod branch_context_tests {
             let mut events = Vec::new();
             if resumed {
                 let pending = parked(&ability, &state);
-                resume_after_keep(&mut state, pending, vec![false], &mut events).unwrap();
+                resume_after_keep(&mut state, pending, None, vec![false], &mut events).unwrap();
             } else {
                 resolve(&mut state, &ability, &mut events).unwrap();
             }
@@ -2862,7 +2944,7 @@ mod branch_context_tests {
             let mut events = Vec::new();
             if resumed {
                 let pending = parked(&ability, &state);
-                resume_after_keep(&mut state, pending, vec![false], &mut events).unwrap();
+                resume_after_keep(&mut state, pending, None, vec![false], &mut events).unwrap();
             } else {
                 resolve(&mut state, &ability, &mut events).unwrap();
             }
@@ -3014,13 +3096,15 @@ mod branch_context_tests {
             Path::Resumed => {
                 runner.state_mut().rng = GameRng::seed_from_u64(seed_for(&[nested_won]));
                 let pending = parked(&ability, runner.state());
-                resume_after_keep(runner.state_mut(), pending, vec![false], &mut events).unwrap();
+                resume_after_keep(runner.state_mut(), pending, None, vec![false], &mut events)
+                    .unwrap();
             }
             Path::NestedKrark => {
                 runner.state_mut().rng =
                     GameRng::seed_from_u64(seed_for(&[nested_won, !nested_won]));
                 let pending = parked(&ability, runner.state());
-                resume_after_keep(runner.state_mut(), pending, vec![false], &mut events).unwrap();
+                resume_after_keep(runner.state_mut(), pending, None, vec![false], &mut events)
+                    .unwrap();
                 let WaitingFor::CoinFlipKeepChoice { results, .. } =
                     runner.state().waiting_for.clone()
                 else {
@@ -3305,6 +3389,7 @@ mod branch_context_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 5 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(Box::new(win)),
                 lose_effect: None,
@@ -3366,6 +3451,7 @@ mod branch_context_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: count },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(Box::new(win)),
                 lose_effect: None,

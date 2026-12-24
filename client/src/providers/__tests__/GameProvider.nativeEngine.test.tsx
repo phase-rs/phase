@@ -382,6 +382,7 @@ import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { clearPromptOverlayState } from "../../game/sessionCleanup";
 import { createGameLoopController } from "../../game/controllers/gameLoopController";
 import { loadGame } from "../../stores/gameStore";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 import { processRemoteUpdate } from "../../game/dispatch";
 
 const UNAVAILABLE = "This draft run is unavailable. End Run to draft again.";
@@ -1779,6 +1780,26 @@ describe("GameProvider native AI routing", () => {
     );
   });
 
+  it("uses the launch's seats after a native fallback when the game's pointer was not stored", async () => {
+    preferences.aiSeats = [{ difficulty: "VeryEasy", deckId: "Random" }, { difficulty: "VeryEasy", deckId: "Random" }];
+    const launchAiSeats = [{ difficulty: "Hard", deckId: "saved:One" }, { difficulty: "Easy", deckId: null }];
+    nativeAdapterInitialize.mockRejectedValue(new NativeEngineVersionMismatchError());
+
+    render(
+      <GameProvider gameId="unstored-seats" mode="ai" difficulty="Hard" playerCount={3} launchAiSeats={launchAiSeats}>
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(createGameLoopController).toHaveBeenCalledOnce());
+    expect(createGameLoopController).toHaveBeenCalledWith(expect.objectContaining({
+      aiSeats: [{ playerId: 1, difficulty: "Hard" }, { playerId: 2, difficulty: "Easy" }],
+    }));
+    expect(saveActiveGame).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "unstored-seats", difficulty: "Hard", aiSeats: launchAiSeats }),
+    );
+  });
+
   it("writes a native resume pointer and suspends (no concede) on exit", async () => {
     const view = render(
       <GameProvider gameId="native-resume-write" mode="ai" pile="Pile A">
@@ -2436,6 +2457,18 @@ describe("GameProvider native AI routing", () => {
     expect(setContext).not.toHaveBeenCalledWith("battlefield");
     act(() => nativeAdapters[0]!.emit({ type: "reconnected", inGame: true }));
     expect(setContext).toHaveBeenCalledWith("battlefield");
+  });
+
+  it("overtakes failures waiting for their board when an error ends a native game", async () => {
+    render(<GameProvider gameId="native-error" mode="ai"><div /></GameProvider>);
+    await waitFor(() => {
+      expect(nativeAdapters).toHaveLength(1);
+      expect(gameStoreState.adapter).toBe(nativeAdapters[0]);
+    });
+    const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+    expect(announcedSince(waiting)).toHaveLength(1);
+    act(() => nativeAdapters[0]!.emit({ type: "error", message: "the engine stopped" }));
+    expect(announcedSince(waiting)).toEqual([]);
   });
 
   it.each(["ai", "online"] as const)("copies the adapter's withheld status into the store for %s", async (mode) => {

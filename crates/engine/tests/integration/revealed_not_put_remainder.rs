@@ -6,6 +6,7 @@
 //! Each test casts the printed card from its verbatim Oracle text, answers the reveal's choice
 //! through `apply()`, and checks where every revealed card ended up.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -271,7 +272,7 @@ fn knickknack_ouphe_puts_the_unkept_revealed_cards_on_the_bottom() {
     runner.cast(ouphe).x(3).resolve();
     assert_eq!(
         runner.state().objects[&ouphe]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(3),
