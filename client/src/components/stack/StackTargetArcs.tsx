@@ -21,14 +21,10 @@ interface StackTargetArcsProps {
 const NONE: readonly ArrowRelation[] = [];
 const NONE_DEPARTED: ReadonlySet<string> = new Set();
 
-/** Whether the state the animation is heading to has this target gone: the spell is still there
- *  and no longer names it, the object is leaving its zone, or the player is out of the game. The
- *  spell's own leaving says nothing: a target that survives it keeps its arrow until the row goes. */
-function departs(coming: GameState, source: ObjectId, slot: number, target: TargetRef, shown: GameObject | undefined): boolean {
-  if ("Player" in target) {
-    return coming.eliminated_players?.includes(target.Player) === true
-      || coming.players.some((player) => player.id === target.Player && player.is_eliminated === true);
-  }
+/** Whether the state the animation is heading to has this card gone: the spell is still there
+ *  and no longer names it, or the card is leaving its zone. The spell's own leaving says
+ *  nothing: a target that survives it keeps its arrow until the row goes. */
+function departs(coming: GameState, source: ObjectId, slot: number, target: Extract<TargetRef, { Object: ObjectId }>, shown: GameObject | undefined): boolean {
   const still = coming.derived?.stack_entry_details?.[String(source)];
   if (still !== undefined && (still.targets?.[slot] === undefined || still.targets[slot].current === false)) return true;
   const next = coming.objects[target.Object];
@@ -89,12 +85,14 @@ export function StackTargetArcs({
     const relations = targetRelations(shown, { details: detailsByEntry, objects, activeEntryId: brightEntryId, held, representatives: stackEntryRepresentatives })
       .filter(({ source, slot }) => {
         const target = detailsByEntry[String(source)]?.targets?.[slot]?.target;
-        if (target === undefined) return true;
-        const object = "Object" in target ? objects?.[target.Object] : undefined;
-        const key = `${source}|${slot}|${"Object" in target ? `o${target.Object}.${object?.incarnation ?? 0}` : `p${target.Player}`}`;
+        // A player's arrow stays until the spell's row goes: nothing on screen marks the
+        // moment a player is out of the game.
+        if (target === undefined || !("Object" in target)) return true;
+        const object = objects?.[target.Object];
+        const key = `${source}|${slot}|${target.Object}.${object?.incarnation ?? 0}`;
         if (latched.has(key)) return false;
         // A card is only judged while the animation has it off the board.
-        const moving = "Player" in target || (target.Object !== source && flightVeiledObjectIds.has(target.Object));
+        const moving = target.Object !== source && flightVeiledObjectIds.has(target.Object);
         if (coming === null || !moving || !departs(coming, source, slot, target, object)) return true;
         departed.push(key);
         return false;

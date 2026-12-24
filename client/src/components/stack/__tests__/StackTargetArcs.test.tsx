@@ -741,12 +741,11 @@ describe("StackTargetArcs", () => {
     expect(watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Exile" }), shown)).toMatchObject(gone);
   });
 
-  it("keeps the arrow to a player who is only hit, and takes it from one who is out of the game", () => {
-    expect(watched({ Player: 1 }, {})).toMatchObject(stays);
-    cleanup();
-    document.body.innerHTML = "";
-    useAnimationStore.setState({ animationNewState: null });
-    expect(watched({ Player: 1 }, { eliminated_players: [1] })).toMatchObject(gone);
+  it.each([
+    ["only hit", {}],
+    ["out of the game", { eliminated_players: [1] }],
+  ])("keeps the arrow to a player who is %s until the spell's row goes", (_, coming) => {
+    expect(watched({ Player: 1 }, coming)).toMatchObject(stays);
   });
 
   it("forgets the departed target once its spell has left the stack, and in another game", () => {
