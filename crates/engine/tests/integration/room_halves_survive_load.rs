@@ -409,7 +409,7 @@ impl Game {
     }
 
     /// Goes to P0's end step, where the trigger of Unholy Annex waits.
-    fn to_waiting_annex_trigger(&mut self) -> TriggerDefinitionRef {
+    fn reach_waiting_annex_trigger(&mut self) -> TriggerDefinitionRef {
         self.runner.advance_to_end_step();
         assert_eq!(self.state().phase, Phase::End);
         assert_eq!(self.state().stack.len(), 1);
@@ -594,7 +594,7 @@ fn damaged_room_keeps_its_doors_locked() {
 fn waiting_trigger_of_a_damaged_room_stays_linked() {
     let (mut game, _) = Game::cast("Unholy Annex", RoomDoor::Left, &[]);
     let whole = game.damage();
-    let reference = game.to_waiting_annex_trigger();
+    let reference = game.reach_waiting_annex_trigger();
     for mut game in game.loaded_twice_as(&whole) {
         assert_eq!(
             game.assert_waiting_trigger_is_current(TriggerMode::Phase),
@@ -609,7 +609,7 @@ fn waiting_trigger_of_a_damaged_room_stays_linked() {
 #[test]
 fn waiting_trigger_of_a_room_stays_linked() {
     let (mut game, _) = Game::cast("Unholy Annex", RoomDoor::Left, &[]);
-    let reference = game.to_waiting_annex_trigger();
+    let reference = game.reach_waiting_annex_trigger();
     for mut game in game.and_loaded() {
         assert_eq!(
             game.assert_waiting_trigger_is_current(TriggerMode::Phase),
