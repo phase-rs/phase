@@ -217,11 +217,9 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           land,
         )
       : false;
-    if (onStack) {
-      afterFlight(land);
-      return;
-    }
-    if (slammed) {
+    // A card that stays still has its hit on the swing's beat, with the same blow and knockback.
+    if (onStack) afterFlight(land);
+    if (slammed || onStack) {
       const impactDelayMs = (effect.strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS) * pace;
       const slam = { amount, pace, startMs: slamStartMs, impactDelayMs };
       landBlow = cardVfx.presentBlow(
@@ -243,7 +241,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       }
     }
 
-    if (!slammed) {
+    if (!slammed && !onStack) {
       // No source card, or a representative already mid-slam.
       landings.registerHit(effect, () => {
         audioManager.playSfx("DamageDealt");
@@ -260,14 +258,15 @@ export const presentDamageDealt: Choreography = (effect, context) => {
     const from = sourceEl && classic.center(sourceEl.getBoundingClientRect());
     // The card stops against the life total, as a combat swing does.
     const life = "Player" in target ? playerStruckRect(target.Player) : null;
-    const hitAt = life && from ? touchPoint(from, life, BURST_REACH_PX, BURST_REACH_PX) : pos;
+    const onStack = sourceEl !== null && staysPut(sourceEl);
+    // With no card flying to it, the burst is on the life total itself.
+    const hitAt = life && from && !onStack ? touchPoint(from, life, BURST_REACH_PX, BURST_REACH_PX) : pos;
     let landBlow = () => classic.particles.playerDamage(hitAt.x, hitAt.y, amount);
     const land = landings.registerHit(effect, () => {
       landBlow();
       classic.landDamageHit(pos, amount, "Player" in target, showNumber());
     });
     const slamStartMs = performance.now();
-    const onStack = sourceEl !== null && staysPut(sourceEl);
     const slammed = sourceEl && !onStack
       ? applyCardSlam(
           sourceEl,
@@ -281,11 +280,9 @@ export const presentDamageDealt: Choreography = (effect, context) => {
           life,
         )
       : false;
-    if (onStack) {
-      afterFlight(land);
-      return;
-    }
-    if (slammed) {
+    // A card that stays still has its hit on the swing's beat, with the same blow and knockback.
+    if (onStack) afterFlight(land);
+    if (slammed || onStack) {
       landBlow = cardVfx.presentBlow(
         {
           kind: "blow",
@@ -301,7 +298,7 @@ export const presentDamageDealt: Choreography = (effect, context) => {
       );
     }
 
-    if (!slammed) {
+    if (!slammed && !onStack) {
       landings.registerHit(effect, () => {
         audioManager.playSfx("DamageDealt");
         if (showNumber()) classic.spawnFloat(pos, -amount, "#ef4444");

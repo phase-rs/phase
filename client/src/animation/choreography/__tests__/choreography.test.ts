@@ -1173,6 +1173,31 @@ describe.each([["without card effects", "none"], ["when the card effects decline
       expect(calls).toContain(landed);
     });
 
+    it.each(targets)("lands on the swing's beat on %s", (_target, target, landed) => {
+      seed(gameState(damageSource, damageTarget, boardObject(TOKEN)), gameState(damageSource));
+      vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+      const calls: string[] = [];
+      const delays: number[] = [];
+      const classic: ClassicPresenter = {
+        ...recordingClassic(calls, (id) => (id === X ? onStack() : boardObjectElement())),
+        scheduleStepTimeout: (callback, delay) => {
+          delays.push(delay);
+          setTimeout(callback, delay);
+        },
+      };
+      const effect = hit(target);
+
+      presentEffect(effect, {
+        stepEffects: [effect], owningStepMs: 500, snapshotSeq: 1, pace: 1, vfxQuality: "full",
+        reduceMotion: false, classic, cardVfx: createCardVfxPresenter(() => null),
+      });
+
+      expect(delays).toEqual([200]);
+      expect(calls).not.toContain(landed);
+      vi.advanceTimersByTime(200);
+      expect(calls).toContain(landed);
+    });
+
     it.each(targets)("still swings the stack card for a player who picked Classic, at %s", (_target, target, landed) => {
       usePreferencesStore.setState({ cardAnimationStyle: "classic" });
       seed(gameState(damageSource, damageTarget, boardObject(TOKEN)), gameState(damageSource));
