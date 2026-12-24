@@ -588,6 +588,8 @@ describe("StackTargetArcs", () => {
     expect(frames(800)).toEqual([1]);
 
     view.rerender(arcs(false, both, entries, false, 8));
+    // Once for the rest to run out, once more for the arrows to follow it.
+    settle();
     settle();
     expect(strength("7-0")).toBe(0.35);
     expect(strength("8-0")).toBe(1);
