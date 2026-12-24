@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
-import { dispatchInteraction } from "../../../game/dispatch.ts";
+import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { cancelPresentationTails, discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
 import { cancelDrawFlights } from "../../../animation/director.ts";
@@ -486,7 +486,7 @@ describe("commit-owned cast and arrival", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 
-  it.each(["interaction", "store action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
+  it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
     const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Graveyard" } } as const;
     const pre = {
       ...stateWith(elves.params({ zone: "Stack" }).build()),
@@ -509,7 +509,7 @@ describe("commit-owned cast and arrival", () => {
           response: { type: "libraryTopArrangement", data: { arrangements: [] } },
         }, 0);
       } else {
-        await useGameStore.getState().dispatch({ type: "ArrangeLibraryTop", data: { arrangements: [] } });
+        await dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
       }
     });
     expect(useGameStore.getState().gameState).toBe(post);

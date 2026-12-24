@@ -23,7 +23,10 @@ import {
   useFanCardLayer,
   useFanAnimationY,
   useHeldTilt,
+  SLIM_HAND_SPRING,
+  slimHandCardExit,
   slimHandCardTransition,
+  useLiftAfterFrame,
 } from "./handFanPresentation.ts";
 import { useRestingHover } from "../../hooks/useRestingHover.ts";
 
@@ -88,8 +91,9 @@ const CompanionFanCard = memo(function CompanionFanCard({
     if (!slimBar) return;
     setHoldPatch(handHoldPatchGeometry(element, point, gesture.scope.current) ?? null);
   });
-  const hovered = slimBar && hover.resting;
-  const upright = slimBar && (hovered || dragging);
+  const resting = slimBar && hover.resting;
+  const hovered = useLiftAfterFrame(resting);
+  const upright = slimBar && (resting || dragging);
   const liftedY = Math.min(0, restingY) - arcOffset - 36;
   const radiusClass = slimBar ? "hand-fan-radius" : "rounded-lg";
 
@@ -104,7 +108,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
   const nudgeRef = useRef<HTMLDivElement>(null);
   const restTilt = useHeldTilt(slimHandCardRotation(rotation, slimBar && hovered), dragging);
   const carry = useCardCarry(
-    restTilt, 0, slimBar && hover.visited.current ? slimHandCardTransition(restTilt === 0, true, false).duration : undefined,
+    restTilt, 0, slimBar && hover.visited.current ? SLIM_HAND_SPRING : undefined,
   );
   const cardTransition = slimBar
     ? slimHandCardTransition(upright, hover.visited.current, reduceMotion, carry.speed)
@@ -148,12 +152,12 @@ const CompanionFanCard = memo(function CompanionFanCard({
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
-  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, active: hovered, instantHover: !slimBar });
+  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, active: resting, instantHover: !slimBar });
 
   return (
     <HandFanCardLayer
       slimBar={slimBar}
-      active={hovered || dragging}
+      active={resting || dragging}
       zIndex={layer.zIndex}
       surfaceHandlers={slimBar ? hover.handlers : undefined}
     >
@@ -164,7 +168,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       layout={carry.enabled}
       initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
       animate={{ opacity: 1, y: animationY, rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
-      exit={{ opacity: 0, scale: 0.8 }}
+      exit={slimHandCardExit(carry.enabled, carry.speed)}
       whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
       {...layer.hoverHandlers}
@@ -215,14 +219,14 @@ const CompanionFanCard = memo(function CompanionFanCard({
       </motion.div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
-      <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
+      <div data-fan-badge="" className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
         {t("zone.companion")}
       </div>
       {/* Activatable glow ring (sibling of the clipped image so it isn't cropped). */}
       {canActivate && !gesture.refusing && (
         <div className={`pointer-events-none absolute inset-0 ${radiusClass} ${theme.ring}`} />
       )}
-      {holdLayer != null && hovered && holdPatch != null && createPortal(
+      {holdLayer != null && resting && holdPatch != null && createPortal(
         <span aria-hidden data-hand-hold-patch="" data-companion-hold-patch="" className="absolute" style={holdPatch} />,
         holdLayer,
       )}

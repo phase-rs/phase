@@ -20,7 +20,9 @@
 //!   free to fall back to the standard chain parser.
 
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
-use crate::parser::oracle_nom::primitives::{parse_number, scan_preceded, scan_split_at_phrase};
+use crate::parser::oracle_nom::primitives::{
+    parse_number, parse_period_sentence, scan_preceded, scan_split_at_phrase,
+};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_while1};
 use nom::combinator::{map, opt, success, value};
@@ -28,8 +30,8 @@ use nom::Parser;
 
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChoiceType, ContinuousModification, ControllerRef, Duration,
-    Effect, PlayerFilter, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter, TieResolution,
-    VoteSubject, VoteTally, VoteVisibility, VoterScope,
+    Effect, PlayerFilter, QuantityExpr, QuantityRef, StaticDefinition, SubAbilityLink,
+    TargetFilter, TieResolution, VoteSubject, VoteTally, VoteVisibility, VoterScope,
 };
 use crate::types::keywords::Keyword;
 use crate::types::zones::{EtbTapState, Zone};
@@ -170,6 +172,10 @@ pub(crate) fn parse_vote_block_ir(
     let mut pre_vote_choose: Option<ChoiceType> = None;
     let mut walk = i.trim_start();
     while !walk.is_empty() {
+        // Once every choice has its body, the remaining text is parsed as the post-vote continuation.
+        if slots.iter().all(Option::is_some) {
+            break;
+        }
         // CR 701.38 (Council's dilemma) + CR 608.2c: conjoined dual-suffix
         // clause — "Each [subject] [verb-A] for each <a> vote and [verb-B] for
         // each <b> vote" (Capital Punishment). Tried before the single-suffix
@@ -301,6 +307,16 @@ pub(crate) fn parse_vote_block_ir(
                 Some(Box::new(lowered.value))
             })
             .collect::<Option<Vec<_>>>()?;
+    let post_vote = (!walk.is_empty()).then(|| {
+        let mut tail = parse_effect_chain_with_context_and_provenance(walk, kind, &mut ctx.clone());
+        tail.value.sub_link = SubAbilityLink::SequentialSibling;
+        history.extend(
+            tail.history
+                .into_iter()
+                .map(|record| PendingHistory::nested(record, InstructionStep::SubAbility)),
+        );
+        tail.value
+    });
 
     let vote = Effect::Vote {
         choices,
@@ -325,12 +341,14 @@ pub(crate) fn parse_vote_block_ir(
         // before vs. after the ballot is outcome-equivalent.
         Some(choice_type) => Some(
             VoteIr::new(vote, Some(choice_type))
+                .with_post_vote(post_vote)
                 .with_history(history)
                 .with_source(text)
                 .with_context(ctx),
         ),
         None => Some(
             VoteIr::new(vote, None)
+                .with_post_vote(post_vote)
                 .with_history(history)
                 .with_source(text)
                 .with_context(ctx),
@@ -1064,8 +1082,6 @@ fn parse_for_each_vote_clause<'a>(
     let (after_vote, _): (&str, &str) = tag::<_, _, OracleError<'_>>(" vote, ")
         .parse(after_choice)
         .ok()?;
-    // Read up to terminator: either next "For each " OR end-of-string,
-    // stripping trailing period.
     let (effect_text, rest) = read_effect_until_next_clause(after_vote);
     Some((rest, (choice_lower, effect_text, false)))
 }
@@ -1199,7 +1215,8 @@ fn parse_who_chose_player_clause<'a>(
 }
 
 /// Read a maximal prefix up to (but not including) the next "For each "
-/// clause or end of input. Strips a trailing period from the consumed slice.
+/// clause or, when none follows, the end of its own sentence. Strips a trailing
+/// period from the consumed slice.
 ///
 /// `scan_split_at_phrase` + `tag_no_case` is the idiomatic combinator pair
 /// for "split at the next word-boundary occurrence of <phrase>": it tries
@@ -1208,6 +1225,13 @@ fn parse_who_chose_player_clause<'a>(
 fn read_effect_until_next_clause(input: &str) -> (&str, &str) {
     let (head, tail) = scan_split_at_phrase(input, |i| {
         tag_no_case::<_, _, OracleError<'_>>("for each ").parse(i)
+    })
+    // With no later "for each " clause, fall back to a sentence boundary: Expropriate prints its
+    // self-exile as a separate instruction.
+    .or_else(|| {
+        parse_period_sentence(input)
+            .ok()
+            .map(|(rest, sentence)| (sentence, rest))
     })
     .unwrap_or((input, ""));
     let head_trimmed = head.trim_end();
@@ -1525,6 +1549,129 @@ mod tests {
             }
             other => panic!("expected Vote, got {:?}", other),
         }
+    }
+
+    /// Expropriate's vote block, card-name normalized.
+    const EXPROPRIATE_BLOCK: &str = "Starting with you, each player votes for time or money. For each time vote, take an extra turn after this one. For each money vote, choose a permanent owned by the voter and gain control of it. Exile ~.";
+
+    /// Every definition in `def`'s `sub_ability` chain, `def` first.
+    fn chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).collect()
+    }
+
+    fn per_choice(def: &AbilityDefinition) -> &[Box<AbilityDefinition>] {
+        match &*def.effect {
+            Effect::Vote {
+                per_choice_effect, ..
+            } => per_choice_effect,
+            other => panic!("expected Vote, got {other:?}"),
+        }
+    }
+
+    /// Expropriate's self-exile is unconditional. The parser attaches it after
+    /// the vote, so it follows the ballot outcomes in printed order (CR 608.2c).
+    #[test]
+    fn vote_trailing_sentence_after_final_clause_resolves_after_the_ballot() {
+        let def = parse_vote_block(EXPROPRIATE_BLOCK, AbilityKind::Spell).expect("vote parses");
+        let money = chain(&per_choice(&def)[1]);
+        assert!(
+            matches!(*money[0].effect, Effect::ChooseFromZone { .. })
+                && money
+                    .iter()
+                    .any(|d| matches!(*d.effect, Effect::GainControl { .. })),
+            "reach-guard: the money body keeps its choose and gain control, got {money:?}"
+        );
+        assert!(
+            !money
+                .iter()
+                .any(|d| matches!(*d.effect, Effect::ChangeZone { .. })),
+            "the exile is not part of the money body"
+        );
+        let tail = def
+            .sub_ability
+            .as_deref()
+            .expect("the exile follows the vote");
+        assert!(
+            matches!(
+                *tail.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ),
+            "expected Exile ~, got {:?}",
+            tail.effect
+        );
+        assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+    }
+
+    /// A vote block that ends with its final per-choice clause has no tail.
+    #[test]
+    fn vote_without_trailing_sentence_has_no_tail() {
+        let text = "starting with you, each player votes for evidence or bribery. For each evidence vote, investigate. For each bribery vote, create a Treasure token.";
+        let def = parse_vote_block(text, AbilityKind::Spell).expect("vote block parses");
+        let slots = per_choice(&def);
+        assert_eq!(slots.len(), 2, "reach-guard: both slots parsed");
+        assert!(matches!(*slots[0].effect, Effect::Investigate));
+        assert!(matches!(*slots[1].effect, Effect::Token { .. }));
+        assert!(def.sub_ability.is_none());
+    }
+
+    /// SYNTHETIC: no printed card has a trailing sentence while a choice has no
+    /// clause; nearest printed card is Expropriate without its money clause.
+    /// The post-vote tail needs every choice's clause first.
+    #[test]
+    fn vote_trailing_sentence_with_an_unfilled_choice_is_rejected() {
+        let text = "Starting with you, each player votes for time or money. For each time vote, take an extra turn after this one. Exile ~.";
+        assert!(parse_vote_block(text, AbilityKind::Spell).is_none());
+        assert!(
+            parse_vote_block(EXPROPRIATE_BLOCK, AbilityKind::Spell).is_some(),
+            "paired positive: the same text with the money clause parses"
+        );
+    }
+
+    /// In Seize the Spotlight, "those creatures" are the creatures taken for
+    /// fame, so the parser keeps the untap and haste sentence with that choice.
+    #[test]
+    fn vote_middle_body_keeps_its_follower_sentence() {
+        let def = parse_vote_block(SEIZE_THE_SPOTLIGHT, AbilityKind::Spell).expect("vote parses");
+        let fame = chain(&per_choice(&def)[0]);
+        assert!(matches!(*fame[0].effect, Effect::GainControl { .. }));
+        assert!(
+            matches!(
+                fame.get(1).map(|d| &*d.effect),
+                Some(Effect::SetTapState { .. })
+            ),
+            "the untap sentence stays in the fame body, got {fame:?}"
+        );
+        assert!(def.sub_ability.is_none());
+    }
+
+    /// SYNTHETIC: no printed card has a random-choose wrapper plus a tail;
+    /// nearest printed card is Truth or Consequences. The tail attaches to the
+    /// Vote, not to the wrapping Choose.
+    #[test]
+    fn vote_tail_under_random_choose_attaches_to_the_vote() {
+        let text = "Each player secretly votes for ~, then those votes are \
+                    revealed. You draw cards equal to the number of truth votes. \
+                    Then choose an opponent at random. \
+                    ~ deals 3 damage to that player for each consequences vote. \
+                    Draw a card.";
+        let def = parse_vote_block(text, AbilityKind::Spell).expect("vote parses");
+        assert!(matches!(*def.effect, Effect::Choose { .. }));
+        let vote = def.sub_ability.as_deref().expect("Vote under Choose");
+        assert_eq!(per_choice(vote).len(), 2, "reach-guard: both slots parsed");
+        let tail = vote
+            .sub_ability
+            .as_deref()
+            .expect("the draw follows the vote");
+        assert!(
+            matches!(*tail.effect, Effect::Draw { .. }),
+            "got {:?}",
+            tail.effect
+        );
+        assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
     }
 
     /// CR 800.4g: Master of Ceremonies's full upkeep-trigger body — three

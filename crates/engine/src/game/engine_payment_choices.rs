@@ -1309,8 +1309,10 @@ pub(crate) fn begin_player_scope_token_unless_sacrifice(
     if let Effect::Token { owner, .. } = &mut pending_effect.effect {
         *owner = TargetFilter::OriginalController;
     }
+    let pending_effect =
+        crate::types::game_state::PendingUnlessEffect::new(pending_effect, modifier.kind);
     state.pending_player_scope_unless_payment = Some(Box::new(PendingPlayerScopeUnlessPayment {
-        pending_effect: Box::new(pending_effect.into()),
+        pending_effect: Box::new(pending_effect),
         remaining_players: remaining_players.to_vec(),
         declining_players: Vec::new(),
         current_player: *current_player,
@@ -1329,7 +1331,7 @@ fn set_player_scope_unless_payment_waiting_for(state: &mut GameState) {
     state.set_waiting_for(WaitingFor::UnlessPayment {
         player: pending.current_player,
         cost: pending.cost.clone(),
-        pending_effect: Box::new(pending.pending_effect.ability.clone().into()),
+        pending_effect: Box::new(pending.pending_effect.seat_view()),
         trigger_event: None,
         effect_description: None,
         remaining: Vec::new(),
@@ -1491,11 +1493,7 @@ fn handle_player_scope_token_unless_payment(
         .as_ref()
         .expect("aggregate state remains live while payment is prompted")
         .pending_effect
-        .ability
-        .clone();
-    let pending_effect = Box::new(crate::types::game_state::PendingUnlessEffect::from(
-        pending_effect,
-    ));
+        .seat_view();
     let eligible =
         eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
     if eligible.is_empty() {
@@ -1504,7 +1502,7 @@ fn handle_player_scope_token_unless_payment(
     state.set_waiting_for(WaitingFor::WardSacrificeChoice {
         player,
         permanents: eligible,
-        pending_effect,
+        pending_effect: Box::new(pending_effect),
         remaining: 1,
         min_total_power: None,
         trigger_event,
@@ -2384,9 +2382,11 @@ pub(super) fn handle_unless_payment(
             | AbilityCost::NinjutsuFamily { .. } => {
                 payment_failed = true;
             }
-            // CR 118.12a: "unless [target's controller] has [~] deal N damage to
-            // them" — the payer takes damage from the ability source instead of
-            // the primary effect (Blazing Salvo, Lava Blister, Barbarian Bully).
+            // CR 118.12a + CR 608.2h: "unless [target's controller] has [~] deal
+            // damage to them" — the payer takes damage from the ability source
+            // instead of the primary effect. The amount is a fixed count (Blazing
+            // Salvo, Lava Blister, Barbarian Bully) or is read from the source as
+            // the damage is dealt (Combustion Man).
             AbilityCost::EffectCost { effect } => match effect.as_ref() {
                 Effect::DealDamage { .. } => {
                     let mut damage_ability = pending_effect.as_ref().clone();
@@ -5999,6 +5999,7 @@ mod tests {
             let mut second = payment_root(100);
             second.sub_link = SubAbilityLink::SequentialSibling;
             second.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+                kind: Default::default(),
                 cost: zero_payment(),
                 payer: TargetFilter::Controller,
             });
@@ -6262,6 +6263,7 @@ mod tests {
         let mut definition = AbilityDefinition::new(AbilityKind::Spell, gain_life(5));
         definition.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
         definition.unless_pay = Some(crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: zero_payment(),
             payer: TargetFilter::Controller,
         });

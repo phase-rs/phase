@@ -591,7 +591,7 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
     // A log link (no hand source) asks for the same object's preview, sticky.
-    act(() => useUiStore.getState().inspectObjectSticky(402, 0, "cursor"));
+    act(() => useUiStore.getState().inspectObjectSticky(402, undefined, "cursor"));
 
     await waitFor(() => expect(useUiStore.getState().handZoomSourceId).toBeNull());
     expect(face(container, 402)).not.toHaveClass("opacity-0");

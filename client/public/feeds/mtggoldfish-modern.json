@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "modern",
   "version": 1,
-  "updated": "2026-12-21T00:00:00Z",
+  "updated": "2026-12-22T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/modern",
   "decks": [
     {
@@ -16,7 +16,7 @@
         "R"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -183,7 +183,7 @@
         "R"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -339,7 +339,7 @@
         "W"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -478,7 +478,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -620,7 +620,7 @@
         "G"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -788,7 +788,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -942,23 +942,15 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
           "count": 1,
-          "name": "Abstergo Entertainment"
-        },
-        {
-          "count": 1,
-          "name": "All Is Dust"
-        },
-        {
-          "count": 2,
           "name": "Dismember"
         },
         {
-          "count": 4,
+          "count": 3,
           "name": "Devourer of Destiny"
         },
         {
@@ -967,19 +959,11 @@
         },
         {
           "count": 4,
-          "name": "Expedition Map"
+          "name": "Urza's Tower"
         },
         {
           "count": 4,
-          "name": "Mind Stone"
-        },
-        {
-          "count": 3,
-          "name": "Glaring Fleshraker"
-        },
-        {
-          "count": 4,
-          "name": "Karn, the Great Creator"
+          "name": "Urza's Mine"
         },
         {
           "count": 4,
@@ -987,23 +971,15 @@
         },
         {
           "count": 4,
-          "name": "Urza's Mine"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 2,
-          "name": "Thought-Knot Seer"
-        },
-        {
-          "count": 4,
           "name": "Ugin's Labyrinth"
         },
         {
           "count": 4,
-          "name": "Ugin, Eye of the Storms"
+          "name": "Mind Stone"
+        },
+        {
+          "count": 4,
+          "name": "Karn, the Great Creator"
         },
         {
           "count": 4,
@@ -1011,25 +987,61 @@
         },
         {
           "count": 4,
-          "name": "Urza's Tower"
+          "name": "Expedition Map"
+        },
+        {
+          "count": 3,
+          "name": "Glaring Fleshraker"
+        },
+        {
+          "count": 4,
+          "name": "Ugin, Eye of the Storms"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 1,
+          "name": "Dismember"
+        },
+        {
+          "count": 1,
+          "name": "Abstergo Entertainment"
         },
         {
           "count": 2,
           "name": "Warping Wail"
         },
         {
-          "count": 4,
+          "count": 3,
           "name": "Chalice of the Void"
+        },
+        {
+          "count": 1,
+          "name": "Emrakul, the Promised End"
+        },
+        {
+          "count": 2,
+          "name": "Thought-Knot Seer"
+        },
+        {
+          "count": 1,
+          "name": "All Is Dust"
+        },
+        {
+          "count": 1,
+          "name": "Ulamog, the Ceaseless Hunger"
         }
       ],
       "sideboard": [
         {
           "count": 1,
-          "name": "Cityscape Leveler"
+          "name": "Disruptor Flute"
         },
         {
-          "count": 2,
-          "name": "Disruptor Flute"
+          "count": 1,
+          "name": "Cityscape Leveler"
         },
         {
           "count": 1,
@@ -1037,35 +1049,11 @@
         },
         {
           "count": 1,
-          "name": "Extinguisher Battleship"
-        },
-        {
-          "count": 1,
-          "name": "Grafdigger's Cage"
-        },
-        {
-          "count": 2,
-          "name": "Karn, Argent Defender"
-        },
-        {
-          "count": 1,
           "name": "Liquimetal Coating"
         },
         {
           "count": 1,
-          "name": "The Filigree Sylex"
-        },
-        {
-          "count": 1,
-          "name": "The Stone Brain"
-        },
-        {
-          "count": 1,
           "name": "Tormod's Crypt"
-        },
-        {
-          "count": 1,
-          "name": "Torpor Orb"
         },
         {
           "count": 1,
@@ -1074,6 +1062,161 @@
         {
           "count": 1,
           "name": "Walking Ballista"
+        },
+        {
+          "count": 1,
+          "name": "The Stone Brain"
+        },
+        {
+          "count": 1,
+          "name": "The Filigree Sylex"
+        },
+        {
+          "count": 2,
+          "name": "Torpor Orb"
+        },
+        {
+          "count": 1,
+          "name": "Grafdigger's Cage"
+        },
+        {
+          "count": 1,
+          "name": "Extinguisher Battleship"
+        },
+        {
+          "count": 2,
+          "name": "Karn, Argent Defender"
+        }
+      ]
+    },
+    {
+      "name": "Izzet Prowess",
+      "author": "MTGGoldfish",
+      "colors": [
+        "U",
+        "R"
+      ],
+      "tags": [
+        "modern"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Cori-Steel Cutter"
+        },
+        {
+          "count": 4,
+          "name": "Mishra's Bauble"
+        },
+        {
+          "count": 4,
+          "name": "Expressive Iteration"
+        },
+        {
+          "count": 1,
+          "name": "Fiery Islet"
+        },
+        {
+          "count": 4,
+          "name": "Lava Dart"
+        },
+        {
+          "count": 4,
+          "name": "Mutagenic Growth"
+        },
+        {
+          "count": 4,
+          "name": "Monastery Swiftspear"
+        },
+        {
+          "count": 4,
+          "name": "Lightning Bolt"
+        },
+        {
+          "count": 1,
+          "name": "Thundering Falls"
+        },
+        {
+          "count": 1,
+          "name": "Violent Urge"
+        },
+        {
+          "count": 3,
+          "name": "Steam Vents"
+        },
+        {
+          "count": 2,
+          "name": "Arid Mesa"
+        },
+        {
+          "count": 3,
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Unholy Heat"
+        },
+        {
+          "count": 4,
+          "name": "Preordain"
+        },
+        {
+          "count": 3,
+          "name": "Bloodstained Mire"
+        },
+        {
+          "count": 4,
+          "name": "Dragon's Rage Channeler"
+        },
+        {
+          "count": 2,
+          "name": "Scalding Tarn"
+        },
+        {
+          "count": 4,
+          "name": "Slickshot Show-Off"
+        },
+        {
+          "count": 3,
+          "name": "Wooded Foothills"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 1,
+          "name": "End the Festivities"
+        },
+        {
+          "count": 1,
+          "name": "Meltdown"
+        },
+        {
+          "count": 3,
+          "name": "Consign to Memory"
+        },
+        {
+          "count": 2,
+          "name": "Tormod's Crypt"
+        },
+        {
+          "count": 3,
+          "name": "Unholy Heat"
+        },
+        {
+          "count": 1,
+          "name": "Spell Pierce"
+        },
+        {
+          "count": 1,
+          "name": "Mystical Dispute"
+        },
+        {
+          "count": 1,
+          "name": "Into the Flood Maw"
         }
       ]
     },
@@ -1085,7 +1228,7 @@
         "R"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
@@ -1229,121 +1372,6 @@
       ]
     },
     {
-      "name": "Izzet Prowess",
-      "author": "MTGGoldfish",
-      "colors": [
-        "R",
-        "U"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Preordain"
-        },
-        {
-          "count": 4,
-          "name": "Mutagenic Growth"
-        },
-        {
-          "count": 4,
-          "name": "Cori-Steel Cutter"
-        },
-        {
-          "count": 4,
-          "name": "Dragon's Rage Channeler"
-        },
-        {
-          "count": 3,
-          "name": "Expressive Iteration"
-        },
-        {
-          "count": 2,
-          "name": "Fiery Islet"
-        },
-        {
-          "count": 4,
-          "name": "Lava Dart"
-        },
-        {
-          "count": 3,
-          "name": "Mountain"
-        },
-        {
-          "count": 4,
-          "name": "Monastery Swiftspear"
-        },
-        {
-          "count": 4,
-          "name": "Mishra's Bauble"
-        },
-        {
-          "count": 4,
-          "name": "Lightning Bolt"
-        },
-        {
-          "count": 3,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 4,
-          "name": "Slickshot Show-Off"
-        },
-        {
-          "count": 3,
-          "name": "Arid Mesa"
-        },
-        {
-          "count": 1,
-          "name": "Thundering Falls"
-        },
-        {
-          "count": 3,
-          "name": "Violent Urge"
-        },
-        {
-          "count": 3,
-          "name": "Scalding Tarn"
-        },
-        {
-          "count": 3,
-          "name": "Steam Vents"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 3,
-          "name": "Consign to Memory"
-        },
-        {
-          "count": 2,
-          "name": "Into the Flood Maw"
-        },
-        {
-          "count": 1,
-          "name": "Meltdown"
-        },
-        {
-          "count": 1,
-          "name": "Mystical Dispute"
-        },
-        {
-          "count": 2,
-          "name": "Tormod's Crypt"
-        },
-        {
-          "count": 2,
-          "name": "Spell Pierce"
-        },
-        {
-          "count": 4,
-          "name": "Unholy Heat"
-        }
-      ]
-    },
-    {
       "name": "Goryo's Vengeance",
       "author": "MTGGoldfish",
       "colors": [
@@ -1353,7 +1381,7 @@
         "G"
       ],
       "tags": [
-        "metagame"
+        "modern"
       ],
       "main": [
         {
