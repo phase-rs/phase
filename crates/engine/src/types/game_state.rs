@@ -38654,7 +38654,8 @@ declare_game_state! {
 
     /// CR 613.6: the static abilities (source, definition index) whose effect
     /// started to apply in the last full layer pass, also when it had nothing to
-    /// apply to. The entry check reads it to tell whether the effect of an ability
+    /// apply to or its condition was false (a permanent that enters can make it
+    /// true). The entry check reads it to tell whether the effect of an ability
     /// its source has lost still applies to a permanent that enters.
     ///
     /// Replaced by every full pass and never written by an incremental one. It is

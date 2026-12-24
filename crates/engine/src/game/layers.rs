@@ -7821,7 +7821,7 @@ fn lost_effect_had_started(
         // absent if it depended on the one that removed its ability (Urborg under
         // Blood Moon, CR 613.8a), and present if it applied first (Ashaya makes
         // itself a nonbasic land, which Blood Moon then applies to), also when it
-        // had nothing to apply to.
+        // had nothing to apply to or its condition was false.
         Layer::Copy | Layer::Control | Layer::Type | Layer::Color => {
             state.objects.get(&first.source_id).is_some_and(|source| {
                 state

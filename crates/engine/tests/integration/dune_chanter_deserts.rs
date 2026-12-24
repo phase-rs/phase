@@ -1806,6 +1806,9 @@ fn an_effect_that_never_started_needs_no_full_layer_pass() {
 /// the Dryads. Its effect never started. Once the Song has made Ashaya a land and
 /// nothing else, Ashaya's effect would apply to no older permanent, which must not
 /// pass for an effect that started with nothing to apply to.
+///
+/// A guard against needless full passes: without the entry check it passes too. It
+/// fails if the check decides from the finished board whether the effect started.
 #[test]
 fn a_creature_that_enters_after_song_ended_ashaya_needs_no_full_layer_pass() {
     let mut scenario = board();
