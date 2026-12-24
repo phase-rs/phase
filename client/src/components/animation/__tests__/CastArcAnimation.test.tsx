@@ -45,6 +45,7 @@ it("clips and turns a Classic return into an opponent's hand row like a draw", (
   </>);
 
   advance(0);
+  advance(0);
   const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
   const plateLayer = shell.parentElement!;
   const stripLayer = plateLayer.parentElement!;
@@ -76,6 +77,7 @@ it("leaves a bottom-hand return unturned and unclipped", () => {
       accepts: () => true, stillThere: () => true, endFace: null,
     }} />
   </>);
+  advance(0);
   advance(0);
   advance(260);
   const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
@@ -139,10 +141,31 @@ it("rests a landed copy on its entry until the entry can take over", () => {
     accepts: () => true, stillThere: () => true, endFace: null,
   }} />);
   advance(0);
+  advance(0);
   advance(400);
   expect(onComplete).not.toHaveBeenCalled();
   expect(document.querySelector<HTMLElement>("[data-board-card-flight]")!.style.transform).toContain("translate(205px, 37.5px)");
   holding = false;
   advance(416);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
+it("shows a flight at its origin after a long first frame, and counts its time from there", () => {
+  const { advance } = frames();
+  const from = { x: 40, y: 270, w: 90, h: 64, angleDeg: 0 };
+  const onComplete = vi.fn();
+  render(<CastArcAnimation snapshot={null} mode="activation-copy" onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => ({ ...from, x: 250 }), accepts: () => true, stillThere: () => true, endFace: null,
+  }} />);
+  const node = () => document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  advance(0);
+  // The frame that painted it took 200 ms to reach the screen.
+  advance(200);
+  expect(node().style.transform).toContain("translate(-5px, 238px)");
+  advance(232);
+  expect(node().style.transform).not.toContain("translate(-5px, 238px)");
+  advance(463);
+  expect(onComplete).not.toHaveBeenCalled();
+  advance(464);
   expect(onComplete).toHaveBeenCalledTimes(1);
 });

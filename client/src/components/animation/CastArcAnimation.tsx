@@ -91,6 +91,9 @@ export function CastArcAnimation({
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
     let began = board.timing?.startedAtMs;
+    // A flight with no given timing starts its clock on the tick after its first paint. A frame's
+    // timestamp is when it began, which after a long task is well before anything was shown.
+    let painted = board.timing !== undefined;
     let lastDestination: CardPose | null = null;
     let frame: number;
     const paint = (destination: CardPose, elapsed: number, now: number) => {
@@ -127,6 +130,13 @@ export function CastArcAnimation({
           return;
         }
         onComplete();
+        return;
+      }
+      if (!painted) {
+        painted = true;
+        paint(destination, 0, now);
+        lastDestination = destination;
+        frame = requestAnimationFrame(tick);
         return;
       }
       began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
