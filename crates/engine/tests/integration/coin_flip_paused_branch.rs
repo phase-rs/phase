@@ -1123,6 +1123,8 @@ fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> V
                 choice: "Land".to_string(),
             })
             .expect("P1 may choose land");
+    }
+    if prompt == AbundancePrompt::RevealOwed {
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1133,9 +1135,11 @@ fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> V
         );
     }
     if prompt == AbundancePrompt::BottomOrder {
-        runner
-            .act(GameAction::PassPriority)
-            .expect("P1 goes on to the reveal");
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P1 goes on to the reveal");
+        }
         assert!(
             matches!(
                 runner.state().waiting_for,
@@ -1337,5 +1341,101 @@ fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
             "{land_or_nonland}: {:?}",
             state.waiting_for
         );
+    }
+}
+
+/// CR 800.4a: P0's spell lets each player draw a card. P1 uses their own Abundance on their
+/// own draw and leaves there. The spell is P0's, so P2 still draws and P0 gains the life.
+#[test]
+fn a_spell_goes_on_when_a_player_leaves_inside_their_own_replaced_draw() {
+    let db = shared_card_db().expect("printed integration card database");
+    for prompt in [
+        AbundancePrompt::UseIt,
+        AbundancePrompt::LandOrNonland,
+        AbundancePrompt::BottomOrder,
+    ] {
+        let mut scenario = three_players();
+        for card in ["Forest", "Grizzly Bears", "Hill Giant"] {
+            scenario.add_real_card(P1, card, Zone::Library, db);
+        }
+        scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Counsel",
+                true,
+                "Each player draws a card. You gain 3 life.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        drop(runner.cast(spell).commit());
+        pass_to_prompt(&mut runner);
+        let life = runner.state().players[0].life;
+
+        p1_leaves_at_abundance(&mut runner, prompt);
+
+        let state = runner.state();
+        assert_eq!(state.players[0].hand.len(), 1, "{prompt:?}: P0 drew");
+        assert_eq!(state.players[2].hand.len(), 1, "{prompt:?}: P2 draws");
+        assert_eq!(state.players[0].life, life + 3, "{prompt:?}");
+    }
+}
+
+/// CR 800.4a + CR 109.4 + CR 608.2m: P1's "Draw two cards. You gain 3 life." resolves under P2,
+/// who took it with Commandeer. Notion Thief takes the first draw back for P1, who leaves
+/// while Abundance asks. P1's card leaves the game with them, but the spell is P2's: they
+/// draw the second card and gain the life.
+#[test]
+fn a_stolen_spell_goes_on_when_its_caster_leaves_inside_its_replaced_draw() {
+    let db = shared_card_db().expect("printed integration card database");
+    let p2 = PlayerId(2);
+    for prompt in [AbundancePrompt::UseIt, AbundancePrompt::LandOrNonland] {
+        let mut scenario = three_players();
+        scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P1, "Counsel", true, "Draw two cards. You gain 3 life.")
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let commandeer = scenario
+            .add_spell_to_hand_from_oracle(
+                p2,
+                "Commandeer",
+                true,
+                "Gain control of target noncreature spell. You may choose new targets for it.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        drop(runner.cast(spell).commit());
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        drop(runner.cast(commandeer).target_object(spell).commit());
+        for _ in 0..12 {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: false }
+                }
+                _ => break,
+            };
+            runner.act(action).expect("a legal answer");
+        }
+        assert_eq!(
+            runner.state().objects[&spell].controller,
+            p2,
+            "reach guard: P2 controls the spell"
+        );
+        let life = runner.state().players[2].life;
+
+        let events = p1_leaves_at_abundance(&mut runner, prompt);
+
+        assert_eq!(
+            cards_drawn_by(&events, p2),
+            1,
+            "{prompt:?}: the second draw"
+        );
+        assert_eq!(runner.state().players[2].life, life + 3, "{prompt:?}");
     }
 }

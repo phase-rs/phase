@@ -49295,13 +49295,21 @@ impl GameState {
         }
     }
 
-    /// CR 800.4a: whether the active post-replacement frame holds a continuation that a
-    /// leaving player controls.
+    /// CR 800.4a: whether the active post-replacement frame, or the one directly beneath an
+    /// active draw, holds a continuation that a leaving player controls: the two shapes
+    /// [`Self::abandon_active_replacement_tails_of`] reads.
     pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
+        use super::resolution::ResolutionFrame;
+        let beneath_draw = usize::from(self.active_multi_draw_frame().is_some());
+        let tail = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(1 + beneath_draw)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
         matches!(
-            self.resolution_stack.last(),
-            Some(super::resolution::ResolutionFrame::PostReplacement(drains))
-                if drains.has_drain_of(leaving)
+            tail,
+            Some(ResolutionFrame::PostReplacement(drains)) if drains.has_drain_of(leaving)
         )
     }
 

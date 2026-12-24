@@ -506,11 +506,12 @@ impl ReplayPlayer {
                 &state,
                 recorded,
             )?;
-            reject_pre_surviving_work_concession(
+            reject_pre_surviving_work_departure(
                 self.log.format_version,
-                choice_in_surviving_work_before,
+                choice_in_surviving_work_before
+                    || loses_inside_a_substitute(&state, &applied.events),
                 &state,
-                recorded,
+                recorded.seq,
             )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
@@ -752,26 +753,51 @@ fn concedes_inside_surviving_work(state: &GameState, action: &GameAction) -> boo
         && departed_choice_sits_in_surviving_work(state, &leaving)
 }
 
+/// CR 704.3 + CR 800.4a: whether a player lost the game in a step while a replacement's
+/// substitute was still being carried out. A player whose loss is due is removed as soon as
+/// a resolution asks them something, in the step that asks, so no earlier state shows the
+/// choice. The events do: a replacement applied, no object finished resolving after it, the
+/// player left, and only then did that object finish (or it is still resolving). This also
+/// finds a loss at another player's or an ordinary choice that followed a replacement.
+fn loses_inside_a_substitute(state: &GameState, events: &[GameEvent]) -> bool {
+    events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, GameEvent::PlayerEliminated { .. }))
+        .any(|(at, _)| {
+            let resolved = |event: &GameEvent| matches!(event, GameEvent::StackResolved { .. });
+            let substitute_underway = events[..at]
+                .iter()
+                .rev()
+                .find(|event| {
+                    resolved(event) || matches!(event, GameEvent::ReplacementApplied { .. })
+                })
+                .is_some_and(|event| !resolved(event));
+            substitute_underway
+                && (state.resolving_stack_entry.is_some() || events[at..].iter().any(resolved))
+        })
+}
+
 /// CR 800.4a + CR 121.6b: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION` dropped
 /// a surviving player's other draws, or the rest of their spell or ability, when a player
-/// conceded at a choice inside a substitute for one of those draws. The current engine
-/// performs them. Such a concession is refused unless it ends the game, even one
+/// left at a choice inside a substitute for one of those draws. The current engine
+/// performs them. Such a departure is refused unless it ends the game, even one
 /// after which nothing was owed.
-fn reject_pre_surviving_work_concession(
+fn reject_pre_surviving_work_departure(
     format_version: Option<u32>,
-    choice_in_surviving_work_before: bool,
+    left_inside_surviving_work: bool,
     state: &GameState,
-    recorded: &RecordedAction,
+    index: u32,
 ) -> Result<(), ReplayError> {
-    if choice_in_surviving_work_before
+    if left_inside_surviving_work
         && format_version.is_some_and(|version| version < SIMULTANEOUS_FLIP_FORMAT_VERSION)
         && state.game_end.is_none()
     {
         return Err(ReplayError::Desync {
-            index: recorded.seq,
+            index,
             message: format!(
                 "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
-                 player conceded at a choice inside another player's draw, and what that \
+                 player left the game at a choice inside another player's draw, and what that \
                  player was still owed was dropped when it was recorded (CR 800.4a)"
             ),
         });
@@ -3881,6 +3907,78 @@ mod tests {
         player_from(&choosing, log)
             .seek(1)
             .expect("a bystander's concession replays");
+    }
+
+    /// CR 704.3 + CR 800.4a: P0's spell deals P1 lethal damage, then P0 draws two cards. Notion
+    /// Thief makes the first P1's, and P1 loses as soon as their Abundance would ask, in the
+    /// step that resolves the spell. P0 still draws the second card; an older engine dropped it.
+    #[test]
+    fn older_replay_refuses_a_loss_inside_another_players_draw() {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let db = shared_card_db();
+        let game = |thief: bool| {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            for player in 0..3 {
+                for _ in 0..3 {
+                    scenario.add_real_card(PlayerId(player), "Forest", Zone::Library, db);
+                }
+            }
+            scenario.with_life(p1, 3);
+            if thief {
+                scenario.add_real_card(p1, "Notion Thief", Zone::Battlefield, db);
+            }
+            scenario.add_real_card(p1, "Abundance", Zone::Battlefield, db);
+            let burst = scenario
+                .add_spell_to_hand_from_oracle(
+                    p0,
+                    "Burst",
+                    true,
+                    "Burst deals 3 damage to target player. Draw two cards.",
+                )
+                .with_mana_cost(crate::types::mana::ManaCost::zero())
+                .id();
+            let mut runner = scenario.build();
+            drop(runner.cast(burst).target_player(p1).commit());
+            for _ in 0..2 {
+                runner.act(GameAction::PassPriority).expect("a legal pass");
+            }
+            runner.state().clone()
+        };
+        let replay = |initial: &GameState, version| {
+            let last = initial
+                .waiting_for
+                .acting_player()
+                .expect("a priority holder");
+            let mut log = ReplayLog::new(ReplayHeader {
+                player_count: 3,
+                ..two_player_header(initial.rng_seed)
+            });
+            log.format_version = Some(version);
+            log.push_action(last, GameAction::PassPriority);
+            player_from(initial, log).seek(1).cloned()
+        };
+        let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+
+        let stolen = game(true);
+        let after = replay(&stolen, REPLAY_FORMAT_VERSION).expect("a current recording replays");
+        assert!(after.players[1].is_eliminated && after.game_end.is_none());
+        assert_eq!(
+            after.players[p0.0 as usize].hand.len(),
+            1,
+            "P0 draws the second card"
+        );
+        let error = replay(&stolen, before).expect_err("an older recording is refused");
+        assert!(
+            matches!(&error, ReplayError::Desync { index: 0, message }
+                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+            "{error:?}"
+        );
+
+        // Without Notion Thief nothing is replaced: P1 loses after the spell, in any format.
+        let after = replay(&game(false), before).expect("an ordinary loss replays");
+        assert!(after.players[1].is_eliminated);
+        assert_eq!(after.players[p0.0 as usize].hand.len(), 2);
     }
 
     fn settled_face_only_coins(events: &[GameEvent]) -> usize {
