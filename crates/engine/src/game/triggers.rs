@@ -3038,6 +3038,7 @@ impl FiringGroup {
             object_id,
             counter_type,
             instruction_lead,
+            zone,
             ..
         }) = group.events.first().cloned()
         {
@@ -3046,6 +3047,7 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                zone,
                 battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
@@ -6303,12 +6305,14 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    zone,
                     battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                     battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
@@ -6317,6 +6321,7 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    zone,
                     battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
@@ -6324,6 +6329,7 @@ impl DepartureWindowObserver {
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                     battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
@@ -26236,6 +26242,18 @@ fn evaluate_trigger_condition_with_source(
                     .contains(&source.identity.reference)
             })
         }),
+        // CR 400.7 + CR 509.1g + CR 603.4: the blocker side of this combat's
+        // declaration history, tied to the source's observed incarnation. CR 506.4
+        // removal does not erase it, and a creature that entered blocking is not in
+        // it (CR 509.4).
+        TriggerCondition::SourceBlockedThisCombat => source_context.is_some_and(|source| {
+            state.combat.as_ref().is_some_and(|combat| {
+                combat
+                    .creature_blocked_attackers_this_combat
+                    .iter()
+                    .any(|pair| pair.blocker == source.identity.reference)
+            })
+        }),
         TriggerCondition::EchoDue => {
             source_context.is_some_and(|source| source.source_read(state).echo_due())
         }
@@ -29163,6 +29181,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
@@ -29239,6 +29258,7 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         }
     }
@@ -32877,6 +32897,48 @@ pub mod tests {
             stack_condition_for_trigger(&trigger, &condition),
             Some(condition)
         );
+    }
+
+    /// CR 400.7 + CR 509.1g: only the source's own incarnation on the blocker side
+    /// of this combat's history satisfies the condition.
+    #[test]
+    fn source_blocked_this_combat_reads_the_exact_blocker_incarnation() {
+        use crate::game::combat::{BlockHistoryPair, CombatState};
+
+        let mut state = setup();
+        let player = PlayerId(0);
+        let source = make_creature(&mut state, player, "Kjeldoran Home Guard", 1, 6);
+        let other = make_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2);
+        let current = ObjectIncarnationRef::from_object(&state.objects[&source]);
+        let other = ObjectIncarnationRef::from_object(&state.objects[&other]);
+        let another = ObjectIncarnationRef::of(source, current.incarnation + 1);
+        let holds = |state: &GameState, source: Option<ObjectId>| {
+            check_trigger_condition(
+                state,
+                &TriggerCondition::SourceBlockedThisCombat,
+                player,
+                source,
+                None,
+            )
+        };
+        for (label, blocker, attacker, expected) in [
+            ("the source blocked", current, other, true),
+            ("the source was blocked", other, current, false),
+            ("another incarnation blocked", another, other, false),
+        ] {
+            state.combat = Some(CombatState {
+                creature_blocked_attackers_this_combat: [BlockHistoryPair { blocker, attacker }]
+                    .into_iter()
+                    .collect(),
+                ..CombatState::default()
+            });
+            assert_eq!(holds(&state, Some(source)), expected, "{label}");
+            assert!(!holds(&state, None), "{label}, with no source");
+        }
+        state.combat = Some(CombatState::default());
+        assert!(!holds(&state, Some(source)), "a new combat");
+        state.combat = None;
+        assert!(!holds(&state, Some(source)), "outside combat");
     }
 
     #[test]
@@ -48094,6 +48156,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
@@ -48102,6 +48165,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
         ];
@@ -62265,6 +62329,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Jhoira".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         };
         state.transient_continuous_effects.push_back(grant.clone());
@@ -63367,6 +63432,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Keyword Granter".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         }
     }
@@ -63490,6 +63556,7 @@ pub mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: "Grant source".to_string(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
@@ -63639,6 +63706,7 @@ pub mod tests {
                     granting_object: None,
                     duration_event_source: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 },
             );

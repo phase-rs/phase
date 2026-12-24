@@ -1450,6 +1450,7 @@ mod tests {
         obj.flipped = true;
         obj.face_down = true;
         obj.face_down_cause = Some(FaceDownCause::Morph);
+        obj.face_down_marks_public = Some(true);
         obj.phase_status = PhaseStatus::PhasedOut {
             cause: PhaseOutCause::Directly,
         };
@@ -1519,6 +1520,7 @@ mod tests {
         assert!(!obj.flipped);
         assert!(!obj.face_down);
         assert_eq!(obj.face_down_cause, None);
+        assert_eq!(obj.face_down_marks_public, None);
         assert_eq!(obj.phase_status, PhaseStatus::PhasedIn);
         assert!(obj.chosen_attributes.is_empty());
         assert_eq!(obj.entered_battlefield_turn, None);
