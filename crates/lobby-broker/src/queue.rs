@@ -229,6 +229,10 @@ impl QueueManager {
         }
         counts
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.pairs.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -316,7 +320,9 @@ mod tests {
             .claim_host(&pair.pair_id, &first.entry.claim_token, "ABC123")
             .unwrap();
         assert_eq!(claimed.game_code.as_deref(), Some("ABC123"));
-        assert!(q.claim_host(&pair.pair_id, &first.entry.claim_token, "ABC123").is_ok());
+        assert!(q
+            .claim_host(&pair.pair_id, &first.entry.claim_token, "ABC123")
+            .is_ok());
     }
 
     #[test]

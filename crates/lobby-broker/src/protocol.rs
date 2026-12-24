@@ -21,6 +21,12 @@ use engine::types::format::{FormatConfig, GameFormat};
 use engine::types::match_config::{MatchConfig, MatchType};
 use serde::{Deserialize, Serialize};
 
+/// serde skip predicate for capability booleans whose `false` is the default
+/// and must stay off the wire for pre-capability byte compatibility.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Machine-readable reasons for server error replies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2291,8 +2297,9 @@ pub enum LobbyServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lobby_protocol_version: Option<u32>,
         /// True when this broker implements the queue message set. Additive and
-        /// optional: older brokers omit it, older clients ignore it.
-        #[serde(default)]
+        /// optional: older brokers omit it, older clients ignore it. Omitted
+        /// when false so queue-less hellos stay byte-identical to the old shape.
+        #[serde(default, skip_serializing_if = "is_false")]
         queue_enabled: bool,
     },
     GameCreated {
@@ -2877,6 +2884,27 @@ mod tests {
         let json = serde_json::to_string(&matched).unwrap();
         assert!(json.contains(r#""type":"QueueMatched""#));
         assert!(json.contains(r#""pair_id":"p1""#));
+
+        let hello = |queue_enabled: bool| LobbyServerMessage::ServerHello {
+            server_version: "0.1.0".into(),
+            build_commit: "abc".into(),
+            protocol_version: PROTOCOL_VERSION,
+            mode: ServerMode::LobbyOnly,
+            lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+            queue_enabled,
+        };
+        let off = serde_json::to_string(&hello(false)).unwrap();
+        assert!(!off.contains("queue_enabled"), "{off}");
+        let on = serde_json::to_string(&hello(true)).unwrap();
+        assert!(on.contains(r#""queue_enabled":true"#), "{on}");
+        let back: LobbyServerMessage = serde_json::from_str(&on).unwrap();
+        assert!(matches!(
+            back,
+            LobbyServerMessage::ServerHello {
+                queue_enabled: true,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3101,10 +3129,7 @@ mod tests {
                 "JoinQueue",
                 r#"{"type":"JoinQueue","data":{"format":"Standard","display_name":"Alice"}}"#,
             ),
-            (
-                "LeaveQueue",
-                r#"{"type":"LeaveQueue"}"#,
-            ),
+            ("LeaveQueue", r#"{"type":"LeaveQueue"}"#),
             (
                 "ClaimQueueMatch",
                 r#"{"type":"ClaimQueueMatch","data":{"pair_id":"p1","claim_token":"t1","game_code":"ABC123"}}"#,

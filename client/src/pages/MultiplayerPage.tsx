@@ -908,6 +908,7 @@ function MultiplayerPageContent({
       queuePairId: pairId,
       queueClaimToken: q.claimToken,
     };
+    useQueueStore.getState().clearLocal();
     void handleHostSetupComplete(settings, null);
   }, [location.search, location.pathname, navigate, handleHostSetupComplete]);
 

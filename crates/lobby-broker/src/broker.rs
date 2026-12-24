@@ -466,8 +466,9 @@ pub struct Broker {
     #[serde(default)]
     tournaments: TournamentManager,
     /// Queue matchmaking state; snapshots from before the queue parse with no
-    /// entries instead of failing the whole restore.
-    #[serde(default)]
+    /// entries instead of failing the whole restore. Omitted while empty so
+    /// queue-less snapshots keep their exact pre-queue bytes.
+    #[serde(default, skip_serializing_if = "crate::queue::QueueManager::is_empty")]
     queues: crate::queue::QueueManager,
 }
 
@@ -992,7 +993,9 @@ impl Broker {
                 display_name,
             } => {
                 if conn.queue_id.is_some() {
-                    return vec![Outbound::ToSelf(LobbyServerMessage::error("already queued"))];
+                    return vec![Outbound::ToSelf(LobbyServerMessage::error(
+                        "already queued",
+                    ))];
                 }
                 match self.queues.join(format, display_name, env) {
                     Ok(outcome) => {
@@ -1045,14 +1048,21 @@ impl Broker {
                 claim_token,
                 game_code,
             } => match self.queues.claim_host(&pair_id, &claim_token, &game_code) {
-                Ok(pair) => vec![
-                    Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
-                        pair: pair.view(),
-                    }),
-                    Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
-                        queues: self.queues.counts(),
-                    }),
-                ],
+                Ok(pair) => {
+                    // The host's queue entry was consumed by the claim; free the
+                    // connection so it can queue again for the next match.
+                    if conn.queue_id.as_deref() == Some(pair.host_queue_id.as_str()) {
+                        conn.queue_id = None;
+                    }
+                    vec![
+                        Outbound::ToSubscribers(LobbyServerMessage::QueueMatched {
+                            pair: pair.view(),
+                        }),
+                        Outbound::ToSubscribers(LobbyServerMessage::QueueUpdate {
+                            queues: self.queues.counts(),
+                        }),
+                    ]
+                }
                 Err(reason) => vec![Outbound::ToSelf(LobbyServerMessage::error(reason))],
             },
 
@@ -9308,5 +9318,17 @@ mod tests {
             Outbound::ToSubscribers(LobbyServerMessage::QueueMatched { pair })
                 if pair.game_code.as_deref() == Some("ABC123")
         )));
+        assert!(alice.queue_id.is_none(), "claim frees the host connection");
+        let out = broker.handle(
+            &mut alice,
+            LobbyClientMessage::JoinQueue {
+                format: engine::types::format::GameFormat::Standard,
+                display_name: "Alice".into(),
+            },
+            &env,
+        );
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Outbound::ToSelf(LobbyServerMessage::QueueJoined { .. }))));
     }
 }

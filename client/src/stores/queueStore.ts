@@ -21,6 +21,7 @@ interface QueueState {
   leave: () => void;
   acceptMatch: () => void;
   dismissMatch: () => void;
+  clearLocal: () => void;
   handleFrame: (frame: AmbientLobbyFrame) => void;
 }
 
@@ -80,6 +81,31 @@ export const useQueueStore = create<QueueState>((set, get) => ({
           }
         });
     }
+    get().clearLocal();
+  },
+
+  acceptMatch: () => {
+    const s = get();
+    if (s.status !== "matched" || !s.pairId || !s.format || !s.originUrl) return;
+    if (s.role === "guest") {
+      if (!s.gameCode) return;
+      const url = `/multiplayer?join=${encodeURIComponent(s.gameCode)}@${encodeURIComponent(s.originUrl)}`;
+      // The guest's queue entry is still server-side; leave it before joining.
+      get().leave();
+      window.location.assign(url);
+      return;
+    }
+    window.location.assign(
+      `/multiplayer?queueHost=${encodeURIComponent(s.format)}&pair=${encodeURIComponent(s.pairId)}`,
+    );
+  },
+
+  dismissMatch: () => {
+    get().leave();
+  },
+
+  clearLocal: () => {
+    const s = get();
     s.detachLobby?.();
     s.detachAmbient?.();
     set({
@@ -94,24 +120,6 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       detachLobby: null,
       detachAmbient: null,
     });
-  },
-
-  acceptMatch: () => {
-    const s = get();
-    if (s.status !== "matched" || !s.pairId || !s.format || !s.originUrl) return;
-    if (s.role === "guest") {
-      if (!s.gameCode) return;
-      const url = `/multiplayer?join=${encodeURIComponent(s.gameCode)}@${encodeURIComponent(s.originUrl)}`;
-      window.location.assign(url);
-      return;
-    }
-    window.location.assign(
-      `/multiplayer?queueHost=${encodeURIComponent(s.format)}&pair=${encodeURIComponent(s.pairId)}`,
-    );
-  },
-
-  dismissMatch: () => {
-    get().leave();
   },
 
   handleFrame: (frame) => {

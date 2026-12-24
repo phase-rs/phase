@@ -234,6 +234,7 @@ fn server_hello_mode_byte_identical() {
         protocol_version: lb::PROTOCOL_VERSION,
         mode: lb::ServerMode::LobbyOnly,
         lobby_protocol_version: Some(lb::LOBBY_PROTOCOL_VERSION),
+        queue_enabled: false,
     };
     let sc_hello = sc::ServerMessage::ServerHello {
         server_version: "0.1.0".into(),
