@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use crate::draft_socket_authority_tests::{draft_request_id, start_draft_match};
 use crate::game_submission_tests::connect_and_hello;
-use crate::issue_4548_full_create_tests::{send_test_message, spawn_full_mode_server_with_db};
+use crate::issue_4548_full_create_tests::{
+    send_test_message, spawn_full_mode_server_with_db, test_client_hello,
+};
 use crate::socket_test_hooks::run_async_test;
 use engine::database::CardDatabase;
 use engine::game::visibility::HIDDEN_CARD_NAME;
@@ -20,6 +22,7 @@ use phase_ai::config::AiDifficulty;
 use serde_json::{json, Value};
 use server_core::protocol::{
     AiSeatRequest, ClientMessage, DeckChoice, DeckData, SeatKind, SeatMutation, ServerMessage,
+    StateCodec,
 };
 use server_core::session::{GameSession, HostingMode};
 use server_core::{FullSessionKey, PlayerSlotInfo};
@@ -108,6 +111,12 @@ impl Frame {
     }
 }
 
+/// How a client's connection carries game states.
+enum Wire {
+    Plain,
+    StateCodec,
+}
+
 struct Client {
     name: &'static str,
     /// The only card in this player's deck.
@@ -115,6 +124,8 @@ struct Client {
     socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     token: String,
     frames: Vec<Frame>,
+    /// The last state a codec connection decoded; its deltas build on it.
+    baseline: Option<state_codec::WireState>,
 }
 
 impl Client {
@@ -125,17 +136,44 @@ impl Client {
             socket: connect_and_hello(url.to_string()).await,
             token: String::new(),
             frames: Vec::new(),
+            baseline: None,
         }
     }
 
-    async fn join(
-        url: &str,
-        name: &'static str,
-        land: &'static str,
-        game_code: &str,
-        seat: u8,
-    ) -> Self {
-        let mut guest = Self::connect(url, name, land).await;
+    /// [`Self::connect`] with the state codec, which a resync needs.
+    async fn connect_with_codec(url: &str, name: &'static str, land: &'static str) -> Self {
+        let (socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("connect");
+        let mut client = Self {
+            name,
+            land,
+            socket,
+            token: String::new(),
+            frames: Vec::new(),
+            baseline: None,
+        };
+        client.wait_for(&["ServerHello"]).await;
+        let mut hello = test_client_hello(Vec::new());
+        let ClientMessage::ClientHello { state_codecs, .. } = &mut hello else {
+            unreachable!("the test hello is a ClientHello");
+        };
+        *state_codecs = vec![StateCodec::StateCodecV1];
+        client.send(&hello).await;
+        let accepted = client.wait_for(&["ServerHello", "Error"]).await;
+        assert_eq!(
+            accepted.data()["selected_state_codec"],
+            "StateCodecV1",
+            "{}",
+            accepted.text
+        );
+        client
+    }
+
+    /// Takes `seat`, the lowest open one.
+    async fn join(self, game_code: &str, seat: u8) -> Self {
+        let mut guest = self;
+        let (name, land) = (guest.name, guest.land);
         guest
             .send(&ClientMessage::JoinGameWithPassword {
                 game_code: game_code.to_string(),
@@ -181,14 +219,29 @@ impl Client {
                     self.name
                 ),
             };
-            let frame = Frame {
-                json: serde_json::from_str(&text).expect("a JSON frame"),
-                text,
-            };
+            let frame = self.decode(text);
             self.frames.push(frame.clone());
             if matches(&frame) {
                 return frame;
             }
+        }
+    }
+
+    /// A codec connection receives its states as `Full` and `Delta` frames; the
+    /// frame returned holds the message inside.
+    fn decode(&mut self, text: String) -> Frame {
+        let json: Value = serde_json::from_str(&text).expect("a JSON frame");
+        if !matches!(json["type"].as_str(), Some("Full" | "Delta")) {
+            return Frame { text, json };
+        }
+        let frame = state_codec::Frame::from_bytes(text.as_bytes()).expect("a codec frame");
+        let state =
+            state_codec::decode(self.baseline.as_ref(), &frame).expect("the next codec state");
+        let text = String::from_utf8(state.as_bytes().to_vec()).expect("UTF-8 JSON");
+        self.baseline = Some(state);
+        Frame {
+            json: serde_json::from_str(&text).expect("a JSON message"),
+            text,
         }
     }
 
@@ -246,6 +299,11 @@ impl Room {
     /// Joining guests take the lowest open seat, so AI players hold the seats
     /// that A and B must end up behind.
     async fn open(seats: u8, ai_seats: &[u8]) -> Self {
+        Self::open_with(seats, ai_seats, Wire::Plain).await
+    }
+
+    /// [`Self::open`], with A's connection on `a_wire`.
+    async fn open_with(seats: u8, ai_seats: &[u8], a_wire: Wire) -> Self {
         let (url, server, directory, app) = spawn_full_mode_server_with_db(basic_lands()).await;
         let mut host = Client::connect(&url, "host", "Plains").await;
         host.send(&ClientMessage::CreateGameWithSettings {
@@ -288,8 +346,13 @@ impl Room {
         let mut open_seats = (1..seats).filter(|seat| !ai_seats.contains(seat));
         let a_seat = open_seats.next().expect("a seat for A");
         let b_seat = open_seats.next().expect("a seat for B");
-        let mut a = Client::join(&url, "A", "Island", &code, a_seat).await;
-        let b = Client::join(&url, "B", "Swamp", &code, b_seat).await;
+        let a = match a_wire {
+            Wire::Plain => Client::connect(&url, "A", "Island").await,
+            Wire::StateCodec => Client::connect_with_codec(&url, "A", "Island").await,
+        };
+        let mut a = a.join(&code, a_seat).await;
+        let b = Client::connect(&url, "B", "Swamp").await;
+        let b = b.join(&code, b_seat).await;
         for seated in [&mut host, &mut a] {
             seated
                 .wait_for_slots("B's seat taken", |slots| {
@@ -411,21 +474,26 @@ impl Room {
             .await;
     }
 
-    /// Submits `action` on the socket of the player at `seat`, and returns the
-    /// one state it produces as each seat sees it.
-    async fn act(&mut self, seat: u8, action: GameAction) -> Vec<GameState> {
+    /// Submits `action` on the socket of the player at `seat`.
+    async fn submit(&mut self, seat: u8, action: &GameAction) -> u64 {
         self.commands += 1;
         let command = self.commands;
         let submission = json!({
             "type": "Action",
             "command_id": command,
-            "data": { "action": &action },
+            "data": { "action": action },
         });
         self.players()[usize::from(seat)]
             .socket
             .send(WsMessage::Text(submission.to_string().into()))
             .await
             .expect("submit an action");
+        command
+    }
+
+    /// [`Self::submit`], and returns the one state it produces as each seat sees it.
+    async fn act(&mut self, seat: u8, action: GameAction) -> Vec<GameState> {
+        let command = self.submit(seat, &action).await;
         let mut views = Vec::new();
         for (viewer, player) in (0u8..).zip(self.players()) {
             let update = player
@@ -712,6 +780,70 @@ fn renumbered_guests_are_told_their_new_seats() {
         for peer in [&mut room.host, &mut room.b] {
             let seen = peer.wait_for(&["Emote"]).await;
             assert_eq!(seen.data()["from_player"], 1, "{}", peer.name);
+        }
+    });
+}
+
+/// A's first connection stays open throughout, so the server still knows it from
+/// before the seat was removed.
+#[test]
+fn a_renumbered_guest_reconnects_on_the_connection_they_kept() {
+    room_test(|| async {
+        let mut room = Room::with_an_empty_seat_below_the_guests().await;
+        let mark = room.a.frames.len();
+        room.remove_seat(1).await;
+        assert_eq!(room.a.attachments_before_slots(mark, 3).await.len(), 1);
+
+        let mark = room.a.frames.len();
+        room.a
+            .send(&ClientMessage::Reconnect {
+                game_code: room.code.clone(),
+                player_token: room.a.token.clone(),
+                full_key: room.key.clone(),
+            })
+            .await;
+        let answer = room.a.wait_for(&["GameCreated", "Error"]).await;
+        assert_eq!(answer.kind(), "GameCreated", "{}", answer.text);
+        let told = room.a.attachments_before_slots(mark, 3).await;
+        assert_eq!(told.len(), 1, "A is told once");
+        assert_eq!(told[0].data()["player_id"], 1);
+        assert_eq!(told[0].data()["player_token"], room.a.token.as_str());
+        room.everyone_plays_their_own_seat().await;
+    });
+}
+
+#[test]
+fn a_renumbered_guest_who_asks_for_the_state_again_gets_their_own_view() {
+    room_test(|| async {
+        let mut room = Room::open_with(4, &[1], Wire::StateCodec).await;
+        room.empty_seat(1).await;
+        room.remove_seat(1).await;
+        room.start().await;
+        let started = room.a.wait_for(&["GameStarted"]).await;
+        assert_eq!(started.data()["your_player"], 1);
+        let waiting = started.data()["state"]["waiting_for"].clone();
+        let Ok(WaitingFor::ChooseStartingPlayer { player, .. }) = serde_json::from_value(waiting)
+        else {
+            panic!("hands are dealt once somebody chose who starts");
+        };
+        room.submit(player.0, &GameAction::ChooseStartingPlayer { player })
+            .await;
+        let dealt = room.a.wait_for(&["StateUpdate", "Error"]).await;
+        assert_eq!(dealt.kind(), "StateUpdate", "{}", dealt.text);
+
+        room.a.send(&ClientMessage::ResyncState).await;
+        let answer = room.a.wait_for(&["StateUpdate", "Error"]).await;
+        assert_eq!(answer.kind(), "StateUpdate", "{}", answer.text);
+        let state = &answer.data()["state"];
+        assert_eq!(state["viewer_projection"], 1);
+        for (seat, name) in [(1, room.a.land), (2, HIDDEN_CARD_NAME)] {
+            let hand: Vec<&Value> = state["players"][seat]["hand"]
+                .as_array()
+                .expect("a hand")
+                .iter()
+                .map(|card| &state["objects"][card.to_string()]["name"])
+                .collect();
+            assert_eq!(hand, vec![name; 7], "A's view of seat {seat}'s hand");
         }
     });
 }
