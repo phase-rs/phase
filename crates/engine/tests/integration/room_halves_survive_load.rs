@@ -1110,7 +1110,11 @@ fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
     let once = game.loaded_with(db());
     let twice = once.loaded_with(db());
     for mut game in [game, once, twice] {
-        assert_eq!(game.text().name, "Ritual Chamber");
+        assert_eq!(
+            game.state().objects[&mirror].base_name,
+            "Ritual Chamber",
+            "the Mirror's own card is lost"
+        );
         game.assert_unlocked(false, true);
         assert_eq!(game.doors(), [(TriggerMode::UnlockDoor, None)]);
         game.runner.advance_to_combat();
@@ -1120,6 +1124,44 @@ fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
         assert!(game.state().stack.is_empty());
         // One card from the draw step.
         assert_eq!(game.totals(), (1, 20, 20));
+    }
+}
+
+/// Mythos of Illuna ("Create a token that's a copy of target permanent.") copies a Room
+/// that was cast as its right half. A load leaves the token both halves, each at its
+/// door.
+#[test]
+fn token_copy_of_a_room_cast_as_its_right_half_keeps_both_halves() {
+    let (mut game, extra) = Game::cast(
+        "Unholy Annex",
+        RoomDoor::Right,
+        &[("Mythos of Illuna", Zone::Hand)],
+    );
+    let original = game.room;
+    game.cast_at_room(extra[0]);
+    let state = game.state();
+    game.room = *state
+        .battlefield
+        .iter()
+        .find(|&&id| {
+            let types = &state.objects[&id].card_types;
+            id != original && types.subtypes.iter().any(|subtype| subtype == "Room")
+        })
+        .expect("a token Room");
+    assert!(game.state().objects[&game.room].is_token);
+    game.assert_unlocked(false, false);
+    let doors = game.doors();
+    assert_eq!(doors.len(), 2);
+    assert!(doors.contains(&(TriggerMode::Phase, Some(RoomDoor::Left))));
+    assert!(doors.contains(&(TriggerMode::UnlockDoor, Some(RoomDoor::Right))));
+
+    for mut game in game.and_loaded() {
+        assert_eq!(game.demons(), 1, "from the original");
+        game.unlock(RoomDoor::Right);
+        assert_eq!(game.demons(), 2);
+        game.unlock(RoomDoor::Left);
+        game.play_end_step();
+        assert_eq!(game.totals(), (1, 22, 18));
     }
 }
 
