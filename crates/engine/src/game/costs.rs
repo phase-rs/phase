@@ -4443,7 +4443,7 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         // CR 701.68b: an unless payment cannot offer a Blight that has no recipient.
         AbilityCost::Blight { count } => match count {
             crate::types::ability::BlightCount::Fixed(count) => {
-                super::effects::blight::eligible_blight_creatures(state, payer, *count).is_empty()
+                !super::effects::blight::can_pay_blight(state, payer, *count)
             }
             crate::types::ability::BlightCount::AnnouncedX { .. } => true,
         },

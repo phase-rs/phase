@@ -2801,7 +2801,7 @@ pub struct ZoneChangeRecord {
     pub trigger_source_context: Option<TriggerSourceContext>,
     /// CR 608.2h + CR 707.8a: the copy observation of this departing incarnation.
     /// An absent observation identifies a pre-observation save. An observation
-    /// with no source says the live departure supplied no attachment copy donor.
+    /// with no source says the departing object was phased out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,
@@ -8615,6 +8615,11 @@ pub enum SimultaneousUnlessAnswer {
 pub struct PendingUnlessEffect {
     #[serde(flatten)]
     pub ability: ResolvedAbility,
+    /// CR 702.21a + CR 118.12a: whether Ward or a printed "unless" cost asks for
+    /// this payment. This is the only stored copy: every prompt and paused
+    /// payment carries it here. It is always written, under a name of its own
+    /// because the flattened ability's `kind` is its `AbilityKind`.
+    pub payment_kind: UnlessPaymentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
 }
@@ -8626,10 +8631,13 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
             #[serde(flatten)]
             ability: ResolvedAbility,
             #[serde(default)]
+            payment_kind: Option<UnlessPaymentKind>,
+            #[serde(default)]
             terminal_report: Option<Box<crate::game::stack::DetachedUnlessReport>>,
         }
         let Wire {
             ability,
+            payment_kind,
             terminal_report,
         } = Wire::deserialize(deserializer)?;
         if terminal_report
@@ -8640,28 +8648,54 @@ impl<'de> Deserialize<'de> for PendingUnlessEffect {
                 "unless report source differs from its instruction",
             ));
         }
+        // A save written before `payment_kind` existed omits it; the paused
+        // instruction itself still tells the two origins apart.
+        let payment_kind = payment_kind.unwrap_or_else(|| {
+            if ability.is_ward_counter() {
+                UnlessPaymentKind::Ward
+            } else {
+                UnlessPaymentKind::Unless
+            }
+        });
         Ok(Self {
             ability,
+            payment_kind,
             terminal_report,
         })
     }
 }
 
-impl From<ResolvedAbility> for PendingUnlessEffect {
-    fn from(ability: ResolvedAbility) -> Self {
+impl PendingUnlessEffect {
+    /// Pauses `ability` on a payment of origin `payment_kind`. A caller that
+    /// strips `unless_pay` reads the modifier's kind before doing so.
+    pub(crate) fn new(ability: ResolvedAbility, payment_kind: UnlessPaymentKind) -> Self {
         Self {
             ability,
+            payment_kind,
             terminal_report: None,
         }
+    }
+
+    /// One seat's prompt in a poll that keeps this payment: the same instruction
+    /// and origin. The poll alone owns the terminal report.
+    pub(crate) fn seat_view(&self) -> Self {
+        Self::new(self.ability.clone(), self.payment_kind)
+    }
+}
+
+impl From<ResolvedAbility> for PendingUnlessEffect {
+    fn from(ability: ResolvedAbility) -> Self {
+        let payment_kind = ability
+            .unless_pay
+            .as_ref()
+            .map_or_else(UnlessPaymentKind::default, |modifier| modifier.kind);
+        Self::new(ability, payment_kind)
     }
 }
 
 impl From<Box<ResolvedAbility>> for Box<PendingUnlessEffect> {
     fn from(ability: Box<ResolvedAbility>) -> Self {
-        Box::new(PendingUnlessEffect {
-            ability: *ability,
-            terminal_report: None,
-        })
+        Box::new(PendingUnlessEffect::from(*ability))
     }
 }
 
@@ -29593,7 +29627,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
         state.refuse_unreadable_granted_ability_donor()?;
-        refuse_incomplete_departed_attachment_copies(&state)?;
+        refuse_incomplete_departed_copies(&state)?;
         refuse_unbindable_replacement_explore(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
@@ -29611,7 +29645,7 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_give_control_recipients()?;
-            refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            refuse_incomplete_departed_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
@@ -30013,6 +30047,11 @@ pub enum NamedChoicePurpose {
     /// CR 805.6: choose which teammate's outstanding decision comes next.
     PerPlayerChoiceOrder,
 }
+
+/// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
+/// engine share one definition of the payment origin. See
+/// `phase_ast::types::ability::UnlessPaymentKind`.
+pub use crate::types::ability::UnlessPaymentKind;
 
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
@@ -32121,7 +32160,8 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a card to discard as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a card to discard as ward cost
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardDiscardChoice {
         player: PlayerId,
         /// Eligible cards in hand.
@@ -32152,7 +32192,8 @@ pub enum WaitingFor {
         remaining: Vec<PlayerId>,
         affected_object: Option<ObjectId>,
     },
-    /// CR 702.21a: Player must choose a permanent to sacrifice as ward cost payment.
+    /// CR 702.21a + CR 118.12a: Player must choose a permanent to sacrifice as ward cost
+    /// payment or unless cost payment; `pending_effect.payment_kind` says which.
     WardSacrificeChoice {
         player: PlayerId,
         /// Eligible permanents on the battlefield.
@@ -38243,6 +38284,11 @@ declare_game_state! {
     /// inside that synchronous window; it is never serialized.
     #[serde(skip)]
     pub active_spend_only_on_x_count: Option<(ObjectId, u32)>,
+    /// CR 601.2f + CR 106.6: whether the cost priced for this spell contains {X}, during
+    /// mana probes of a cost other than the printed one and while finalization owns the
+    /// `PendingCast` by value (`casting::cast_total_cost_x`). Never serialized.
+    #[serde(skip)]
+    pub(crate) active_cast_cost_x: Option<(ObjectId, crate::types::mana::CostXSymbol)>,
     /// Open while an action-ingress player-resource change (life, player
     /// counter, energy) settles synchronously (a `try_*` entry's whole call, or
     /// the replacement-choice handler resuming a `Reject` record). A
@@ -43828,15 +43874,36 @@ fn validate_restored_attack_authority(
     visit_suspended_chains(state, &mut suspended)
 }
 
-fn refuse_incomplete_departed_attachment_copies(
-    state: &GameState,
-) -> Result<(), PersistedRestoreError> {
-    use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
+fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::token_copy::lacks_departed_copy_observation;
 
-    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
 
-    let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
-    let queued_triggers = state
+    let incomplete = |ability: &ResolvedAbility,
+                      bound: Option<&ResolvedAbility>,
+                      event: Option<&GameEvent>,
+                      batch: &[GameEvent]| {
+        lacks_departed_copy_observation(state, ability, bound, event, batch)
+    };
+    let stack = state.stack.iter().filter_map(|entry| {
+        let event = match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
+            _ => None,
+        };
+        let batch = state
+            .stack_trigger_event_batches
+            .get(&entry.id)
+            .map_or(&[][..], Vec::as_slice);
+        entry.ability().map(|ability| (ability, event, batch))
+    });
+    let pending = state.pending_trigger.iter().map(|trigger| {
+        (
+            trigger.ability.as_ref(),
+            trigger.trigger_event.as_ref(),
+            state.pending_trigger_event_batch.as_slice(),
+        )
+    });
+    let queued = state
         .deferred_triggers
         .iter()
         .chain(
@@ -43846,26 +43913,50 @@ fn refuse_incomplete_departed_attachment_copies(
                 .flat_map(|order| &order.groups)
                 .flat_map(|group| &group.triggers),
         )
-        .map(|trigger| trigger.pending.ability.as_ref());
-    let mut pending = state
-        .stack
-        .iter()
-        .filter_map(StackEntry::ability)
-        .chain(
-            state
-                .pending_trigger
-                .iter()
-                .map(|trigger| trigger.ability.as_ref()),
-        )
-        .chain(queued_triggers);
-    if pending.any(incomplete) {
+        .map(|trigger| {
+            (
+                trigger.pending.ability.as_ref(),
+                trigger.pending.trigger_event.as_ref(),
+                trigger.trigger_events.as_slice(),
+            )
+        });
+    if stack
+        .chain(pending)
+        .chain(queued)
+        .any(|(ability, event, batch)| incomplete(ability, Some(ability), event, batch))
+    {
         return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
     }
 
     // The resolving entry is the origin. A suspended instruction owns the
     // remaining work. A parked CopyTokenSpec already contains the donor data.
-    visit_suspended_chains(state, &mut |instruction, _| {
-        if incomplete(instruction.ability()) {
+    let current_event = state.current_trigger_event.as_ref();
+    let current_events = state.current_trigger_events.as_slice();
+    // CR 608.2d: the zone choice made while applying the effect becomes the active
+    // continuation's targets, so that chain holds none of its own yet.
+    let awaiting_targets = match &state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            reciprocal_role: None,
+            ..
+        } => state
+            .active_ability_continuation()
+            .map(|continuation| continuation.chain.as_ref()),
+        _ => None,
+    };
+    visit_suspended_chains(state, &mut |instruction, event| {
+        let (event, batch) = match event {
+            SuspendedChainEvent::Ambient => (current_event, current_events),
+            SuspendedChainEvent::AmbientEventOnly => (current_event, &[][..]),
+            SuspendedChainEvent::Bound(event) => (event, &[][..]),
+            SuspendedChainEvent::Captured(event, events)
+            | SuspendedChainEvent::Unplaced(event, events) => (event, events),
+            SuspendedChainEvent::Context(context) => (context.event.as_ref(), &context.events[..]),
+            SuspendedChainEvent::Announcement => (None, &[][..]),
+        };
+        let ability = instruction.ability();
+        let bound = (!awaiting_targets.is_some_and(|chain| std::ptr::eq(chain, ability)))
+            .then_some(ability);
+        if incomplete(ability, bound, event, batch) {
             return Err(REASON.to_owned());
         }
         Ok(())
@@ -52026,6 +52117,7 @@ impl GameState {
             active_top_of_library_cast_latch: None,
             active_paid_resolution_offer_tail: None,
             active_spend_only_on_x_count: None,
+            active_cast_cost_x: None,
             ingress_life_window: None,
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
@@ -56905,6 +56997,7 @@ impl GameState {
             active_top_of_library_cast_latch: _,
             active_paid_resolution_offer_tail: _,
             active_spend_only_on_x_count: _,
+            active_cast_cost_x: _,
             ingress_life_window: _,
             released_entry_rows: _,
             replacement_quantity_overflow: _,
@@ -58314,6 +58407,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_top_of_library_cast_latch: _,
         active_paid_resolution_offer_tail: _,
         active_spend_only_on_x_count: _,
+        active_cast_cost_x: _,
         ingress_life_window: _,
         released_entry_rows: _,
         replacement_quantity_overflow: _,
@@ -87361,6 +87455,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modifications: Default::default(),
         }));
         state.active_spend_only_on_x_count = Some((ObjectId(123), 5));
+        state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
 
@@ -87380,6 +87475,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             !serialized.contains("active_spend_only_on_x_count"),
             "active_spend_only_on_x_count must be skipped by serde: {serialized}"
+        );
+        assert!(
+            !serialized.contains("active_cast_cost_x"),
+            "active_cast_cost_x must be skipped by serde: {serialized}"
         );
 
         let deserialized: GameState =
@@ -89713,6 +89812,7 @@ mod restored_exact_attack_authority_tests {
                     state.pending_simultaneous_unless = Some(Box::new(PendingSimultaneousUnless {
                         ability: node.clone(),
                         unless_pay: crate::types::ability::UnlessPayModifier {
+                            kind: Default::default(),
                             cost: AbilityCost::Tap,
                             payer: crate::types::ability::TargetFilter::ScopedPlayer,
                         },
