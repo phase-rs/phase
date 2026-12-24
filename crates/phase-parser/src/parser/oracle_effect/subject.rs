@@ -16853,12 +16853,33 @@ mod entry_onset_tests {
     /// CR 701.15b: goaded is a designation, not a characteristic.
     #[test]
     fn goaded_copula_stays_when_followed() {
-        let found = onsets(
-            "Put two +1/+1 counters on target creature. It's goaded for the rest of the game.",
-            AbilityKind::Spell,
-            generic_effect,
+        use crate::parser::oracle::parse_oracle_text;
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let jon = parse_oracle_text(
+            "At the beginning of your end step, target opponent gains control of up to one target creature you control. Put two +1/+1 counters on it and tap it. It's goaded for the rest of the game and it gains \"This creature can't be sacrificed.\" (It attacks each combat if able and attacks a player other than you if able.)\nWhenever a creature you own but don't control attacks, you draw a card.",
+            "Jon Irenicus, Shattered One",
+            &strings(&["Goad"]),
+            &strings(&["Legendary", "Creature"]),
+            &strings(&["Elf", "Wizard"]),
         );
-        assert_eq!(found, vec![WhenFollowed]);
+        let execute = jon
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the end-step trigger's execute chain");
+        // Reach guard: only the goaded copula installs the designation on the creature given
+        // away (`ParentTarget`).
+        let found = become_nodes(execute, &TargetFilter::ParentTarget, |m| {
+            matches!(
+                m,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded
+                }
+            )
+        });
+        assert_eq!(found.len(), 1, "goaded node: {execute:#?}");
+        assert_eq!(found[0].entry_onset, WhenFollowed);
     }
 
     /// CR 608.2c: the damage compound splitter rebuilds the "and" conjunct as a chained
