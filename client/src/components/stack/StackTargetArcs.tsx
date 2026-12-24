@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 
-import type { ObjectId, StackEntry, StackEntryDisplay } from "../../adapter/types.ts";
+import type { GameObject, GameState, ObjectId, StackEntry, StackEntryDisplay, TargetRef } from "../../adapter/types.ts";
 import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
 import { ArrowPlane } from "../../arrows/ArrowPlane.tsx";
 import { targetRelations, type ArrowRelation } from "../../arrows/arrowRelations.ts";
@@ -19,7 +19,21 @@ interface StackTargetArcsProps {
 }
 
 const NONE: readonly ArrowRelation[] = [];
-const NO_POST_TARGET_SLOTS: Readonly<Record<string, StackEntryDisplay>> = {};
+const NONE_DEPARTED: ReadonlySet<string> = new Set();
+
+/** Whether the state the animation is heading to has this target gone: the spell is still there
+ *  and no longer names it, the object is leaving its zone, or the player is out of the game. The
+ *  spell's own leaving says nothing: a target that survives it keeps its arrow until the row goes. */
+function departs(coming: GameState, source: ObjectId, slot: number, target: TargetRef, shown: GameObject | undefined): boolean {
+  if ("Player" in target) {
+    return coming.eliminated_players?.includes(target.Player) === true
+      || coming.players.some((player) => player.id === target.Player && player.is_eliminated === true);
+  }
+  const still = coming.derived?.stack_entry_details?.[String(source)];
+  if (still !== undefined && (still.targets?.[slot] === undefined || still.targets[slot].current === false)) return true;
+  const next = coming.objects[target.Object];
+  return next === undefined || next.zone !== shown?.zone || next.incarnation !== shown?.incarnation;
+}
 
 /** The entry whose arrows are bright. While the stack stays the same, another entry must
  *  have been the active one for a moment first: a mouse on its way across the stack to a
@@ -49,9 +63,12 @@ export function StackTargetArcs({
   const objects = useGameStore((s) => s.gameState?.objects);
   const flightVeiledObjectIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
-  const postTargetSlots = useAnimationStore((s) => s.animationNewState === null
-    ? null
-    : s.animationNewState.derived?.stack_entry_details ?? NO_POST_TARGET_SLOTS);
+  const coming = useAnimationStore((s) => s.animationNewState);
+  const session = useGameStore((s) => `${s.gameSessionGeneration}:${s.rewindCount}`);
+  // An arrow whose target has departed stays gone while its spell is on the stack, though the
+  // card is shown again or the coming state is dropped before the state itself arrives.
+  const [latch, setLatch] = useState({ session, keys: NONE_DEPARTED });
+  const latched = latch.session === session ? latch.keys : NONE_DEPARTED;
   // A hold reveals itself when its cast flight lands without changing the veil
   // it already holds in common with the flight, so re-read the hold on the
   // hold's own reveal tick rather than waiting for an unrelated render.
@@ -63,23 +80,36 @@ export function StackTargetArcs({
   // stack entry; the arrow starts on the copy that is shown.
   const heldIds = stack.filter(({ id }) => drawnPendingCastHold(id) !== null).map(({ id }) => id).join(" ");
 
-  const relations = useMemo(() => {
-    if (panelLeaving || isCollapsed) return NONE;
+  const { relations, departed } = useMemo(() => {
     const held = new Set(heldIds === "" ? [] : heldIds.split(" ").map(Number));
     const veil = { flightVeiledObjectIds, flightVeilScopes };
     // A card still flying to the stack has no arrow yet.
     const shown = stack.filter(({ id }) => held.has(id) || !flightVeilCovers(veil, id, "Stack"));
-    return targetRelations(shown, { details: detailsByEntry, objects, activeEntryId: brightEntryId, held, representatives: stackEntryRepresentatives })
-      .filter(({ source, slot, objectIds }) => {
-        // A target on its way out keeps no arrow, once the coming state says it is no longer one.
-        if (postTargetSlots === null || !objectIds?.some((id) => id !== source && flightVeiledObjectIds.has(Number(id)))) return true;
-        const post = postTargetSlots[String(source)]?.targets?.[slot];
-        return post !== undefined && post.current !== false;
+    const departed: string[] = [];
+    const relations = targetRelations(shown, { details: detailsByEntry, objects, activeEntryId: brightEntryId, held, representatives: stackEntryRepresentatives })
+      .filter(({ source, slot }) => {
+        const target = detailsByEntry[String(source)]?.targets?.[slot]?.target;
+        if (target === undefined) return true;
+        const object = "Object" in target ? objects?.[target.Object] : undefined;
+        const key = `${source}|${slot}|${"Object" in target ? `o${target.Object}.${object?.incarnation ?? 0}` : `p${target.Player}`}`;
+        if (latched.has(key)) return false;
+        // A card is only judged while the animation has it off the board.
+        const moving = "Player" in target || (target.Object !== source && flightVeiledObjectIds.has(target.Object));
+        if (coming === null || !moving || !departs(coming, source, slot, target, object)) return true;
+        departed.push(key);
+        return false;
       });
+    return { relations, departed };
   }, [
-    brightEntryId, detailsByEntry, flightVeilScopes, flightVeiledObjectIds, heldIds, isCollapsed, objects, panelLeaving,
-    postTargetSlots, stack, stackEntryRepresentatives,
+    brightEntryId, coming, detailsByEntry, flightVeilScopes, flightVeiledObjectIds, heldIds, latched, objects,
+    stack, stackEntryRepresentatives,
   ]);
 
-  return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />;
+  const stacked = new Set(stack.map(({ id }) => String(id)));
+  const kept = [...latched].filter((key) => stacked.has(key.split("|")[0]));
+  if (departed.length > 0 || kept.length !== latch.keys.size || latch.session !== session) {
+    setLatch({ session, keys: new Set([...kept, ...departed]) });
+  }
+
+  return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={panelLeaving || isCollapsed ? NONE : relations} focus={null} striking={false} run={null} damageDone={false} />;
 }

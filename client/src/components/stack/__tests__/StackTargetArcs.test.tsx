@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { GameObject, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -204,6 +204,7 @@ describe("StackTargetArcs", () => {
         targets: [{ target, label: "Grizzly Bears" }],
       },
     };
+    setGameStoreForTest({ gameState: bearsSnapshot(1) });
     const view = render(arcs(false, triggerDetails, triggered));
     settle();
     expect(drawn()).toBeTruthy();
@@ -673,6 +674,111 @@ describe("StackTargetArcs", () => {
     expect(drawn()!.tip.x - before).toBeLessThan(60);
     settle();
     expect(drawn()!.tip.x).toBeGreaterThan(210);
+  });
+
+  /** Bolt's arrow to `target`, watched from before the resolution until after it: how often it came and went. */
+  function watched(target: { Object: number } | { Player: number }, coming: Partial<GameState>, shown: GameObject = grizzlyBears(1)) {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    anchor("data-player-hud", "1", 700);
+    const slots = { "7": { ...details["7"], targets: [{ target, label: "it" }] } };
+    const state = buildGameState({ objects: buildObjectMap(shown), stack });
+    setGameStoreForTest({ gameState: state });
+    const view = render(arcs(false, slots));
+    let seen = false;
+    const count = { came: 0, went: 0 };
+    const look = () => {
+      for (let frame = 0; frame < 40; frame++) {
+        act(() => { vi.advanceTimersByTime(16); });
+        const now = drawn() !== undefined;
+        if (now !== seen) count[now ? "came" : "went"] += 1;
+        seen = now;
+      }
+    };
+    look();
+    let release: (() => void) | undefined;
+    act(() => {
+      // The coming state no longer has the spell: it has resolved there.
+      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap(shown), stack: [], ...coming }));
+      if ("Object" in target) release = holdFlightVeil(target.Object);
+    });
+    look();
+    // The card is shown again while the spell is still on the stack.
+    act(() => { release?.(); useAnimationStore.getState().setAnimationNewState(null); });
+    look();
+    return { ...count, view, look };
+  }
+  const gone = { came: 1, went: 1 };
+  const stays = { came: 1, went: 0 };
+  const objectsOf = (...list: GameObject[]) => ({ objects: buildObjectMap(...list) });
+
+  it("lets a dying target's arrow go once, though the card shows again before the spell has left", () => {
+    const { came, went } = watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Graveyard" }));
+    expect({ came, went }).toEqual(gone);
+  });
+
+  it("keeps a surviving target's arrow while the spell resolves", () => {
+    const { came, went } = watched({ Object: 42 }, {});
+    expect({ came, went }).toEqual(stays);
+  });
+
+  it.each([
+    ["bounced", objectsOf({ ...grizzlyBears(2), zone: "Hand" })],
+    ["gone from the coming state", objectsOf()],
+  ])("lets the arrow of a %s target go once", (_, coming) => {
+    const { came, went } = watched({ Object: 42 }, coming);
+    expect({ came, went }).toEqual(gone);
+  });
+
+  it.each([
+    ["a countered spell", "Stack"],
+    ["a card taken from a graveyard", "Graveyard"],
+  ] as const)("judges %s by the zone it was in", (_, zone) => {
+    const shown = { ...grizzlyBears(1), zone };
+    expect(watched({ Object: 42 }, objectsOf(shown), shown)).toMatchObject(stays);
+    cleanup();
+    document.body.innerHTML = "";
+    expect(watched({ Object: 42 }, objectsOf({ ...grizzlyBears(2), zone: "Exile" }), shown)).toMatchObject(gone);
+  });
+
+  it("keeps the arrow to a player who is only hit, and takes it from one who is out of the game", () => {
+    expect(watched({ Player: 1 }, {})).toMatchObject(stays);
+    cleanup();
+    document.body.innerHTML = "";
+    useAnimationStore.setState({ animationNewState: null });
+    expect(watched({ Player: 1 }, { eliminated_players: [1] })).toMatchObject(gone);
+  });
+
+  it("forgets the departed target once its spell has left the stack, and in another game", () => {
+    const { view, look } = watched({ Object: 42 }, objectsOf());
+    expect(drawn()).toBeUndefined();
+    const slots = { "7": { ...details["7"], targets: [{ target: { Object: 42 }, label: "it" }] } };
+    view.rerender(arcs(false, slots, []));
+    look();
+    view.rerender(arcs(false, slots));
+    look();
+    expect(drawn()).toBeTruthy();
+  });
+
+  it("gives each target its own arrow's end: one dies, the other stays", () => {
+    anchor("data-stack-entry", "7", 500);
+    anchor("data-object-id", "42", 100);
+    anchor("data-object-id", "43", 300);
+    const giant = gameObjectFactory.withId(43).named("Hill Giant").creature(3, 3).onBattlefield().build();
+    const slots = { "7": { ...details["7"], targets: [{ target: { Object: 42 }, label: "Grizzly Bears" }, { target: { Object: 43 }, label: "Hill Giant" }] } };
+    setGameStoreForTest({ gameState: buildGameState({ objects: buildObjectMap(grizzlyBears(1), giant), stack }) });
+    render(arcs(false, slots));
+    settle();
+    let release: (() => void)[] = [];
+    act(() => {
+      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap({ ...grizzlyBears(2), zone: "Graveyard" }, giant), stack: [] }));
+      release = [holdFlightVeil(42), holdFlightVeil(43)];
+    });
+    settle();
+    expect([drawn("7-0"), drawn("7-1")].map(Boolean)).toEqual([false, true]);
+    act(() => { release.forEach((done) => done()); useAnimationStore.getState().setAnimationNewState(null); });
+    settle();
+    expect([drawn("7-0"), drawn("7-1")].map(Boolean)).toEqual([false, true]);
   });
 
   it("draws one arrow for each target, a player among them", () => {
