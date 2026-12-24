@@ -49438,6 +49438,22 @@ impl GameState {
         )
     }
 
+    /// CR 614.12a: whether the active post-replacement frame sits directly on the copy
+    /// batch whose token asked its as-enters choice.
+    pub(crate) fn active_replacement_tail_is_a_copy_token_entry(&self) -> bool {
+        use super::resolution::ResolutionFrame;
+        let below = self
+            .resolution_stack
+            .iter()
+            .len()
+            .checked_sub(2)
+            .and_then(|slot| self.resolution_stack.iter().nth(slot));
+        matches!(
+            self.resolution_stack.last(),
+            Some(ResolutionFrame::PostReplacement(_))
+        ) && matches!(below, Some(ResolutionFrame::CopyToken(_)))
+    }
+
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any
     /// replacement-driven draw can pause its tail. The resulting subject is the
     /// authority for the later discard/counter step; it is never rebound through
