@@ -1,6 +1,7 @@
 //! Phase 1 TRK production-path regressions. Full Oracle from the pinned Scryfall appendix.
 
 use engine::game::ability_utils::{build_resolved_from_def, build_target_slots};
+use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -1893,6 +1894,146 @@ fn unification_second_chapter_rejects_non_offered_exile_card() {
         assert_eq!(runner.state().objects[&selected].zone, Zone::Battlefield);
         assert!(runner.state().objects[&selected].is_phased_out());
     }
+}
+
+const VAULT_101_NAME: &str = "Vault 101: Birthday Party";
+const VAULT_101: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 1/1 white Human Soldier creature token and a Food token. (A Food token is an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nII, III — You may put an Aura or Equipment card from your hand or graveyard onto the battlefield. If an Equipment is put onto the battlefield this way, you may attach it to a creature you control.";
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+const VULSHOK_MORNINGSTAR: &str = "Equipped creature gets +2/+2.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
+
+struct VaultTable {
+    runner: GameRunner,
+    saga: ObjectId,
+    in_hand: ObjectId,
+    in_graveyard: ObjectId,
+    creature: ObjectId,
+    opposing_creature: ObjectId,
+}
+
+/// Vault 101's second chapter with its first "you may" open. Each player has one
+/// creature on the battlefield and an Equipment card in both hand and graveyard.
+fn vault_second_chapter() -> VaultTable {
+    let (mut scenario, saga) = next_chapter_scenario(VAULT_101_NAME, VAULT_101, 1);
+    let creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let opposing_creature = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+    let [own, _] = [P0, P1].map(|player| {
+        let in_hand = scenario
+            .add_creature_to_hand(player, "Bonesplitter", 0, 0)
+            .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
+            .as_artifact()
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let in_graveyard = scenario
+            .add_artifact_to_graveyard(player, "Vulshok Morningstar")
+            .from_oracle_text_with_keywords(&["Equip"], VULSHOK_MORNINGSTAR)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        (in_hand, in_graveyard)
+    });
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    // CR 608.2d: the card is chosen on resolution, so nothing is targeted.
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. }
+    ));
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == saga),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    VaultTable {
+        runner,
+        saga,
+        in_hand: own.0,
+        in_graveyard: own.1,
+        creature,
+        opposing_creature,
+    }
+}
+
+/// Accept the put, take the graveyard Equipment, and answer "you may attach it".
+fn vault_put_then_answer_attach(attach: bool) -> VaultTable {
+    let mut table = vault_second_chapter();
+    let runner = &mut table.runner;
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("expected a card choice: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards.len(), 2, "only P0's own Equipment: {cards:?}");
+    assert!(cards.contains(&table.in_hand) && cards.contains(&table.in_graveyard));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![table.in_graveyard],
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let picked = &runner.state().objects[&table.in_graveyard];
+    assert_eq!(picked.zone, Zone::Battlefield);
+    assert_eq!(picked.attached_to, None);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: attach })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    finished(runner);
+    assert_eq!(runner.state().objects[&table.in_hand].zone, Zone::Hand);
+    table
+}
+
+// CR 109.5 + CR 608.2d: both of your zones are offered and nobody else's. The
+// Equipment stays unattached when the second "you may" is declined.
+#[test]
+fn vault_101_second_chapter_offers_your_hand_and_graveyard() {
+    let table = vault_put_then_answer_attach(false);
+    let state = table.runner.state();
+    assert_eq!(state.objects[&table.in_graveyard].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&table.in_graveyard].attached_to, None);
+    assert!(state.objects[&table.creature].attachments.is_empty());
+}
+
+// CR 608.2d + CR 701.3a: "attach it" names the card picked during resolution.
+#[test]
+fn vault_101_second_chapter_attaches_the_picked_equipment() {
+    let table = vault_put_then_answer_attach(true);
+    let state = table.runner.state();
+    assert_eq!(
+        state.objects[&table.in_graveyard].attached_to,
+        Some(AttachTarget::Object(table.creature))
+    );
+    assert_eq!(
+        state.objects[&table.creature].attachments,
+        vec![table.in_graveyard]
+    );
+    for other in [table.opposing_creature, table.saga] {
+        assert!(state.objects[&other].attachments.is_empty());
+    }
+}
+
+// CR 608.2d: declining the put moves nothing and opens no attach option.
+#[test]
+fn vault_101_second_chapter_declines() {
+    let mut table = vault_second_chapter();
+    let runner = &mut table.runner;
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    finished(runner);
+    assert_eq!(runner.state().objects[&table.in_hand].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().objects[&table.in_graveyard].zone,
+        Zone::Graveyard
+    );
 }
 
 // CR 611.2c: declining one opponent's legal choice cannot broaden the tracked

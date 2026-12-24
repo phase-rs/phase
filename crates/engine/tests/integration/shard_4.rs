@@ -381,6 +381,7 @@ mod magmatic_scorchwing_intervening_if;
 mod magnetic_mountain_choose_and_pay;
 mod magnificent_end_tapped_target_cost;
 mod magus_of_the_abyss_scoped_chooser;
+mod mairsil_your_hand_or_graveyard_choice;
 mod majestic_duo_named_intervening_if;
 mod make_an_example_pile_separation;
 mod make_your_move_pt_suffix_binds_creature_leg;
