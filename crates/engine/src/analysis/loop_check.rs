@@ -208,6 +208,13 @@ pub struct LoopCertificate {
 }
 
 impl LoopCertificate {
+    /// CR 118.3: whether one repetition leaves less floating mana of some type than it found.
+    pub(crate) fn spends_mana(&self) -> bool {
+        self.per_cycle
+            .as_ref()
+            .is_some_and(|signature| signature.period.delta.mana_falls())
+    }
+
     /// True iff `self.unbounded` is a superset of every axis in `expected`
     /// (order-independent). The corpus harness uses this: a certificate must name
     /// *at least* the combo's documented unbounded axis (it may legitimately name

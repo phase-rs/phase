@@ -13713,6 +13713,17 @@ fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     };
     use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
     let offer = ghostly_flicker_offer();
+    // CR 118.3: the Flicker cast alone only spends the pool; the period that also taps and untaps
+    // Arbor Adherent refills it and is the one offered.
+    let WaitingFor::LoopShortcut { certificate, .. } = &offer.waiting_for else {
+        unreachable!("ghostly_flicker_offer returns an offer")
+    };
+    assert!(
+        certificate
+            .unbounded
+            .contains(&ResourceAxis::Mana(ManaType::Blue)),
+        "{certificate:?}"
+    );
     let s = captured_frames(&mut GameRunner::from_state(offer.clone()), 2);
     let frames = [&s[0], &s[1], &s[2]];
     for pair in s.windows(2) {

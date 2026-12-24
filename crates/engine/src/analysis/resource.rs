@@ -3619,9 +3619,13 @@ impl ResourceVector {
     }
 
     /// CR 732.2a: at least one axis moves toward a result the loop's controller repeats it for.
-    /// What the cycle spends to move it is [`Self::mana_falls`]'s and [`Self::life_falls_for`]'s.
+    /// What the cycle spends to move it is [`Self::mana_falls`]'s and [`Self::life_falls_for`]'s;
+    /// a cycle that spends one type of mana and gains only another has traded it (CR 106.1b).
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
-        !self.unbounded_axes_for(controller).is_empty()
+        let trades_mana = self.mana_falls();
+        self.unbounded_axes_for(controller)
+            .iter()
+            .any(|axis| !(trades_mana && matches!(axis, ResourceAxis::Mana(_))))
             || self.tokens_created_by_any_controller() > 0
     }
 
@@ -15206,6 +15210,30 @@ mod tests {
             !bleed.is_net_progress(),
             "a loop that net-loses life is not sustainable, so not infinite net progress"
         );
+    }
+
+    /// CR 118.3 + CR 732.2a: a draw paid from a pool nothing refills progresses, and the mana that
+    /// falls keeps it from being repeated without end.
+    #[test]
+    fn a_period_whose_mana_falls_progresses_without_being_net_progress() {
+        let draw = ResourceVector {
+            library_delta: BTreeMap::from([(pid(0), -1)]),
+            ..Default::default()
+        };
+        assert!(draw.progress_for(pid(0)) && !draw.mana_falls());
+        assert!(draw.net_progress_for(pid(0)));
+        for paid in 0..draw.mana.len() {
+            let mut spent = draw.clone();
+            spent.mana[paid] = -4;
+            assert!(spent.progress_for(pid(0)) && spent.mana_falls());
+            assert!(!spent.net_progress_for(pid(0)), "mana type {paid}");
+        }
+        // Mana traded for another type is no progress; mana gained while none falls is.
+        let mut gained = ResourceVector::default();
+        gained.mana[4] = 4;
+        assert!(gained.progress_for(pid(0)));
+        gained.mana[3] = -3;
+        assert!(!gained.progress_for(pid(0)));
     }
 
     /// REVERT-PROBE for the modulo-vs-strict discriminator: a fabricated

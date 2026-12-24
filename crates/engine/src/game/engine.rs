@@ -8050,7 +8050,7 @@ fn try_offer_object_growth_shortcut(
     };
     // The retry: each span in the order the trace named it, until one confirms; CR 732.2a: a
     // period this window already offered is not offered again.
-    let (span, confirmation) = spans.iter().find_map(|&span| {
+    let mut confirmed = spans.iter().filter_map(|&span| {
         if super::play_trace::offer_latched(state, span) {
             return None;
         }
@@ -8058,7 +8058,17 @@ fn try_offer_object_growth_shortcut(
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_asks += 1);
         let confirmation = super::period_confirm::confirm(state, span).ok()?;
         Some((span, confirmation))
-    })?;
+    });
+    // CR 118.3: a span that only spends floating mana may leave out the plays that refill it, so
+    // it is offered only when no other span confirms without spending the pool down.
+    let first = confirmed.next()?;
+    let (span, confirmation) = if first.1.spends_mana() {
+        confirmed
+            .find(|(_, other)| !other.spends_mana())
+            .unwrap_or(first)
+    } else {
+        first
+    };
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
     if let Some(mut parts) = confirmation.bounded {
@@ -9392,6 +9402,9 @@ fn advance_shortcut(
 ///   play trace, so discarding the decliner's plays here is the suppressor — without it the
 ///   post-return reconcile names the same span from it and re-fires
 ///   `try_offer_object_growth_shortcut` within this same `apply()`.
+/// - An offer that spends floating mana (`spends_mana`, CR 118.3) may be a stretch of a longer
+///   period whose other plays refill the pool, so its plays stay as evidence of that period and
+///   the offered span's latch (`play_trace::offer_latched`) is the suppressor.
 ///
 /// A genuine re-recurrence or a fresh re-cast re-arms the offer naturally. Proposer-only
 /// authorization is enforced upstream by `check_actor_authorization`
@@ -9399,11 +9412,14 @@ fn advance_shortcut(
 fn handle_decline_shortcut(
     state: &mut GameState,
     proposer: PlayerId,
+    spends_mana: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<ActionResult, EngineError> {
     let mut result = ActionResult::applied(std::mem::take(events), state.waiting_for.clone());
     // Seam 2 is the handler's own, for the decliner's own plays only.
-    super::play_trace::discard_seat(state, proposer);
+    if !spends_mana {
+        super::play_trace::discard_seat(state, proposer);
+    }
     hand_back_shortcut(state, &mut result, proposer);
     Ok(result)
 }
@@ -17806,8 +17822,20 @@ fn apply_non_priority_pass_action(
         }
         // CR 732.2a: the proposer DECLINES the offered shortcut (suggesting is optional).
         // Proposer-only authorization is enforced upstream by `check_actor_authorization`.
-        (WaitingFor::LoopShortcut { proposer, .. }, GameAction::DeclineShortcut) => {
-            return handle_decline_shortcut(state, *proposer, &mut events);
+        (
+            WaitingFor::LoopShortcut {
+                proposer,
+                certificate,
+                ..
+            },
+            GameAction::DeclineShortcut,
+        ) => {
+            return handle_decline_shortcut(
+                state,
+                *proposer,
+                certificate.spends_mana(),
+                &mut events,
+            );
         }
         // The finite pre-cast protocol is intentionally isolated from the
         // legacy generic loop-shortcut handlers above.

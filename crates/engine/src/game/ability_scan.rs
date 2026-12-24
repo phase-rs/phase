@@ -12841,12 +12841,13 @@ mod tests {
             );
             assert!(scan_resolved_continuous_static(&parsed[0], ScanMode::LoopFirewall).projected);
         }
-        // Goblin Rock Sled's condition, which the parser does not recognize, stays fail-closed.
-        let mut unread = StaticDefinition::new(StaticMode::CantUntap);
-        unread.condition = Some(StaticCondition::Unrecognized {
-            text: "it attacked during your last turn".to_string(),
-        });
-        assert_eq!(static_definition_history(&unread), HistoryReads::ALL);
+        // A prohibition whose condition reads the history still reports it.
+        let mut conditioned = StaticDefinition::new(StaticMode::CantUntap);
+        conditioned.condition = Some(StaticCondition::SourceEnteredThisTurn);
+        assert_eq!(
+            static_definition_history(&conditioned),
+            HistoryReads::of(HistoryMember::TurnNumber)
+        );
     }
 
     #[test]

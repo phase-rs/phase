@@ -996,6 +996,14 @@ impl Confirmation {
         self.period.seats = seats(frame);
         self
     }
+
+    /// [`LoopCertificate::spends_mana`] of the offer this confirmation counted; an unbounded one
+    /// spends none.
+    pub(crate) fn spends_mana(&self) -> bool {
+        self.bounded
+            .as_ref()
+            .is_some_and(|parts| parts.certificate.spends_mana())
+    }
 }
 
 /// The certificate, schema and declaration a bounded offer publishes, and the winner its
