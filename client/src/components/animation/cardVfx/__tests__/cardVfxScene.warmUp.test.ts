@@ -210,6 +210,7 @@ describe("the card VFX warm-up", () => {
   it("with parallel linking, starts every program and draws none before all are linked", async () => {
     world.parallel = true;
     world.linked = false;
+    vi.spyOn(performance, "now").mockReturnValue(performance.now());
     let before = 0;
     for (let turns = 0; turns < 300; turns += 1) {
       await takeTurn();
@@ -223,6 +224,18 @@ describe("the card VFX warm-up", () => {
     expect(count("draw")).toBe(0);
 
     world.linked = true;
+    await takeTurnsUntil(() => callbacks.onReady.mock.calls.length > 0);
+    expect(count("draw")).toBe(count("compile"));
+  });
+
+  it("with parallel linking, draws anyway once no program reports its link for long", async () => {
+    world.parallel = true;
+    world.linked = false;
+    const start = performance.now();
+    const now = vi.spyOn(performance, "now").mockReturnValue(start);
+    for (let turns = 0; turns < 300; turns += 1) await takeTurn();
+    expect(count("draw")).toBe(0);
+    now.mockReturnValue(start + ANSWER_MAX_MS);
     await takeTurnsUntil(() => callbacks.onReady.mock.calls.length > 0);
     expect(count("draw")).toBe(count("compile"));
   });

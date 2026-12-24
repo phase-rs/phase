@@ -65,11 +65,13 @@ describe("quiet turns", () => {
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
+  const HOLDS: Array<[string, () => void, () => void]> = [
     ["a step plays", () => useAnimationStore.setState({ isPlaying: true }), () => useAnimationStore.setState({ isPlaying: false })],
     ["a card is dragged", () => useUiStore.setState({ isDragging: true }), () => useUiStore.setState({ isDragging: false })],
     ["dice roll", () => useUiStore.setState({ diceRoll: {} as DiceRollPayload }), () => useUiStore.setState({ diceRoll: null })],
-  ])("wait while %s, even once patience is over", async (_what, start, stop) => {
+  ];
+
+  it.each(HOLDS)("wait while %s, and keep the patience for afterwards", async (_what, start, stop) => {
     start();
     const settled = asked();
     await pass(PATIENCE_MS + QUIET_MS);
@@ -120,6 +122,20 @@ describe("quiet turns", () => {
     expect(moved).not.toHaveBeenCalled();
     await pass(MISSED_QUIET_MS + FRAMES_MS);
     expect(moved).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(HOLDS)("wait while %s and a moment longer, even once patience is over", async (_what, start, stop) => {
+    asked();
+    await busy("spring", PATIENCE_MS + FRAMES_MS);
+    start();
+    const settled = asked();
+    await busy("spring", 1000);
+    expect(settled).not.toHaveBeenCalled();
+    stop();
+    await busy("spring", MISSED_QUIET_MS - FRAMES_MS);
+    expect(settled).not.toHaveBeenCalled();
+    await busy("spring", 2 * FRAMES_MS);
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 
   it("wait for two still frames where one frame outlasts the shorter rest", async () => {

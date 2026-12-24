@@ -412,6 +412,10 @@ describe("CardVfxLayer present contract", () => {
     expect(gl.effectMissed()).toBe(false);
     present(spec(X, CAST));
     expect(gl.effectMissed()).toBe(true);
+    // A context restored later in the game starts afresh.
+    await releaseTurns();
+    expect(useAnimationStore.getState().cardVfxReady).toBe(true);
+    expect(gl.effectMissed()).toBe(false);
   });
 
   it("V3-1a: before init, present runs Classic once, synchronously, and veils nothing", async () => {
