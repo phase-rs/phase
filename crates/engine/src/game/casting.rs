@@ -32,13 +32,13 @@ use crate::types::game_state::{
 };
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AlternativeAdditionalCostDescription,
-    CastOfferKind, CastPaymentMode, CastTimingRoute, CastingPermissionIndex, CastingVariant,
-    CastingVariantChoiceOption, CastingVariantFace, CollectEvidenceResume, ConvokeMode,
-    CopiedCardData, CostResume, DistributionUnit, EmergeSacrificeQuality, GameState,
-    ManaAbilityCostParent, ManaAbilityResume, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    NextSpellModifier, PayCostKind, PendingCast, PendingCostMoveResume, PersistedRestoreError,
-    SneakPlacement, SpellCostSource, StackEntry, StackEntryKind, TargetEffectDetail,
-    TargetSelectionSlot, WaitingFor,
+    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, CastTimingRoute,
+    CastingPermissionIndex, CastingVariant, CastingVariantChoiceOption, CastingVariantFace,
+    CollectEvidenceResume, ConvokeMode, CopiedCardData, CostResume, DistributionUnit,
+    EmergeSacrificeQuality, GameState, ManaAbilityCostParent, ManaAbilityResume, ManaChoice,
+    ManaChoiceContext, ManaChoicePrompt, NextSpellModifier, PayCostKind, PendingCast,
+    PendingCostMoveResume, PersistedRestoreError, SneakPlacement, SpellCostSource, StackEntry,
+    StackEntryKind, TargetEffectDetail, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
@@ -10500,18 +10500,30 @@ fn casting_variant_choice_set(
 /// CR 601.2a + CR 601.2b: Rebuild a parked casting menu from the rehydrated
 /// rules state before publishing its indexed choices. Older saves can lack
 /// the permission identity the current announcement requires.
+///
+/// The two-way prompt of a hand card with warp is rebuilt the same way. v0.149.0
+/// opened it for the warp cost of a card with several, whose "warp" answer names
+/// none of them (CR 113.2c), and for the surge cost of a card with warp, whose
+/// "mana cost" answer would be prepared for warp (CR 118.9b).
 pub(crate) fn restore_casting_variant_choices(
     state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
-    let WaitingFor::CastingVariantChoice {
-        player,
-        object_id,
-        card_id,
-        payment_mode,
-        ..
-    } = state.waiting_for
-    else {
-        return Ok(());
+    let (player, object_id, card_id, payment_mode) = match state.waiting_for {
+        WaitingFor::CastingVariantChoice {
+            player,
+            object_id,
+            card_id,
+            payment_mode,
+            ..
+        } => (player, object_id, card_id, payment_mode),
+        WaitingFor::AlternativeCastChoice {
+            player,
+            object_id,
+            card_id,
+            payment_mode,
+            ..
+        } if hand_card_has_warp(state, object_id) => (player, object_id, card_id, payment_mode),
+        _ => return Ok(()),
     };
     if state
         .objects
@@ -10528,13 +10540,8 @@ pub(crate) fn restore_casting_variant_choices(
             "saved casting menu for object {object_id:?} has no legal choices"
         )));
     }
-    state.set_waiting_for(WaitingFor::CastingVariantChoice {
-        player,
-        object_id,
-        card_id,
-        payment_mode,
-        options,
-    });
+    let prompt = casting_cost_prompt(state, player, object_id, card_id, payment_mode, options);
+    state.set_waiting_for(prompt);
     Ok(())
 }
 
@@ -10846,10 +10853,20 @@ pub fn base_auto_cast_option(
     (options.len() == 1).then(|| options.remove(0))
 }
 
+/// CR 702.185a: `object_id` is in a hand and has warp, printed or granted to cards
+/// in hand (Tannuk, Steadfast Second), so it may be cast for a warp cost.
+fn hand_card_has_warp(state: &GameState, object_id: ObjectId) -> bool {
+    state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Hand)
+        && super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::Warp)
+}
+
 /// CR 113.2c + CR 601.2b: the menu's only option when it names a keyword
-/// instance, or is the printed-cost cast of a hand card none of whose several
-/// instances is payable — the cast an unannounced `CastSpell` goes ahead with,
-/// no menu.
+/// instance, or is the printed-cost cast of a hand card none of whose warp costs
+/// is payable (CR 118.9b) — the cast an unannounced `CastSpell` goes ahead with,
+/// no menu. An unannounced preparation prices neither.
 fn sole_elected_option<'a>(
     state: &GameState,
     object_id: ObjectId,
@@ -10858,13 +10875,50 @@ fn sole_elected_option<'a>(
     let [option] = choices.options.as_slice() else {
         return None;
     };
-    let printed_cost_beside_instances = option.variant == CastingVariant::Normal
-        && state
-            .objects
-            .get(&object_id)
-            .is_some_and(|obj| obj.zone == Zone::Hand)
-        && super::keywords::has_alternative_cost_instance_choice(state, object_id);
-    (option.alternative_cost_keyword.is_some() || printed_cost_beside_instances).then_some(option)
+    let printed_cost_beside_warp =
+        option.variant == CastingVariant::Normal && hand_card_has_warp(state, object_id);
+    (option.alternative_cost_keyword.is_some() || printed_cost_beside_warp).then_some(option)
+}
+
+/// CR 601.2b: the prompt a cast opens over its payable cost `options`. The printed
+/// cost against the card's one warp cost (CR 702.185a + CR 118.9b) is the two-way
+/// warp prompt; any other set is the N-way menu, whose options name the keyword
+/// instance they pay (CR 113.2c).
+fn casting_cost_prompt(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    payment_mode: CastPaymentMode,
+    options: Vec<CastingVariantChoiceOption>,
+) -> WaitingFor {
+    match options.as_slice() {
+        [normal, warp]
+            if normal.variant == CastingVariant::Normal
+                && normal.face == CastingVariantFace::Current
+                && warp.variant == CastingVariant::Warp
+                && !super::keywords::has_alternative_cost_instance_choice(state, object_id) =>
+        {
+            WaitingFor::AlternativeCastChoice {
+                player,
+                object_id,
+                card_id,
+                payment_mode,
+                keyword: AlternativeCastKeyword::Warp,
+                normal_cost: normal.mana_cost.clone(),
+                alternative_cost: Some(warp.mana_cost.clone()),
+                alternative_additional_cost: None,
+                alternative_additional_cost_description: None,
+            }
+        }
+        _ => WaitingFor::CastingVariantChoice {
+            player,
+            object_id,
+            card_id,
+            payment_mode,
+            options,
+        },
+    }
 }
 
 /// CR 113.2c + CR 601.2b: prepare `option` for the instance it names (or for
@@ -11095,10 +11149,10 @@ fn casting_variant_candidates(
 /// payable, so a hand card is a legal cast whenever any one of these routes is
 /// affordable, even if the printed cost is not (Impending 5 Overlords cost less than
 /// their printed cost, CR 702.176a). Called with no `Normal` entry for a card without a
-/// free-cast permission; `casting_candidates` adds `Normal` afterwards whenever these
-/// join another alternative (granted Blitz, printed Evoke, ...), so the N-way election
-/// keeps the printed-cost cast (CR 118.9b). A sole alternative stays the legacy
-/// Normal-vs-alternative prompt.
+/// free-cast permission; `casting_candidates` adds `Normal` afterwards for Warp and
+/// whenever these join another alternative (granted Blitz, printed Evoke, ...), so the
+/// election keeps the printed-cost cast (CR 118.9b). Any other sole alternative stays
+/// the legacy Normal-vs-alternative prompt.
 fn hand_alternative_cost_keyword_candidates(
     state: &GameState,
     player: PlayerId,
@@ -11630,16 +11684,18 @@ fn casting_candidates(
                 candidates.push(CastingVariant::FaceDown);
             }
             // CR 118.9b: an alternative cost is optional, so once the hand cast has
-            // two or more alternative costs -- counting the granted/printed methods
-            // pushed above (Blitz, Evoke, Dash, ...), the keyword alternatives just
-            // added, and each distinct instance of an instance-elected one (CR 113.2c:
-            // printed and granted warp) -- the N-way election must keep the
-            // printed-cost cast too. `casting_variant_choice_set` drops this `Normal` when its
-            // printed cost is unpreparable or unaffordable. A single alternative keeps
-            // its legacy Normal-vs-alternative prompt, and the Fuse block's `Normal`
-            // is not duplicated.
+            // two or more alternative methods -- counting the granted/printed ones
+            // pushed above (Blitz, Evoke, Dash, ...) together with the keyword
+            // alternatives just added -- the N-way election must keep the printed-cost
+            // cast too. Warp needs it even alone: an unannounced hand cast is prepared
+            // for the warp cost, so without `Normal` here nothing would offer a card
+            // that only its printed cost can pay for. `casting_variant_choice_set`
+            // drops this `Normal` when its printed cost is unpreparable or
+            // unaffordable. Any other single alternative keeps its legacy
+            // Normal-vs-alternative prompt, and the Fuse block's `Normal` is not
+            // duplicated.
             if !candidates.contains(&CastingVariant::Normal)
-                && instance_candidates(state, object_id, candidates.clone()).len() >= 2
+                && (candidates.len() >= 2 || candidates.contains(&CastingVariant::Warp))
             {
                 candidates.insert(0, CastingVariant::Normal);
             }
@@ -12151,14 +12207,6 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
-    // CR 702.185a: a hand cast that names no method defaults to Warp when the card
-    // has it, printed or granted to cards in hand (Tannuk, Steadfast Second).
-    // CR 118.9a: a cast already bound to a grant's cost ("without paying its mana
-    // cost") can't also be cast for a warp cost.
-    let defaults_to_warp = obj.zone == Zone::Hand
-        && alt_cost_from_exile.is_none()
-        && super::keywords::object_has_effective_keyword_kind(state, object_id, KeywordKind::Warp);
-
     // CR 702.109a: Dash — when casting from hand with Keyword::Dash, the dash
     // mana cost replaces the printed cost (opt-in via `variant_override`). Read
     // the *effective* spell keywords so a Dash cost granted by a static
@@ -12393,7 +12441,11 @@ fn prepare_spell_cast_announced_inner(
                 });
             default_graveyard_authority = Some(resolution);
             variant
-        } else if defaults_to_warp {
+        } else if alt_cost_from_exile.is_none() && hand_card_has_warp(state, object_id) {
+            // CR 702.185a: a hand cast that names no method defaults to Warp when the
+            // card has it, printed or granted to cards in hand (Tannuk, Steadfast
+            // Second). CR 118.9a: a cast already bound to a grant's cost ("without
+            // paying its mana cost") can't also be cast for a warp cost.
             CastingVariant::Warp
         } else {
             CastingVariant::Normal
@@ -23078,13 +23130,14 @@ fn continue_cast_after_face_choice(
 ) -> Result<WaitingFor, EngineError> {
     let variant_choices = casting_variant_choice_set(state, player, object_id, None);
     if variant_choices.options.len() > 1 {
-        return Ok(WaitingFor::CastingVariantChoice {
+        return Ok(casting_cost_prompt(
+            state,
             player,
             object_id,
             card_id,
             payment_mode,
-            options: variant_choices.options,
-        });
+            variant_choices.options,
+        ));
     }
     if let Some(option) = variant_choices.options.first().filter(|option| {
         variant_choices.had_multiple_candidates || option.casting_permission_index.is_some()
@@ -23113,7 +23166,7 @@ fn continue_cast_after_face_choice(
     // The elected alternate-cost context must not be dropped when it is the sole
     // candidate. This is intentionally scoped to variants that have no later
     // cost-choice handler: ExilePermission and Freerunning. The fall-through below
-    // routes single-candidate Warp/Evoke/Dash hand casts through their own
+    // routes single-candidate Evoke/Dash hand casts through their own
     // cost-choice `WaitingFor` handlers; electing those here would preempt those
     // prompts. Widen only after auditing those handlers for pre-election. Surge
     // is deliberately not pre-elected here: the block below offers normal vs.
@@ -23209,60 +23262,6 @@ fn continue_cast_after_face_choice(
             payment_mode,
             events,
         );
-    }
-
-    // CR 702.185a: when a hand card has one warp instance, printed or granted, and
-    // both costs are affordable, present a choice. Auto-skip when only one cost is
-    // viable. Several instances were elected through the menu above (CR 113.2c).
-    if let Some(obj) = state.objects.get(&object_id) {
-        if obj.zone == Zone::Hand {
-            if let Ok(Some(Keyword::Warp(warp_cost))) =
-                super::keywords::elect_alternative_cost_keyword(
-                    state,
-                    object_id,
-                    KeywordKind::Warp,
-                    None,
-                )
-            {
-                let warp_cost =
-                    super::keywords::resolve_keyword_mana_cost(state, object_id, &warp_cost);
-                let (normal_cost, normal_affordable) =
-                    normal_cast_choice_cost_and_affordability(state, player, object_id, obj);
-                let warp_cost_eff =
-                    apply_cost_modifiers_to_base(state, player, object_id, warp_cost.clone())
-                        .unwrap_or_else(|| warp_cost.clone());
-                let warp_affordable =
-                    alternative_cost_mana_affordable(state, player, object_id, &warp_cost);
-                if normal_affordable && warp_affordable {
-                    return Ok(WaitingFor::AlternativeCastChoice {
-                        player,
-                        object_id,
-                        card_id,
-                        payment_mode,
-                        keyword: crate::types::game_state::AlternativeCastKeyword::Warp,
-                        normal_cost,
-                        alternative_cost: Some(warp_cost_eff),
-                        alternative_additional_cost: None,
-                        alternative_additional_cost_description: None,
-                    });
-                }
-                // Only the printed cost is affordable: an unannounced cast would
-                // default to Warp, so elect the printed-cost cast explicitly.
-                if normal_affordable && !warp_affordable {
-                    return handle_warp_cost_choice_with_payment_mode(
-                        state,
-                        player,
-                        object_id,
-                        card_id,
-                        crate::types::actions::AlternativeCastDecision::Normal,
-                        payment_mode,
-                        events,
-                    );
-                }
-                // If only warp or neither, let prepare_spell_cast handle it normally
-                // (it will pick CastingVariant::Warp via precedence)
-            }
-        }
     }
 
     // CR 702.102b: CORRECTNESS-NEUTRAL for the following alternative-cast-choice
@@ -26598,16 +26597,8 @@ fn castable_spell_verdict(
             });
         }
         let choices = casting_variant_choice_set(state, player, object_id, probe);
-        // CR 113.2c + CR 601.2g-h: a sole elected option is the cast that goes
-        // ahead without a menu, so its prepared cost and terms classify the
-        // payment mode (a sacrificial source keeps its explicit choice).
-        if let Some(prepared) = sole_elected_option(state, object_id, &choices)
-            .and_then(|option| prepare_elected_option(state, player, object_id, option).ok())
-        {
-            return Some(CastableSpellVerdict {
-                payment_state: prepared_payment_terms_state(state, player, &prepared),
-                prepared_cost: Some(prepared.mana_cost),
-            });
+        if let Some(verdict) = sole_elected_option_verdict(state, player, object_id, &choices) {
+            return Some(verdict);
         }
         if let Some(verdict) =
             sole_indexed_or_static_exile_permission_verdict(state, player, object_id, &choices)
@@ -26626,6 +26617,9 @@ fn castable_spell_verdict(
         });
     }
     let choices = casting_variant_choice_set(state, player, object_id, probe);
+    if let Some(verdict) = sole_elected_option_verdict(state, player, object_id, &choices) {
+        return Some(verdict);
+    }
     if let Some(verdict) =
         sole_indexed_or_static_exile_permission_verdict(state, player, object_id, &choices)
     {
@@ -26659,6 +26653,23 @@ fn castable_spell_verdict(
         obj.zone == Zone::Library || graveyard_adventure_face_offered(state, obj, player)
     })?;
     castable_alternative_spell_face_verdict(state, player, object_id)
+}
+
+/// CR 113.2c + CR 601.2g-h: a sole elected option is the cast that goes ahead
+/// without a menu, so its prepared cost and terms classify the payment mode (a
+/// sacrificial source keeps its explicit choice).
+fn sole_elected_option_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    choices: &CastingVariantChoiceSet,
+) -> Option<CastableSpellVerdict> {
+    let option = sole_elected_option(state, object_id, choices)?;
+    let prepared = prepare_elected_option(state, player, object_id, option).ok()?;
+    Some(CastableSpellVerdict {
+        payment_state: prepared_payment_terms_state(state, player, &prepared),
+        prepared_cost: Some(prepared.mana_cost),
+    })
 }
 
 /// CR 601.2g-h: A sole payable object or static exile permission is elected
