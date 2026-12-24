@@ -18204,7 +18204,7 @@ pub(super) fn bounded_blight_x_can_be_paid(
     match cost {
         AbilityCost::Blight {
             count: crate::types::ability::BlightCount::AnnouncedX { .. },
-        } => !super::effects::blight::eligible_blight_creatures(state, player, x).is_empty(),
+        } => super::effects::blight::can_pay_blight(state, player, x),
         AbilityCost::Composite { costs } => costs
             .iter()
             .all(|cost| bounded_blight_x_can_be_paid(state, player, cost, x)),

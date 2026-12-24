@@ -58996,6 +58996,8 @@ mod malcolm_cost_selection {
     const THALIA: &str = "Thalia, Guardian of Thraben";
     const THORN: &str = "Thorn of Amethyst";
     const BANKRUPT: &str = "Bankrupt in Blood";
+    const SPHERE: &str = "Sphere of Resistance";
+    const TERROR: &str = "Terror of the Peaks";
 
     struct Discard {
         r: GameRunner,
@@ -59004,6 +59006,7 @@ mod malcolm_cost_selection {
         spell: ObjectId,
         selections: u32,
         targets: u32,
+        visited: u32,
         x_max: Option<u32>,
         x_values: u32,
     }
@@ -59065,6 +59068,7 @@ mod malcolm_cost_selection {
             spell,
             selections: work.trial_cost_selections,
             targets: work.trial_target_assignments,
+            visited: work.visited_target_assignments,
             x_max: work.trial_x_max,
             x_values: work.trial_x_values,
         }
@@ -59273,7 +59277,7 @@ mod malcolm_cost_selection {
         assert!(state.pending_cast.is_none());
     }
 
-    // CR 601.2c: Fire Covenant can have up to X targets. Every X and every
+    // CR 601.2d: Fire Covenant can have up to X targets. Every X and every
     // choice of targets for it counts.
     #[test]
     fn fire_covenant_stops_trying_x_and_targets_at_the_budget() {
@@ -59315,32 +59319,99 @@ mod malcolm_cost_selection {
         }
     }
 
-    // Breaching Dragonstorm's cast tries all 78 pairs. Each has a Terror, so
-    // each costs 3 life more than the caster has (CR 119.4).
+    // CR 601.2c: Cone of Flame's choices of targets have two prices, with and
+    // without Terror's 3 life. A choice at a price already tried counts too.
     #[test]
-    fn dragonstorm_refuses_ruthless_disposal_past_the_budget() {
+    fn cone_of_flame_stops_visiting_targets_at_the_budget() {
+        for (bears, offered) in [(0, false), (10, true)] {
+            let opposing = [&[SPHERE, TERROR][..], &vec![BEARS; bears][..]].concat();
+            let cast = discard_spell("Cone of Flame", &[], &opposing);
+            assert_eq!(cast.is_offered(), offered, "{bears} Grizzly Bears");
+            assert!(
+                (1..=64).contains(&cast.visited),
+                "{} choices with {bears} Grizzly Bears",
+                cast.visited
+            );
+        }
+    }
+
+    // P0 casts Breaching Dragonstorm with their last mana and exiles `spell`.
+    // Returns whether they may cast it, and the work of that check.
+    fn dragonstorm_offers(
+        spell: &str,
+        life: i32,
+        red: usize,
+        others: &[&str],
+        opposing: &[&str],
+    ) -> (bool, ResolutionCastProjectionMeasurements) {
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new();
-        s.at_phase(Phase::PreCombatMain).with_life(P0, 2);
-        let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
-        s.with_mana_pool(P0, vec![red; 5]);
-        s.add_real_card(P0, BEARS, Zone::Battlefield, db);
-        for _ in 0..12 {
-            s.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        let mana = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+        s.with_mana_pool(P0, vec![mana; red]);
+        for (player, names) in [(P0, others), (P1, opposing)] {
+            for name in names {
+                s.add_real_card(player, name, Zone::Battlefield, db);
+            }
         }
         s.add_real_card(P0, BEARS, Zone::Hand, db);
         let storm = s.add_real_card(P0, "Breaching Dragonstorm", Zone::Hand, db);
-        let disposal = s.add_real_card(P0, "Ruthless Disposal", Zone::Library, db);
+        let spell = s.add_real_card(P0, spell, Zone::Library, db);
         let mut r = s.build();
         crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
         r.cast(storm).commit();
         reset_resolution_cast_projection_measurements();
         r.advance_until_stack_empty();
         let work = resolution_cast_projection_measurements();
+        assert!(work.trial_casts > 0);
+        let state = r.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert!(state.players[0].mana_pool.is_empty());
+        let offered = matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. });
+        let zone = if offered { Zone::Exile } else { Zone::Hand };
+        assert_eq!(state.objects[&spell].zone, zone);
+        (offered, work)
+    }
+
+    // Each pair has a Terror, so each costs at least 3 life, and the caster has
+    // 2 (CR 119.4). All 78 pairs are tried.
+    #[test]
+    fn dragonstorm_refuses_ruthless_disposal_past_the_budget() {
+        let (offered, work) =
+            dragonstorm_offers("Ruthless Disposal", 2, 5, &[BEARS], &[TERROR; 12]);
+        assert!(!offered);
         assert_eq!(work.trial_target_assignments, 78);
-        assert_eq!(r.state().objects[&storm].zone, Zone::Battlefield);
-        assert_eq!(r.state().objects[&disposal].zone, Zone::Hand);
-        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    // Arc Lightning has no additional cost, so every choice of targets counts.
+    #[test]
+    fn dragonstorm_stops_trying_arc_lightning_targets_at_the_budget() {
+        for (bears, expected) in [(0, false), (10, true)] {
+            let opposing = [&[SPHERE, TERROR][..], &vec![BEARS; bears][..]].concat();
+            let (offered, work) = dragonstorm_offers("Arc Lightning", 20, 6, &[], &opposing);
+            assert_eq!(offered, expected, "{bears} Grizzly Bears");
+            assert!(
+                (1..=64).contains(&work.visited_target_assignments),
+                "{bears} Grizzly Bears: {work:?}"
+            );
+        }
+    }
+
+    // CR 118.10: the one Grizzly Bears can't pay for Heartfire and the Altar.
+    // From the first sacrifice on, each target and each sacrifice counts.
+    #[test]
+    fn dragonstorm_stops_trying_heartfire_targets_at_the_budget() {
+        for (bears, expected) in [(0, false), (80, true)] {
+            let opposing = [&[SPHERE][..], &vec![BEARS; bears][..]].concat();
+            let (offered, work) =
+                dragonstorm_offers("Heartfire", 20, 6, &[BEARS, "Ashnod's Altar"], &opposing);
+            assert_eq!(offered, expected, "{bears} opposing Grizzly Bears");
+            assert!(work.trial_cost_selections > 0);
+            assert!(
+                work.visited_target_assignments + work.trial_cost_selections <= 65,
+                "{bears} opposing Grizzly Bears: {work:?}"
+            );
+        }
     }
 
     // The first card of a row; the others are on the battlefield.

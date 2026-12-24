@@ -19028,11 +19028,12 @@ fn free_resolution_cast_passes(
     policy: &crate::types::ability::ResolutionCastFacePolicy,
 ) -> bool {
     let object_id = prepared.object_id;
+    let has_required_cost = matches!(
+        state.objects[&object_id].additional_cost,
+        Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
+    );
     let check_payment = !prepared.mana_cost.is_without_paying_mana()
-        || matches!(
-            state.objects[&object_id].additional_cost,
-            Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
-        )
+        || has_required_cost
         || !spell_cost_modifiers_are_stable_before_targets(
             state, player, object_id, prepared.casting_variant,
         )
@@ -19133,17 +19134,11 @@ fn free_resolution_cast_passes(
                 _ => {}
             }
         }
-        let used = Cell::new(0);
+        // A constrained cast (Breaching Dragonstorm) or a copy tries every
+        // announcement of a spell with a required cost (Ruthless Disposal).
+        let used = TrialCount::new(!(replays_announcement && has_required_cost));
         (!check_payment && !check_x_targets)
-            || trial_resolution_required_cost(
-                state,
-                player,
-                object_id,
-                prompt,
-                // A constrained cast (Breaching Dragonstorm) or a copy tries
-                // every announcement.
-                (!replays_announcement).then_some(&used),
-            )
+            || trial_resolution_required_cost(state, player, object_id, prompt, &used)
     })
 }
 
@@ -19317,25 +19312,42 @@ fn resolution_target_cost_tests<'a>(
     tests
 }
 
-/// Whether the trial cast has tried [`casting_costs::CARD_HOLD_PROBE_BUDGET`]
-/// options, and otherwise counts one more. Each option copies the state, and
-/// nested choices multiply (Fire Covenant's X and its targets), so one count
-/// covers the whole trial. Past it the cast stays offered and the real payment
-/// decides. `None` never runs out.
-fn trial_budget_is_spent(used: Option<&Cell<usize>>) -> bool {
-    used.is_some_and(|used| used.replace(used.get() + 1) >= casting_costs::CARD_HOLD_PROBE_BUDGET)
+/// How many options one trial cast has tried. Each can copy the state or scan
+/// the board, and nested choices multiply (Fire Covenant's X and its targets),
+/// so the whole trial shares one limit, [`casting_costs::CARD_HOLD_PROBE_BUDGET`].
+/// Past it the cast stays offered and the real payment decides.
+struct TrialCount {
+    tried: Cell<usize>,
+    /// Off while announcements are exempt. The first X, blight or payment
+    /// choice turns it on for the rest of the trial.
+    counting: Cell<bool>,
 }
 
-/// CR 601.2h: whether one of `options` lets the trial cast be paid, as far as
-/// the budget reaches.
-fn any_trial_option<T>(
-    used: Option<&Cell<usize>>,
-    options: impl IntoIterator<Item = T>,
-    mut payable: impl FnMut(T) -> bool,
-) -> bool {
-    options
-        .into_iter()
-        .any(|option| trial_budget_is_spent(used) || payable(option))
+impl TrialCount {
+    fn new(counting: bool) -> Self {
+        Self {
+            tried: Cell::new(0),
+            counting: Cell::new(counting),
+        }
+    }
+
+    /// Whether the limit is already reached. Otherwise counts one more option.
+    fn is_spent(&self) -> bool {
+        self.counting.get()
+            && self.tried.replace(self.tried.get() + 1) >= casting_costs::CARD_HOLD_PROBE_BUDGET
+    }
+
+    /// CR 601.2h: whether one of `options` lets the trial cast be paid, as far
+    /// as the limit reaches.
+    fn any<T>(
+        &self,
+        options: impl IntoIterator<Item = T>,
+        mut payable: impl FnMut(T) -> bool,
+    ) -> bool {
+        options
+            .into_iter()
+            .any(|option| self.is_spent() || payable(option))
+    }
 }
 
 /// CR 608.2d + CR 601.2h: replay a legal target announcement through the
@@ -19348,13 +19360,10 @@ fn trial_resolution_target_assignments(
     player: PlayerId,
     pending: &PendingCast,
     slots: &[TargetSelectionSlot],
-    used: Option<&Cell<usize>>,
+    used: &TrialCount,
 ) -> bool {
     let object_id = pending.object_id;
     let replay = |ability: ResolvedAbility| {
-        if trial_budget_is_spent(used) {
-            return true;
-        }
         #[cfg(test)]
         record_resolution_cast_projection_measurement(|measurements| {
             measurements.trial_target_assignments += 1;
@@ -19435,6 +19444,9 @@ fn trial_resolution_target_assignments(
         &pending.target_constraints,
         policy,
         |targets| {
+            if used.is_spent() {
+                return true;
+            }
             #[cfg(test)]
             record_resolution_cast_projection_measurement(|measurements| {
                 measurements.visited_target_assignments += 1;
@@ -19477,7 +19489,7 @@ fn trial_resolution_answer(
     player: PlayerId,
     object_id: ObjectId,
     prompt: &WaitingFor,
-    used: Option<&Cell<usize>>,
+    used: &TrialCount,
     answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
 ) -> bool {
     let mut trial = state.clone();
@@ -19493,13 +19505,13 @@ fn trial_resolution_answer(
 /// CR 601.2h: whether some set of `count` of `choices` pays one fixed cost of
 /// the trial cast, by `payable`.
 fn trial_resolution_cost_selection(
-    used: Option<&Cell<usize>>,
+    used: &TrialCount,
     choices: &[ObjectId],
     count: usize,
     payable: impl Fn(&[ObjectId]) -> bool,
 ) -> bool {
     casting_costs::fixed_cost_selection_may_pay(choices, count, |chosen| {
-        if trial_budget_is_spent(used) {
+        if used.is_spent() {
             return true;
         }
         #[cfg(test)]
@@ -19549,7 +19561,7 @@ fn trial_resolution_immediate_cost(
     state: &GameState,
     prompt: &WaitingFor,
     pending: &PendingCast,
-    used: Option<&Cell<usize>>,
+    used: &TrialCount,
     reserved_use: ReservedUse,
     chosen: &[ObjectId],
     pay: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
@@ -19566,7 +19578,7 @@ fn trial_resolution_required_cost(
     player: PlayerId,
     object_id: ObjectId,
     prompt: WaitingFor,
-    used: Option<&Cell<usize>>,
+    used: &TrialCount,
 ) -> bool {
     if state.objects[&object_id].zone == Zone::Stack {
         return true;
@@ -19583,23 +19595,21 @@ fn trial_resolution_required_cost(
     else {
         return false;
     };
-    // A cast that tries every announcement still counts from its first X or
-    // payment choice on.
-    let from_here = Cell::new(0);
-    let used = match &prompt {
+    if matches!(
+        prompt,
         WaitingFor::ChooseXValue { .. }
-        | WaitingFor::BlightChoice { .. }
-        | WaitingFor::PayCost { .. } => Some(used.unwrap_or(&from_here)),
-        _ => used,
-    };
+            | WaitingFor::BlightChoice { .. }
+            | WaitingFor::PayCost { .. }
+    ) {
+        used.counting.set(true);
+    }
     match &prompt {
         WaitingFor::ModeChoice {
             player: chooser,
             modal,
             unavailable_modes,
             ..
-        } => any_trial_option(
-            used,
+        } => used.any(
             super::ability_utils::generate_modal_index_sequences(modal)
                 .into_iter()
                 .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx))),
@@ -19616,7 +19626,7 @@ fn trial_resolution_required_cost(
             candidates,
             resume_target_prefix,
             ..
-        } => any_trial_option(used, candidates, |&opponent| {
+        } => used.any(candidates, |&opponent| {
             trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
                 super::engine::handle_choose_announcing_opponent(
                     trial,
@@ -19636,7 +19646,7 @@ fn trial_resolution_required_cost(
             candidates,
             purpose,
             ..
-        } => any_trial_option(used, candidates, |&opponent| {
+        } => used.any(candidates, |&opponent| {
             trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
                 casting_costs::handle_choose_gift_recipient(
                     trial,
@@ -19657,21 +19667,19 @@ fn trial_resolution_required_cost(
             reductions,
             outcomes,
             ..
-        } if pending.activation_cost_snapshot.is_none() => {
-            any_trial_option(used, outcomes, |outcome| {
-                trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
-                    casting_costs::handle_order_cost_reductions(
-                        trial,
-                        *caster,
-                        pending.clone(),
-                        reductions,
-                        &outcome.order,
-                        &outcome.hybrid_announcement,
-                        events,
-                    )
-                })
+        } if pending.activation_cost_snapshot.is_none() => used.any(outcomes, |outcome| {
+            trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
+                casting_costs::handle_order_cost_reductions(
+                    trial,
+                    *caster,
+                    pending.clone(),
+                    reductions,
+                    &outcome.order,
+                    &outcome.hybrid_announcement,
+                    events,
+                )
             })
-        }
+        }),
         WaitingFor::TargetSelection { target_slots, .. } => {
             // CR 601.2f: player-wide transient grants are outside the
             // functioning statics checked by the ordinary stability gate.
@@ -19757,7 +19765,7 @@ fn trial_resolution_required_cost(
                 && spend_only_on_x_info(state, object_id).0.is_none()
                 && build_target_slots(state, &root.ability).is_ok_and(|slots| slots.is_empty());
             let last = if blight_only { *min } else { *max };
-            any_trial_option(used, *min..=last, |value| {
+            used.any(*min..=last, |value| {
                 #[cfg(test)]
                 record_resolution_cast_projection_measurement(|measurements| {
                     measurements.trial_x_values += 1;
@@ -19782,7 +19790,7 @@ fn trial_resolution_required_cost(
             counters,
             creatures,
             ..
-        } => any_trial_option(used, creatures, |&creature| {
+        } => used.any(creatures, |&creature| {
             #[cfg(test)]
             record_resolution_cast_projection_measurement(|measurements| {
                 measurements.trial_cost_selections += 1;
@@ -19921,7 +19929,7 @@ fn trial_resolution_required_cost(
         // pays a cost. Resume the parked payment through the real reducer.
         WaitingFor::ReplacementChoice {
             candidate_count, ..
-        } => any_trial_option(used, 0..*candidate_count, |index| {
+        } => used.any(0..*candidate_count, |index| {
             let mut trial = state.clone();
             super::engine_replacement::handle_replacement_choice(&mut trial, index, &mut Vec::new())
                 .is_ok_and(|next| {
@@ -19932,7 +19940,7 @@ fn trial_resolution_required_cost(
             cost, pending_cast, ..
         } => {
             let options = casting_costs::optional_cost_options(cost);
-            any_trial_option(used, (0..options.len()).rev(), |index| {
+            used.any((0..options.len()).rev(), |index| {
                 let mut trial = state.clone();
                 casting_costs::handle_decide_additional_cost(
                     &mut trial,
@@ -19953,7 +19961,7 @@ fn trial_resolution_required_cost(
             mana_reduction,
             reach,
             ..
-        } => any_trial_option(used, [false, true], |pay| {
+        } => used.any([false, true], |pay| {
             let mut trial = state.clone();
             casting_costs::handle_defiler_payment(
                 &mut trial,
