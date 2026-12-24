@@ -107391,6 +107391,7 @@ fn calamity_repeats_an_untargeted_saddler_choice_and_its_copy() {
 
 /// CR 702.171c + CR 115.10a: an untargeted saddler choice takes the TargetOnly path only
 /// when its phrase is read to its end; unread words leave the clause unimplemented.
+/// Both choice texts are synthetic: no printed card has them; the nearest is Calamity, Galloping Inferno.
 #[test]
 fn a_saddler_choice_with_unread_words_stays_unimplemented() {
     use crate::types::ability::FilterProp;
