@@ -307,8 +307,12 @@ test.describe("by touch", () => {
   test("a preview from a dialog has no scroll area or key hint to take a row", async ({ page }) => {
     const { preview, info, hint } = await openBoard(page, "follow", "legend");
     const card = page.getByRole("dialog").getByRole("button", { name: /^Keep/ }).first();
-    // Wait until the card holds still, so the hold isn't cancelled.
-    await card.tap({ trial: true });
+    const altHint = preview.getByText("Alt", { exact: true });
+    // The same preview opened by mouse has the hint.
+    await card.hover();
+    await expect(altHint).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(preview).toBeHidden();
     const box = (await card.boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + 60 }] });
@@ -317,7 +321,13 @@ test.describe("by touch", () => {
     await expect.poll(() => info.evaluate((el) => el.getBoundingClientRect().bottom - innerHeight)).toBeGreaterThan(0);
     expect(await info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
     await expect(hint).toBeHidden();
-    await expect(preview.getByText("Alt", { exact: true })).toBeHidden();
+    // Alt swaps the details for the parsed abilities once those have loaded.
+    // Swap back and check the hint only after that.
+    await page.keyboard.press("Alt");
+    await expect(info).toBeHidden();
+    await page.keyboard.press("Alt");
+    await expect(info).toBeVisible();
+    await expect(altHint).toBeHidden();
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   });
 });
