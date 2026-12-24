@@ -37,6 +37,7 @@ import { presentBatchOnce } from "../game/batchPresentation";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
+import { normalizeTerminalFinalView } from "../services/terminalView";
 import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
@@ -2037,7 +2038,10 @@ export const useGameStore = create<GameStore>()(
           // 1. The engine pair â€” gated.
           ...(accepted
             ? {
-                gameState: snapshot.state,
+                // P2P retains/authenticates the original snapshot; only its
+                // terminal board presentation gets the compatibility view.
+                gameState: snapshot.state.waiting_for.type === "GameOver"
+                  ? normalizeTerminalFinalView(snapshot.state) : snapshot.state,
                 localPosition: snapshot.localPosition,
                 waitingFor: snapshot.state.waiting_for,
                 ...legalResultState(snapshot.legalResult),

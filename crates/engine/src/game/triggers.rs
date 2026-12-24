@@ -62263,6 +62263,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Jhoira".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         };
         state.transient_continuous_effects.push_back(grant.clone());
@@ -63365,6 +63366,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Keyword Granter".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         }
     }
@@ -63488,6 +63490,7 @@ pub mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: "Grant source".to_string(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
@@ -63637,6 +63640,7 @@ pub mod tests {
                     granting_object: None,
                     duration_event_source: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 },
             );
