@@ -10285,6 +10285,9 @@ pub(crate) fn per_player_target_fanout_population(
 /// CR 115.1: Order the available seats for presentation, active seat first.
 /// The ability's controller makes the object choices for every seat, so the
 /// order is an engine presentation convention.
+///
+/// CR 102.2 + CR 102.3: the population is read through the player-scope
+/// authority, so a teammate has no seat in "for each opponent".
 fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Vec<PlayerId> {
     let Some(population) = per_player_target_fanout_population(ability) else {
         return Vec::new();
@@ -10292,8 +10295,13 @@ fn per_player_fanout_players(state: &GameState, ability: &ResolvedAbility) -> Ve
     players::apnap_order_from(state, None, ability.controller)
         .into_iter()
         .filter(|&id| {
-            (*population == PlayerFilter::All || id != ability.controller)
-                && players::player_exists_for_choice(state, id)
+            super::effects::matches_player_scope(
+                state,
+                id,
+                population,
+                ability.controller,
+                ability.source_id,
+            ) && players::player_exists_for_choice(state, id)
         })
         .collect()
 }

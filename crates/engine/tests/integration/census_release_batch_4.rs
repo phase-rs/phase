@@ -3,11 +3,12 @@
 //! "for each opponent, <verb> up to one target <object> that player controls".
 //! Every released card is the printed card (printed cost, type line, P/T and verbatim Oracle text,
 //! loaded from the card database through `add_real_card`) and is driven through the public
-//! cast / activate / pass-priority / choose-target actions of `GameRunner` on a three-player table, so that the
-//! "for each opponent" fan-out has two opponents to serve and a caster whose own permanents must
-//! never be offered. Only textless fillers (vanilla creatures, one with a Knight subtype, textless
-//! artifacts and enchantments) and plain lands are synthetic; the support cards that carry an
-//! ability (Murder, Tropical Island) are printed cards.
+//! cast / activate / pass-priority / choose-target actions of `GameRunner` on a three-player table,
+//! so that the "for each opponent" fan-out has two opponents to serve and a caster whose own
+//! permanents must never be offered. The Two-Headed Giant tests use a four-player table, where the
+//! caster also has a teammate, who is no opponent (CR 102.3). Only textless fillers (vanilla
+//! creatures, one with a Knight subtype, textless artifacts and enchantments) and plain lands are
+//! synthetic; the support cards that carry an ability (Murder, Tropical Island) are printed cards.
 //!
 //! Each shape asserts the announced slot structure first (CR 601.2c, CR 603.3d: one player slot and
 //! one object slot per opponent, the object slot offering exactly that opponent's eligible
@@ -20,6 +21,7 @@ use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -31,6 +33,7 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Pool mana for every printed cost used below (CR 106.4), so that a cast pays exactly its printed
 /// cost and never taps a land the test needs untapped.
@@ -53,14 +56,32 @@ fn pool() -> Vec<ManaUnit> {
         .collect()
 }
 
-/// Three players (P0 caster, P1 and P2 opponents), P0 in its precombat main phase with `pool()`;
-/// `setup` adds the released card and the permanents around it and returns the ids it created.
+/// Three players (P0 caster, P1 and P2 opponents), set up by `table_of`.
 fn table<T>(setup: impl FnOnce(&mut GameScenario) -> T) -> (GameRunner, T) {
-    let mut scenario = GameScenario::new_n_player(3, 42);
+    table_of(GameScenario::new_n_player(3, 42), &[P0, P1, P2], setup)
+}
+
+/// Two teams of two (CR 810.1), set up by `table_of`: P0 (the caster) and its teammate P1 against
+/// the opponents P2 and P3.
+fn two_headed_giant_table<T>(setup: impl FnOnce(&mut GameScenario) -> T) -> (GameRunner, T) {
+    table_of(
+        GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42),
+        &[P0, P1, P2, P3],
+        setup,
+    )
+}
+
+/// `players` seated at `scenario`, P0 in its precombat main phase with `pool()`; `setup` adds the
+/// released card and the permanents around it and returns the ids it created.
+fn table_of<T>(
+    mut scenario: GameScenario,
+    players: &[PlayerId],
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (GameRunner, T) {
     scenario.at_phase(Phase::PreCombatMain);
-    for player in [P0, P1, P2] {
+    for player in players {
         scenario.with_library_top(
-            player,
+            *player,
             &[
                 "Draw 1", "Draw 2", "Draw 3", "Draw 4", "Draw 5", "Draw 6", "Draw 7", "Draw 8",
             ],
@@ -108,9 +129,10 @@ fn answer_prompt(
     r.act(GameAction::ChooseTarget { target }).expect("choose");
 }
 
-/// Answer the target prompts of a spell cast just now until the engine next gives a player
-/// priority (CR 601.2c: a spell's targets are announced as it is cast). Returns the slot
-/// structure of the first prompt, `None` when the spell announced no targets.
+/// Answer the target prompts of a spell cast or an ability activated just now until the engine next
+/// gives a player priority (CR 601.2c, CR 602.2b: targets are announced as the spell is cast or the
+/// ability is activated). Returns the slot structure of the first prompt, `None` when no targets
+/// were announced.
 fn announce(r: &mut GameRunner, picks: &[ObjectId]) -> Option<Vec<Slot>> {
     let mut offered = None;
     for _ in 0..40 {
@@ -138,17 +160,17 @@ fn announce(r: &mut GameRunner, picks: &[ObjectId]) -> Option<Vec<Slot>> {
     panic!("announce: never reached priority");
 }
 
-/// Pass priority until the stack is empty (every player passing in turn resolves the top object),
-/// answering any target prompt a triggered ability puts up on the way (CR 603.3d: a trigger's
-/// targets are chosen as it is put on the stack, after the event). Returns the first target
-/// prompt's slot structure, if there was one.
+/// Pass priority until the stack is empty (every player passing in turn resolves the top object; a
+/// team passes together, CR 805.5b), answering any target prompt a triggered ability puts up on the
+/// way (CR 603.3d: a trigger's targets are chosen as it is put on the stack, after the event).
+/// Returns the first target prompt's slot structure, if there was one.
 fn settle(r: &mut GameRunner, picks: &[ObjectId]) -> Option<Vec<Slot>> {
     let mut offered = None;
     for _ in 0..80 {
         match r.state().waiting_for.clone() {
             WaitingFor::Priority { .. } if r.state().stack.is_empty() => return offered,
             WaitingFor::Priority { .. } => {
-                r.act(GameAction::PassPriority).expect("pass");
+                r.pass_holding_team().expect("pass");
             }
             WaitingFor::TargetSelection {
                 target_slots,
@@ -227,25 +249,23 @@ fn to_next_main_of(r: &mut GameRunner, player: PlayerId) {
     });
 }
 
-/// Assert the announced structure of a per-opponent fan-out: for each `(opponent, eligible)` one
-/// non-optional player slot holding exactly that opponent, then one optional ("up to one") object
-/// slot offering exactly `eligible`.
-fn assert_offers(card: &str, offered: &[Slot], opponents: &[(PlayerId, Vec<ObjectId>)]) {
+/// Assert the announced structure of a per-player fan-out: one player slot and one object slot per
+/// listed seat, and no other seat. For each `(seat, eligible)` the player slot is not optional and
+/// holds exactly that seat, and the object slot is optional ("up to one") and offers exactly
+/// `eligible`.
+fn assert_offers(card: &str, offered: &[Slot], seats: &[(PlayerId, Vec<ObjectId>)]) {
     assert_eq!(
         offered.len(),
-        opponents.len() * 2,
-        "{card}: one player slot and one object slot per opponent, nothing for the caster"
+        seats.len() * 2,
+        "{card}: one player slot and one object slot per listed seat, and no other seat"
     );
-    for (i, (opponent, eligible)) in opponents.iter().enumerate() {
+    for (i, (seat, eligible)) in seats.iter().enumerate() {
         let (header_optional, header) = &offered[2 * i];
-        assert!(
-            !header_optional,
-            "{card}: the opponent slot is not optional"
-        );
+        assert!(!header_optional, "{card}: the player slot is not optional");
         assert_eq!(
             header,
-            &vec![TargetRef::Player(*opponent)],
-            "{card}: slot {} pins the opponent seat",
+            &vec![TargetRef::Player(*seat)],
+            "{card}: slot {} pins the seat",
             2 * i
         );
         let (optional, objects) = &offered[2 * i + 1];
@@ -266,7 +286,7 @@ fn assert_offers(card: &str, offered: &[Slot], opponents: &[(PlayerId, Vec<Objec
         want.sort_unstable();
         assert_eq!(
             got, want,
-            "{card}: opponent {opponent:?}'s slot offers exactly that opponent's eligible permanents"
+            "{card}: seat {seat:?}'s slot offers exactly that seat's eligible permanents"
         );
     }
 }
@@ -974,6 +994,39 @@ fn theorist_may_skip_an_opponent() {
     }
 }
 
+/// CR 102.3: a teammate is not an opponent, so in Two-Headed Giant "for each opponent" announces a
+/// slot for P2 and one for P3 and none for P1, whose creature stays although it was picked.
+#[test]
+fn theorist_offers_no_slot_for_a_teammate_in_two_headed_giant() {
+    let (mut r, (theorist, mine, [p1, p2, p3])) = two_headed_giant_table(|s| {
+        (
+            s.add_real_card(P0, THEORIST, Zone::Hand, db()),
+            s.add_creature(P0, "My Bear", 2, 2).id(),
+            [(P1, "P1"), (P2, "P2"), (P3, "P3")].map(|(player, name)| {
+                (
+                    s.add_creature(player, &format!("{name} Bear"), 2, 2).id(),
+                    s.add_artifact_from_oracle(player, &format!("{name} Trinket"), "")
+                        .id(),
+                )
+            }),
+        )
+    });
+    cast_and_resolve(&mut r, theorist, &[]);
+    let offered = activate_loyalty(&mut r, theorist, -2, &[p1.0, p2.0, p3.1]).expect("targets");
+    assert_offers(
+        THEORIST,
+        &offered,
+        &[(P2, vec![p2.0, p2.1]), (P3, vec![p3.0, p3.1])],
+    );
+    settle(&mut r, &[]);
+    for returned in [p2.0, p3.1] {
+        assert_eq!(zone_of(&r, returned), Zone::Hand);
+    }
+    for kept in [mine, p1.0, p1.1, p2.1, p3.0] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
+}
+
 /// "[+1]: Create a 1/1 blue Illusion creature token."
 #[test]
 fn theorist_plus_one_creates_a_blue_illusion() {
@@ -1035,4 +1088,57 @@ fn theorist_minus_six_counts_the_hand_after_drawing() {
     }
     assert_eq!(power_toughness(&r, seat.p1_a), (2, 2));
     assert_eq!(power_toughness(&r, seat.p2_a), (4, 4));
+}
+
+// ---- Two-Headed Giant, other shapes of the fan-out: a mandatory target per opponent, and "for
+// each player", whose population is wider than the opponents. ----
+
+/// "For each opponent, gain control of target permanent that player controls." There
+/// is no "up to one" here. P1 controls no permanents, but as P0's teammate it is no opponent
+/// (CR 102.3), so the spell asks nothing of it and takes P2's and P3's Bears.
+#[test]
+fn blatant_thievery_ignores_a_teammate_with_no_permanents() {
+    let (mut r, (spell, p2_bear, p3_bear)) = two_headed_giant_table(|s| {
+        (
+            s.add_real_card(P0, "Blatant Thievery", Zone::Hand, db()),
+            s.add_creature(P2, "P2 Bear", 2, 2).id(),
+            s.add_creature(P3, "P3 Bear", 2, 2).id(),
+        )
+    });
+    cast_and_resolve(&mut r, spell, &[p2_bear, p3_bear]);
+    assert_eq!(controller(&r, p2_bear), P0);
+    assert_eq!(controller(&r, p3_bear), P0);
+    assert_eq!(zone_of(&r, spell), Zone::Graveyard, "the sorcery is spent");
+}
+
+/// "When this Vehicle enters, for each player, destroy up to one target creature that player
+/// controls." "For each player" names every player, so P0 and its teammate P1 each get a seat; only
+/// "opponent" is narrowed by CR 102.3.
+#[test]
+fn demonic_junker_still_offers_every_player_in_two_headed_giant() {
+    let card = "Demonic Junker";
+    let (mut r, (junker, p0_bear, p1_bear, p2_bear, p3_bear)) = two_headed_giant_table(|s| {
+        (
+            s.add_real_card(P0, card, Zone::Hand, db()),
+            s.add_creature(P0, "P0 Bear", 2, 2).id(),
+            s.add_creature(P1, "P1 Bear", 2, 2).id(),
+            s.add_creature(P2, "P2 Bear", 2, 2).id(),
+            s.add_creature(P3, "P3 Bear", 2, 2).id(),
+        )
+    });
+    let offered = cast_and_resolve(&mut r, junker, &[p2_bear]).expect("targets");
+    assert_offers(
+        card,
+        &offered,
+        &[
+            (P0, vec![p0_bear]),
+            (P1, vec![p1_bear]),
+            (P2, vec![p2_bear]),
+            (P3, vec![p3_bear]),
+        ],
+    );
+    assert_eq!(zone_of(&r, p2_bear), Zone::Graveyard);
+    for kept in [junker, p0_bear, p1_bear, p3_bear] {
+        assert_eq!(zone_of(&r, kept), Zone::Battlefield);
+    }
 }
