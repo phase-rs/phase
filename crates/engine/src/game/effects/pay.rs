@@ -75,8 +75,8 @@ fn prepare_pay_cost_life_amount(
 /// CR 118.1 + CR 608.2h: the cost of a `PayCost` whose mana base is paid once
 /// per counted object ("pay {1} for each artifact they control"), counted now
 /// for `payer`. `None` when there is no such count: no scale, a base that isn't
-/// mana, or a scale that still carries the unannounced X (CR 107.3f), which is
-/// the payer's to choose.
+/// mana, or a scale that still carries the engine's X for an amount the payer
+/// chooses (CR 107.1c).
 pub(crate) fn counted_payment_cost(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -196,7 +196,7 @@ pub fn resolve(
         // (Thelon's Curse, Magnetic Mountain, Mudslide, Dream Tides), or a printed
         // "for each" count (Overencumbered) when a remembered answer skipped the offer.
         let Some(scaled) = counted_payment_cost(state, ability, payer) else {
-            // CR 107.1c + CR 107.3f + CR 118.1: a scale that still carries the unannounced X
+            // CR 107.1c + CR 118.1: a scale that still carries the engine's internal X
             // ("pay any amount of {R}") is a player-chosen multiplier — offer 0..=max and pay
             // base.scaled(n) on submit (engine_resolution_choices).
             let max = resolution_mana_per_unit_max(state, payer, ability.source_id, base);
