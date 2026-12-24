@@ -31423,10 +31423,9 @@ fn rebound_ability(
 /// CR 608.2c + CR 701.20d: reordering ends disclosure and publishes the
 /// remainder. Count matches now, leaving the comparison at its written step.
 ///
-/// Only the literal-name presence check is frozen: it is the one guard the
-/// parser proves against this reveal-then-place-the-whole-pile shape, and it
-/// refuses every other guard there (`reveal_outcome_unbound`). A count this
-/// binder does not recognize stays live.
+/// Only the literal-name presence check is frozen: it is the check the parser
+/// proves against this reveal-then-place-the-whole-pile shape. Every other
+/// check stays live here.
 fn rebind_placed_reveal_count(
     state: &GameState,
     reveal: &ResolvedAbility,
