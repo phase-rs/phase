@@ -15624,9 +15624,8 @@ pub(crate) fn parse_say_phrase_payment(input: &str) -> OracleResult<'_, (String,
 }
 
 /// CR 118.1 + CR 107.1c + CR 107.3f: the cost named by a `pay ` residue, plus
-/// the resolution-time multiplier when the clause scales that cost, by an
-/// amount the player chooses (`pay any amount of {R}`) or by a count
-/// (`pay {1} for each artifact they control`).
+/// the resolution-time multiplier when the clause scales that cost by an
+/// amount the player chooses (`pay any amount of {R}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PayResidueCost {
     pub(crate) cost: AbilityCost,
@@ -37987,7 +37986,9 @@ mod tests {
     }
 
     /// A clause with no quantity reading (Goblin Polka Band; Feather, Radiant
-    /// Arbiter) leaves the payment unread, and so does an `{X}` cost.
+    /// Arbiter) leaves the payment unread, and so does an `{X}` cost. No card
+    /// prints that; the nearest is War Cadence's unless cost, "pays {X} for each
+    /// blocking creature they control".
     #[test]
     fn pay_mana_symbols_for_each_declines_an_unread_count() {
         for text in [
