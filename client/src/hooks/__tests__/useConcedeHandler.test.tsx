@@ -11,19 +11,33 @@ import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useConcedeHandler } from "../useConcedeHandler";
+import { useExitAfterConcede, useConcedeHandler } from "../useConcedeHandler";
+import * as gameStore from "../../stores/gameStore";
+import { markConceded } from "../../services/gamePersistence";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
 // ---- Mocks -----------------------------------------------------------------
 
-const dispatchMock = vi.fn();
+const dispatchMock = vi.hoisted(() => vi.fn());
+let gameMode: gameStore.GameMode | null = "ai";
+const strictDiscard = vi.fn((...args: unknown[]) => clearGameMock(...args));
 const clearGameMock = vi.fn().mockResolvedValue(undefined);
 const clearPromptOverlayStateMock = vi.fn();
 const recordMatchResultMock = vi.fn();
 const sendMatchConcedeMock = vi.fn();
 const navigateMock = vi.fn();
 let adapterForTest: unknown = { supportsMatchConcede: true, sendMatchConcede: sendMatchConcedeMock };
+
+vi.mock("../../services/gamePersistence", async (original) => ({
+  ...await original<typeof import("../../services/gamePersistence")>(),
+  clearGameStrict: (...args: unknown[]) => strictDiscard(...args),
+}));
+
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../game/dispatch")>()),
+  dispatchAction: dispatchMock,
+}));
 
 vi.mock("../../game/sessionCleanup", () => ({
   clearPromptOverlayState: () => clearPromptOverlayStateMock(),
@@ -38,7 +52,7 @@ vi.mock("../../stores/gameStore", async () => ({
   ...(await vi.importActual<typeof import("../../stores/gameStore")>("../../stores/gameStore")),
   useGameStore: {
     getState: () => ({
-      dispatch: dispatchMock,
+      gameMode,
       adapter: adapterForTest,
     }),
   },
@@ -69,6 +83,8 @@ function wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   dispatchMock.mockReset();
+  gameMode = "ai";
+  strictDiscard.mockReset().mockImplementation((...args: unknown[]) => clearGameMock(...args));
   clearGameMock.mockReset();
   clearGameMock.mockResolvedValue(undefined);
   clearPromptOverlayStateMock.mockReset();
@@ -77,12 +93,13 @@ beforeEach(() => {
   adapterForTest = { supportsMatchConcede: true, sendMatchConcede: sendMatchConcedeMock };
   navigateMock.mockReset();
 
-  dispatchMock.mockResolvedValue([]);
+  dispatchMock.mockResolvedValue(undefined);
   recordMatchResultMock.mockResolvedValue(undefined);
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  localStorage.clear();
   // This suite's seat row moves state on the REAL stores (see its comment), so
   // it has to put both back or every later row concedes as seat 2.
   const { useGameStore: actualGameStore } =
@@ -135,6 +152,60 @@ describe("useConcedeHandler", () => {
     const clearOrder = clearGameMock.mock.invocationCallOrder[0];
     expect(dispatchOrder).toBeLessThan(overlayOrder);
     expect(overlayOrder).toBeLessThan(clearOrder);
+  });
+
+  it("uses the authority predicate even when the mode name stays the same", async () => {
+    gameMode = "local";
+    const authority = vi.spyOn(gameStore, "isAuthorityRemote");
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "authority", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(strictDiscard).toHaveBeenCalledExactlyOnceWith("authority");
+
+    // Simulate moving the authority off-client without changing the mode.
+    authority.mockReturnValue(true);
+    await act(async () => { result.current(); });
+    expect(strictDiscard).toHaveBeenCalledOnce();
+    expect(clearGameMock).toHaveBeenCalledTimes(2);
+    expect(navigateMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not report an exit when cleanup remains unavailable", async () => {
+    clearGameMock.mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "not-cleared", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    expect(clearGameMock).toHaveBeenCalledOnce();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["p2p-join", "native-ai"] as const)("leaves a %s game when strict local discard would fail", async (mode) => {
+    gameMode = mode;
+    strictDiscard.mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "remote-seat", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    expect(strictDiscard).not.toHaveBeenCalled();
+    expect(clearGameMock).toHaveBeenCalledWith("remote-seat");
+    expect(navigateMock).toHaveBeenCalledWith("/");
+  });
+
+  it("drops a deferred result exit when its game changes", async () => {
+    const exit = vi.fn();
+    let release!: () => void;
+    clearGameMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+    markConceded("old-result");
+    const view = renderHook((id) => useExitAfterConcede(id), { initialProps: "old-result", wrapper });
+    view.result.current(exit);
+    expect(clearGameMock).toHaveBeenCalledWith("old-result");
+    view.rerender("replacement");
+    await act(async () => { release(); });
+    expect(exit).not.toHaveBeenCalled();
   });
 
   it("isDraft branch records match loss then clears + navigates to draft resume", async () => {

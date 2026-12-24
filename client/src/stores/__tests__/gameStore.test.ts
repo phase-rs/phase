@@ -13,7 +13,7 @@ import {
   buildStackEntry,
   waitingForFactory,
 } from "../../test/factories/gameStateFactory";
-import { undoLastAction } from "../../game/dispatch";
+import { dispatchAction, undoLastAction } from "../../game/dispatch";
 import type { GameMode } from "../gameStore";
 import {
   canExportAuthoritativeState,
@@ -201,7 +201,7 @@ describe("gameStore", () => {
     adapter.submitAction.mockResolvedValue({ events });
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     const store = useGameStore.getState();
     expect(store.gameState).toEqual(state2);
@@ -228,7 +228,7 @@ describe("gameStore", () => {
       adapter.submitAction.mockResolvedValue({ events: [] });
       act(() => usePreferencesStore.setState({ spellPaymentMode: "manual" }));
 
-      await act(() => useGameStore.getState().dispatch(activation));
+      await act(() => dispatchAction(activation));
 
       expect(adapter.submitAction).toHaveBeenCalledWith(
         {
@@ -245,7 +245,7 @@ describe("gameStore", () => {
       adapter.submitAction.mockResolvedValue({ events: [] });
       act(() => useUiStore.setState({ manualManaOverride: true }));
 
-      await act(() => useGameStore.getState().dispatch(activation));
+      await act(() => dispatchAction(activation));
 
       expect(adapter.submitAction).toHaveBeenCalledWith(
         {
@@ -261,7 +261,7 @@ describe("gameStore", () => {
       await act(() => useGameStore.getState().initGame("test-id", adapter));
       adapter.submitAction.mockResolvedValue({ events: [] });
 
-      await act(() => useGameStore.getState().dispatch(activation));
+      await act(() => dispatchAction(activation));
 
       expect(adapter.submitAction).toHaveBeenCalledWith(activation, 0);
     });
@@ -288,7 +288,7 @@ describe("gameStore", () => {
     };
     adapter.submitAction.mockRejectedValue(actionRejectionError(rejection));
 
-    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).rejects.toMatchObject({
+    await expect(dispatchAction({ type: "PassPriority" })).rejects.toMatchObject({
       rejection,
     });
 
@@ -301,7 +301,7 @@ describe("gameStore", () => {
     second.remove();
   });
 
-  it("silently drops a stale structured rejection from the direct dispatcher", async () => {
+  it("silently drops a stale structured rejection", async () => {
     const state = buildGameState();
     const adapter = buildEngineAdapterMock(state);
     await act(() => useGameStore.getState().initGame("test-id", adapter));
@@ -312,7 +312,7 @@ describe("gameStore", () => {
       related_object_ids: [200],
     }));
 
-    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).resolves.toEqual([]);
+    await expect(dispatchAction({ type: "PassPriority" })).resolves.toBeUndefined();
     expect(useAppNotificationStore.getState().notification).toBeNull();
   });
 
@@ -329,7 +329,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     expect(exportPersistenceState).toHaveBeenCalledOnce();
     expect(exportPersistenceState.mock.invocationCallOrder[0]).toBeLessThan(
@@ -353,7 +353,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    const inFlight = dispatchAction({ type: "PassPriority" });
     // Session turns over mid-capture: replacement adapter and generation.
     const newGame = buildGameState({ turn_number: 9 });
     const replacement = buildEngineAdapterMock(newGame);
@@ -378,7 +378,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    const inFlight = dispatchAction({ type: "PassPriority" });
     // Recovery starts under the same session; its own commit has not happened.
     act(() => useGameStore.setState({
       engineRecoverySession: useGameStore.getState().gameSessionGeneration,
@@ -406,7 +406,7 @@ describe("gameStore", () => {
     });
     await act(() => useGameStore.getState().initGame("test-id", adapter));
 
-    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    const inFlight = dispatchAction({ type: "PassPriority" });
     const newGame = buildGameState({ turn_number: 9 });
     const replacement = buildEngineAdapterMock(newGame);
     act(() => useGameStore.setState({ adapter: replacement, gameSessionGeneration: 999, gameState: newGame }));
@@ -443,7 +443,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(exportPersistenceState).not.toHaveBeenCalled();
@@ -460,7 +460,7 @@ describe("gameStore", () => {
 
     // PlayLand is NOT in UNDOABLE_ACTIONS
     await act(() =>
-      useGameStore.getState().dispatch({ type: "PlayLand", data: { object_id: 10, card_id: 1 } }),
+      dispatchAction({ type: "PlayLand", data: { object_id: 10, card_id: 1 } }),
     );
 
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
@@ -486,7 +486,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
     expect(useGameStore.getState().gameState?.turn_number).toBe(2);
 
     await act(() => undoLastAction());
@@ -509,7 +509,7 @@ describe("gameStore", () => {
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     act(() => undoLastAction());
 
@@ -534,7 +534,7 @@ describe("gameStore", () => {
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(finished);
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
@@ -584,7 +584,7 @@ describe("gameStore", () => {
     for (let i = 1; i < states.length; i++) {
       adapter.getState.mockResolvedValue(states[i]);
       await act(() =>
-        useGameStore.getState().dispatch({ type: "PassPriority" }),
+        dispatchAction({ type: "PassPriority" }),
       );
     }
 
@@ -604,7 +604,7 @@ describe("gameStore", () => {
     act(() => useGameStore.getState().setGameMode("online"));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => dispatchAction({ type: "PassPriority" }));
 
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(exportPersistenceState).not.toHaveBeenCalled();
@@ -693,7 +693,9 @@ describe("resuming local match checkpoints", () => {
     expect(useGameStore.getState().turnCheckpoints).toEqual(
       pruned.map((state) => ({ state, scope: mockLocalPosition(next).scope })),
     );
-    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
+    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith(
+      "match-resume", { state: next }, expect.any(Function), pruned, getLocalGameBinding()!.retirement.signal,
+    );
   });
 });
 
@@ -771,7 +773,7 @@ describe("owned local save versus a physical rejection", () => {
         if (valid) writes(bytes);
         return valid;
       });
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" });
       expect(saveOwnedLocalGame).toHaveBeenCalledOnce();
       const rival = submitLocalMutation(binding, {
         kind: "contest", nowMs: 50, aiPlayers: [], awayPlayers: [], clicks: [],
@@ -818,6 +820,40 @@ describe("proved ordinary local delivery", () => {
     return { adapter, mutate, binding, before: binding.position, initial };
   }
 
+  it("saves each delivered position without materializing trusted state", async () => {
+    const { adapter, mutate, before, initial } = await startOwnedDelivery();
+    const legalResult = await adapter.getLegalActions();
+    const saves = vi.mocked(saveOwnedLocalGame).mockClear();
+    const payloads: string[] = [];
+    let reads = 0;
+    let position = before;
+    for (const revision of [1, 2, 3]) {
+      const after = { ...before, position: `ordinary-${revision}` };
+      const state = { ...initial, rng_seed: revision };
+      const json = JSON.stringify({ state });
+      payloads.push(json);
+      const capture = {
+        kind: "captured" as const, context: after, json,
+        get state() { reads++; return { state }; },
+      };
+      adapter.captureLocalCheckpoint.mockResolvedValueOnce(capture);
+      mutate.mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        const receipt: LocalMutationResult = {
+          kind: "completed", before: position, after,
+          outcome: { status: "applied", result: { events: [], log_entries: [] } },
+          pair: { kind: "read", snapshot: { state, localPosition: after, legalResult, seq: nextSnapshotSeq() } },
+        };
+        admission.settled(receipt);
+        return receipt;
+      });
+      await dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });
+      position = after;
+    }
+    expect(reads).toBe(0);
+    expect(saves.mock.calls.map(([, payload]) => payload)).toEqual(payloads);
+  });
+
   it("refreshes the exact advancing rejection pair without publishing fake sidecars", async () => {
     const { adapter, mutate, before, binding, initial } = await startOwnedDelivery();
     const state = { ...initial, waiting_for: waitingForFactory.priority(1).build() };
@@ -835,13 +871,14 @@ describe("proved ordinary local delivery", () => {
       admission.settled(rejected);
       return rejected;
     });
-    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).rejects.toThrow("Rejected after repair");
+    await expect(dispatchAction({ type: "PassPriority" })).rejects.toThrow("Rejected after repair");
     expect(adapter.getSnapshot).toHaveBeenCalledOnce();
     const current = useGameStore.getState();
     expect(current.localPosition).toEqual(after);
     expect(current.waitingFor).toEqual(state.waiting_for);
     expect(current.eventHistory).toEqual([]);
-    expect(current.logHistory).toEqual([]);
+    // The queue's own failure report is the only line.
+    expect(current.logHistory.map((entry) => entry.category)).toEqual(["Debug"]);
     expect(binding.delivery).toEqual([]);
   });
 
@@ -881,9 +918,157 @@ describe("proved ordinary local delivery", () => {
       kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [] } },
     });
     expect(useGameStore.getState().logHistory).toEqual([]);
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" });
     expect(useGameStore.getState().localPosition).toEqual(final);
     expect(useGameStore.getState().logHistory).toEqual([{ ...firstLog, seq: 40 }, { ...secondLog, seq: 41 }]);
     expect(useGameStore.getState().stateHistory).toEqual([{ ...checkpoint, logSeq: 41 }]);
+  });
+});
+
+describe("the mode a loaded Auto-pass gives back", () => {
+  const onAutoPass = (returns?: string, overrides: Parameters<typeof buildGameState>[0] = {}) =>
+    buildGameState({
+      priority_passing_modes: { 0: "AutoPass" },
+      ...(returns ? { priority_passing_returns: { 0: returns } } : {}),
+      ...overrides,
+    } as Parameters<typeof buildGameState>[0]);
+
+  type Load = (state: ReturnType<typeof buildGameState>) => Promise<unknown>;
+  const loads: [string, Load][] = [
+    ["a new or rejoined game", (state) =>
+      useGameStore.getState().initGame("loaded", buildEngineAdapterMock(state))],
+    ["a resumed local game", (state) => {
+      const adapter = buildEngineAdapterMock(state, {
+        mutateLocal: vi.fn(),
+        resumeLocalGame: async () => ({
+          kind: "installed",
+          result: {
+            snapshot: await adapter.getSnapshot(),
+            presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+            eligible: [],
+            persistence: { kind: "captured", captured: { state } },
+          },
+        }),
+      });
+      return useGameStore.getState().resumeGame("loaded", adapter, { state });
+    }],
+    ["a resumed P2P host", (state) =>
+      useGameStore.getState().resumeP2PHost("loaded", buildEngineAdapterMock(state))],
+    ["a resumed native solo game", (state) =>
+      useGameStore.getState().resumeNativeSolo("loaded", buildEngineAdapterMock(state))],
+  ];
+
+  beforeEach(() => {
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+  });
+
+  it.each(loads)("is the saved preference after loading %s", async (_name, load) => {
+    await act(async () => { await load(onAutoPass("FullControl")); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("replaces a game id written ahead of the board, over another game's retained board", async () => {
+    useGameStore.setState({ gameId: "loaded", gameState: buildGameState() });
+    await act(async () => { await loads[1][1](onAutoPass("FullControl")); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it.each([
+    ["holds no return entry", onAutoPass(), "Standard"],
+    ["holds a value that is not a standing mode", onAutoPass("Nonsense"), "Standard"],
+    ["is not on Auto-pass", buildGameState(), "SkipLowUseWindows"],
+    ["is over", onAutoPass("FullControl", { waiting_for: { type: "GameOver", data: { winner: 0 } } }), "SkipLowUseWindows"],
+  ])("follows a loaded board that %s", async (_name, state, expected) => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    await act(async () => { await loads[3][1](state); });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe(expected);
+  });
+
+  it("leaves a mode picked while the game was loading", async () => {
+    const adapter = buildEngineAdapterMock(onAutoPass("FullControl"), {
+      initialize: vi.fn(async () => {
+        usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows");
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeNativeSolo("loaded", adapter); });
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
+  });
+
+  it("leaves the profile when a resumed save runs itself to the end of the game", async () => {
+    const saved = onAutoPass("FullControl");
+    const over = buildGameState({ waiting_for: { type: "GameOver", data: { winner: 0 } } });
+    const adapter = buildEngineAdapterMock(over, {
+      mutateLocal: vi.fn(),
+      resumeLocalGame: async () => ({
+        kind: "installed",
+        result: {
+          snapshot: await adapter.getSnapshot(),
+          presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+          eligible: [],
+          persistence: { kind: "captured", captured: { state: over } },
+        },
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeGame("loaded", adapter, { state: saved }); });
+
+    expect(useGameStore.getState().gameState?.waiting_for.type).toBe("GameOver");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("leaves a mode picked again while the game was loading", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const adapter = buildEngineAdapterMock(onAutoPass("FullControl"), {
+      initialize: vi.fn(async () => {
+        // Changed and changed back: the value is the one the load began with.
+        const { setPriorityPassingMode } = usePreferencesStore.getState();
+        setPriorityPassingMode("SkipLowUseWindows");
+        setPriorityPassingMode("Standard");
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeNativeSolo("loaded", adapter); });
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("completes the load and keeps the mode when the preference cannot be stored", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === "phase-preferences") throw new DOMException("full", "QuotaExceededError");
+      write(key, value);
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await act(async () => { await loads[1][1](onAutoPass("FullControl")); });
+      expect(warned).toHaveBeenCalled();
+    } finally {
+      full.mockRestore();
+      warned.mockRestore();
+    }
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("is not read again from a later board of the same game", async () => {
+    await act(async () => { await loads[3][1](onAutoPass("FullControl")); });
+    usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows");
+
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot({
+        state: onAutoPass("FullControl"),
+        legalResult: { actions: [], autoPassRecommended: false },
+        seq: nextSnapshotSeq(),
+      });
+    });
+
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
   });
 });

@@ -15,6 +15,7 @@
 use engine::ai_support::candidate_actions;
 use engine::game::ability_utils::assign_targets_in_chain;
 use engine::game::effects::change_targets;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -2017,7 +2018,7 @@ mod intervening_action {
             player,
             GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             },
         )
         .unwrap();
@@ -2141,15 +2142,15 @@ mod intervening_action {
         assert_eq!(runner.state().objects[&mutation_card].zone, Zone::Graveyard);
         assert_eq!(
             (
-                runner.state().objects[&bender].power,
-                runner.state().objects[&bender].toughness
+                runner.state().objects[&bender].power(Reader::Outside),
+                runner.state().objects[&bender].toughness(Reader::Outside)
             ),
             (Some(5), Some(6))
         );
         assert_eq!(
             (
-                runner.state().objects[&drover].power,
-                runner.state().objects[&drover].toughness
+                runner.state().objects[&drover].power(Reader::Outside),
+                runner.state().objects[&drover].toughness(Reader::Outside)
             ),
             (Some(2), Some(2))
         );
@@ -2157,8 +2158,8 @@ mod intervening_action {
         assert_eq!(runner.state().phase, Phase::Upkeep);
         assert_eq!(
             (
-                runner.state().objects[&bender].power,
-                runner.state().objects[&bender].toughness
+                runner.state().objects[&bender].power(Reader::Outside),
+                runner.state().objects[&bender].toughness(Reader::Outside)
             ),
             (Some(1), Some(2))
         );
@@ -2241,7 +2242,7 @@ mod intervening_action {
             assert!(rejected
                 .act(GameAction::TurnFaceUp {
                     object_id: id,
-                    x: 1
+                    x: Some(1)
                 })
                 .is_err());
             priority(&rejected, P2);
@@ -2282,7 +2283,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: seer,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         assert!(
@@ -2351,7 +2352,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let result = runner
@@ -2586,7 +2587,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: hydra,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let check = |runner: &GameRunner| {
@@ -2616,7 +2617,10 @@ mod intervening_action {
         let obj = &runner.state().objects[&hydra];
         assert!(!obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&12));
+        assert_eq!(
+            obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+            Some(&12)
+        );
         assert!(construction_recipient(&runner).is_none());
         pass(&mut runner, P1);
         priority(&runner, P0);

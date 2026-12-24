@@ -13,6 +13,7 @@
 //! `AtomicCards.json` 5.3.0+20261123) and driven through the real cast,
 //! activation and trigger pipeline.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -76,7 +77,7 @@ fn damage_to_p1(events: &[GameEvent]) -> Vec<u32> {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -84,7 +85,7 @@ fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn counters_of(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -109,7 +110,6 @@ fn pin(runner: &mut GameRunner, outcomes: &[bool]) {
     let seed = seed_for(outcomes);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -117,7 +117,7 @@ fn flips(events: &[GameEvent]) -> Vec<(PlayerId, bool)> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+            GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
             _ => None,
         })
         .collect()

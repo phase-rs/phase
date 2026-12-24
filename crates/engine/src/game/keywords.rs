@@ -15,6 +15,7 @@ use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
     GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
     ProtectionColorSet, ProtectionColorlessness, ProtectionPlayerScope, ProtectionTarget,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
@@ -402,6 +403,26 @@ pub fn effective_suspend_cost(state: &GameState, object_id: ObjectId) -> Option<
     }
 }
 
+/// CR 107.3 + CR 702.62a: the lowest X an object's "Suspend X—[cost]" lets a player
+/// choose ("X can't be 0."), when `paid` is that suspend cost.
+pub(super) fn effective_suspend_x_floor(
+    state: &GameState,
+    object_id: ObjectId,
+    paid: &ManaCost,
+) -> Option<u32> {
+    let Keyword::Suspend { count, cost } =
+        effective_keyword_for_object(state, object_id, KeywordKind::Suspend)?
+    else {
+        return None;
+    };
+    match count {
+        SuspendCount::X { min } => {
+            (resolve_keyword_mana_cost(state, object_id, &cost) == *paid).then_some(min)
+        }
+        SuspendCount::Fixed(_) => None,
+    }
+}
+
 /// CR 118.9 + CR 702.62a: Single authority for
 /// `AbilityCost::KeywordCostOfCastSpell`. Maps a keyword kind whose alternative
 /// cost is a single `ManaCost` to that cost on `object_id`. Returns `None` for
@@ -626,7 +647,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
     incoming: T,
     keyword_of: impl Fn(&T) -> &Keyword,
     redundant: RedundantGrant,
-) {
+) -> bool {
     let keyword = keyword_of(&incoming);
     match keyword.grant_policy() {
         KeywordGrantPolicy::Accumulate => {}
@@ -640,7 +661,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
                 .position(|entry| keyword_of(entry) == keyword)
             {
                 match redundant {
-                    RedundantGrant::KeepEarlier => return,
+                    RedundantGrant::KeepEarlier => return false,
                     RedundantGrant::KeepLater => {
                         entries.remove(index);
                     }
@@ -649,6 +670,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
         }
     }
     entries.push(incoming);
+    true
 }
 
 /// CR 601.2f + CR 118.9c: Single authority for concretizing a granted keyword's
@@ -1077,6 +1099,11 @@ impl ProtectionSourceRef<'_> {
 
     pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
+            // CR 601.2a + CR 709.3a: An announced spell presents its stack
+            // characteristics while the engine retains the stored zone for payment.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                object.with_effective_colors_in_zone(Zone::Stack, read)
+            }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
             Self::Lki(lki) => read(&lki.colors),
@@ -1107,6 +1134,11 @@ impl ProtectionSourceRef<'_> {
     /// captured value of a departed one. `None` when neither is known.
     pub(crate) fn mana_value(&self) -> Option<u32> {
         match self {
+            // CR 601.2a + CR 709.3a: Match the spell before and after payment
+            // using the same characteristic rules.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                Some(object.spell_mana_value())
+            }
             Self::Live(object) => Some(object.effective_mana_value()),
             Self::Lki(lki) => Some(lki.mana_value),
             Self::NameOnly => None,
@@ -1941,9 +1973,9 @@ fn protection_prop_matches(
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -2076,11 +2108,26 @@ pub fn activate_ninjutsu(
     // CR 702.61a + CR 702.61b: while a spell with split second is on the stack, players can't
     // activate abilities that aren't mana abilities. CR 702.49a: ninjutsu (and every
     // ninjutsu-family variant routed here) is an activated ability that isn't a mana ability.
-    if stack_has_split_second(state) {
-        return Err(
-            "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
-                .to_string(),
-        );
+    // CR 602.5: time-scoped `CantActivateDuring` statics prohibit it too.
+    match super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        ninjutsu_obj_id,
+        stack_has_split_second(state),
+    ) {
+        None => {}
+        Some(super::casting::NonManaKeywordActivationBlock::SplitSecond) => {
+            return Err(
+                "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
+                    .to_string(),
+            );
+        }
+        Some(super::casting::NonManaKeywordActivationBlock::CantActivateDuring) => {
+            return Err(
+                "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                    .to_string(),
+            );
+        }
     }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
@@ -2333,9 +2380,11 @@ pub(crate) fn finish_ninjutsu_entry(
         // CR 702.49: Track which alt-cost variant was paid this turn on the
         // cast-variant-paid tag (placement + tapped + summoning sickness is
         // delegated to the shared helper).
-        if let Some(obj) = state.objects.get_mut(&ninjutsu_obj_id) {
-            obj.cast_variant_paid = Some((cast_variant, state.turn_number));
-        }
+        crate::game::engine_replacement::stamp_cast_variant_paid(
+            state,
+            ninjutsu_obj_id,
+            cast_variant,
+        );
 
         // CR 702.49c: Place onto combat.attackers alongside the returned creature's
         // defender WITHOUT firing AttackersDeclared (no "whenever ~ attacks" triggers).
@@ -2483,15 +2532,27 @@ pub fn ninjutsu_family_activatable_sources(
 
 /// Enumerates the Priority holder's finite Ninjutsu-family primers through the
 /// existing source, timing, cost, and return-creature authorities.
+/// `split_second_active` is this window's [`stack_has_split_second`].
 pub(in crate::game) fn priority_ninjutsu_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> Vec<PriorityNinjutsuAnnouncement> {
     let player = principal.semantic_holder();
     ninjutsu_family_activatable_sources(state, player)
         .into_iter()
         .filter_map(|(ninjutsu_object_id, _, variant, cost)| {
+            // CR 702.49a + CR 602.5 + CR 702.61a: Omit announcements when split second or a
+            // `CantActivateDuring` static blocks this non-mana activation so preflight agrees
+            // with `activate_ninjutsu`.
             (ninjutsu_timing_ok(&state.phase, &variant)
+                && crate::game::casting::non_mana_keyword_activation_block_reason(
+                    state,
+                    player,
+                    ninjutsu_object_id,
+                    split_second_active,
+                )
+                .is_none()
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
                     state,
                     player,
@@ -2514,6 +2575,7 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::ai_support::legal_actions;
@@ -3898,8 +3960,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.tapped = true;
             obj.entered_battlefield_turn = Some(1); // no summoning sickness
         }
@@ -3923,8 +3985,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
                 generic: 1,
                 shards: vec![ManaCostShard::Blue],
@@ -3962,7 +4024,8 @@ mod tests {
             .expect("an active-team priority holder has a principal");
 
         assert_eq!(
-            priority_ninjutsu_announcements(&state, &principal).len(),
+            priority_ninjutsu_announcements(&state, &principal, stack_has_split_second(&state))
+                .len(),
             1,
             "a teammate of the active player may take ninjutsu during the team's priority"
         );
@@ -4096,8 +4159,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         {
@@ -4176,8 +4239,16 @@ mod tests {
             "ninja must be placed attacking after copy + ninjutsu placement complete"
         );
         let ninja = &state.objects[&ninja_id];
-        assert_eq!(ninja.power, Some(4), "ninja must copy Bear's power");
-        assert_eq!(ninja.toughness, Some(4), "ninja must copy Bear's toughness");
+        assert_eq!(
+            ninja.power(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's power"
+        );
+        assert_eq!(
+            ninja.toughness(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's toughness"
+        );
         assert!(
             ninja.card_types.subtypes.iter().any(|s| s == "Ninja"),
             "copy exception must retain Ninja subtype"
@@ -4570,7 +4641,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -4724,10 +4795,10 @@ mod typed_protection_quality_tests {
         LKISnapshot {
             name: "Departed".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -4738,7 +4809,7 @@ mod typed_protection_quality_tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

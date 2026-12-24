@@ -140,6 +140,7 @@ mod tests {
             reads_chosen_group: None,
             linked_exile_role: None,
             declares_return_result: None,
+            instruction_card_type: None,
             reads_return_result: None,
             detached_remainder: crate::types::ability::DetachedRemainder::NoProducer,
             effect: Effect::GrantExtraLoyaltyActivations {
@@ -176,6 +177,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,

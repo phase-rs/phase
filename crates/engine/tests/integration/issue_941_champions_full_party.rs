@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/941
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TargetFilter, TriggerCondition};
@@ -112,8 +113,8 @@ fn champions_full_party_pumps_all_attacking_creatures() {
             .objects
             .get(&attacker)
             .expect("attacker exists");
-        let power = obj.power.unwrap_or(0);
-        let toughness = obj.toughness.unwrap_or(0);
+        let power = obj.power(Reader::Outside).unwrap_or(0);
+        let toughness = obj.toughness(Reader::Outside).unwrap_or(0);
         assert_eq!(
             (power, toughness),
             (5, 5),

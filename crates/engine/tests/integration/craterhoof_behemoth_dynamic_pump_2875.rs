@@ -12,6 +12,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::AbilityKind;
@@ -44,14 +45,14 @@ fn craterhoof_pump_scales_with_creatures_you_control() {
     for id in &ids {
         let obj = &runner.state().objects[id];
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(5),
             "each creature gets +3/+3 (3 creatures you control), not +0/+0"
         );
-        assert_eq!(obj.toughness, Some(5));
+        assert_eq!(obj.toughness(Reader::Outside), Some(5));
     }
 
     let obj = &runner.state().objects[&opponent_creature];
-    assert_eq!(obj.power, Some(2));
-    assert_eq!(obj.toughness, Some(2));
+    assert_eq!(obj.power(Reader::Outside), Some(2));
+    assert_eq!(obj.toughness(Reader::Outside), Some(2));
 }

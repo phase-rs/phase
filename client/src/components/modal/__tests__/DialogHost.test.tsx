@@ -444,4 +444,23 @@ describe("DialogHost", () => {
     expect(wrapper?.className ?? "").toMatch(/fixed/);
     expect(wrapper?.style.pointerEvents).toBe("none");
   });
+
+  it("keeps the entry-blocking attacker choice click-through so board picks reach the board", () => {
+    // CR 509.4: the chooser clicks an attacker on the battlefield; a host-wrapped
+    // overlay would swallow the board click and the prompt would dead-end.
+    const waitingFor: WaitingFor = {
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    };
+    expect(isClickThroughWaitingFor(waitingFor)).toBe(true);
+
+    setWaitingFor(waitingFor);
+    const { container } = render(
+      <DialogHost>
+        <div data-testid="child" />
+      </DialogHost>,
+    );
+    const wrapper = container.firstElementChild as HTMLElement | null;
+    expect(wrapper?.style.pointerEvents).toBe("none");
+  });
 });

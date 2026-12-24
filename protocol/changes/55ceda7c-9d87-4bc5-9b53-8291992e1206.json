@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A conjure event says who may learn which card it created. An older peer ignores the field; an event without it is shown to nobody."
+}

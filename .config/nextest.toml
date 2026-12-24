@@ -15,8 +15,16 @@ fail-fast = false
 # .github/workflows/ci.yml). This profile adds two CI-appropriate behaviors:
 #   - fail-fast = false: a shard reports every failure, not just the first one.
 #   - slow-timeout: warn on any test running past 60s and hard-kill it after
-#     4 periods (240s) as a runaway/hang guard. Every legitimate test
-#     finishes well inside that.
+#     4 periods (240s) as a runaway/hang guard. The override below reserves all
+#     test slots for coin-flip seeds 9 and 12.
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+# The coin-flip draw on seeds 9 and 12 is one engine run of several minutes under
+# parallel load (it re-runs a proof of about 70 replays over and over before it
+# declares the draw), and no split can shorten it. Each runs with the runner to itself, so the 240s guard
+# above stays as it is. Drop this once the engine proves that loop more cheaply.
+[[profile.ci.overrides]]
+filter = "test(/^mandatory_loop_draws::a_coin_flip_no_player_can_stop_is_a_draw_on_seed_(9|12)$/)"
+threads-required = "num-test-threads"

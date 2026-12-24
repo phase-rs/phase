@@ -30,6 +30,7 @@ vi.mock("../../../hooks/useCardImage.ts", async (importOriginal) => ({
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 
@@ -103,10 +104,12 @@ function renderBoard() {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: new Set(),
         committedAttackerIds: new Set(),
+        committedBlockerIds: new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings: true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: new Set(),
@@ -183,6 +186,13 @@ describe("flight surface anchors", () => {
     expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("");
 
     act(() => useAnimationStore.getState().veilFlight(R));
+
+    // The representative's own flight leaves the tile its surviving members share visible.
+    expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("");
+
+    act(() => {
+      for (const id of GROUP_IDS) useAnimationStore.getState().veilFlight(id);
+    });
 
     expect(only(container, ANCHORS.groupRepresentative).style.visibility).toBe("hidden");
   });

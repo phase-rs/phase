@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "ピックの制限時間",
+    "review": "レビューの制限時間",
     "seconds": "{{count}}秒"
   },
   "pickStatus": {
@@ -187,7 +188,7 @@
     "scaleReset": "パックの表示倍率をリセット",
     "scaleIncrease": "パック表示を拡大",
     "pickToDeck": "{{card}}を選んでデッキへ",
-    "pickToSideboard": "{{card}}を選んでサイドボードへ"
+    "pickToSideboard": "{{card}}を選んでカードプールへ"
   },
   "sealedOpening": {
     "title": "シールドのパックを開封",
@@ -250,6 +251,7 @@
     }
   },
   "workspace": {
+    "deckBar": "デッキ（{{count}}）",
     "locked": "ピック処理中です。",
     "shell": {
       "label": "デッキ構築エリア",
@@ -274,20 +276,20 @@
       "deck_few": "デッキ（{{count}}枚）",
       "deck_many": "デッキ（{{count}}枚）",
       "deck_other": "デッキ（{{count}}枚）",
-      "sideboard_one": "サイドボード（{{count}}枚）",
-      "sideboard_few": "サイドボード（{{count}}枚）",
-      "sideboard_many": "サイドボード（{{count}}枚）",
-      "sideboard_other": "サイドボード（{{count}}枚）"
+      "sideboard_one": "カードプール（{{count}}枚）",
+      "sideboard_few": "カードプール（{{count}}枚）",
+      "sideboard_many": "カードプール（{{count}}枚）",
+      "sideboard_other": "カードプール（{{count}}枚）"
     },
     "empty": {
-      "sideboard": "サイドボードにカードはありません"
+      "sideboard": "カードプールにカードはありません"
     },
     "sideboard": {
-      "expand_one": "サイドボードを表示（{{count}}枚）",
-      "expand_few": "サイドボードを表示（{{count}}枚）",
-      "expand_many": "サイドボードを表示（{{count}}枚）",
-      "expand_other": "サイドボードを表示（{{count}}枚）",
-      "collapse": "サイドボードを隠す"
+      "expand_one": "カードプールを表示（{{count}}枚）",
+      "expand_few": "カードプールを表示（{{count}}枚）",
+      "expand_many": "カードプールを表示（{{count}}枚）",
+      "expand_other": "カードプールを表示（{{count}}枚）",
+      "collapse": "カードプールを隠す"
     },
     "pool": {
       "label": "カードプール",
@@ -303,14 +305,14 @@
         "deck_few": "デッキ（{{count}}）",
         "deck_many": "デッキ（{{count}}）",
         "deck_other": "デッキ（{{count}}）",
-        "sideboard_one": "サイドボード（{{count}}）",
-        "sideboard_few": "サイドボード（{{count}}）",
-        "sideboard_many": "サイドボード（{{count}}）",
-        "sideboard_other": "サイドボード（{{count}}）"
+        "sideboard_one": "カードプール（{{count}}）",
+        "sideboard_few": "カードプール（{{count}}）",
+        "sideboard_many": "カードプール（{{count}}）",
+        "sideboard_other": "カードプール（{{count}}）"
       }
     },
     "compact": {
-      "sideboardRegion": "コンパクトなサイドボード"
+      "sideboardRegion": "コンパクトなカードプール"
     },
     "toolbar": {
       "label": "ボードの配置"
@@ -320,9 +322,54 @@
       "columns": "列",
       "maxPerRow": "1行の最大列数",
       "decreaseMaxPerRow": "1行の最大列数を減らす",
-      "increaseMaxPerRow": "1行の最大列数を増やす"
+      "increaseMaxPerRow": "1行の最大列数を増やす",
+      "sort": "並べ替え"
+    },
+    "builderLayout": {
+      "label": "配置",
+      "rail": "デッキ列",
+      "boards": "ボード",
+      "columns": "列",
+      "stacks": "スタック",
+      "list": "リスト",
+      "inspector": "インスペクター",
+      "settings": "配置の設定"
+    },
+    "inspector": {
+      "rail": "カードとデッキ",
+      "stats": "統計",
+      "empty": "カードにカーソルを合わせるかフォーカスすると表示されます。"
+    },
+    "phoneLayout": {
+      "tabs": "タブ",
+      "drawer": "ドロワー"
+    },
+    "drawer": {
+      "label": "デッキ",
+      "view": "デッキを見る",
+      "done": "完了"
+    },
+    "stacks": {
+      "rail": "デッキの概要",
+      "otherLands": "その他の土地"
+    },
+    "filters": {
+      "label": "フィルター",
+      "search": "カード名を検索",
+      "colors": "色",
+      "types": "タイプ",
+      "rarities": "レアリティ",
+      "min": "マナ総量の最小値",
+      "max": "マナ総量の最大値",
+      "showing": "{{total}} 枚中 {{shown}} 枚を表示",
+      "reset": "リセット",
+      "sevenPlus": "7+"
     },
     "sort": {
+      "thenOrderBy": "次に並べ替え",
+      "swap": "グループ化と並べ替えを入れ替え",
+      "name": "名前",
+      "none": "なし",
       "label": "グループ分け",
       "group": "グループ分け",
       "cmc": "マナ総量",
@@ -362,7 +409,7 @@
     },
     "zone": {
       "deck": "デッキ",
-      "sideboard": "サイドボード"
+      "sideboard": "カードプール"
     },
     "drop": {
       "zone": "この領域にドロップ",
@@ -380,6 +427,7 @@
     },
     "announcement": {
       "moved": "{{card}}を{{zone}}の列{{column}}、位置{{position}}に移動しました。",
+      "movedToSurface": "{{card}}を{{zone}}（{{surface}}）に移動しました。",
       "columnRemoved": "列{{column}}を削除し、ボードを再配置しました。"
     }
   },
@@ -393,6 +441,25 @@
     "versus": "対"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "クリーチャー",
+      "spells": "クリーチャー以外の呪文",
+      "lands": "土地"
+    },
+    "clearDeck": "デッキを空にする",
+    "undoClear": "元に戻す",
+    "basicLandsCount_one": "基本土地（{{count}}）",
+    "returnedToPool_one": "{{count}}枚をカードプールに戻しました",
+    "removedAdditions_one": "追加したカードを{{count}}枚削除しました",
+    "basicLandsCount_few": "基本土地（{{count}}）",
+    "returnedToPool_few": "{{count}}枚をカードプールに戻しました",
+    "removedAdditions_few": "追加したカードを{{count}}枚削除しました",
+    "basicLandsCount_many": "基本土地（{{count}}）",
+    "returnedToPool_many": "{{count}}枚をカードプールに戻しました",
+    "removedAdditions_many": "追加したカードを{{count}}枚削除しました",
+    "basicLandsCount_other": "基本土地（{{count}}）",
+    "returnedToPool_other": "{{count}}枚をカードプールに戻しました",
+    "removedAdditions_other": "追加したカードを{{count}}枚削除しました",
     "poolHeading": "カードプール（{{count}}）",
     "searchPool": "カードプールを検索…",
     "allAdded": "すべてのカードをデッキに追加しました。",
@@ -442,6 +509,15 @@
     "setCompanion": "相棒に設定",
     "compatibilityPending": "デッキの適合性を確認中…",
     "compatibilityUnavailable": "現在デッキの適合性を確認できません。提出前にもう一度お試しください。",
+    "statisticsPending": "デッキの統計を読み込んでいます…",
+    "statisticsUnavailable": "現在デッキの統計を表示できません — 一部のカードを識別できませんでした。",
+    "addCards": "カードを追加",
+    "cards": "カード",
+    "queueReduced": "追加できる枚数が減ったため、選択を減らしました。確認してからもう一度追加してください。",
+    "queueRefused": "一部のカードを追加できませんでした。残りは選択されたままです。",
+    "cardDetailsPending": "カード情報を読み込んでいます — それまで冠雪の基本土地は他と一緒に表示されます。",
+    "cardDataUnavailable": "カード情報を読み込めなかったため、デッキの統計とクリアは使えません。",
+    "retryCardData": "再試行",
     "grantedFiller": "カードプールには{{name}}も最大{{maximum}}枚含まれます。統率者としてのみ使用できます。"
   },
   "landing": {
@@ -477,6 +553,8 @@
     "guestPodInProgress": "参加した卓に再接続できます",
     "podLabel": "{{kind}}の卓",
     "guestPodLabel": "ドラフト卓",
+    "serverPodInProgress": "サーバーでのドラフトが進行中",
+    "serverPodLabel": "サーバー卓",
     "seatCount_one": "{{count}}席",
     "seatCount_few": "{{count}}席",
     "seatCount_many": "{{count}}席",
@@ -737,6 +815,9 @@
     "incompatible": "このドラフトはお使いのプロトコルバージョンと互換性がありません。",
     "unreadable": "この保存されたドラフトは読み込めないため、再開できません。",
     "recoverySave": "ドラフトの復帰情報を保存できませんでした",
+    "selectSetFirst": "先にセットを選択してください。",
+    "displayNameRequired": "表示名を入力してください。",
+    "roomCodeRequired": "ルームコードを入力してください。",
     "retry": "再接続を試す"
   },
   "spectator": {

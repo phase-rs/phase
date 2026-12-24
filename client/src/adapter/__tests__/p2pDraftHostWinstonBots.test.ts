@@ -5,6 +5,12 @@ const { clearDraftHostSession, saveDraftHostSession } = vi.hoisted(() => ({
   saveDraftHostSession: vi.fn<(id: string, session: unknown) => Promise<void>>(async () => {}),
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
   saveDraftHostSession,
@@ -75,7 +81,7 @@ describe("P2PDraftHost Winston bot seats", () => {
     const createMultiplayerDraft = vi.fn(
       async (_pool: unknown, _seats: MultiplayerSeatDescriptor[]) => {},
     );
-    const loadCardDatabase = vi.fn(async (_json: string) => 0);
+    const loadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => (kind === "Winston" ? WINSTON_PROCEDURE : PREMIER_PROCEDURE)),
       createMultiplayerDraft,
@@ -109,7 +115,7 @@ describe("P2PDraftHost Winston bot seats", () => {
     expect(seats.filter((seat) => seat.type === "Bot")).toHaveLength(1);
 
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(loadCardDatabase).toHaveBeenCalledWith("CARD-DATA");
+    expect(new TextDecoder().decode(loadCardDatabase.mock.lastCall![0])).toBe("CARD-DATA");
     // BEFORE the session exists: `create_multiplayer_draft` deals the piles,
     // and the first bot turn can follow immediately.
     expect(loadCardDatabase.mock.invocationCallOrder[0])
@@ -474,7 +480,7 @@ describe("P2PDraftHost Winston bot seats", () => {
 
     expect(privateAdapter.replaceSeatWithBot).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(privateAdapter.loadCardDatabase).toHaveBeenCalledWith("CARD-DATA");
+    expect(new TextDecoder().decode(privateAdapter.loadCardDatabase.mock.lastCall![0])).toBe("CARD-DATA");
     expect(resolveSharedStackBotTurns).toHaveBeenCalledOnce();
   });
 
@@ -596,7 +602,7 @@ describe("P2PDraftHost Winston restore", () => {
     });
     const draftProcedure = vi.fn(async () =>
       (kind === "Winston" ? WINSTON_PROCEDURE : PREMIER_PROCEDURE));
-    const loadCardDatabase = vi.fn(async (_json: string) => 0);
+    const loadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
     const adapter = {
       draftProcedure,
       loadCardDatabase,
@@ -700,7 +706,7 @@ describe("P2PDraftHost Winston restore", () => {
     await host.restoreFromPersisted(persistedWinstonSession());
 
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(loadCardDatabase).toHaveBeenCalledWith("CARD-DATA");
+    expect(new TextDecoder().decode(loadCardDatabase.mock.lastCall![0])).toBe("CARD-DATA");
   });
 
   /**
@@ -843,5 +849,268 @@ describe("P2PDraftHost Winston restore", () => {
     // function of the kind and format, both immutable for this host.
     await host.initialize();
     expect(draftProcedure).toHaveBeenCalledOnce();
+  });
+});
+
+/**
+ * A Winston decision, resume or replacement whose save failed: once storage
+ * heals, the host performs the bot turn the transition's success path would
+ * have performed, once, and never while the pod is paused.
+ */
+describe("P2PDraftHost Winston heal continuation", () => {
+  const WINSTON_PROCEDURE = draftProcedureFixture({
+    pod_size: 2,
+    human_seats: 2,
+    min_pod_size: 2,
+    max_pod_size: 4,
+    allowed_pod_sizes: [2, 3, 4],
+    distribution: { SharedStackPiles: { pile_count: 3 } },
+  });
+
+  const originalFetch = globalThis.fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock = vi.fn(async () => new Response("CARD-DATA", { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    saveDraftHostSession.mockReset();
+    saveDraftHostSession.mockResolvedValue(undefined);
+  });
+
+  function sharedStackView(activeSeat: number, seatOneBot: boolean): DraftPlayerView {
+    return {
+      status: "Drafting",
+      kind: "Winston",
+      pool: [],
+      current_pack: null,
+      required_pick_count: 0,
+      draft_effects: [],
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true,
+          has_submitted_deck: false, pick_status: "Pending", active_pack_count: 0, drafted_card_count: 0,
+          face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Guest", is_bot: seatOneBot, connected: true,
+          has_submitted_deck: false, pick_status: "Pending", active_pack_count: 0, drafted_card_count: 0,
+          face_up_draft_cards: [] },
+      ],
+      pick_number: 0,
+      shared_stack: {
+        main_stack_remaining: 11,
+        total_cards: 20,
+        active_seat: activeSeat,
+        active_pile: 0,
+        piles: [],
+        decisions: 5,
+        history: [],
+        forced_draw: null,
+      },
+    } as unknown as DraftPlayerView;
+  }
+
+  /**
+   * A started Winston pod of the host and seat 1. The engine fake keeps whose
+   * turn it is: the host's decision passes it to seat 1, and the bot turn loop
+   * moves only while a bot holds it, handing it back (as the engine's loop
+   * does) and logging the move in `applied`.
+   */
+  async function sharedStackPod(podPolicy: "Casual" | "Competitive", { seatOneBot = true } = {}) {
+    vi.useFakeTimers();
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      () => () => {},
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Winston",
+      2,
+      "Host",
+      "Swiss",
+      podPolicy,
+      podPolicy === "Competitive" ? 60_000 : undefined,
+      "winston-heal-pod",
+      "ABCDE",
+    );
+    const engine = { activeSeat: 0, seatOneBot };
+    const applied: number[] = [];
+    const view = () => sharedStackView(engine.activeSeat, engine.seatOneBot);
+    const resolveSharedStackBotTurns = vi.fn(async () => {
+      if (engine.activeSeat !== 1 || !engine.seatOneBot) return [];
+      engine.activeSeat = 0;
+      applied.push(1);
+      return [{ SharedStackDecisionApplied: { seat: 1 } }];
+    });
+    const adapter: Record<string, ReturnType<typeof vi.fn>> = {
+      draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      createMultiplayerDraft: vi.fn(async () => {}),
+      loadCardDatabase: vi.fn(async () => 0),
+      exportSession: vi.fn(async () => "{}"),
+      allPicksSubmitted: vi.fn(async () => false),
+      getViewForSeat: vi.fn(async () => view()),
+      submitSharedStackDecisionForSeat: vi.fn(async () => {
+        engine.activeSeat = 1;
+        return view();
+      }),
+      replaceSeatWithBot: vi.fn(async () => {
+        engine.seatOneBot = true;
+        return view();
+      }),
+      resolveSharedStackBotTurns,
+    };
+    (host as unknown as { adapter: unknown }).adapter = adapter;
+    const events: string[] = [];
+    host.onEvent((event) => { events.push(event.type); });
+    await host.initialize();
+    await host.startDraft(seatOneBot);
+    const privateHost = host as unknown as {
+      mutationQueue: Promise<void>;
+      resultState: { kind: string };
+      pendingSharedStackPostSave: boolean;
+      timerContext: string | null;
+      timerInterval: ReturnType<typeof setInterval> | null;
+    };
+    await settle(privateHost);
+    resolveSharedStackBotTurns.mockClear();
+    saveDraftHostSession.mockClear();
+    fetchMock.mockClear();
+    applied.length = 0;
+    events.length = 0;
+    return { host, adapter, engine, applied, events, resolveSharedStackBotTurns, privateHost };
+  }
+
+  async function settle(privateHost: { mutationQueue: Promise<void> }): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+      await privateHost.mutationQueue;
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  }
+
+  /** The host's own durability retry, with no player action and no view read. */
+  async function heal(privateHost: { mutationQueue: Promise<void> }): Promise<void> {
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle(privateHost);
+  }
+
+  const viewsOf = (events: string[]) => events.filter((type) => type === "viewUpdated").length;
+
+  async function decide(podPolicy: "Casual" | "Competitive", failedSave: boolean) {
+    const pod = await sharedStackPod(podPolicy);
+    if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("decision save failed"));
+    await pod.host.submitHostSharedStackDecision(0, "Take").catch(() => {});
+    if (failedSave) {
+      // Reach guard: the decision committed and its bot turn is still owed.
+      expect(pod.privateHost.pendingSharedStackPostSave).toBe(true);
+      expect(pod.resolveSharedStackBotTurns).not.toHaveBeenCalled();
+    }
+    await heal(pod.privateHost);
+    return pod;
+  }
+
+  it("heals a decision whose save failed into the bot turn and views of the same decision with no failure", async () => {
+    const control = await decide("Casual", false);
+    const expected = {
+      drives: control.resolveSharedStackBotTurns.mock.calls.length,
+      applied: [...control.applied],
+      views: viewsOf(control.events),
+    };
+    await control.host.dispose();
+    expect(expected.applied).toEqual([1]);
+
+    const healed = await decide("Casual", true);
+    expect(healed.privateHost.resultState.kind).toBe("clean");
+    expect(healed.resolveSharedStackBotTurns).toHaveBeenCalledTimes(expected.drives);
+    expect(healed.applied).toEqual(expected.applied);
+    expect(viewsOf(healed.events)).toBe(expected.views);
+    expect(healed.privateHost.pendingSharedStackPostSave).toBe(false);
+    await healed.host.dispose();
+  });
+
+  async function resume(holder: "bot" | "human", failedSave: boolean) {
+    const pod = await sharedStackPod("Casual");
+    pod.host.requestPause();
+    await settle(pod.privateHost);
+    // The engine's turn while paused: a bot left holding it, or the host.
+    if (holder === "bot") pod.engine.activeSeat = 1;
+    const viewsBefore = viewsOf(pod.events);
+    if (failedSave) saveDraftHostSession.mockRejectedValueOnce(new Error("resume save failed"));
+    pod.host.requestResume();
+    await settle(pod.privateHost);
+    if (failedSave) expect(pod.resolveSharedStackBotTurns).not.toHaveBeenCalled();
+    await heal(pod.privateHost);
+    return { ...pod, views: viewsOf(pod.events) - viewsBefore };
+  }
+
+  it.each(["bot", "human"] as const)(
+    "heals a resume whose save failed into the bot moves of the same resume with no failure (the %s holds the turn)",
+    async (holder) => {
+      const control = await resume(holder, false);
+      const expected = { applied: [...control.applied], views: control.views };
+      await control.host.dispose();
+      expect(expected.views).toBe(1);
+
+      const healed = await resume(holder, true);
+      expect(healed.privateHost.resultState.kind).toBe("clean");
+      expect(healed.host.isPaused).toBe(false);
+      expect(healed.applied).toEqual(expected.applied);
+      expect(healed.resolveSharedStackBotTurns).toHaveBeenCalledTimes(healed.applied.length);
+      // The heal delivers the committed resume's own views, as it always has;
+      // a bot move then publishes its own.
+      expect(healed.views).toBe(holder === "bot" ? 2 : 1);
+      await healed.host.dispose();
+    },
+  );
+
+  it.each(["Casual", "Competitive"] as const)(
+    "moves no turn and arms no clock for a %s decision healed while paused, until the resume",
+    async (podPolicy) => {
+      const pod = await sharedStackPod(podPolicy);
+      saveDraftHostSession.mockRejectedValueOnce(new Error("decision save failed"));
+      await pod.host.submitHostSharedStackDecision(0, "Take").catch(() => {});
+      pod.host.requestPause();
+      await settle(pod.privateHost);
+      await heal(pod.privateHost);
+      expect(pod.privateHost.resultState.kind).toBe("clean");
+      expect(pod.host.isPaused).toBe(true);
+      expect(pod.applied).toEqual([]);
+      expect(pod.privateHost.pendingSharedStackPostSave).toBe(true);
+      expect(pod.privateHost.timerContext).toBeNull();
+      expect(pod.privateHost.timerInterval).toBeNull();
+
+      pod.host.requestResume();
+      await settle(pod.privateHost);
+      expect(pod.host.isPaused).toBe(false);
+      expect(pod.applied).toEqual([1]);
+      expect(pod.privateHost.pendingSharedStackPostSave).toBe(false);
+      if (podPolicy === "Competitive") {
+        expect(pod.privateHost.timerContext).toBe("pick");
+        expect(pod.privateHost.timerInterval).not.toBeNull();
+      } else {
+        expect(pod.privateHost.timerContext).toBeNull();
+      }
+      await pod.host.dispose();
+    },
+  );
+
+  it("equips and drives a seat that became a bot mid-draft once its failed replacement save heals", async () => {
+    const pod = await sharedStackPod("Casual", { seatOneBot: false });
+    // The host's decision passes the turn to the human seat 1, which is then replaced.
+    await pod.host.submitHostSharedStackDecision(0, "Take");
+    await settle(pod.privateHost);
+    expect(pod.engine.activeSeat).toBe(1);
+    saveDraftHostSession.mockRejectedValueOnce(new Error("replacement save failed"));
+    await pod.host.replaceSeatWithBot(1);
+    expect(pod.adapter.replaceSeatWithBot).toHaveBeenCalledOnce();
+    expect(pod.resolveSharedStackBotTurns).not.toHaveBeenCalled();
+
+    await heal(pod.privateHost);
+    expect(pod.privateHost.resultState.kind).toBe("clean");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(pod.resolveSharedStackBotTurns).toHaveBeenCalledOnce();
+    expect(pod.applied).toEqual([1]);
+    await pod.host.dispose();
   });
 });

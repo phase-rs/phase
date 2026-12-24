@@ -8,6 +8,7 @@
 //! now-empty counter total and skip themselves.
 
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -86,11 +87,11 @@ fn activate_with_counters(
         let obj = runner.state_mut().objects.get_mut(&map).unwrap();
         obj.back_face = Some(treasure_cove_back_face());
         if prior > 0 {
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("landmark".to_string()), prior);
         }
         for (kind, n) in others {
-            obj.counters.insert(kind.clone(), *n);
+            obj.counters_mut(Reader::Outside).insert(kind.clone(), *n);
         }
     }
     runner
@@ -140,7 +141,7 @@ fn third_landmark_counter_transforms_and_makes_treasures() {
     );
     assert_eq!(obj.name, "Treasure Cove");
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Generic("landmark".to_string()))
             .copied()
             .unwrap_or(0),
@@ -157,7 +158,7 @@ fn second_landmark_counter_does_not_transform() {
     let obj = &runner.state().objects[&map];
     assert!(!obj.transformed);
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Generic("landmark".to_string()))
             .copied(),
         Some(2)
@@ -182,7 +183,7 @@ fn third_landmark_counter_removes_only_landmark_counters() {
     );
     assert_eq!(obj.name, "Treasure Cove");
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Generic("landmark".to_string()))
             .copied()
             .unwrap_or(0),
@@ -190,7 +191,7 @@ fn third_landmark_counter_removes_only_landmark_counters() {
         "the landmark counters are removed"
     );
     assert_eq!(
-        obj.counters.get(&charge).copied(),
+        obj.counters(Reader::Outside).get(&charge).copied(),
         Some(1),
         "the charge counter is not one of those counters"
     );

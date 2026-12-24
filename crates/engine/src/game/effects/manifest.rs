@@ -169,6 +169,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{QuantityExpr, TargetFilter, TargetRef};
     use crate::types::events::GameEvent;
@@ -229,8 +230,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -261,8 +262,8 @@ mod tests {
             let obj = &state.objects[&id];
             assert!(obj.face_down, "Card {id:?} should be face down");
             assert_eq!(obj.zone, Zone::Battlefield);
-            assert_eq!(obj.power, Some(2));
-            assert_eq!(obj.toughness, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
         }
     }
 
@@ -373,14 +374,16 @@ mod tests {
         let mut ability =
             make_manifest_ability_for_target(1, TargetFilter::ParentTargetController, vec![]);
         ability.effect_context_object = Some(crate::types::ability::CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(404),
             lki: crate::types::game_state::LKISnapshot {
                 name: "Exiled Creature".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: target_controller,
                 owner: target_controller,
@@ -390,7 +393,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: std::collections::HashMap::new(),
+                counters: (std::collections::HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -541,8 +544,8 @@ mod tests {
             let obj = &state.objects[&id];
             assert!(obj.face_down, "card {id:?} should be face down");
             assert_eq!(obj.zone, Zone::Battlefield);
-            assert_eq!(obj.power, Some(2));
-            assert_eq!(obj.toughness, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
             // CR 708.2a: Creature is always present + Artifact layered on.
             assert!(obj.card_types.core_types.contains(&CoreType::Creature));
             assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
@@ -576,8 +579,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(
             obj.card_types.core_types,
             vec![crate::types::card_type::CoreType::Creature]

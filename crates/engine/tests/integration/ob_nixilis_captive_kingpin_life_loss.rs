@@ -20,6 +20,7 @@
 //! negative-test guard: a 2-life loss must NOT satisfy the constraint, so the
 //! trigger must not fire.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::phase::Phase;
@@ -71,7 +72,10 @@ fn ob_nixilis_triggers_when_opponent_loses_exactly_one_life() {
             .state()
             .objects
             .get(&ob)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         0,
         "precondition: Ob Nixilis starts with no +1/+1 counters"
@@ -130,7 +134,10 @@ fn ob_nixilis_does_not_trigger_on_two_life_loss() {
             .state()
             .objects
             .get(&ob)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         0,
         "precondition: Ob Nixilis starts with no +1/+1 counters"

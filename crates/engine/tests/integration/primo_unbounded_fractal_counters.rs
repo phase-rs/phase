@@ -17,6 +17,7 @@
 //! available to the resolving ability via the event context.
 
 use super::rules::{run_combat, GameScenario, Phase, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::counter::CounterType;
 
 const PRIMO_ORACLE: &str = "Trample\nPrimo enters with twice X +1/+1 counters on it.\nWhenever one or more creatures you control with base power 0 deal combat damage to a player, create a 0/0 green and blue Fractal creature token. Put a number of +1/+1 counters on it equal to the damage dealt.";
@@ -40,9 +41,10 @@ fn primo_fractal_token_enters_with_counters_equal_to_combat_damage() {
     let mut runner = scenario.build();
     {
         let obj = runner.state_mut().objects.get_mut(&attacker).unwrap();
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
     }
 
     let p1_life_before = runner.life(P1);
@@ -67,7 +69,7 @@ fn primo_fractal_token_enters_with_counters_equal_to_combat_damage() {
         .expect("Primo must create a Fractal token after combat damage");
     assert_eq!(
         fractal
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

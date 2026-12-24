@@ -32,7 +32,7 @@ enum Class {
 const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
     (
         "game/casting.rs",
-        "activate_with_cost_carrier",
+        "activate_with_cost_carrier_inner",
         Class::Guarded("DirectPay"),
     ),
     (
@@ -64,6 +64,11 @@ const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
         "game/casting_costs.rs",
         "surface_next_interactive_activation_cost_leg",
         Class::Guarded("LibraryAggregateTierOne"),
+    ),
+    (
+        "game/casting_costs.rs",
+        "surface_next_interactive_activation_cost_leg",
+        Class::Guarded("RotationSymbolBeforeUntap"),
     ),
     (
         "game/planeswalker.rs",

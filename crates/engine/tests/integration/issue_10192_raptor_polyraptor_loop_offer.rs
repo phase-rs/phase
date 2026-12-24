@@ -7,6 +7,7 @@
 
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -139,11 +140,11 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
         .filter(|o| o.name == "Saproling" && o.is_token && !fodder.contains(&o.id))
         .collect::<Vec<_>>();
     assert!(
-        !damaged_tokens.is_empty() && damaged_tokens.iter().all(|t| t.damage_marked == 2),
+        !damaged_tokens.is_empty() && damaged_tokens.iter().all(|t| t.damage_marked(Reader::Outside) == 2),
         "reach-guard: newly minted Saprolings must carry 2 entry damage from Marauding Raptor, got {:?}",
         damaged_tokens
             .iter()
-            .map(|t| (t.id, t.damage_marked))
+            .map(|t| (t.id, t.damage_marked(Reader::Outside)))
             .collect::<Vec<_>>()
     );
 
@@ -175,7 +176,11 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
         "unbounded offer must carry unbounded axes (got empty: {certificate:?})"
     );
     assert!(
-        certificate.per_cycle.is_none(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_none(),
         "unbounded offer must not carry a counted per_cycle signature: {certificate:?}"
     );
 
@@ -255,7 +260,7 @@ fn persisting_permanent_damage_is_never_offered_unbounded() {
     }
 
     assert_eq!(
-        runner.state().objects[&sponge].damage_marked,
+        runner.state().objects[&sponge].damage_marked(Reader::Outside),
         0,
         "the Turtle starts undamaged"
     );
@@ -320,12 +325,14 @@ fn persisting_permanent_damage_is_never_offered_unbounded() {
         "Armored Whirl Turtle must survive the driven repetitions"
     );
     assert!(
-        sponge_obj.damage_marked >= 1,
+        sponge_obj.damage_marked(Reader::Outside) >= 1,
         "reach-guard: Terror's entry damage must be marked on the persisting Turtle, got {}",
-        sponge_obj.damage_marked
+        sponge_obj.damage_marked(Reader::Outside)
     );
-    let sponge_remaining =
-        sponge_obj.toughness.expect("Turtle has toughness") - sponge_obj.damage_marked as i32;
+    let sponge_remaining = sponge_obj
+        .toughness(Reader::Outside)
+        .expect("Turtle has toughness")
+        - sponge_obj.damage_marked(Reader::Outside) as i32;
 
     let WaitingFor::LoopShortcut {
         certificate,

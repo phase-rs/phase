@@ -2,6 +2,7 @@
 //! step is one trigger occurrence and supplies its total to resolution.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -294,7 +295,8 @@ fn sun_droplet_gets_the_sum_from_two_unblocked_attackers() {
     assert_eq!(totals(&runner, droplet), vec![Some(5)]);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&droplet].counters[&CounterType::Generic("charge".to_owned())],
+        runner.state().objects[&droplet].counters(Reader::Outside)
+            [&CounterType::Generic("charge".to_owned())],
         5
     );
     assert_eq!(runner.life(P1), 15);
@@ -423,7 +425,7 @@ fn hungering_hydra_blocking_two_creatures_adds_the_total_once() {
     assert_eq!(totals(&runner, hydra), vec![Some(5)]);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&hydra].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&hydra].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         11
     );
 }
@@ -466,7 +468,10 @@ fn glyph_of_life_counts_only_damage_to_the_watched_wall() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     runner.cast(shock).target_object(wall).commit();
     runner.pass_both_players();
-    assert_eq!(runner.state().objects[&wall].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        2
+    );
     assert!(totals(&runner, glyph).is_empty());
     assert_eq!(runner.life(P0), 20);
     run_combat(
@@ -808,5 +813,8 @@ fn risona_loses_one_counter_for_the_whole_combat_damage_step() {
     assert_eq!(totals(&runner, risona), vec![Some(5)]);
     runner.advance_until_stack_empty();
     assert_eq!(runner.life(P1), 15);
-    assert_eq!(runner.state().objects[&risona].counters[&indestructible], 1);
+    assert_eq!(
+        runner.state().objects[&risona].counters(Reader::Outside)[&indestructible],
+        1
+    );
 }

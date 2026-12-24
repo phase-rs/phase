@@ -28,6 +28,7 @@
 //! chapter III comes from the CR 714.3c turn-based action, not from the test.
 
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -132,7 +133,7 @@ fn resolve_chapter_three() -> ChapterThree {
             .objects
             .get_mut(&urabrask)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 2);
     }
     {

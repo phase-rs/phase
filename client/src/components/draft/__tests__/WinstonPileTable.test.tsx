@@ -26,7 +26,7 @@ const images = vi.hoisted(() => ({
 // The image ladder is not what this surface is about, and resolving it would
 // reach the Scryfall service. Same stub the pack-display tests use.
 // Partial: `importOriginal` keeps the module's other runtime exports
-// (`BoundedCache`, `useLocaleArt`) rather than replacing the module with two
+// (such as `BoundedCache`) rather than replacing the module with two
 // functions. Nothing on this surface's current path reaches them, so this is
 // not a bug fix -- it is the mock contract the rest of the suite follows, and
 // the reason it is followed is that a bare factory turns "someone imported

@@ -20,11 +20,19 @@
 //! `TacticalPolicy` — `RUST_LOG=phase_ai::decision_trace=debug` emits the
 //! per-policy trace.
 
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::object_reads::Reader;
+use engine::types::ability::{
+    AbilityCost, AbilityDefinition, ContinuousModification, Effect, ReplacementMode, TargetFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, MulliganDecisionEntry, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
+use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 use engine::types::{card::LayoutKind, card_type::CoreType};
 
 use crate::features::DeckFeatures;
@@ -81,7 +89,7 @@ pub(super) fn modal_back_face(
 /// Whether this hand card can be played as a land. MDFCs are one card, so an
 /// alternative land face contributes one land source even while its spell face
 /// remains available to the rest of mulligan evaluation (CR 712.12).
-pub(super) fn is_land_source(object: &engine::game::game_object::GameObject) -> bool {
+pub(crate) fn is_land_source(object: &engine::game::game_object::GameObject) -> bool {
     object.card_types.core_types.contains(&CoreType::Land)
         || modal_back_face(object)
             .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Land))
@@ -190,6 +198,447 @@ impl OpeningHandActionForecast {
     }
 }
 
+/// The hand's mana development projected onto the battlefield, so the engine's
+/// own payment and activation authority answers payability. Bounded: only the
+/// ids the caller names are moved; the rest of the state is untouched.
+#[derive(Clone)]
+pub(super) struct HandProjection {
+    state: GameState,
+    player: PlayerId,
+}
+
+impl HandProjection {
+    pub(super) fn from_state(state: &GameState, player: PlayerId) -> Self {
+        Self {
+            state: state.clone(),
+            player,
+        }
+    }
+
+    pub(super) fn for_cards(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = ObjectId>,
+    ) -> Self {
+        let faces = cards.into_iter().map(|id| {
+            let use_back = state.objects.get(&id).is_some_and(|object| {
+                !object.card_types.core_types.contains(&CoreType::Land)
+                    && modal_back_face(object)
+                        .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Land))
+            });
+            (id, use_back)
+        });
+        Self::for_cards_with_faces(state, player, faces)
+    }
+
+    pub(super) fn for_cards_with_faces(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+    ) -> Self {
+        Self::for_cards_with_faces_inner(state, player, cards, false)
+    }
+
+    /// Ordered projection that resolves each card's entry-sacrifice
+    /// replacement against the lands already projected, declining to the
+    /// graveyard when the cost cannot be paid (CR 614.12a).
+    pub(super) fn for_cards_with_faces_applying_entries(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+    ) -> Self {
+        Self::for_cards_with_faces_inner(state, player, cards, true)
+    }
+
+    fn for_cards_with_faces_inner(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+        resolve_entry_replacements: bool,
+    ) -> Self {
+        let mut projected = state.clone();
+        projected.pending_cast = None;
+        projected.pending_cost_move_resume = None;
+        projected.waiting_for = WaitingFor::Priority { player };
+        projected.priority_player = player;
+        for (id, use_back) in cards {
+            if use_back {
+                if let Some(object) = projected.objects.get_mut(&id) {
+                    if object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.layout_kind == Some(LayoutKind::Modal))
+                    {
+                        engine::game::printed_cards::swap_object_faces(object);
+                    }
+                }
+            }
+            project_hand_card(&mut projected, id, player, resolve_entry_replacements);
+        }
+        engine::game::layers::flush_layers(&mut projected);
+        Self {
+            state: projected,
+            player,
+        }
+    }
+
+    /// The same projection with card `id` showing its other modal face, so the
+    /// engine's payer reads the face that will be on the stack (CR 712.11c).
+    pub(super) fn with_face_swapped(&self, id: ObjectId, use_back: bool) -> Self {
+        let mut fitted = self.state.clone();
+        if use_back {
+            if let Some(object) = fitted.objects.get_mut(&id) {
+                if object
+                    .back_face
+                    .as_ref()
+                    .is_some_and(|face| face.layout_kind == Some(LayoutKind::Modal))
+                {
+                    engine::game::printed_cards::swap_object_faces(object);
+                }
+            }
+        }
+        engine::game::layers::flush_layers(&mut fitted);
+        Self {
+            state: fitted,
+            player: self.player,
+        }
+    }
+
+    /// This projection plus `cards` moved from hand to battlefield untapped,
+    /// used to probe a source's activation with the same land faces already
+    /// selected for its payment forecast.
+    pub(super) fn with_cards_on_battlefield(
+        &self,
+        cards: impl IntoIterator<Item = ObjectId>,
+    ) -> Self {
+        let mut projected = self.state.clone();
+        for id in cards {
+            project_hand_card(&mut projected, id, self.player, false);
+        }
+        engine::game::layers::flush_layers(&mut projected);
+        Self {
+            state: projected,
+            player: self.player,
+        }
+    }
+
+    pub(super) fn state(&self) -> &GameState {
+        &self.state
+    }
+
+    pub(super) fn state_mut(&mut self) -> &mut GameState {
+        &mut self.state
+    }
+
+    /// Model the next land drop as one colourless mana: the forecast assumes one
+    /// more land by the third turn, but not a colour the hand does not hold.
+    pub(super) fn with_progression_mana(mut self) -> Self {
+        self.state.players[self.player.0 as usize].mana_pool.add(
+            engine::types::mana::ManaUnit::new(
+                engine::types::mana::ManaType::Colorless,
+                ObjectId(0),
+                false,
+                Vec::new(),
+            ),
+        );
+        self
+    }
+
+    /// CR 601.2h: the engine's Auto payer answers whether this projected board
+    /// can pay `cost` for `source_id`.
+    pub(super) fn can_pay_cost(
+        &self,
+        source_id: ObjectId,
+        cost: &engine::types::mana::ManaCost,
+    ) -> bool {
+        engine::game::casting::can_pay_cost_after_auto_tap(
+            &self.state,
+            self.player,
+            source_id,
+            cost,
+        )
+    }
+}
+
+fn project_hand_card(
+    state: &mut GameState,
+    id: ObjectId,
+    player: PlayerId,
+    resolve_entry_replacements: bool,
+) {
+    let Some(zone) = state.objects.get(&id).map(|object| object.zone) else {
+        return;
+    };
+    if !matches!(zone, Zone::Hand | Zone::Library) {
+        return;
+    }
+    let entry_sacrifice = resolve_entry_replacements.then(|| {
+        state
+            .objects
+            .get(&id)
+            .and_then(entry_sacrifice_lands_replacement_for_object)
+    });
+    match zone {
+        Zone::Hand => state.players[player.0 as usize]
+            .hand
+            .retain(|candidate| *candidate != id),
+        Zone::Library => state.players[player.0 as usize]
+            .library
+            .retain(|candidate| *candidate != id),
+        _ => {}
+    }
+    if let Some(Some((filter, count))) = entry_sacrifice {
+        let ctx = FilterContext::from_source_with_controller(id, player);
+        let candidates: Vec<ObjectId> = state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                state.objects.get(candidate).is_some_and(|object| {
+                    object.controller == player
+                        && !object.tapped
+                        && matches_target_filter(state, *candidate, &filter, &ctx)
+                })
+            })
+            .collect();
+        if candidates.len() < count as usize {
+            // CR 614.12a: the entry cost must be paid before the permanent
+            // enters; if the projected board cannot pay it, it goes to the
+            // graveyard instead of the battlefield.
+            if let Some(object) = state.objects.get_mut(&id) {
+                object.controller = player;
+                object.base_controller = Some(player);
+                object.zone = Zone::Graveyard;
+            }
+            return;
+        }
+        for sacrificed in candidates.into_iter().take(count as usize) {
+            if let Some(object) = state.objects.get_mut(&sacrificed) {
+                object.zone = Zone::Graveyard;
+                object.tapped = true;
+            }
+            state
+                .battlefield
+                .retain(|candidate| *candidate != sacrificed);
+        }
+    }
+    state.battlefield.push_back(id);
+    let turn = state.turn_number;
+    if let Some(object) = state.objects.get_mut(&id) {
+        object.zone = Zone::Battlefield;
+        object.controller = player;
+        object.base_controller = Some(player);
+        object.tapped = false;
+        // CR 302.6: the forecast assumes the permanent has been under this
+        // controller's control since their last turn began.
+        object.summoning_sick = false;
+        object.entered_battlefield_turn = Some(turn.saturating_sub(1));
+    }
+    // CR 614.1c: model "enters with" self-counters before activation readiness
+    // is queried (Gemstone Mine's mining counters and their kin).
+    let entry_counters = state
+        .objects
+        .get(&id)
+        .map(|object| {
+            let mut counters = Vec::new();
+            for replacement in object.replacement_definitions.iter_all() {
+                if let Some(execute) = replacement.execute.as_deref() {
+                    collect_self_entry_counters(execute, &mut counters);
+                }
+            }
+            counters
+        })
+        .unwrap_or_default();
+    let mut applied_entry_counters: Vec<(engine::types::counter::CounterType, u32)> = Vec::new();
+    for (counter_type, count) in entry_counters {
+        let amount =
+            engine::game::quantity::resolve_quantity(state, &count, player, id).max(0) as u32;
+        if amount > 0 {
+            if let Some(object) = state.objects.get_mut(&id) {
+                *object
+                    .counters_mut(Reader::Outside)
+                    .entry(counter_type.clone())
+                    .or_insert(0) += amount;
+            }
+            applied_entry_counters.push((counter_type, amount));
+        }
+    }
+    // CR 714.2b + CR 603.3: a Saga's chapter ability triggers when its entry
+    // lore counter is added and resolves after it is put on the stack, which
+    // can grant the land a mana ability (Urza's Saga's first chapter). The
+    // forecast credits that mana ability after chapter I resolves, applying
+    // self-granted mana abilities from entry triggers so source counting and
+    // payment see the same board.
+    let granted_abilities = state
+        .objects
+        .get(&id)
+        .map(|object| {
+            let mut granted = Vec::new();
+            for entry in object.trigger_definitions.iter_all() {
+                let trigger = &entry.definition;
+                if !trigger_fires_on_entry(trigger, &applied_entry_counters) {
+                    continue;
+                }
+                if let Some(execute) = trigger.execute.as_deref() {
+                    collect_entry_granted_mana_abilities(execute, &mut granted);
+                }
+            }
+            granted
+        })
+        .unwrap_or_default();
+    if !granted_abilities.is_empty() {
+        if let Some(object) = state.objects.get_mut(&id) {
+            let mut changed = false;
+            for ability in granted_abilities {
+                if !object.base_abilities.contains(&ability) {
+                    std::sync::Arc::make_mut(&mut object.base_abilities).push(ability);
+                    changed = true;
+                }
+            }
+            if changed {
+                object.abilities = std::sync::Arc::clone(&object.base_abilities);
+            }
+        }
+    }
+}
+
+pub(super) fn entry_sacrifice_lands_replacement_for_object(
+    object: &engine::game::game_object::GameObject,
+) -> Option<(TargetFilter, u32)> {
+    object
+        .replacement_definitions
+        .iter_all()
+        .find_map(entry_sacrifice_lands_replacement)
+}
+
+pub(super) fn entry_sacrifice_lands_replacement_for_face(
+    object: &engine::game::game_object::GameObject,
+    use_back: bool,
+) -> Option<(TargetFilter, u32)> {
+    if use_back {
+        modal_back_face(object)?
+            .replacement_definitions
+            .iter_all()
+            .find_map(entry_sacrifice_lands_replacement)
+    } else {
+        object
+            .replacement_definitions
+            .iter_all()
+            .find_map(entry_sacrifice_lands_replacement)
+    }
+}
+
+fn entry_sacrifice_lands_replacement(
+    replacement: &engine::types::ability::ReplacementDefinition,
+) -> Option<(TargetFilter, u32)> {
+    if replacement.event != ReplacementEvent::Moved
+        || replacement.destination_zone != Some(Zone::Battlefield)
+    {
+        return None;
+    }
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &replacement.mode
+    else {
+        return None;
+    };
+    let AbilityCost::Sacrifice(sacrifice) = cost else {
+        return None;
+    };
+    let count = sacrifice
+        .requirement
+        .fixed_count()
+        .filter(|count| *count > 0)?;
+    let declines_to_graveyard = matches!(
+        &*decline.effect,
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    );
+    declines_to_graveyard.then(|| (sacrifice.target.clone(), count))
+}
+
+fn trigger_fires_on_entry(
+    trigger: &engine::types::ability::TriggerDefinition,
+    applied_entry_counters: &[(engine::types::counter::CounterType, u32)],
+) -> bool {
+    if trigger.condition.is_some() {
+        return false;
+    }
+    match &trigger.mode {
+        TriggerMode::CounterAdded => trigger.counter_filter.as_ref().is_some_and(|filter| {
+            applied_entry_counters.iter().any(|(counter_type, count)| {
+                *counter_type == filter.counter_type
+                    && filter.threshold.is_none_or(|threshold| threshold <= *count)
+            })
+        }),
+        TriggerMode::ChangesZone => trigger.destination == Some(Zone::Battlefield),
+        _ => false,
+    }
+}
+
+fn collect_entry_granted_mana_abilities(
+    ability: &AbilityDefinition,
+    out: &mut Vec<AbilityDefinition>,
+) {
+    if let Effect::GenericEffect {
+        static_abilities, ..
+    } = &*ability.effect
+    {
+        for definition in static_abilities {
+            if definition.condition.is_some()
+                || !definition
+                    .affected
+                    .as_ref()
+                    .is_some_and(|filter| matches!(filter, TargetFilter::SelfRef))
+            {
+                continue;
+            }
+            for modification in &definition.modifications {
+                if let ContinuousModification::GrantAbility { definition } = modification {
+                    if engine::game::mana_abilities::is_mana_ability(definition)
+                        && !out.contains(definition.as_ref())
+                    {
+                        out.push(definition.as_ref().clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sub) = ability.sub_ability.as_deref() {
+        collect_entry_granted_mana_abilities(sub, out);
+    }
+    if let Some(else_ability) = ability.else_ability.as_deref() {
+        collect_entry_granted_mana_abilities(else_ability, out);
+    }
+}
+
+fn collect_self_entry_counters(
+    ability: &engine::types::ability::AbilityDefinition,
+    counters: &mut Vec<(
+        engine::types::counter::CounterType,
+        engine::types::ability::QuantityExpr,
+    )>,
+) {
+    if let engine::types::ability::Effect::PutCounter {
+        target: engine::types::ability::TargetFilter::SelfRef,
+        counter_type,
+        count,
+    } = &*ability.effect
+    {
+        counters.push((counter_type.clone(), count.clone()));
+    }
+    if let Some(sub) = ability.sub_ability.as_deref() {
+        collect_self_entry_counters(sub, counters);
+    }
+    if let Some(otherwise) = ability.else_ability.as_deref() {
+        collect_self_entry_counters(otherwise, counters);
+    }
+}
+
 fn is_normal_opening_hand_action(action: &GameAction, hand: &[ObjectId]) -> bool {
     match action {
         GameAction::CastSpell { object_id, .. }
@@ -209,8 +658,9 @@ fn is_normal_opening_hand_action(action: &GameAction, hand: &[ObjectId]) -> bool
 }
 
 /// Whether the player under consideration is on the play or on the draw this
-/// game. Derived from `GameState::current_starting_player` at call time —
-/// `OnPlay` when the mulliganing player started the game, otherwise `OnDraw`.
+/// game. Derived by [`turn_order_for`]: `OnPlay` only for the starting side
+/// where CR 103.8a/b skips its first draw; every seat in other multiplayer
+/// games is `OnDraw` (CR 103.8c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnOrder {
     OnPlay,
@@ -332,13 +782,22 @@ impl MulliganRegistry {
     }
 }
 
-/// Derive `TurnOrder` from the game state for a given player. CR 103.5 —
-/// the starting player declares first; subsequent mulligans follow turn
-/// order. For the purpose of evaluating hand quality, what matters is
-/// whether this player will be on the play (extra tempo, no free draw) or
-/// on the draw (free card, slower clock).
+/// Derive `TurnOrder` from the game state for a given player. For the purpose
+/// of evaluating hand quality, what matters is whether this player will be on
+/// the play (extra tempo, no first-turn draw) or on the draw (free card).
+///
+/// CR 103.8: only the starting side skips its first draw, and only where the
+/// engine's [`first_player_skips_first_draw`] says so — the starting player in
+/// a two-player game (CR 103.8a), the starting team in Two-Headed Giant
+/// (CR 103.8b). In every other multiplayer game no one skips it (CR 103.8c), so
+/// every seat is on the draw.
+///
+/// [`first_player_skips_first_draw`]: engine::game::turns::first_player_skips_first_draw
 pub fn turn_order_for(state: &GameState, player: PlayerId) -> TurnOrder {
-    if state.current_starting_player == player {
+    let starting = state.current_starting_player;
+    let on_starting_side =
+        starting == player || engine::game::players::teammates(state, starting).contains(&player);
+    if on_starting_side && engine::game::turns::first_player_skips_first_draw(state) {
         TurnOrder::OnPlay
     } else {
         TurnOrder::OnDraw
@@ -1273,5 +1732,53 @@ mod cedh_registration_tests {
         let bound = i32::from(FREE_REVEAL_BOUND);
         assert!(p.powi(bound + 1) < 1e-5, "p = {p}");
         assert!(p.powi(bound) >= 1e-5, "p = {p}");
+    }
+}
+
+#[cfg(test)]
+mod turn_order_tests {
+    use engine::types::format::FormatConfig;
+
+    use super::*;
+
+    /// CR 103.8a-c: on the play means skipping the first draw, which only the
+    /// starting side of a two-player or Two-Headed Giant game does.
+    #[test]
+    fn turn_order_follows_the_first_draw_skip_rule() {
+        let duel = GameState::new_two_player(42);
+        let starter = duel.current_starting_player;
+        let other = duel
+            .players
+            .iter()
+            .map(|p| p.id)
+            .find(|id| *id != starter)
+            .expect("two seats");
+        assert_eq!(turn_order_for(&duel, starter), TurnOrder::OnPlay);
+        assert_eq!(turn_order_for(&duel, other), TurnOrder::OnDraw);
+
+        // CR 103.8c: in a four-player Commander game no one skips the draw.
+        let pod = GameState::new(FormatConfig::commander(), 4, 42);
+        for player in pod.players.iter().map(|p| p.id) {
+            assert_eq!(
+                turn_order_for(&pod, player),
+                TurnOrder::OnDraw,
+                "{player:?}"
+            );
+        }
+
+        // CR 103.8b: the starting team in Two-Headed Giant skips it together.
+        let two_hg = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let starter = two_hg.current_starting_player;
+        let teammate = engine::game::players::teammates(&two_hg, starter)[0];
+        assert_eq!(turn_order_for(&two_hg, starter), TurnOrder::OnPlay);
+        assert_eq!(turn_order_for(&two_hg, teammate), TurnOrder::OnPlay);
+        for opponent in two_hg
+            .players
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| *id != starter && *id != teammate)
+        {
+            assert_eq!(turn_order_for(&two_hg, opponent), TurnOrder::OnDraw);
+        }
     }
 }

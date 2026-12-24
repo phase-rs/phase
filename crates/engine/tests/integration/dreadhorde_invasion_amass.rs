@@ -20,6 +20,7 @@
 //! don't control an Army, create a 0/0 black Zombie Army creature token
 //! first.)"
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -73,10 +74,12 @@ fn dreadhorde_invasion_upkeep_amasses_zombie_army() {
         "amassed Army must be a Zombie subtype"
     );
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "amass Zombies 1 must put one +1/+1 counter on the Army"
     );
-    assert_eq!(army.power, Some(1));
-    assert_eq!(army.toughness, Some(1));
+    assert_eq!(army.power(Reader::Outside), Some(1));
+    assert_eq!(army.toughness(Reader::Outside), Some(1));
 }

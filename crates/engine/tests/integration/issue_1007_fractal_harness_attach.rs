@@ -1,6 +1,7 @@
 //! Issue #1007 — Fractal Harness must attach to the Fractal token it creates on ETB.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{Effect, QuantityExpr, QuantityRef, TargetFilter};
 use engine::types::counter::CounterType;
@@ -167,7 +168,10 @@ fn fractal_harness_attaches_to_created_token_on_etb() {
     );
 
     assert_eq!(
-        harness_obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        harness_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         None,
         "Fractal Harness itself should not receive the X counters"
     );
@@ -199,7 +203,10 @@ fn fractal_harness_attaches_to_created_token_on_etb() {
         "token should list Fractal Harness as attached equipment"
     );
     assert_eq!(
-        token.counters.get(&CounterType::Plus1Plus1).copied(),
+        token
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(3),
         "token should receive X +1/+1 counters before attachment"
     );
@@ -257,7 +264,10 @@ fn fractal_harness_etb_chain_resolves_directly() {
     let token = state.objects.get(&attached_host).expect("token");
     assert!(token.is_token);
     assert_eq!(
-        token.counters.get(&CounterType::Plus1Plus1).copied(),
+        token
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(3)
     );
     assert!(

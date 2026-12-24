@@ -684,7 +684,7 @@ fn silent_blade_oni_free_cast_from_the_opponents_hand_pays_thalias_tax_without_s
         let tap = activatable_mana_actions_for_player(r.state(), P0)
             .into_iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island)
             })
             .expect("the Island must be available to pay Thalia's tax");
@@ -2127,6 +2127,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
         .expect("the exiled Disenchant exists")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -2134,6 +2135,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -2143,6 +2145,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     (r, garth, lotus, exiled_disenchant)
 }
@@ -2377,4 +2380,105 @@ fn advanced_reconstruction_level_1_plays_the_exiled_land_through_play_land() {
         "the exiled Forest was played as a land"
     );
     assert_settled(&r, P0, "Advanced Reconstruction land play");
+}
+
+/// Collect the `SpellCastCancelled` events of one action result.
+fn cancelled_casts(
+    result: &engine::types::game_state::ActionResult,
+) -> Vec<engine::types::events::GameEvent> {
+    result
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                engine::types::events::GameEvent::SpellCastCancelled { .. }
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// CR 707.13 + CR 400.11 + CR 733.1: Garth One-Eye ("Create a copy of the card
+/// with the chosen name. You may cast the copy.") stages its Disenchant copy in
+/// exile, but outside the game is not a zone, so cancelling that cast mid-way
+/// reports no zone to return to — never Exile. A real Disenchant cast
+/// from P0's hand and cancelled the same way still reports the hand.
+#[test]
+fn cancelling_garths_copy_cast_reports_no_zone_to_return_to() {
+    use engine::types::events::GameEvent;
+    use engine::types::zones::Zone;
+
+    let (mut r, garth, _lotus, hand_disenchant) = garth_disenchant_copy_scenario(false);
+    garth_choose(&mut r, garth, "Disenchant");
+    let copy = r
+        .state()
+        .last_created_token_ids
+        .first()
+        .copied()
+        .expect("the choose-and-copy resolution created the copy");
+    assert!(r.state().objects[&copy].created_outside_game);
+
+    // Accept the cast offer and stop at the first choice the player can cancel from.
+    for _ in 0..24 {
+        let action = match &r.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::CastOffer { .. } => GameAction::GraveyardPaidCastChoice {
+                choice: CastChoice::Cast,
+            },
+            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 0 },
+            // A lone legal target is chosen for the player, so the cast may pause
+            // at payment instead; either is a point the player can cancel from.
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaPayment { .. } => break,
+            other => panic!("the copy cast stopped at an unexpected prompt: {other:?}"),
+        };
+        r.act(action).expect("the copy cast proceeds");
+    }
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaPayment { .. }
+        ),
+        "the copy cast paused for a choice, got {:?}",
+        r.state().waiting_for
+    );
+    let cancel = r.act(GameAction::CancelCast).expect("cancelling is legal");
+    assert_eq!(
+        cancelled_casts(&cancel),
+        vec![GameEvent::SpellCastCancelled {
+            player_id: P0,
+            object_id: copy,
+            returned_to: None,
+        }],
+        "the staged copy has no zone to return to"
+    );
+
+    // Control: the same cancel of a spell cast from a real zone names that zone.
+    let card_id = r.state().objects[&hand_disenchant].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: hand_disenchant,
+        card_id,
+        targets: Vec::new(),
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .expect("Disenchant announces from hand");
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::TargetSelection { .. } | WaitingFor::ManaPayment { .. }
+        ),
+        "the hand cast paused for a choice, got {:?}",
+        r.state().waiting_for
+    );
+    let cancel = r.act(GameAction::CancelCast).expect("cancelling is legal");
+    assert_eq!(
+        cancelled_casts(&cancel),
+        vec![GameEvent::SpellCastCancelled {
+            player_id: P0,
+            object_id: hand_disenchant,
+            returned_to: Some(Zone::Hand),
+        }]
+    );
 }

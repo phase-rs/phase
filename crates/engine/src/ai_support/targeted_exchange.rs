@@ -1011,14 +1011,26 @@ mod tests {
 
         let opposing_source = add_creature(&mut state, PlayerId(1));
         let friendly_recipient = add_creature(&mut state, PlayerId(0));
-        state.objects.get_mut(&opposing_source).unwrap().power = Some(1);
-        state.objects.get_mut(&opposing_source).unwrap().toughness = Some(1);
-        state.objects.get_mut(&friendly_recipient).unwrap().power = Some(3);
+        state
+            .objects
+            .get_mut(&opposing_source)
+            .unwrap()
+            .set_power(Some(1));
+        state
+            .objects
+            .get_mut(&opposing_source)
+            .unwrap()
+            .set_toughness(Some(1));
         state
             .objects
             .get_mut(&friendly_recipient)
             .unwrap()
-            .toughness = Some(3);
+            .set_power(Some(3));
+        state
+            .objects
+            .get_mut(&friendly_recipient)
+            .unwrap()
+            .set_toughness(Some(3));
         let card_id = CardId(state.next_object_id);
         let spell = create_object(
             &mut state,
@@ -1496,6 +1508,7 @@ mod tests {
 
         let mut unless_pay = benign_def();
         unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });
@@ -1562,6 +1575,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(fight_def()),
@@ -1576,6 +1592,9 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(benign_def()),
@@ -1638,6 +1657,7 @@ mod tests {
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: Some(Box::new(fight_def())),
                     lose_effect: None,
@@ -1652,6 +1672,7 @@ mod tests {
                 Effect::FlipCoins {
                     flips: CoinFlipRun::Exactly {
                         count: QuantityExpr::Fixed { value: 2 },
+                        call: Default::default(),
                     },
                     win_effect: None,
                     lose_effect: Some(Box::new(fight_def())),
@@ -1801,6 +1822,7 @@ mod tests {
 
         let mut trigger_unless_pay = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger_unless_pay.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: fight_cost(),
             payer: TargetFilter::Controller,
         });
@@ -1823,7 +1845,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_execute),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1839,7 +1861,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_maycost_cost),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1855,7 +1877,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_maycost_decline),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));
@@ -1870,7 +1892,7 @@ mod tests {
                 AbilityKind::Spell,
                 Effect::AddTargetReplacement {
                     replacement: Box::new(repl_optional),
-                    target: TargetFilter::Any,
+                    target: TargetFilter::Any.into(),
                 },
             ),
         ));

@@ -11,6 +11,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
@@ -907,9 +908,12 @@ fn steadfast_armasaur_damages_only_its_blocker() {
     assert_eq!(top_targets(&runner), vec![TargetRef::Object(blocker)]);
     drain_stack(&mut runner, "Steadfast Armasaur's ability resolves");
 
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 3);
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        3
+    );
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "an unrelated creature is never a legal target"
     );
@@ -950,7 +954,10 @@ fn steadfast_armasaur_cannot_target_unrelated_creatures() {
         0,
         "reach guard: the rejected activation never reached the stack"
     );
-    assert_eq!(runner.state().objects[&bystander].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// AB0 (preservation): Alms Beast's static grants lifelink only to the creature
@@ -986,7 +993,10 @@ fn alms_beast_grants_lifelink_only_to_its_partner() {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn murder_in_hand(scenario: &mut GameScenario) -> ObjectId {

@@ -222,12 +222,15 @@ fn run_combat(
             WaitingFor::ManaPayment { .. } => {
                 let (_, _, grouped) = engine::ai_support::legal_actions_full(r.state());
                 let tap = grouped.values().flatten().find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 });
                 if let Some(selection) = tap {
-                    r.act(GameAction::TapLandForMana { selection })
-                        .expect("tapping the land is legal");
+                    r.act(GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                    })
+                    .expect("tapping the land is legal");
                 }
                 r.act(GameAction::PassPriority)
                     .expect("finalizing the mana payment is legal");

@@ -9,6 +9,7 @@ use crate::support::shared_card_db;
 use engine::game::casting::can_activate_ability_now;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -79,7 +80,7 @@ fn camellia_board(food_controller: PlayerId, graveyard_cards: usize, mana: usize
 
 fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
     runner.state().objects[&object_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

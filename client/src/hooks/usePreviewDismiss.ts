@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
+import { calloutPassesStillMouse, elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
 
 /**
  * Safety mechanism to dismiss the card preview when the pointer is no longer
@@ -18,6 +19,7 @@ import { useUiStore } from "../stores/uiStore.ts";
  */
 export function usePreviewDismiss() {
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
+  const inspectedCardName = useUiStore((s) => s.inspectedCardName);
   const previewSticky = useUiStore((s) => s.previewSticky);
   const altHeld = useUiStore((s) => s.altHeld);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
@@ -29,7 +31,7 @@ export function usePreviewDismiss() {
   // card to click "Report a Problem" or scroll rulings. Alt-off or a click
   // outside (the pointerdown-outside effect below) still dismisses it.
   useEffect(() => {
-    if (inspectedObjectId == null || previewSticky || altHeld) return;
+    if ((inspectedObjectId == null && inspectedCardName == null) || previewSticky || altHeld) return;
 
     let skipFirst = true;
 
@@ -49,15 +51,16 @@ export function usePreviewDismiss() {
       // the interactive info/parse panel too (also `[data-card-hover]`), and
       // pointer-events-none surfaces (the preview image) never match it — the
       // same "over a card or its info panel" test the old sample performed.
-      const stillOverTarget = document.querySelector("[data-card-hover]:hover");
-      if (stillOverTarget == null) {
+      // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
+      // The stack's bubble passing over a still mouse has not taken it off the card.
+      if (!pointerOverCardHover() && !calloutPassesStillMouse()) {
         dismissPreview();
         hoverObject(null);
       }
     }, 300);
 
     return () => clearInterval(id);
-  }, [inspectedObjectId, previewSticky, altHeld, dismissPreview, hoverObject]);
+  }, [inspectedObjectId, inspectedCardName, previewSticky, altHeld, dismissPreview, hoverObject]);
 
   // Any later pointer interaction outside a card or the preview dismisses it.
   // Registering after the current event lets the long-press/click that opened
@@ -65,10 +68,12 @@ export function usePreviewDismiss() {
   // that stop bubbling, and `elementFromPoint` sees through the desktop
   // preview's pointer-events-none surface.
   useEffect(() => {
-    if (inspectedObjectId == null) return;
+    if (inspectedObjectId == null && inspectedCardName == null) return;
 
     function isOverPreview(x: number, y: number): boolean {
       return Array.from(document.querySelectorAll<HTMLElement>("[data-card-preview]")).some((preview) => {
+        // A zoom hidden on its way out is not on screen to click.
+        if (preview.style.visibility === "hidden") return false;
         const rect = preview.getBoundingClientRect();
         return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
       });
@@ -76,7 +81,10 @@ export function usePreviewDismiss() {
 
     function onPointerDown(event: PointerEvent) {
       const el = document.elementFromPoint(event.clientX, event.clientY);
-      const isOverCard = el?.closest("[data-card-hover]") != null;
+      // A mouse or pen working the companion leaves a finger's held card up.
+      if (event.pointerType !== "touch" && useUiStore.getState().touchHoldObjectId != null
+        && el?.closest("[data-companion-fan-card], [data-companion-hold-patch]")) return;
+      const isOverCard = elementInCardHover(el);
       if (!isOverCard && !isOverPreview(event.clientX, event.clientY)) {
         dismissPreview();
         hoverObject(null);
@@ -93,5 +101,5 @@ export function usePreviewDismiss() {
       clearTimeout(timer);
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [inspectedObjectId, dismissPreview, hoverObject]);
+  }, [inspectedObjectId, inspectedCardName, dismissPreview, hoverObject]);
 }

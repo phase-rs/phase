@@ -10,6 +10,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::game::triggers::process_triggers;
 use engine::game::zones::move_to_zone;
@@ -149,7 +150,7 @@ fn connive_zero_fires_no_trigger_no_draw_no_counter() {
     // CR 701.50e: no +1/+1 counter on the conviver.
     assert_eq!(
         runner.state().objects[&conniver]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -236,7 +237,7 @@ fn connive_count_two_connives_normally() {
     // CR 701.50a: drew 2, discarded both (auto), placed 2 +1/+1 counters.
     assert_eq!(
         runner.state().objects[&conniver]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

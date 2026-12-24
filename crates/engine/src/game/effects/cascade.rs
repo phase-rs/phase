@@ -185,7 +185,7 @@ fn finish_with_hit(
         source_id,
         subject: None,
     });
-    state.waiting_for = WaitingFor::CastOffer {
+    state.set_waiting_for(WaitingFor::CastOffer {
         player: controller,
         kind: CastOfferKind::Cascade {
             hit_card,
@@ -193,7 +193,7 @@ fn finish_with_hit(
             source_mv,
             source_id,
         },
-    };
+    });
     BatchMoveResult::Done
 }
 

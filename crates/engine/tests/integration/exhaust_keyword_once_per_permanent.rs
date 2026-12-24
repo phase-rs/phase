@@ -24,6 +24,7 @@
 //! `OnlyOnce` arm from `restrictions.rs`) and the second activation is accepted
 //! instead of erroring — every `act(..).is_err()` assertion below flips.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::AbilityTag;
 use engine::types::actions::GameAction;
@@ -60,7 +61,7 @@ fn exhaust_ability_index(runner: &GameRunner, id: ObjectId) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

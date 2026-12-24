@@ -2,6 +2,7 @@
 //! trample and vigilance when enchanted by zero Auras.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -80,18 +81,22 @@ fn timber_paladin_without_auras_keeps_base_power_toughness() {
             core_types: vec![CoreType::Artifact, CoreType::Creature],
             subtypes: vec!["Knight".to_string()],
         };
-        obj.power = Some(0);
-        obj.toughness = Some(0);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
         obj.static_definitions = timber_paladin_statics().into();
     }
 
     evaluate_layers(runner.state_mut());
 
     let obj = runner.state().objects.get(&paladin).unwrap();
-    assert_eq!(obj.power, Some(0), "0 Auras must not apply any tier");
-    assert_eq!(obj.toughness, Some(0));
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(0),
+        "0 Auras must not apply any tier"
+    );
+    assert_eq!(obj.toughness(Reader::Outside), Some(0));
     assert!(
         !obj.keywords
             .iter()
@@ -119,10 +124,10 @@ fn timber_paladin_scales_with_attached_aura_count() {
             core_types: vec![CoreType::Artifact, CoreType::Creature],
             subtypes: vec!["Knight".to_string()],
         };
-        obj.power = Some(0);
-        obj.toughness = Some(0);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
         obj.static_definitions = timber_paladin_statics().into();
     }
 
@@ -149,20 +154,29 @@ fn timber_paladin_scales_with_attached_aura_count() {
 
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects[&paladin].power,
+        runner.state().objects[&paladin].power(Reader::Outside),
         Some(0),
         "fresh Timber Paladin with 0 Auras"
     );
 
     attach_aura(runner.state_mut(), paladin);
     evaluate_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&paladin].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&paladin].power(Reader::Outside),
+        Some(3)
+    );
 
     attach_aura(runner.state_mut(), paladin);
     evaluate_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&paladin].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&paladin].power(Reader::Outside),
+        Some(5)
+    );
 
     attach_aura(runner.state_mut(), paladin);
     evaluate_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&paladin].power, Some(10));
+    assert_eq!(
+        runner.state().objects[&paladin].power(Reader::Outside),
+        Some(10)
+    );
 }

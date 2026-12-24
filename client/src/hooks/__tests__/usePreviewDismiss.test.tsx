@@ -40,6 +40,26 @@ describe("usePreviewDismiss", () => {
     });
   }
 
+  it("does not count a hidden, exiting preview as a click inside", () => {
+    render(<PreviewDismissHarness />);
+    const preview = screen.getByTestId("preview");
+    preview.style.visibility = "hidden";
+    preview.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByTestId("outside"));
+
+    act(() => vi.runOnlyPendingTimers());
+    fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
+
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    // The same node shown again is a hit region again.
+    preview.style.visibility = "";
+    act(() => useUiStore.setState({ inspectedObjectId: 9 }));
+    act(() => vi.runOnlyPendingTimers());
+    fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
+    expect(useUiStore.getState().inspectedObjectId).toBe(9);
+  });
+
   it("keeps a pointerdown over a card or a pointer-events-none preview", () => {
     render(<PreviewDismissHarness />);
     const card = screen.getByTestId("card");

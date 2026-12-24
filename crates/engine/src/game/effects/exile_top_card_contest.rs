@@ -106,7 +106,9 @@ pub(crate) fn complete_round(
                 .map(|obj| (player, obj.effective_mana_value()))
         })
         .collect();
-    let Some(greatest) = exiled.iter().map(|&(_, mana_value)| mana_value).max() else {
+    let Some(greatest) =
+        crate::game::extremum::greatest(exiled.iter().map(|&(_, mana_value)| mana_value))
+    else {
         return finish(state, &ability, None, events);
     };
     let tied: Vec<PlayerId> = exiled

@@ -34,6 +34,7 @@ use engine::game::filter::{
 };
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -180,7 +181,11 @@ fn battlefield_token(outcome: &CastOutcome, name_part: &str) -> Option<ObjectId>
 }
 
 fn power_of(outcome: &CastOutcome, id: ObjectId) -> Option<i32> {
-    outcome.state().objects.get(&id).and_then(|o| o.power)
+    outcome
+        .state()
+        .objects
+        .get(&id)
+        .and_then(|o| o.power(Reader::Outside))
 }
 
 fn token_with_counter_on_the_odds(opp_creatures: usize, observer: Observer) -> CastOutcome {
@@ -497,7 +502,9 @@ fn r5b_glider_flying_counter_gives_haste() {
     assert_eq!(g.zone, Zone::Battlefield);
     assert!(g.has_keyword(&Keyword::Flying));
     assert_eq!(
-        g.counters.get(&CounterType::Plus1Plus1).copied(),
+        g.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "reach: the later instruction ran"
     );
@@ -573,10 +580,10 @@ fn library_creature(scenario: &mut GameScenario, name: &str) -> ObjectId {
 
 fn set_pt(runner: &mut GameRunner, id: ObjectId, p: i32, t: i32) {
     let o = runner.state_mut().objects.get_mut(&id).unwrap();
-    o.power = Some(p);
-    o.toughness = Some(t);
-    o.base_power = Some(p);
-    o.base_toughness = Some(t);
+    o.set_power(Some(p));
+    o.set_toughness(Some(t));
+    o.set_copiable_base_power(Some(p));
+    o.set_copiable_base_toughness(Some(t));
 }
 
 fn search_then_counters(pick_giant: bool) -> (GameRunner, ObjectId, usize) {
@@ -609,15 +616,23 @@ fn r5d_search_bears() {
     let (runner, bears, draws) = search_then_counters(false);
     let o = &runner.state().objects[&bears];
     assert_eq!(o.zone, Zone::Battlefield);
-    assert_eq!(o.counters.get(&CounterType::Plus1Plus1).copied(), Some(2));
-    assert_eq!(o.power, Some(4));
+    assert_eq!(
+        o.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(2)
+    );
+    assert_eq!(o.power(Reader::Outside), Some(4));
     assert_eq!(draws, 0);
 }
 
 #[test]
 fn r5d_search_giant_sibling() {
     let (runner, giant, draws) = search_then_counters(true);
-    assert_eq!(runner.state().objects[&giant].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&giant].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(draws, 1);
 }
 
@@ -825,9 +840,13 @@ fn r10b_gain() {
     assert_eq!(observations.len(), 1, "reach: the entry was settled");
     let row = observations.values().next().expect("one observation");
     assert_eq!(row.identity.reference.object_id, memnite);
-    assert_eq!(row.lki.power, Some(3));
+    assert_eq!(row.lki.power.read(Reader::Outside), Some(3));
     assert_eq!(
-        row.lki.counters.get(&CounterType::Plus1Plus1).copied(),
+        row.lki
+            .counters
+            .read(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2)
     );
 }

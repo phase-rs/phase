@@ -14,7 +14,7 @@ use super::engine::{
     resume_stack_resolution_session_runner, take_and_restore_stack_resolution_session, EngineError,
     PublicFinalizeMode,
 };
-use super::public_state::{bump_state_revision, finalize_display_state};
+use super::public_state::{advance_priority_window, bump_state_revision, finalize_display_state};
 use super::{interaction, stack, topology, turn_control};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,9 +291,9 @@ fn resolve_all_ready_prefix_with_inner(
     // Ready is deliberately inert. Materialize the saved priority checkpoint
     // only inside this Resolve All consumer; ordinary actions can never pass
     // through Ready.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
 
     let resolution_cap = run.max_resolutions.max_resolutions().unwrap_or(u32::MAX);
 
@@ -352,6 +352,10 @@ fn resolve_all_ready_prefix_with_inner(
     // requested cap: it only rejects collapsing this sequence, not the
     // requester's durable intent to avoid manual priority passes.
     turn_control::invalidate_resolve_all_consent(state);
+    // Whether the auto-pass remainder's own drive advanced the game. Each proven item already
+    // opened its window through the ordinary writer (`materialize_one_consented_resolution`
+    // runs the action boundary on the proof clone), so only the remainder's drive owes one.
+    let mut resumed_advanced = false;
     if continuation == ResolveAllContinuation::AutoPassRemainder {
         if proof_stopped
             && !state
@@ -375,7 +379,7 @@ fn resolve_all_ready_prefix_with_inner(
             total,
             recorded_actions,
         };
-        super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
+        resumed_advanced = super::engine::resume_auto_pass_after_resolve_all(state, &mut resumed)?;
         events = resumed.events;
         log_entries = resumed.log_entries;
         items_resolved = resumed.items_resolved;
@@ -383,6 +387,12 @@ fn resolve_all_ready_prefix_with_inner(
     }
     finalize_display_state(state);
     interaction::ensure_interaction_authority(state);
+    // CR 117.3d / CR 117.4 + CR 117.3b: the remainder's drive advanced (a pass handed priority
+    // to the next player, a further object resolved, or the step ended), so a settled ordinary
+    // Priority is a new decision. A refused prefix or a latch repair publishes none.
+    if resumed_advanced {
+        advance_priority_window(state);
+    }
 
     Ok(ResolveAllFastForwardResult {
         events,
@@ -570,7 +580,13 @@ pub fn resume_restored_stack_automation(
     let lifecycle = super::lifecycle::enter_action_frame();
     let entry = state.clone();
     let completed = (|| -> Result<RestoredStackAutomationResult, EngineError> {
-        Ok(match classify_restored_stack_automation(state) {
+        let check_reserve = |state: &GameState| {
+            state
+                .refuse_exhausted_rules_journal()
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))
+        };
+        check_reserve(state)?;
+        let result = match classify_restored_stack_automation(state) {
             RestoredStackAutomation::None => RestoredStackAutomationResult::Noop(
                 ActionResult::applied(Vec::new(), state.waiting_for.clone()),
             ),
@@ -586,7 +602,9 @@ pub fn resume_restored_stack_automation(
             RestoredStackAutomation::Repair => RestoredStackAutomationResult::ZeroResolutionRepair(
                 repair_restored_stack_automation(state),
             ),
-        })
+        };
+        check_reserve(state)?;
+        Ok(result)
     })();
     match completed {
         Ok(completed) => {
@@ -686,9 +704,9 @@ fn materialize_restored_legacy_ready_session(state: &mut GameState) {
         .iter()
         .map(|participant| participant.representative)
         .collect();
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
     install_stack_resolution_session(
         state,
         representatives,
@@ -735,7 +753,7 @@ fn restore_ordinary_priority_after_stack_automation_repair(state: &mut GameState
         .then_some(preferred)
         .or_else(|| topology::priority_pass_participants(state).first().copied())
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = turn_control::authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();
@@ -2089,6 +2107,41 @@ mod tests {
         assert_eq!(result.items_resolved, 2);
         assert_eq!(state.players[0].life_gained_this_turn, u32::MAX - 1);
         assert_delayed_installation_merged(parent, "fast-forward control");
+    }
+
+    #[test]
+    fn restored_resume_preserves_journal_reserve_and_discards_rejected_observations() {
+        let limit = u64::MAX - crate::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        for ordinal in [limit, u64::MAX] {
+            let mut state = ready_state(life_batch_entries());
+            let mut journal = serde_json::to_value(&state.resolved_rules_journal).unwrap();
+            journal["next_command_ordinal"] = ordinal.into();
+            state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+            assert_eq!(
+                state.refuse_exhausted_rules_journal().is_ok(),
+                ordinal == limit
+            );
+            assert_eq!(
+                classify_restored_stack_automation(&state),
+                RestoredStackAutomation::LegacyResolveAllReady
+            );
+            let entry = state.clone();
+            let parent = super::super::lifecycle::enter_action_frame();
+            let error = resume_restored_stack_automation(&mut state)
+                .expect_err("resume must leave enough journal capacity to restore again");
+            assert!(
+                error
+                    .to_string()
+                    .contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(state, entry);
+            assert_eq!(
+                state.resolved_rules_journal.next_command_ordinal().0,
+                ordinal
+            );
+            assert_no_delayed_installation(parent, "restored-resume journal exhaustion");
+        }
     }
 
     #[test]

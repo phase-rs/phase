@@ -1,5 +1,6 @@
 use engine::game::engine::{apply, EngineError};
 use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AdditionalCostOrigin, ChosenAttribute, QuantityModification,
@@ -95,6 +96,7 @@ fn tap_choices(runner: &GameRunner, expected: usize) -> &[ObjectId] {
         kind:
             PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
             },
         choices,
         count,
@@ -452,7 +454,13 @@ fn exterminate_reserves_distinct_daleks_then_copies_and_retargets() {
                 .into_iter()
                 .find(|selection| Some(selection.source.object_id) == swamp)
                 .expect("spare black mana");
-            act(&mut runner, GameAction::TapLandForMana { selection });
+            act(
+                &mut runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
             payment_events.extend(act(&mut runner, GameAction::PassPriority));
         }
         for dalek in [mana_dalek, sick_dalek] {
@@ -812,7 +820,13 @@ fn exterminate_can_reserve_pili_pala_after_it_attacks() {
     assert!(runner.state().objects[&pili].tapped);
     for selection in activatable_mana_source_selections(runner.state(), P0) {
         if selection.source.object_id != pili {
-            act(&mut runner, GameAction::TapLandForMana { selection });
+            act(
+                &mut runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
         }
     }
     cast(&mut runner, spell, CastPaymentMode::Auto);
@@ -1549,10 +1563,10 @@ fn reiterating_bolt_energy_budget_and_copy_count_survive_restore() {
         }
         finish(&mut runner);
         assert_eq!(
-            runner.state().objects[&creature].damage_marked,
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
             if repeats == 2 { 6 } else { 3 }
         );
-        let loyalty = &runner.state().objects[&walker].counters;
+        let loyalty = runner.state().objects[&walker].counters(Reader::Outside);
         assert_eq!(
             loyalty[&engine::types::counter::CounterType::Loyalty],
             if repeats > 0 { 3 } else { 6 }
@@ -1656,7 +1670,7 @@ fn reiterating_bolt_settles_replicate_at_deferred_sacrifice_commit() {
     let events = act(&mut runner, GameAction::PassPriority);
     assert!(events
         .iter()
-        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == memnite)));
+        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == memnite)));
     assert_bolt_replicate_settled(&mut runner, spell, creature, &events);
 }
 
@@ -1756,7 +1770,10 @@ fn assert_bolt_replicate_settled(
     assert_eq!(runner.state().stack.len(), 2);
     assert_spell_target(runner, copy, creature);
     finish(runner);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 6);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        6
+    );
 }
 
 #[test]

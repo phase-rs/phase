@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -5,16 +6,24 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import init, {
+  clear_game_state,
   export_game_state_json,
   initialize_game,
   load_card_database,
   submit_action,
 } from "@wasm/engine";
 
-import type { DebugAction, GameAction, GameState, ObjectId, PlayerId } from "../../../adapter/types.ts";
+import type {
+  DebugAction,
+  GameAction,
+  GameState,
+  ObjectId,
+  PlayerId,
+  TrustedGameStateEnvelope,
+} from "../../../adapter/types.ts";
 import { WasmAdapter } from "../../../adapter/wasm-adapter.ts";
 import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches, dispatchAction, dispatchAiActionProposal } from "../../../game/dispatch.ts";
 import { clearPromptOverlayState } from "../../../game/sessionCleanup.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -28,7 +37,7 @@ import { GameBoard } from "../GameBoard.tsx";
  * through `resolveObjectActivation` → `dispatchAction` →
  * `applySpellPaymentPreference` → the real `WasmAdapter` (its supported
  * main-thread fallback, since the test DOM has no Worker) → the compiled
- * `submit_action`. Nothing on that path is mocked: the `ManaPayment` window, the
+ * engine. Nothing on that path is mocked: the `ManaPayment` window, the
  * pending activation and every tap below are the compiled engine's own output.
  * Only display-only chrome that is unrelated to the battlefield is stubbed.
  *
@@ -70,6 +79,8 @@ function isActivation(action: GameAction): action is ActivateAbilityAction {
 }
 
 /** The exported faces, verbatim, for exactly the cards this board uses. */
+let exportedCards = "";
+
 async function loadExportedCards(): Promise<void> {
   const all = await readIntegrationCards();
   const subset = Object.fromEntries(CARD_NAMES.map((name) => {
@@ -77,7 +88,8 @@ async function loadExportedCards(): Promise<void> {
     if (!face) throw new Error(`${name} is missing from the integration card export`);
     return [name.toLowerCase(), face];
   }));
-  expect(load_card_database(JSON.stringify(subset))).toBe(CARD_NAMES.length);
+  exportedCards = JSON.stringify(subset);
+  expect(load_card_database(new TextEncoder().encode(exportedCards))).toBe(CARD_NAMES.length);
 }
 
 /** Test-setup only: a debug action submitted straight to the engine. */
@@ -148,15 +160,24 @@ function seedBoard(controller: PlayerId, activePlayer: PlayerId): SeatBoard {
   return board;
 }
 
-/** The real adapter, spied (calls pass through) and committed to the store. */
+/**
+ * The seeded game, installed through the store the way a saved local game is:
+ * a local game that was never installed takes no actions. `submitAction`
+ * records each action that reaches the real adapter, with its seat.
+ */
 async function installRealAdapter() {
   const adapter = new WasmAdapter();
-  await adapter.initialize();
-  const submitAction = vi.spyOn(adapter, "submitAction");
-  const snapshot = await adapter.getSnapshot();
-  act(() => {
-    useGameStore.setState({ adapter, gameMode: "ai" });
-    useGameStore.getState().commitEngineSnapshot(snapshot);
+  const submitAction = vi.fn<(action: GameAction, actor: PlayerId) => void>();
+  const mutateLocal = adapter.mutateLocal.bind(adapter);
+  vi.spyOn(adapter, "mutateLocal").mockImplementation((request, admission) => {
+    const { command } = request;
+    if (command.kind === "action") submitAction(command.action, command.actor);
+    return mutateLocal(request, admission);
+  });
+  const saved = JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
+  await act(async () => {
+    useGameStore.setState({ gameMode: "ai" });
+    await expect(useGameStore.getState().resumeGame("manual-payment", adapter, saved)).resolves.toBe("installed");
   });
   return { adapter, submitAction };
 }
@@ -225,14 +246,17 @@ async function activateSpeakerAtBears(container: HTMLElement, board: SeatBoard):
   fireEvent.click(permanent(container, board.bears));
 }
 
-/** Resolve the top of the stack: the human passes through the store, the AI seat through dispatch. */
-async function resolveTop(): Promise<void> {
+/** Resolve the top of the stack: the human passes through dispatch, the AI seat with its own proposal. */
+async function resolveTop(adapter: WasmAdapter): Promise<void> {
   const depth = storeState().stack.length;
   await act(async () => {
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
   });
   await act(async () => {
-    await dispatchAction({ type: "PassPriority" }, OPPONENT);
+    const proposal = await adapter.getAiActionProposal("VeryHard", OPPONENT);
+    // With nothing on its board and no hand, passing is all it can do.
+    expect(proposal?.action).toEqual({ type: "PassPriority" });
+    await expect(dispatchAiActionProposal(proposal!)).resolves.toEqual({ status: "applied" });
   });
   await vi.waitFor(() => expect(storeState().stack.length).toBe(depth - 1));
 }
@@ -248,6 +272,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     // The test DOM has no Worker; the adapter takes its supported main-thread
     // fallback over the same compiled module initialized above.
     vi.stubGlobal("Worker", undefined);
+    vi.stubGlobal("fetch", async () => new Response(exportedCards));
     vi.spyOn(console, "warn").mockImplementation(() => {});
     window.matchMedia = ((query: string) => ({
       matches: query === "(hover: hover)" || query === "(any-hover: hover)",
@@ -274,8 +299,11 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     cleanup();
     act(() => {
       clearPromptOverlayState();
+      abandonPendingDispatches();
+      useGameStore.setState({ adapter: null });
       useGameStore.getState().reset();
     });
+    clear_game_state();
     localStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -285,7 +313,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     await rehydrateSavedPreference("manual");
     expect(useUiStore.getState().manualManaOverride).toBe(false);
     const board = seedBoard(HUMAN, HUMAN);
-    const { submitAction } = await installRealAdapter();
+    const { adapter, submitAction } = await installRealAdapter();
     const offered = offeredActivation(board.speaker);
     const { container } = renderBoard();
 
@@ -317,7 +345,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     await vi.waitFor(() => expect(isTapped(board.mountain)).toBe(true));
     expect(useGameStore.getState().waitingFor?.type).toBe("ManaPayment");
     await act(async () => {
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" }, HUMAN);
     });
 
     await waitForPrompt("Priority", HUMAN);
@@ -327,7 +355,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(isTapped(board.speaker)).toBe(true);
     expect(isTapped(board.solRing)).toBe(false);
 
-    await resolveTop();
+    await resolveTop(adapter);
     expect(isTapped(board.bears)).toBe(false);
     expect(isTapped(board.forest)).toBe(true);
   });
@@ -422,7 +450,7 @@ describe("PermanentCard activation under a saved Manual preference (real WASM)",
     expect(poolSize(HUMAN)).toBe(2);
 
     await act(async () => {
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await dispatchAction({ type: "PassPriority" }, HUMAN);
     });
     await waitForPrompt("Priority", HUMAN);
     expect(storeState().stack).toHaveLength(1);

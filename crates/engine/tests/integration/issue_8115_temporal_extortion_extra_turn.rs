@@ -110,9 +110,29 @@ fn settle_cast_with(
     let mut prompted = Vec::new();
     let mut events = Vec::new();
     let mut replacement_choices = 0usize;
+    let mut first_source_name: Option<String> = None;
     for _ in 0..60 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::OpponentMayChoice { player, .. } => {
+            WaitingFor::OpponentMayChoice {
+                player,
+                source_display_name,
+                ..
+            } => {
+                let source_name = source_display_name.get().clone();
+                match &first_source_name {
+                    Some(expected) => assert_eq!(
+                        source_name.as_deref(),
+                        Some(expected.as_str()),
+                        "every offer, including a parked re-offer, keeps the captured source name"
+                    ),
+                    None => {
+                        assert!(
+                            source_name.is_some(),
+                            "the first offer carries the captured source name"
+                        );
+                        first_source_name = source_name;
+                    }
+                }
                 prompted.push(player);
                 let result = runner
                     .act(GameAction::DecideOptionalEffect {

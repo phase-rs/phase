@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Archenemy: derived ArchenemyView gains scheme_history; a client that renders the scheme viewer from it must not pair with a host that omits it (silent feature loss)"
+}

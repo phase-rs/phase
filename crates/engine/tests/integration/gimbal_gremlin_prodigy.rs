@@ -38,6 +38,7 @@
 
 use super::rules::{GameRunner, GameScenario, Phase, WaitingFor, P0};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -155,7 +156,7 @@ fn find_spawned_gremlin(runner: &GameRunner) -> &GameObject {
 
 /// Count `+1/+1` counters on an object.
 fn p1p1_counters(obj: &GameObject) -> u32 {
-    obj.counters
+    obj.counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -272,7 +273,13 @@ fn gimbal_alone_makes_a_surviving_one_one_gremlin() {
     // Reach-guard: the Gremlin is on the battlefield.
     let gremlin = find_spawned_gremlin(&runner);
     assert_eq!(p1p1_counters(gremlin), 1);
-    assert_eq!((gremlin.power, gremlin.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            gremlin.power(Reader::Outside),
+            gremlin.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 }
 
 /// CR 111.4 + CR 201.2: a pre-existing artifact token with the same name as

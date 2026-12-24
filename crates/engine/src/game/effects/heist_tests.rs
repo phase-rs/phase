@@ -218,6 +218,7 @@ fn heist_exile_finalizer_exiles_chosen_face_down_links_and_grants() {
         perm,
         CastingPermission::PlayFromExile {
             mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
+            source_name: None,
             exiled_by_ability_controller: Some(p),
             ..
         } if *p == controller

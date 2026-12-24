@@ -1,16 +1,21 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::game::object_reads::Reader;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::types::ability::DamageInstructionResult;
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
 };
 use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
-use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
+use crate::types::events::{
+    ConjuredCardAudience, GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView,
+};
 use crate::types::game_state::{
-    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
-    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CardIdentityRules, CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -21,12 +26,24 @@ use super::turn_control;
 
 pub const HIDDEN_CARD_NAME: &str = "Hidden Card";
 
-/// Resolution-only look and damage provenance is never part of a viewer snapshot.
+/// Resolution-only look, reveal, and damage provenance stays in the rules state.
 /// The engine retains it for the active loop, while clients need only the
 /// public prompt and the card identities they are otherwise allowed to see.
 fn redact_parent_target_iteration_members(ability: &mut crate::types::ability::ResolvedAbility) {
     ability.context.parent_target_iteration_members = None;
     ability.context.damage_delivery_owner = None;
+    ability.context.revealed_cards_by_player = None;
+    match ability.context.direct_damage_result.as_mut() {
+        Some(
+            DamageInstructionResult::AwaitingDelivery {
+                exact_recipients, ..
+            }
+            | DamageInstructionResult::Dealt {
+                exact_recipients, ..
+            },
+        ) => *exact_recipients = None,
+        Some(DamageInstructionResult::ContinuationPortion) | None => {}
+    }
     for (_, child) in ability.child_links_mut() {
         redact_parent_target_iteration_members(child);
     }
@@ -53,6 +70,32 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
             redact_parent_target_iteration_members(pending_effect);
         }
         _ => {}
+    }
+}
+
+/// CR 400.2 + CR 603.3b: A recipient prompt is either live or parked behind
+/// trigger ordering (the `OrderTriggers` resume). Its paid activation and
+/// source snapshot are server authority in both places, even while that prompt
+/// is hidden behind another interaction.
+pub(crate) fn redact_mana_recipient_prompt_authority(state: &mut GameState) {
+    let redact = |waiting_for: &mut WaitingFor| {
+        if let WaitingFor::NamedChoice {
+            source: Some(source),
+            ..
+        } = waiting_for
+        {
+            if source.pending_mana_ability.take().is_some() {
+                source.context = None;
+            }
+        }
+    };
+    redact(&mut state.waiting_for);
+    if let Some(resume) = state
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact(resume);
     }
 }
 
@@ -129,6 +172,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::MeldPairChoice { .. }
         | WaitingFor::MeldAttackTargetChoice { .. }
         | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
         | WaitingFor::MulliganDecision { .. }
         | WaitingFor::OpeningHandBottomCards { .. }
         | WaitingFor::ManaPayment { .. }
@@ -368,9 +412,9 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.effective_colors(),
         card_type: object.card_types.clone(),
         keywords: object.keywords.clone(),
-        power: object.power,
-        toughness: object.toughness,
-        loyalty: object.loyalty,
+        power: object.power(Reader::Outside),
+        toughness: object.toughness(Reader::Outside),
+        loyalty: object.loyalty(Reader::Outside),
         printed_ref: object.printed_ref.clone(),
     };
     let front_face = LibrarySearchCardFaceView {
@@ -380,8 +424,8 @@ pub(crate) fn capture_library_search_card_view(
         colors: object.base_color.clone(),
         card_type: object.base_card_types.clone(),
         keywords: object.base_keywords.clone(),
-        power: object.base_power,
-        toughness: object.base_toughness,
+        power: object.copiable_base_power(Reader::Outside),
+        toughness: object.copiable_base_toughness(Reader::Outside),
         loyalty: object.base_loyalty,
         printed_ref: object.base_printed_ref.clone(),
     };
@@ -558,6 +602,7 @@ fn pins_name_hidden_source(
         | PinnedDecision::MayChoice { slot, .. }
         | PinnedDecision::UnlessBreak { slot, .. }
         | PinnedDecision::ConvokeTaps { slot }
+        | PinnedDecision::CleanupDiscard { slot }
         | PinnedDecision::ManaColor { slot, .. } => slot_source_hidden(slot),
     })
 }
@@ -570,7 +615,7 @@ fn pins_name_hidden_source(
 /// One authority with two readers inside this module: the identity decision, and the
 /// pin-carrier target redaction, which must answer "may this viewer see that object?"
 /// the same way — a per-caller copy is what let two of the pin carriers drift apart.
-fn privately_looked_at_ids(
+pub fn privately_looked_at_ids(
     state: &GameState,
     viewer: PlayerId,
     can_view_private_for_player: &impl Fn(PlayerId) -> bool,
@@ -589,6 +634,19 @@ fn privately_looked_at_ids_for_scope(
         }
         _ => HashSet::new(),
     };
+    if let Some(look) = state
+        .private_library_piles
+        .as_ref()
+        .and_then(|frame| frame.look.as_ref())
+        .filter(|look| can_view_private_for_player(look.looker))
+    {
+        visible.extend(look.cards.iter().filter_map(|identity| {
+            state.objects.get(&identity.object_id).and_then(|card| {
+                (card.zone == Zone::Library && card.incarnation == identity.incarnation)
+                    .then_some(card.id)
+            })
+        }));
+    }
     for (_, search) in state.active_library_searches.iter() {
         if viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)) {
             for (owner, zone, identity) in search.looked_at() {
@@ -640,15 +698,10 @@ pub fn viewer_may_see_hidden_pile_card(
         || privately_looked_at_ids(state, viewer, &can_view_private_for_player).contains(&obj_id)
 }
 
-/// Which of the three shipped identity leaves applies to one object in one viewer's
-/// projection.
+/// Which identity projection applies to one object in one viewer's frame.
 ///
-/// Carried as the VALUE of the authority's map rather than as three parallel id sets,
-/// so a consumer matches it exhaustively and can neither drop a leaf nor apply the
-/// wrong one; a future fourth leaf is a compile error instead of a wire defect.
-/// The three are separate look-permission rules the engine already resolves separately
-/// — CR 400.2 (hidden zones), CR 406.3 (face-down cards in exile) and CR 708.5 (a
-/// face-down permanent's controller) — not three values of one axis.
+/// The map carries one leaf per object. Each consumer matches the leaves
+/// exhaustively so a new kind of disclosure cannot bypass either projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdentityProjection {
     /// [`hide_card`]: a hidden-zone card, a supplementary-deck card, or a face-down
@@ -663,6 +716,8 @@ pub(crate) enum IdentityProjection {
     /// private agenda choices are a SEPARATE disclosure and stay redacted unless the
     /// view is the controller's own.
     FaceDownRevealed,
+    /// CR 708.5 + CR 730.2e: show the top of the pile, not its face-down component.
+    FaceDownComponentRedacted,
 }
 
 /// CR 601.2a + CR 406.3b: an object `player` may cast from where it currently sits must
@@ -1083,7 +1138,20 @@ pub(crate) fn identity_projection_for_viewer(
     // decision here: dropping an entry would skip the redaction leaf entirely and
     // publish the hidden card's own name. Both sides therefore get an explicit
     // entry, and `exempt_from_hiding` deliberately does not reach either.
-    let facedown_object_ids: Vec<ObjectId> = state
+    project_face_down_identities(state, &mut projections, |obj_id, controller| {
+        can_view_private_for_player(controller)
+            || viewer_may_look_at_face_down(state, obj_id, &can_view_private_for_player)
+    });
+    projections
+}
+
+fn project_face_down_identities(
+    state: &GameState,
+    projections: &mut BTreeMap<ObjectId, IdentityProjection>,
+    may_look: impl Fn(ObjectId, PlayerId) -> bool,
+) {
+    let game_over = matches!(state.waiting_for, WaitingFor::GameOver { .. });
+    for obj_id in state
         .battlefield
         .iter()
         .copied()
@@ -1092,7 +1160,7 @@ pub(crate) fn identity_projection_for_viewer(
             state
                 .battlefield
                 .iter()
-                .filter(|_| matches!(state.waiting_for, WaitingFor::GameOver { .. }))
+                .filter(|_| game_over)
                 .flat_map(|root_id| {
                     state
                         .objects
@@ -1103,38 +1171,56 @@ pub(crate) fn identity_projection_for_viewer(
                 }),
         )
         .chain(state.stack.iter().map(|entry| entry.id))
-        .filter(|obj_id| {
-            state
-                .objects
-                .get(obj_id)
-                .is_some_and(|obj| obj.face_down && obj.back_face.is_some())
-        })
-        .collect();
-    for obj_id in facedown_object_ids {
+        .chain(state.resolving_stack_entry.iter().map(|entry| entry.id))
+    {
         let Some(source) = state.objects.get(&obj_id) else {
             continue;
         };
+        if !source.face_down
+            && source.zone == Zone::Battlefield
+            && source.component_face_down == Some(true)
+        {
+            if !game_over && !may_look(obj_id, source.controller) {
+                projections.insert(obj_id, IdentityProjection::FaceDownComponentRedacted);
+            }
+            continue;
+        }
+        if !source.face_down
+            || (source.back_face.is_none()
+                // An older recording's look-ahead passed over a pile it had already blanked.
+                && (source.component_face_down != Some(true)
+                    || state.card_identity_rules == CardIdentityRules::Lost))
+        {
+            continue;
+        }
+        // CR 601.2a + CR 708.5: while a cross-owner cast (e.g., from face-down exile
+        // via Gonti) is announced on the stack and paused during payment before
+        // `finalize_cast`, `source.controller` is still the card's owner while the
+        // live `StackEntry.controller` is the caster. Resolve face-down spell
+        // visibility from the stack entry's controller so the opponent owner cannot
+        // read their exiled card and the caster keeps visibility of their own spell.
+        let controller = state
+            .stack
+            .iter()
+            .chain(state.resolving_stack_entry.iter())
+            .find(|entry| entry.id == obj_id)
+            .map_or(source.controller, |entry| entry.controller);
         // CR 708.5: the controller always sees their own face-down
-        // permanents. A non-controller viewer may additionally see this
+        // permanents and spells. A non-controller viewer may additionally see this
         // face-down permanent if they control an active "you may look at
         // face-down [filter] any time" static (CR 708.5 exception) whose
         // affected filter matches this permanent.
         // CR 708.9: at the end of each game, all face-down permanents,
         // components of merged permanents, and spells are revealed to all players.
-        let viewer_may_look = matches!(state.waiting_for, WaitingFor::GameOver { .. })
-            || can_view_private_for_player(source.controller)
-            || viewer_may_look_at_face_down(state, obj_id, &can_view_private_for_player);
         projections.insert(
             obj_id,
-            if viewer_may_look {
+            if game_over || may_look(obj_id, controller) {
                 IdentityProjection::FaceDownRevealed
             } else {
                 IdentityProjection::FaceDownRedacted
             },
         );
     }
-
-    projections
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.5: an unseated wire observer has no player ID
@@ -1183,20 +1269,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
             hide_if_private(*object_id);
         }
     }
-    for object_id in state
-        .battlefield
-        .iter()
-        .chain(state.command_zone.iter())
-        .chain(state.stack.iter().map(|entry| &entry.id))
-    {
-        if state
-            .objects
-            .get(object_id)
-            .is_some_and(|object| object.face_down && object.back_face.is_some())
-        {
-            projections.insert(*object_id, IdentityProjection::FaceDownRedacted);
-        }
-    }
+    project_face_down_identities(state, &mut projections, |_, _| false);
     projections
 }
 
@@ -1216,14 +1289,21 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// proposer loses no information by the omission — what the reveal writes is derived from
 /// `back_face`, which this clone still carries unredacted.
 ///
-/// DETECTION ONLY. `analysis`'s boundary collapse is the shortcut being TAKEN
-/// (CR 732.2c) and runs on authoritative state; it must never call this. And this is
+/// DETECTION ONLY. And this is
 /// deliberately NOT [`filter_state_for_viewer`], which additionally clears
 /// rules-execution carriers, zeroes the RNG, and RETAINS `cards_drawn_this_turn` only for the players the viewer holds private
 /// access to — deleting every opponent's entry from the very journal an instructed-
 /// departure certificate reads. This wrapper is structurally incapable of that strip: it
 /// clones and then applies leaves through an `ObjectId`-keyed map that no `GameState`
 /// journal is reachable from.
+///
+/// Every decision a shortcut publishes — its offer's shape, count and statement, where its take
+/// stops, a Shorten's verdict — reads only what this view, or its co-viewer form
+/// [`shared_hidden_view`], shows, since the live state holds cards its players cannot see
+/// (CR 401.2); whether a span is a draw or a win, whether a player can stop it, and whether it is
+/// offered read [`shared_hidden_view`] over every seat, which keeps a card only every seat may look
+/// at, outside a hand, so a library card one player may look at is blank, and keeps every hand;
+/// the engine rules nothing on a reading that shows a card it blanked (CR 104.4b, CR 401.2).
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1236,20 +1316,151 @@ pub(crate) fn proposer_hidden_view_as_of(
     state: &GameState,
     proposer: PlayerId,
 ) -> GameState {
+    hidden_view(projection_source, state, &[proposer], KnownTo::AnyViewer).0
+}
+
+/// Which viewers must be able to look at a card for a view over several to keep it. `EveryViewer`
+/// still keeps a hand card any viewer may look at (phase-rs/phase#12310).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnownTo {
+    AnyViewer,
+    EveryViewer,
+}
+
+/// CR 401.2 + CR 701.20e + CR 732.2a: the view over `viewers` blanking each card `known` says they
+/// may not all look at, and the ids it blanked.
+pub(crate) fn shared_hidden_view(
+    state: &GameState,
+    viewers: &[PlayerId],
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    hidden_view(state, state, viewers, known)
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.5: the objects `viewer` may not look at in `state`.
+pub(crate) fn hidden_from(state: &GameState, viewer: PlayerId) -> BTreeSet<ObjectId> {
+    identity_projection_for_viewer(state, viewer)
+        .into_iter()
+        .filter_map(|(obj_id, projection)| match projection {
+            IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted => Some(obj_id),
+            // An older recording looked ahead with a view that showed a buried component.
+            IdentityProjection::FaceDownComponentRedacted => {
+                (state.card_identity_rules == CardIdentityRules::Kept).then_some(obj_id)
+            }
+            IdentityProjection::FaceDownRevealed => None,
+        })
+        .collect()
+}
+
+/// CR 401.2: the objects of `hidden` that `state` holds and `viewer` may look at there.
+pub(crate) fn shown(
+    state: &GameState,
+    viewer: PlayerId,
+    hidden: &BTreeSet<ObjectId>,
+) -> BTreeSet<ObjectId> {
+    let now = hidden_from(state, viewer);
+    hidden
+        .iter()
+        .filter(|obj_id| state.objects.contains_key(obj_id) && !now.contains(obj_id))
+        .copied()
+        .collect()
+}
+
+fn hidden_view(
+    projection_source: &GameState,
+    state: &GameState,
+    viewers: &[PlayerId],
+    known: KnownTo,
+) -> (GameState, BTreeSet<ObjectId>) {
+    let projections: Vec<_> = viewers
+        .iter()
+        .map(|viewer| identity_projection_for_viewer(projection_source, *viewer))
+        .collect();
+    let ids: BTreeSet<ObjectId> = projections
+        .iter()
+        .flat_map(|map| map.keys().copied())
+        .collect();
     let mut view = state.clone();
-    for (obj_id, projection) in identity_projection_for_viewer(projection_source, proposer) {
+    let mut blanked = BTreeSet::new();
+    let buried_cards_hidden = state.card_identity_rules == CardIdentityRules::Kept;
+    for obj_id in ids {
+        let hiding: Vec<&IdentityProjection> = projections
+            .iter()
+            .filter_map(|map| map.get(&obj_id))
+            .filter(|projection| {
+                matches!(
+                    projection,
+                    IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted
+                )
+            })
+            .collect();
+        let component_redacted = projections
+            .iter()
+            .filter(|map| {
+                matches!(
+                    map.get(&obj_id),
+                    Some(IdentityProjection::FaceDownComponentRedacted)
+                )
+            })
+            .count();
+        let in_hand = projection_source
+            .objects
+            .get(&obj_id)
+            .is_some_and(|obj| obj.zone == Zone::Hand);
+        // Whether the view withholds what `seats` of the viewers may not see.
+        let withheld = |seats: usize| match known {
+            KnownTo::AnyViewer => seats == projections.len(),
+            KnownTo::EveryViewer if in_hand => seats == projections.len(),
+            KnownTo::EveryViewer => seats > 0,
+        };
+        if component_redacted > 0 && withheld(component_redacted) && buried_cards_hidden {
+            blanked.insert(obj_id);
+            if let Some(obj) = view.objects.get_mut(&obj_id) {
+                if obj.component_face_down != Some(true) {
+                    // An as-of frame has since revealed the component. The drive
+                    // must not use the newly known card to predict that reveal.
+                    hide_card(&mut view, obj_id);
+                } else if obj.face_down {
+                    redact_face_down_identity_from_observer(obj);
+                } else {
+                    redact_face_down_component(obj);
+                }
+            }
+        }
+        let (true, Some(projection)) = (withheld(hiding.len()), hiding.first()) else {
+            continue;
+        };
+        blanked.insert(obj_id);
         match projection {
             IdentityProjection::Hidden => hide_card(&mut view, obj_id),
             IdentityProjection::FaceDownRedacted => {
                 if let Some(obj) = view.objects.get_mut(&obj_id) {
-                    redact_face_down_identity_from_observer(obj);
+                    if buried_cards_hidden
+                        && !obj.face_down
+                        && obj.component_face_down == Some(true)
+                    {
+                        redact_face_down_component(obj);
+                    } else {
+                        redact_face_down_identity_from_observer(obj);
+                    }
                 }
             }
             // CR 708.2a: the driven clone may carry no name for a face-down permanent.
-            IdentityProjection::FaceDownRevealed => {}
+            // `hiding` holds neither of these.
+            IdentityProjection::FaceDownRevealed
+            | IdentityProjection::FaceDownComponentRedacted => {}
+        }
+        if !buried_cards_hidden {
+            // That view also kept the marks of a card it blanked.
+            if let (Some(seen), Some(own)) =
+                (view.objects.get_mut(&obj_id), state.objects.get(&obj_id))
+            {
+                seen.class_level = own.class_level;
+                seen.case_state = own.case_state.clone();
+            }
         }
     }
-    view
+    (view, blanked)
 }
 
 /// Returns a filtered copy of the game state for the given viewer.
@@ -1436,6 +1647,7 @@ fn disclose_hidden_hand_identities(state: &GameState, filtered: &mut GameState) 
         };
         let mut disclosed = canonical.clone();
         disclosed.display_visible_to_viewer = true;
+        disclosed.perpetual_keyword_origins_forget();
         filtered.objects.insert(id, disclosed);
     }
 }
@@ -1577,6 +1789,9 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        // Un-card (no CR entry): a host-stamped observation of a spoken
+        // unless-payment names no library, so it opens no look boundary.
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1610,6 +1825,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -1767,7 +1983,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         None => crate::game::payment_transaction::project_without_viewer(state),
     };
     filtered.play_trace = None;
+    filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
+    filtered.activation_reversal = None;
     // CR 707.13 + CR 400.11: an object created outside the game (Garth One-Eye's copy)
     // is staged in exile for the casting pipeline while its "you may cast" prompt is
     // pending, but outside the game is not a zone — no viewer's exile list shows it.
@@ -1841,6 +2059,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // protocol ships projections to viewers on purpose. Last-writer-wins:
     // re-projecting a projection for another viewer re-latches to that viewer.
     filtered.viewer_projection = viewer;
+    filtered.viewer_serialization = Some(crate::types::game_state::ViewerSerialization);
     // The original Cube multiset is authoritative pack-generation input. A viewer
     // learns the opened pack through `waiting_for`, never every undealt entry.
     filtered.booster_pack_pool = None;
@@ -1869,6 +2088,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.interaction_generation = 0;
     filtered.next_interaction_serial = "1".to_string();
     filtered.active_interaction_slots.clear();
+    // In-process projection hygiene, not a serde redaction (the field is `serde(skip)`): the
+    // viewer clone carries no window count outside `derived.priority_window_identity`, which
+    // `derive_filtered_views` reads from the authoritative state.
+    filtered.priority_windows_opened = 0;
+    // In-process projection hygiene for the presentation receipt: the viewer clone carries no
+    // receipt; `derived.own_touch` is read from the authoritative state.
+    filtered.touch_receipt = None;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.
@@ -1905,11 +2131,33 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // send it to another hidden zone. Server-only for every viewer.
     filtered.pending_single_discard = None;
     filtered.pending_cleanup_discards = None;
+    // CR 733.1: the pre-first-declaration backup is rewind history (server
+    // execution authority for reversing an abandoned combined block), never
+    // viewer state. The projected DeclareBlockers prompt is the complete
+    // viewer-facing surface, so no viewer — seated or spectator — needs the
+    // carrier itself. Viewer projections are display-only clones; the
+    // authoritative state a reopen resumes from is never filtered.
+    filtered.block_declaration_backup = None;
     // CR 101.4 + CR 101.4a: the picks earlier players have already made for a
     // simultaneous instruction stay unrevealed until it is delivered, so no
     // viewer — a later chooser above all — receives them. The projected
     // prompt is the complete viewer-facing surface.
     if let Some(choice) = filtered.pending_player_scope_choice.as_mut() {
+        if choice.ability.optional
+            && matches!(
+                choice.ability.effect,
+                crate::types::ability::Effect::Discard { .. }
+            )
+        {
+            // CR 101.4b: announce who chose to discard without exposing their card.
+            choice.announced_discarders = crate::types::display_only::DisplayOnly::new(Some(
+                choice
+                    .selections
+                    .iter()
+                    .map(|(chooser, _)| *chooser)
+                    .collect(),
+            ));
+        }
         choice.selections.clear();
     }
     // CR 101.4a + CR 101.4b: a choose-all-then-act unless poll's answers are
@@ -2011,6 +2259,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // payloads; the separately projected `WaitingFor` prompt is the complete
     // viewer-facing interaction surface.
     *filtered.resolution_stack = Default::default();
+    filtered.arranged_libraries_this_resolution = Default::default();
     filtered.resolving_stack_outcome = None;
     filtered.return_result_frames.clear();
     filtered.active_return_result_occurrence = None;
@@ -2019,18 +2268,30 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // resolution can resume after the branch selection. Like every other
     // resolved continuation, that carrier can contain private object IDs and
     // last-known information; clients need only the branch presentation.
-    if let WaitingFor::ChooseOneOfBranch { continuation, .. } = &mut filtered.waiting_for {
+    if let WaitingFor::ChooseOneOfBranch {
+        continuation,
+        context,
+        ..
+    } = &mut filtered.waiting_for
+    {
         *continuation = None;
+        // CR 708.5: the source may be face down by now.
+        context.copied_face = None;
     }
     // The provenance journal contains exact source identities, restrictions,
     // and cost-recipient relationships. It is server authority and must not
     // expose one player's mana history to another viewer.
     filtered.reset_resolved_rules_journal();
+    // CR 400.2: the created-object ledger is rules state. It would mark which card
+    // a conjure put into a hidden zone, even after that card is seen elsewhere.
+    filtered.last_created_token_ids.clear();
     // Delayed-trigger allocation and firing receipts are server authority.
     // Server transport serializes this filtered state directly, so clear every
     // root carrier here as well as in the dedicated WASM client projection.
     filtered.next_delayed_trigger_token = 0;
     filtered.next_delayed_trigger_instance = 0;
+    // The loop-decision tally is engine loop-detection authority no client reads.
+    filtered.loop_decision_tally = Default::default();
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
     filtered.next_attach_operation_id = 0;
@@ -2049,10 +2310,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.triggers_fired_this_game.clear();
     filtered.triggered_abilities_added_mana_this_turn.clear();
     filtered.batched_zone_change_trigger_fired.clear();
+    // CR 400.2 + CR 400.7: `damage_dealt_last_turn` is rules-execution authority
+    // (no viewer/client consumer reads it); clearing it in viewer projections both
+    // prevents cross-turn hidden-source leakage and avoids repeating the full
+    // previous-turn damage ledger on every `StateUpdate` frame. Authoritative
+    // saves serialize the full ledger, and `redact_hidden_identity_side_tables`
+    // retains its redaction pass as defense-in-depth.
+    filtered.damage_dealt_last_turn.clear();
     for trigger in &mut filtered.delayed_triggers {
         trigger.provenance = crate::types::identifiers::DelayedInstallIdentity::LegacyDelayed;
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context.firing = crate::types::identifiers::TriggerFiring::UnknownLegacy;
         context.dispatch_origin = crate::game::triggers::PendingTriggerDispatchOrigin::Normal;
     }
@@ -2111,20 +2379,32 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // and random selection — including their own and the opponent's hidden
     // library order, defeating the library redaction below and breaking ranked
     // integrity. The authoritative engine and on-disk persistence operate on the
-    // UNFILTERED state, so redacting the seed here (and resetting the skipped RNG
-    // handle for good measure) closes the wire leak without affecting
-    // server-side randomness or session restore.
+    // UNFILTERED state, so redacting the seed here closes the wire leak without
+    // affecting server-side randomness or session restore.
     filtered.rng_seed = 0;
     // Also drop the serialized stream position (issue #5466 sibling): a leaked
-    // word offset would give an attacker the keystream alignment for free. Zero
-    // it so no viewer snapshot carries either the seed or its stream position.
-    filtered.rng_word_pos = 0;
+    // word offset would give an attacker the keystream alignment for free. The
+    // seed-0 generator stands at word 0, so reassigning it drops the position.
     filtered.rng = crate::types::game_state::GameRng::seed_from_u64(0);
     // Reserved outside-game card identities are private continuation state,
     // like the existing token and meld projections. The chooser's authorized
     // replacement summaries below carry the displayed candidate information.
     filtered.liminal_entries.clear();
     filtered.pending_liminal_entry_resume = None;
+
+    // CR 708.5: even the X range and cost can identify a face-down card.
+    // Until commitment, everyone but the submitter still sees ordinary priority.
+    if let WaitingFor::PayAmountChoice { player, .. } = &state.waiting_for {
+        if state.waiting_for.is_turn_face_up_announcement()
+            && viewer
+                != Some(turn_control::authorized_submitter_for_player(
+                    state, *player,
+                ))
+        {
+            filtered.waiting_for = WaitingFor::Priority { player: *player };
+            filtered.allows_cancel_cast = false;
+        }
+    }
 
     let replacement_choice_authorized = matches!(
         &state.waiting_for,
@@ -2143,6 +2423,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     } else if let Some(pending) = &mut filtered.pending_replacement {
         pending.damage_delivery_owner = None;
         pending.redact_terminal_spell_report();
+        pending.redact_copied_faces();
     }
     if let Some(post) = &mut filtered.pending_damage_post_loss {
         post.damage_delivery_owner = None;
@@ -2180,11 +2461,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 400.2 + CR 406.3 + CR 708.5: ONE identity decision per object, taken by the
     // single authority both this projection and the detection-drive view read, then
     // dispatched here to the leaf it names. The `match` is wildcard-free, so no leaf can
-    // be dropped or misapplied and a future fourth one build-breaks.
+    // be dropped or misapplied.
     //
-    // Every leaf that HIDES records its replacement-candidate source immediately after
-    // its write; `FaceDownRevealed` records nothing, because it discloses rather than
-    // hides.
+    // A partially hidden pile shares the face-down history treatment without
+    // hiding the public top card as a battlefield object.
     let identity_projection = match viewer {
         Some(viewer) => identity_projection_for_viewer(state, viewer),
         None => identity_projection_for_unseated_viewer(state),
@@ -2222,6 +2502,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     reveal_face_down_printed_identity(obj);
                 }
             }
+            IdentityProjection::FaceDownComponentRedacted => {
+                if let Some(obj) = filtered.objects.get_mut(&obj_id) {
+                    face_down_observed_ids.insert(obj_id);
+                    redact_face_down_component(obj);
+                }
+            }
         }
     }
     filtered.foreign_library_look_snapshot = None;
@@ -2234,8 +2520,24 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // with its owner (CR 800.4a) but remains stored in exile, outside the
     // command-zone leaf above. Enforcing it once over the final object set keeps
     // every projection path — in-game, game-end, seated and unseated — on one answer.
-    for (_, obj) in filtered.objects.iter_mut() {
-        if obj.face_down && !can_view_private_for_player(obj.controller) {
+    let redact_objects: Vec<_> = filtered
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| {
+            let forget = obj.has_perpetual_keyword_origins();
+            let redact_agenda = obj.face_down
+                && (obj.agenda_name_count != 0 || !obj.secret_chosen_names.is_empty())
+                && !can_view_private_for_player(obj.controller);
+            (forget || redact_agenda).then_some((id, forget, redact_agenda))
+        })
+        .collect();
+    for (id, forget, redact_agenda) in redact_objects {
+        let obj = filtered.objects.get_mut(&id).expect("object to redact");
+        // Save-only display evidence, not part of any viewer's object identity.
+        if forget {
+            obj.perpetual_keyword_origins_forget();
+        }
+        if redact_agenda {
             redact_secret_agenda_choices(obj);
         }
     }
@@ -2366,29 +2668,48 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         )
     {
         redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+        redact_observed_face_down_entry_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
-    // CR 708.5: an entry held across answers records the card under a face-down entrant, which
-    // no player but its controller may look at, so it is hidden from this viewer as the object is.
-    let held_entry_hidden_ids: HashSet<ObjectId> = hidden_zone_change_ids
+    // CR 400.2 + CR 708.5: historical records can identify a face-down card by
+    // its stable id even after a trip through hand. Use the object's disclosure
+    // decision for both held entries and damage-time characteristics.
+    let hidden_identity_ids: HashSet<ObjectId> = hidden_zone_change_ids
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
+    for entry in filtered
+        .stack
+        .iter_mut()
+        .chain(filtered.resolving_stack_entry.iter_mut())
+    {
+        if hidden_identity_ids.contains(&entry.id) {
+            if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
+                *card_id = CardId(0);
+            }
+        }
+    }
     for event in filtered
         .deferred_entry_events
         .iter_mut()
         .map(|parked| &mut parked.event)
         .chain(filtered.unsettled_entry_batch_events.iter_mut())
     {
-        redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
+        redact_hidden_zone_change_event(event, &hidden_identity_ids);
     }
-    for context in filtered.deferred_triggers.iter_mut().chain(
-        filtered
-            .pending_trigger_order
-            .iter_mut()
-            .flat_map(|order| order.groups.iter_mut())
-            .flat_map(|group| group.triggers.iter_mut()),
-    ) {
+    for context in filtered
+        .deferred_triggers
+        .projection_mut()
+        .iter_mut()
+        .chain(
+            filtered
+                .pending_trigger_order
+                .iter_mut()
+                .flat_map(|order| order.groups.iter_mut())
+                .flat_map(|group| group.triggers.iter_mut()),
+        )
+    {
         for event in context
             .pending
             .trigger_event
@@ -2400,14 +2721,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // CR 400.2 + CR 708.5: a context's cause record names each causing entrant; a
         // face-down entrant is hidden from this viewer as the object is.
         for cause in context.causes.iter_mut() {
-            redact_hidden_zone_change_event(cause, &held_entry_hidden_ids);
+            redact_hidden_zone_change_event(cause, &hidden_identity_ids);
         }
     }
     // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the observed
     // firing's cause records, wherever that event is carried. A face-down entrant among
     // them (a manifested card) is hidden from this viewer as the object is.
     filtered.for_each_trigger_event_carrier_mut(&mut |event| {
-        redact_ability_triggered_causes(event, &held_entry_hidden_ids)
+        redact_ability_triggered_causes(event, &hidden_identity_ids)
     });
     match &mut filtered.waiting_for {
         WaitingFor::TriggerTargetSelection {
@@ -2439,21 +2760,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
     // CR 611.2a + CR 601.2h + CR 406.3: an until-event effect latches its source's context,
     // payment snapshots and linked-exile members included. A read-only pass selects the
-    // effects naming a hidden source or a hidden linked-exile member, so only those are taken
-    // mutably.
-    let latched_effects: Vec<usize> = filtered
+    // effects whose name or context needs redaction, so only those are taken mutably.
+    let latched_effects: Vec<_> = filtered
         .transient_continuous_effects
         .iter()
         .enumerate()
-        .filter(|(_, effect)| {
+        .filter_map(|(index, effect)| {
             let crate::types::game_state::TransientContinuousEffect {
                 id: _,
-                source_id: _,
+                source_id,
                 controller: _,
                 timestamp: _,
                 duration: _,
                 affected: _,
                 affected_recipient: _,
+                fixed_affected_set: _,
                 modifications: _,
                 condition: _,
                 duration_subject: _,
@@ -2462,24 +2783,36 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // An id-only incarnation reference, not a payment carrier.
                 granting_object: _,
                 source_name: _,
-                // Merge seam (upstream/main): the actor binding is irrelevant
-                // to hidden-member redaction — only `duration_event_source`
-                // is read below.
+                public_source_name,
+                // The actor binding carries no public name or hidden member.
                 bound_actor: _,
             } = effect;
-            duration_event_source.as_deref().is_some_and(|context| {
-                source_context_names_hidden_member(context, &hidden_zone_change_ids)
-            })
+            // The public name was recorded for an incarnation, but the wire
+            // carries its storage id. Judge that id on the unprojected state.
+            // CR 730.2e: a face-up pile can still have a face-down component at
+            // that id. The top card does not reveal the component's identity.
+            let redact_name = !public_source_name.is_none()
+                && state.objects.get(source_id).is_some_and(|object| {
+                    (object.face_down
+                        && matches!(object.zone, Zone::Battlefield | Zone::Stack | Zone::Exile))
+                        || (object.zone == Zone::Battlefield
+                            && object.component_face_down == Some(true))
+                });
+            let redact_context = duration_event_source.as_deref().is_some_and(|context| {
+                source_context_needs_redaction(context, &hidden_zone_change_ids)
+            });
+            (redact_name || redact_context).then_some((index, redact_name, redact_context))
         })
-        .map(|(index, _)| index)
         .collect();
-    for index in latched_effects {
-        if let Some(context) = filtered
-            .transient_continuous_effects
-            .get_mut(index)
-            .and_then(|effect| effect.duration_event_source.as_deref_mut())
-        {
-            redact_source_context_hidden_members(context, &hidden_zone_change_ids);
+    for (index, redact_name, redact_context) in latched_effects {
+        let effect = &mut filtered.transient_continuous_effects[index];
+        if redact_name {
+            *effect.public_source_name.get_mut() = None;
+        }
+        if redact_context {
+            if let Some(context) = effect.duration_event_source.as_deref_mut() {
+                redact_source_context(context, &hidden_zone_change_ids);
+            }
         }
     }
     // CR 400.2 + CR 401.2 + CR 603.7: a phase-delayed ability carries the
@@ -2495,8 +2828,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 601.2h + CR 113.7a: the same carriers latch their source's payment snapshots in
     // `ResolvedAbility::trigger_source`; a hidden mana source's entry is blanked there too,
     // and a hidden linked-exile member's mana value is zeroed (CR 406.3).
-    let mut redact_lookback =
-        |event: &mut GameEvent| redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+    let mut redact_lookback = |event: &mut GameEvent| {
+        project_retained_pile_event(event, viewer);
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+    };
     for trigger in &mut filtered.delayed_triggers {
         trigger
             .ability
@@ -2531,7 +2866,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
         redact_ability_payment(&mut pending.ability, &hidden_zone_change_ids);
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context
             .pending
             .ability
@@ -2549,19 +2884,100 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             }
         }
     }
+    // CR 708.5: the same abilities, when their source is a face-down permanent, keep no
+    // spellbook list, which would name the card.
+    for ability in filtered
+        .delayed_triggers
+        .iter_mut()
+        .map(|trigger| &mut *trigger.ability)
+        .chain(
+            filtered
+                .stack
+                .iter_mut()
+                .chain(filtered.resolving_stack_entry.iter_mut())
+                .chain(
+                    filtered
+                        .departed_activated_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .chain(
+                    filtered
+                        .departed_triggered_abilities
+                        .iter_mut()
+                        .map(|(_, entry)| entry),
+                )
+                .filter_map(|entry| entry.ability_mut()),
+        )
+        .chain(
+            filtered
+                .pending_trigger
+                .iter_mut()
+                .map(|pending| &mut *pending.ability),
+        )
+        .chain(
+            filtered
+                .deferred_triggers
+                .projection_mut()
+                .iter_mut()
+                .chain(
+                    filtered
+                        .pending_trigger_order
+                        .iter_mut()
+                        .flat_map(|order| order.groups.iter_mut())
+                        .flat_map(|group| group.triggers.iter_mut()),
+                )
+                .map(|context| &mut *context.pending.ability),
+        )
+        .filter(|ability| face_down_observed_ids.contains(&ability.source_id))
+    {
+        crate::game::effects::spellbook::clear_ability_books(ability);
+    }
     filtered.zone_changes_this_turn = filtered
         .zone_changes_this_turn
         .iter()
         .cloned()
         .map(|mut record| {
-            if hidden_zone_change_ids.contains(&record.object_id) {
+            // CR 708.5 + CR 400.2 + CR 406.3: When an object is currently face down on the stack
+            // or battlefield (and hidden from this viewer), redact both its face-down transitions
+            // (other than public Graveyard returns such as Yedora) and any earlier same-turn
+            // returns to hand or hidden-origin transitions (such as a draw or Gonti's
+            // Library -> face-down Exile before the card is cast face down) so
+            // `zone_changes_this_turn` cannot retroactively reveal the face-down card's identity.
+            let face_down_hidden_transition = face_down_observed_ids.contains(&record.object_id)
+                && record.from_zone != Some(Zone::Graveyard)
+                && (record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.face_down)
+                    || record.to_zone == Zone::Hand
+                    || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
+                        && matches!(record.to_zone, Zone::Library | Zone::Exile)));
+            project_pile_hand_history(&mut record, viewer);
+            if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
-                redact_record_payment(&mut record, &hidden_zone_change_ids);
+                redact_public_zone_change_record(&mut record, &hidden_zone_change_ids);
             }
             record
         })
         .collect();
+    // Token creation records also latch a source context. Keep their public
+    // characteristics and avoid copying the untouched records.
+    for index in 0..filtered.created_tokens_this_turn.len() {
+        if filtered.created_tokens_this_turn[index]
+            .trigger_source_context
+            .as_ref()
+            .is_some_and(|context| source_context_needs_redaction(context, &hidden_zone_change_ids))
+        {
+            if let Some(context) = filtered.created_tokens_this_turn[index]
+                .trigger_source_context
+                .as_mut()
+            {
+                redact_source_context(context, &hidden_zone_change_ids);
+            }
+        }
+    }
     // Engine-internal trigger-collection authority with no client consumer; a face-down
     // entrant's projection carries its card_id/printed_ref, which other players may not see
     // (CR 708.5).
@@ -2575,12 +2991,46 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for parked in filtered.deferred_entry_events.iter_mut() {
         parked.held_triggers.clear();
     }
-    redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    redact_hidden_identity_side_tables(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &hidden_identity_ids,
+    );
+    // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
+    // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
+    // Prune only face-down incarnations of observed face-down objects without touching the map
+    // when nothing matches, preserving `im::HashMap` structural sharing.
+    for id in &face_down_observed_ids {
+        let has_face_down_incarnation =
+            filtered
+                .departed_stack_spells
+                .get(id)
+                .is_some_and(|incarnations| {
+                    incarnations
+                        .values()
+                        .any(|departed| departed.object.face_down)
+                });
+        if has_face_down_incarnation {
+            let remove_outer =
+                if let Some(incarnations) = filtered.departed_stack_spells.get_mut(id) {
+                    incarnations.retain(|_, departed| !departed.object.face_down);
+                    incarnations.is_empty()
+                } else {
+                    false
+                };
+            if remove_outer {
+                filtered.departed_stack_spells.remove(id);
+            }
+        }
+    }
 
     // Source-bound named choices carry complete source contexts in authoritative
     // state. The client needs only the exact public prompt projection, never its
     // LKI/links/cost facts, so strip the private context before serialization.
     if let WaitingFor::NamedChoice {
+        purpose,
+        prior_quality_choices,
+        substituted_quality,
         decision_subject_id,
         player,
         choice_type,
@@ -2595,6 +3045,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             source.context = None;
         }
         filtered.waiting_for = WaitingFor::NamedChoice {
+            purpose: *purpose,
+            prior_quality_choices: prior_quality_choices.clone(),
+            substituted_quality: substituted_quality.clone(),
             // CR 608.2c + CR 608.2d: the object a per-object choice is for is public
             // (display-only); every viewer sees which permanent the prompt assigns.
             decision_subject_id: *decision_subject_id,
@@ -2771,6 +3224,46 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 400.2 + CR 103.6: the prompt's display name for its ability source is
+    // the same hidden-identity question, so an opponent must not learn a hand or
+    // library card's name through it. Begin-game, hand-sourced offers (Leyline of
+    // the Void) are the witness: `source_id` stays for provenance, but the name
+    // is exactly what the projected object already hides. An absent object (a
+    // token that ceased to exist) has no hidden identity to protect, so its
+    // captured LKI name stays public.
+    let optional_hidden_source = match &filtered.waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        }
+        | WaitingFor::OpponentMayChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => (!source_display_name.is_none())
+            .then_some(*source_id)
+            .filter(|id| {
+                *id != ObjectId(0)
+                    && filtered.objects.contains_key(id)
+                    && !interaction_object_identity_is_visible(&filtered, *id)
+            }),
+        _ => None,
+    };
+    if optional_hidden_source.is_some() {
+        match &mut filtered.waiting_for {
+            WaitingFor::OptionalEffectChoice {
+                source_display_name,
+                ..
+            }
+            | WaitingFor::OpponentMayChoice {
+                source_display_name,
+                ..
+            } => *source_display_name = Default::default(),
+            _ => {}
+        }
+    }
+
     // A target object is hidden from this viewer iff it sits in a private zone whose
     // owner the viewer can't privately view AND it isn't otherwise revealed/peeked.
     // Hoisted above the CR 732.2a/b blocks below because every pin carrier
@@ -2860,6 +3353,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                             pos: *pos,
                             positions: *positions,
                         },
+                        DecisionPointKind::CleanupDiscard => DecisionPointKind::CleanupDiscard,
                     };
                     DecisionPoint {
                         slot: point.slot.clone(),
@@ -2919,7 +3413,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.waiting_for = WaitingFor::LoopShortcut {
             proposer,
             predicted_winner,
-            certificate: certificate.clone(),
+            // CR 732.2a: the repetition's statement reaches a viewer only through its bounded
+            // interaction field.
+            certificate: crate::analysis::loop_check::LoopCertificate {
+                period_objects: Default::default(),
+                ..certificate.clone()
+            },
             declaration,
             counted_take,
             period: Default::default(),
@@ -2964,6 +3463,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::DigChoice {
+        mode,
         player,
         library_owner,
         ref cards,
@@ -2982,6 +3482,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref enter_with_counters,
         ref second_keep,
         ref prior_kept,
+        ref constraint,
+        explore_completion,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -2998,6 +3500,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 .all(|id| revealed_to_every_seat(state, &state.revealed_cards, *id));
             if pile_public {
                 filtered.waiting_for = WaitingFor::DigChoice {
+                    mode,
                     player,
                     library_owner,
                     cards: cards.iter().map(|_| ObjectId(0)).collect(),
@@ -3031,6 +3534,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                         })
                     }),
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                    // The budget is printed on the card (public); it names no card.
+                    constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3045,6 +3554,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // the carried count existed shows the public pile size: its
                 // `keep_count` can encode how many hidden cards match.
                 filtered.waiting_for = WaitingFor::DigChoice {
+                    mode,
                     player,
                     library_owner,
                     cards: cards.iter().map(|_| ObjectId(0)).collect(),
@@ -3067,6 +3577,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     enter_with_counters: enter_with_counters.clone(),
                     second_keep: None,
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                    // The budget is printed on the card (public); it names no card.
+                    constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             }
         }
@@ -3103,16 +3619,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // above. An `OrderOnly` owner who never looked arranges blind: real
         // ids, `Hidden Card` faces.
         //
+        let projected_cards = if can_view_private_for_player(player) {
+            let mut cards = cards.clone();
+            // CR 401.2 + CR 404.3: the graveyard permutation covers the
+            // approved arrivals without disclosing their source library order.
+            if super::zone_pipeline::offered_graveyard_arrangement(state).is_some() {
+                cards.sort_by_key(|id| (state.objects.get(id).map(|card| card.name.as_str()), *id));
+            }
+            cards
+        } else {
+            cards.iter().map(|_| ObjectId(0)).collect()
+        };
         // Re-derived through the constructor so `bottom_count` cannot drift
         // from the redacted `cards` list.
         filtered.waiting_for = WaitingFor::new_dig_rest_split(
             player,
             library_owner,
-            if can_view_private_for_player(player) {
-                cards.clone()
-            } else {
-                cards.iter().map(|_| ObjectId(0)).collect()
-            },
+            projected_cards,
             top_count,
             scope,
             source_id,
@@ -3130,6 +3653,37 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         filtered.private_look_ids.clear();
     }
+    if let Some(frame) = &state.private_library_piles {
+        // CR 401.2 + CR 701.20e: Preserve counts. A committed partition
+        // carries the audience that actually observed it when it was made.
+        let hide_ids = |ids: &mut im::Vector<ObjectId>| {
+            *ids = ids.iter().map(|_| ObjectId(0)).collect();
+        };
+        match &mut filtered.waiting_for {
+            WaitingFor::SeparatePilesPartition { eligible, .. }
+                if frame
+                    .look
+                    .as_ref()
+                    .is_none_or(|look| !can_view_private_for_player(look.looker)) =>
+            {
+                hide_ids(eligible);
+            }
+            WaitingFor::SeparatePilesChoice { current, .. }
+                if viewer.is_none_or(|viewer| {
+                    frame.partition_audience.as_ref().map_or_else(
+                        || frame.look.as_ref().is_none_or(|look| look.looker != viewer),
+                        |audience| !audience.contains(&viewer),
+                    )
+                }) =>
+            {
+                hide_ids(&mut current.pile_a);
+                hide_ids(&mut current.pile_b);
+            }
+            _ => {}
+        }
+    }
+    filtered.private_library_piles = None;
+    filtered.unindexed_library_pile_reveals.clear();
 
     // CR 701.20e: the looked-at cards are known only to the looking player, so
     // every other viewer gets placeholder ids (same shape as `ScryChoice`).
@@ -3295,6 +3849,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    let can_view_scoped_search_private = |searcher: PlayerId| {
+        state.active_library_searches.get(&searcher).map_or_else(
+            || can_view_private_for_player(searcher),
+            |search| viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)),
+        )
+    };
     if let WaitingFor::SearchChoice {
         player,
         library_owner,
@@ -3308,12 +3868,32 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ordering_hint,
     } = state.waiting_for
     {
-        if !can_view_private_for_player(player) {
+        let scoped = state
+            .pending_scoped_library_search
+            .as_ref()
+            .is_some_and(|pending| {
+                matches!(
+                    pending.phase,
+                    crate::types::game_state::ScopedLibrarySearchPhase::CollectSelections {
+                        current_player: Some(searcher), ..
+                    } if searcher == player
+                )
+            });
+        let can_view = if scoped {
+            can_view_scoped_search_private(player)
+        } else {
+            can_view_private_for_player(player)
+        };
+        if !can_view {
             filtered.waiting_for = WaitingFor::SearchChoice {
                 player,
                 library_owner,
-                cards: cards.iter().map(|_| ObjectId(0)).collect(),
-                count,
+                cards: if scoped {
+                    Vec::new()
+                } else {
+                    cards.iter().map(|_| ObjectId(0)).collect()
+                },
+                count: if scoped { 0 } else { count },
                 reveal,
                 up_to,
                 allows_partial_find,
@@ -3346,18 +3926,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
-    // CR 101.4a + CR 701.23i: A simultaneous multi-player library search keeps
-    // each prior searcher's found cards private while later players decide.
-    // `SearchChoice` above hides the current candidate list, but the protocol's
-    // pending state also retains prior selections for deferred batch delivery;
-    // redact those ids per selector so an observer cannot recover library
-    // identities from `pending_scoped_library_search`.
-    let can_view_scoped_search_private = |searcher: PlayerId| {
-        state.active_library_searches.get(&searcher).map_or_else(
-            || can_view_private_for_player(searcher),
-            |search| viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)),
-        )
-    };
+    // CR 401.2 + CR 701.23b: Keep exact candidate and selection counts private
+    // until the simultaneous search batch delivers. Retain progress markers
+    // so the projected continuation still satisfies its wire invariants.
     if let Some(pending) = filtered.pending_scoped_library_search.as_mut() {
         if let crate::types::game_state::ScopedLibrarySearchPhase::CollectSelections {
             prepared_choices,
@@ -3369,28 +3940,22 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         {
             for choice in prepared_choices {
                 if !can_view_scoped_search_private(choice.player) {
-                    for identity in &mut choice.candidates {
-                        identity.object_id = ObjectId(0);
+                    choice.candidates.clear();
+                    if let Some(offered_count) = &mut choice.offered_count {
+                        *offered_count = 0;
                     }
                     if let Some(announced) = &mut choice.announced_selection {
-                        for identity in announced {
-                            identity.object_id = ObjectId(0);
-                        }
+                        announced.clear();
                     }
                 }
             }
-            for (selector, selected) in selections.iter_mut().chain(pending_reveals.iter_mut()) {
+            for (selector, selected) in selections {
                 if !can_view_scoped_search_private(*selector) {
-                    for identity in selected {
-                        identity.object_id = ObjectId(0);
-                    }
+                    selected.clear();
                 }
             }
-            for frozen in frozen_dispositions {
-                if !can_view_scoped_search_private(frozen.searcher) {
-                    frozen.identity.object_id = ObjectId(0);
-                }
-            }
+            pending_reveals.retain(|(selector, _)| can_view_scoped_search_private(*selector));
+            frozen_dispositions.retain(|entry| can_view_scoped_search_private(entry.searcher));
         } else if let crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
             placement: Some(placement),
             ..
@@ -3823,6 +4388,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let WaitingFor::EffectZoneChoice {
         player,
         ref cards,
+        ref prior_choices,
         count,
         min_count,
         up_to,
@@ -3926,6 +4492,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 } else {
                     cards.iter().map(|_| ObjectId(0)).collect()
                 },
+                prior_choices: prior_choices.clone(),
                 count: if redact_bounds { 0 } else { count },
                 min_count: if redact_bounds { 0 } else { min_count },
                 // Normalize the selection mode too: an empty mixed prompt and
@@ -3998,10 +4565,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_modes
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .priority_passing_returns
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     // The interruption latch is private to the actor it interrupted.
     filtered
         .priority_passing_interrupted
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .loop_keys_held
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    // A reaction-aware Pass turn record is private to its seat and to the
+    // player who installed it (a controller, while it controls the seat).
+    filtered.pass_turn_shortcuts.retain(|seat, record| {
+        viewer.is_some_and(|viewer| *seat == viewer || record.installer == viewer)
+    });
     filtered
         .replacement_auto_choices
         .retain(|record| viewer == Some(record.key.player));
@@ -4034,14 +4612,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .outside_game_cards_brought_in
         .retain(|record| viewer.is_some_and(|viewer| record.player == viewer));
 
-    // CR 601.2 + CR 400.2: A spell being cast is on the stack and is public information —
-    // caster, targets, chosen X values, and pending mana payment are all visible to
-    // opponents. The old behavior of clearing `pending_cast` for non-casters was both
-    // rules-incorrect and inconsistent with the inline `pending_cast` fields embedded in
-    // `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which were already
-    // leaking through unfiltered. `PendingCast` itself carries only public data
-    // (object_id, card_id, ability, cost) — the card's identity is already visible via
-    // the stack object.
+    // CR 601.2 + CR 400.2 + CR 708.5: A spell being cast is on the stack and is public
+    // information — caster, targets, chosen X values, and pending mana payment are all
+    // visible to opponents. The old behavior of clearing `pending_cast` for non-casters
+    // was both rules-incorrect and inconsistent with the inline `pending_cast` fields
+    // embedded in `WaitingFor` variants (ChooseXValue, TargetSelection, etc.), which
+    // were already leaking through unfiltered. Paused face-down/hidden casts still mask
+    // `card_id` and `alternative_cost_keyword` in `redact_pending_cast_payment` below so
+    // an opponent or spectator cannot read the hidden card identity before completion.
 
     // CR 100.4: a sideboard is the group of additional cards a player may use to
     // modify their deck between games of a match, so the only moment a projection must
@@ -4125,6 +4703,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     );
                 }
             }
+        } else if let Some(record) = pool
+            .printings
+            .get()
+            .as_ref()
+            .filter(|record| record.has_private_positions())
+        {
+            let mut display_record = (**record).clone();
+            display_record.clear_private_positions();
+            pool.printings = DisplayOnly::new(Some(Arc::new(display_record)));
         }
         // CR 400.2: library and hand are hidden zones. The estimate is computed from the
         // seat's complete submitted deck, so it reveals that deck's strength to anyone but
@@ -4204,7 +4791,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // queue of same-pass triggers waiting on the active `pending_trigger` to
     // resolve. Each entry is a `PendingTriggerContext` with the same private
     // payload shape — redact per controller.
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         if !can_view_private_for_player(ctx.pending.controller) {
             redact_pending_trigger_context_for_observer(ctx);
         }
@@ -4218,22 +4805,31 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // face-down battlefield entrants.
     // The projected state also keeps cast causes independently of the event list.
     // Apply the same cast mask to retained events and rebuilt prompt copies.
-    let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
-    filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    let no_hidden_ids = HashSet::new();
+    let mut redact_retained_event = |event: &mut GameEvent| {
+        project_retained_pile_event(event, viewer);
+        redact_retained_conjure_event(event, &can_view_private_for_player);
+        redact_spell_cast_event(event, state, viewer);
+        redact_observed_face_down_entry_event(event, &face_down_observed_ids);
+        // Earlier passes may have preceded a prompt rebuild. Strip marks
+        // without changing the retained event's existing identity policy.
+        redact_hidden_zone_change_event(event, &no_hidden_ids);
+    };
+    filtered.for_each_trigger_event_carrier_mut(&mut redact_retained_event);
     for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
         if let StackEntryKind::TriggeredAbility {
             trigger_event: Some(event),
             ..
         } = &mut entry.kind
         {
-            redact_cast(event);
+            redact_retained_event(event);
         }
     }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
-            redact_ability_triggered_causes(event, &held_entry_hidden_ids);
-            redact_cast(event);
+            redact_ability_triggered_causes(event, &hidden_identity_ids);
+            redact_retained_event(event);
         });
 
     redact_hidden_library_identity_carriers(&mut filtered, &hidden_library_ids);
@@ -4243,8 +4839,27 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // after every `waiting_for` rebuild
     // above (`PayCost`, `CostTypeChoice`, ...), which re-clone the authoritative prompt and
     // would otherwise restore an unredacted ability.
-    redact_waiting_for_payment(&mut filtered.waiting_for, &hidden_zone_change_ids);
-    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids);
+    redact_waiting_for_payment(
+        &mut filtered.waiting_for,
+        &hidden_zone_change_ids,
+        &hidden_identity_ids,
+        &face_down_observed_ids,
+    );
+    // CR 603.3b: a prompt that waits until the triggers are ordered goes to every viewer too.
+    if let Some(parked) = filtered
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact_waiting_for_payment(
+            parked,
+            &hidden_zone_change_ids,
+            &hidden_identity_ids,
+            &face_down_observed_ids,
+        );
+    }
+    redact_mana_recipient_prompt_authority(&mut filtered);
+    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -4284,8 +4899,99 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// CR 400.2 + CR 616.1: only the submitter needs the live operations or
+/// allocation bounds. Preserve row positions for that viewer, even if an
+/// earlier source or recipient has since moved to a hidden zone.
+fn redact_damage_decision(state: &GameState, filtered: &mut GameState, viewer: Option<PlayerId>) {
+    use crate::types::ability::TargetRef;
+
+    if !super::effects::deal_damage::is_damage_decision(&filtered.waiting_for) {
+        return;
+    }
+    // The floating registry can repeat private source and destination pins.
+    // The viewer needs only the projected rows, never the definitions.
+    filtered.pending_damage_replacements.clear();
+    let authorized = viewer.is_some_and(|id| turn_control::authorized_submitter(state) == Some(id));
+    let objects = &filtered.objects;
+    let visible = |id: &ObjectId| {
+        objects
+            .get(id)
+            .is_some_and(|object| object.display_visible_to_viewer)
+    };
+    let redact_target = |target: &mut TargetRef| {
+        if let TargetRef::Object(id) = target {
+            // CR 708.5 + CR 708.6: the face stays hidden, but a battlefield
+            // permanent must remain distinguishable by its public reference.
+            if !visible(id)
+                && !objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield && object.face_down)
+            {
+                *id = ObjectId(0);
+            }
+        }
+    };
+    let redact_rows = |rows: &mut [DamageRow]| {
+        for row in rows {
+            row.source = row.source.filter(visible);
+            row.via.retain(visible);
+            redact_target(&mut row.origin);
+            row.additional_origins.iter_mut().for_each(redact_target);
+            redact_target(&mut row.recipient);
+        }
+    };
+    match &mut filtered.waiting_for {
+        WaitingFor::DistributeAmong {
+            total,
+            targets,
+            scope: DistributionScope::DamageReplacement { destination, rows },
+            ..
+        } => {
+            if authorized {
+                redact_target(destination);
+                targets.iter_mut().for_each(redact_target);
+                redact_rows(rows);
+            } else {
+                *total = 0;
+                targets.clear();
+                *destination = TargetRef::Object(ObjectId(0));
+                rows.clear();
+            }
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            candidate_count,
+            remember_identity,
+            ..
+        } => {
+            *remember_identity = None;
+            if !authorized {
+                candidates.clear();
+                *candidate_count = 0;
+                return;
+            }
+            for candidate in candidates {
+                if candidate.source_id != ObjectId(0) && !visible(&candidate.source_id) {
+                    candidate.source_id = ObjectId(0);
+                    candidate.source_name = HIDDEN_CARD_NAME.to_string();
+                    candidate.description = HIDDEN_CARD_NAME.to_string();
+                }
+                if let Some(damage) = &mut candidate.damage {
+                    if let Some(destination) = &mut damage.destination {
+                        redact_target(destination);
+                    }
+                    redact_rows(&mut damage.rows);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Views reference seat metadata directly so unchanged back assignments can be
@@ -4368,6 +5074,14 @@ pub(crate) fn viewer_has_private_access_to_player(
     player == viewer || turn_control::authorized_submitter_for_player(state, player) == viewer
 }
 
+/// CR 723.4: Snapshot the seats that can see a player's private information.
+pub(crate) fn private_view_audience(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    turn_control::decision_audience_for_controller(
+        player,
+        turn_control::authorized_submitter_for_player(state, player),
+    )
+}
+
 /// Returns a viewer-safe copy of `events` for wire broadcast.
 ///
 /// `StateUpdate` / `GameStarted` carry a parallel `events` array alongside the
@@ -4376,7 +5090,12 @@ pub(crate) fn viewer_has_private_access_to_player(
 /// through `GameEvent::CardDrawn` (specific `object_id`) and
 /// `GameEvent::ZoneChanged` records emitted on library → hand or hand → library
 /// moves (the `ZoneChangeRecord` embeds the full card name and type line).
-/// The structured game log already excludes these events; this closes the same
+/// A viewer with private access to the drawer keeps the raw `CardDrawn`; every
+/// other viewer receives an identity-free `CardsDrawn { count: 1 }` projection
+/// (CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2) gated on the card having
+/// arrived in the hand, and `ZoneChanged` records on library → hand or hand →
+/// library moves stay hidden from viewers without private access. The
+/// structured game log already excludes these events; this closes the same
 /// hole on the raw event channel clients also consume.
 type HiddenSearchAudiences = HashMap<ObjectIncarnationRef, HashSet<PlayerId>>;
 
@@ -4508,6 +5227,10 @@ pub fn filter_events_for_viewer(
                     subject: Some(_),
                     ..
                 }
+                | GameEvent::Explored {
+                    explorer: Some(_),
+                    ..
+                }
         )
     });
     let hidden_library = if carries_identity {
@@ -4515,13 +5238,20 @@ pub fn filter_events_for_viewer(
     } else {
         HashSet::new()
     };
+    // Events keep their existing identity policy; only their saved marks are
+    // scrubbed here, even for the controller.
+    let no_hidden_ids = HashSet::new();
     events
         .iter()
+        .enumerate()
         .zip(hidden_search_viewers.iter())
-        .filter(|(event, hidden_search_viewers)| {
+        .filter(|((_, event), hidden_search_viewers)| {
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
-        .map(|(event, _)| match event {
+        .filter_map(|((index, event), _)| match event {
+            GameEvent::LibraryPileDisclosed(disclosure) => Some(GameEvent::LibraryPileDisclosed(
+                Box::new(disclosure.for_viewer((!spectator).then_some(viewer))),
+            )),
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4532,7 +5262,7 @@ pub fn filter_events_for_viewer(
                 card_ids,
                 card_names,
                 occurrences: _,
-            } => GameEvent::CardsRevealed {
+            } => Some(GameEvent::CardsRevealed {
                 player: *player,
                 card_ids: card_ids
                     .iter()
@@ -4541,11 +5271,11 @@ pub fn filter_events_for_viewer(
                     .collect(),
                 card_names: card_names.clone(),
                 occurrences: Vec::new(),
-            },
-            GameEvent::EffectResolved { .. } => {
+            }),
+            GameEvent::EffectResolved { .. } | GameEvent::Explored { .. } => {
                 let mut event = event.clone();
                 redact_hidden_library_event(&mut event, &hidden_library);
-                event
+                Some(event)
             }
             // `causes` are engine bookkeeping for the observer matcher; no viewer
             // receives them (same treatment as `CardsRevealed.occurrences`).
@@ -4555,16 +5285,28 @@ pub fn filter_events_for_viewer(
                 controller,
                 origin,
                 ..
-            } => GameEvent::AbilityTriggered {
+            } => Some(GameEvent::AbilityTriggered {
                 stack_entry: *stack_entry,
                 source_id: *source_id,
                 controller: *controller,
                 origin: *origin,
                 causes: Vec::new(),
-            },
-            other => other.clone(),
+            }),
+            GameEvent::CardDrawn { .. } => {
+                project_card_drawn_for_viewer(event, events, index, state, viewer)
+            }
+            other => Some(other.clone()),
         })
         .map(|mut event| {
+            match &mut event {
+                GameEvent::ZoneChanged { record, .. }
+                | GameEvent::CreatureExploited { record, .. } => {
+                    record.pile_hand_controller = None;
+                }
+                _ => {}
+            }
+            redact_face_down_zone_change_event(&mut event, state, viewer, spectator);
+            redact_hidden_zone_change_event(&mut event, &no_hidden_ids);
             redact_spell_cast_event(&mut event, state, Some(viewer));
             event
         })
@@ -4586,10 +5328,16 @@ fn event_visible_to_viewer(
     };
 
     match event {
+        GameEvent::ZoneChanged { record, .. } if record.pile_hand_controller.is_some() => record
+            .pile_hand_controller
+            .is_some_and(|controller| viewer == record.arrival.owner || viewer == controller),
         GameEvent::HiddenSearchViewed { audience, .. } => audience.contains(&viewer),
-        // Individual draws identify the exact library card — only viewers with
-        // private-zone authority for the drawer may see them.
-        GameEvent::CardDrawn { player_id, .. } => can_view_private_for_player(*player_id),
+        // A draw passes the visibility filter for every viewer: the projection
+        // step decides what each viewer receives. `project_card_drawn_for_viewer`
+        // keeps the raw `CardDrawn` for private-access viewers and projects
+        // everyone else to an identity-free `CardsDrawn { count: 1 }` (or drops
+        // it when the card never reached the hand).
+        GameEvent::CardDrawn { .. } => true,
         GameEvent::ZoneChanged {
             object_id,
             from,
@@ -4663,9 +5411,13 @@ fn event_visible_to_viewer(
                 )
         }),
         // A hidden search can move its selected card out of Exile again while
-        // the same resolution is still producing events.  The record's
-        // event-time source context is the only durable marker; the live object
-        // has already cleared its exile face-down designation on zone exit.
+        // the same resolution is still producing events.  The record is the only
+        // durable marker; the live object has already cleared its exile
+        // face-down designation on zone exit. CR 406.3 + CR 708.3: an Exile
+        // departure reads the record's departure face, not the source context a
+        // face-down battlefield entry pre-flags, so a card that left a face-up
+        // exile (Shorecrasher Elemental) stays public while one leaving a
+        // face-down pile (Ghastly Conscription) stays gated.
         // CR 708.5 + CR 406.3: a face-down move out of the hand reaches only
         // the viewers who may look at the card, unless the hidden-search
         // audience already decides it.
@@ -4675,11 +5427,13 @@ fn event_visible_to_viewer(
             to,
             record,
             ..
-        } if record
-            .trigger_source_context
-            .as_ref()
-            .is_some_and(|context| context.face_down)
-            && (*from == Zone::Exile || search_audience(record).is_none()) =>
+        } if (*from == Zone::Exile && record.departed_face_down())
+            || (*from == Zone::Hand
+                && record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|context| context.face_down)
+                && search_audience(record).is_none()) =>
         {
             // Once a hidden-search card arrives face-up in a public zone, the
             // departure is public even when its source incarnation was learned
@@ -4719,7 +5473,65 @@ fn event_visible_to_viewer(
                 _ => true,
             }
         }
+        // CR 400.2: a card that came from outside the game into a hidden zone. Not
+        // even its owner may look at a library card (CR 401.2).
+        GameEvent::ZoneChanged {
+            from: origin,
+            to: to @ (Zone::Hand | Zone::Library),
+            record,
+            ..
+        } if origin.is_none() => {
+            *to == Zone::Hand && can_view_private_for_player(record.arrival.owner)
+        }
+        GameEvent::ObjectConjured { audience, .. } => {
+            conjured_card_visible_to(*audience, can_view_private_for_player)
+        }
+        // CR 400.2 + CR 405.1: the stack is public, the spell was announced to
+        // everyone (CR 601.2a); the event carries only ids and a zone, no card
+        // identity.
+        GameEvent::SpellCastCancelled { .. } => true,
         _ => true,
+    }
+}
+
+/// CR 400.2 + CR 401.2: whether a viewer may learn which object a conjure
+/// created.
+fn conjured_card_visible_to(
+    audience: ConjuredCardAudience,
+    can_view_private_for_player: impl Fn(PlayerId) -> bool,
+) -> bool {
+    match audience {
+        ConjuredCardAudience::Everyone => true,
+        ConjuredCardAudience::HiddenZone {
+            owner,
+            zone: Zone::Hand,
+            ..
+        } => can_view_private_for_player(owner),
+        ConjuredCardAudience::HiddenZone { .. } | ConjuredCardAudience::Unrecorded => false,
+    }
+}
+
+/// CR 400.2: a retained event keeps its slot, so a conjure the viewer may not
+/// see loses its name and object there instead of being dropped.
+fn redact_retained_conjure_event(
+    event: &mut GameEvent,
+    can_view_private_for_player: &impl Fn(PlayerId) -> bool,
+) {
+    match event {
+        GameEvent::ObjectConjured {
+            object_id,
+            name,
+            audience,
+        } if !conjured_card_visible_to(*audience, can_view_private_for_player) => {
+            *object_id = ObjectId(0);
+            HIDDEN_CARD_NAME.clone_into(name);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_retained_conjure_event(cause, can_view_private_for_player);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -4771,7 +5583,7 @@ fn library_zone_change_visible_to_viewer(
         return true;
     };
 
-    if obj.face_down {
+    if obj.face_down || (event_face_down && obj.is_face_down_component()) {
         match to {
             Zone::Battlefield | Zone::Stack => {
                 return can_view_private_for_player(obj.controller)
@@ -4998,17 +5810,24 @@ fn hides_library_occurrence(
 
 /// Removes printed-card identity from a viewer projection while retaining the
 /// public object identity and runtime state needed to render the game.
-fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
+fn redact_backing_card(obj: &mut crate::game::game_object::GameObject) {
     obj.card_id = CardId(0);
-    obj.base_name = HIDDEN_CARD_NAME.to_string();
     obj.token_rules_text = None;
     obj.attraction_lights.clear();
-    obj.token_image_ref = None;
-    // Redaction must not leak art metadata either: a hidden object renders
-    // no art, so no descriptor may survive alongside the cleared ref.
-    obj.token_art = None;
     obj.source_related_token_ids.clear();
     obj.spellbook.clear();
+    obj.copied_solve_condition = None;
+    // The condition is printed text, and an unsolved state would reveal that a face-down
+    // card is a Case. A solved designation (CR 719.3b) that players saw stays;
+    // `redact_face_down_marks` and `hide_card` clear the others.
+    obj.case_state = obj
+        .case_state
+        .take()
+        .filter(|case| case.is_solved)
+        .map(|case| crate::game::game_object::CaseState {
+            solve_condition: None,
+            ..case
+        });
     obj.parse_warnings.clear();
     obj.back_face = None;
     // Redacted with `back_face`. Only a double-faced copy token carries it. Such a token can be in a
@@ -5021,11 +5840,7 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     // `record.is_token = false`. The Horde-deck flag and the pinned library
     // rarity go with it: both are loader-seeded per-card metadata with no
     // public face while hidden.
-    obj.is_token = false;
     obj.is_horde_deck_token = false;
-    // `display_source = Token` is token-ness by another name — reset it with
-    // the flags above so a hidden card's art routing leaks nothing either.
-    obj.display_source = crate::game::game_object::DisplaySource::Card;
     obj.horde_library_rarity = None;
     obj.specialize_faces = None;
     obj.cleave_variant = None;
@@ -5038,10 +5853,170 @@ fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
     obj.unimplemented_mechanics.clear();
 
     obj.base_printed_ref = None;
+    obj.base_trigger_printed_origins.clear();
     // CR 400.2 + CR 708.5: the printing identifies the physical card exactly as its name does,
     // so it leaves with the name, live and base value alike.
     obj.printing = DisplayOnly::default();
     obj.base_printing = DisplayOnly::default();
+}
+
+fn redact_printed_identity(obj: &mut crate::game::game_object::GameObject) {
+    redact_backing_card(obj);
+    obj.base_name = HIDDEN_CARD_NAME.to_string();
+    obj.is_token = false;
+    obj.display_source = crate::game::game_object::DisplaySource::Card;
+    obj.token_image_ref = None;
+    obj.token_art = None;
+}
+
+/// CR 702.168b + CR 708.5 + CR 708.9: a face-down spell resolving onto the
+/// battlefield remains face down. Keep the public `Stack -> Battlefield` move
+/// event while redacting its `ZoneChangeRecord` (which carries
+/// `trigger_source_context.card_id` and printed identity) for viewers who may
+/// not look at the face-down object.
+fn redact_face_down_zone_change_event(
+    event: &mut GameEvent,
+    state: &GameState,
+    viewer: PlayerId,
+    spectator: bool,
+) {
+    if let GameEvent::ZoneChanged {
+        object_id,
+        from: Some(Zone::Stack),
+        to: Zone::Battlefield,
+        record,
+    } = event
+    {
+        let was_face_down = record
+            .trigger_source_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.face_down)
+            || state
+                .objects
+                .get(object_id)
+                .is_some_and(|obj| obj.face_down || obj.is_face_down_component());
+        if was_face_down {
+            let controller = state
+                .objects
+                .get(object_id)
+                .map_or(record.arrival.controller, |obj| obj.controller);
+            let may_see = matches!(state.waiting_for, WaitingFor::GameOver { .. })
+                || (!spectator
+                    && (viewer_has_private_access_to_player(state, viewer, controller)
+                        || viewer_may_look_at_face_down(state, *object_id, &|p| {
+                            viewer_has_private_access_to_player(state, viewer, p)
+                        })));
+            if !may_see {
+                redact_zone_change_record(record);
+            }
+        }
+    }
+}
+
+/// CR 708.3 + CR 708.5: retained entries can still carry the hidden card's identity
+/// after its face-down body is covered by a public merge component.
+fn redact_observed_face_down_entry_event(
+    event: &mut GameEvent,
+    face_down_observed_ids: &HashSet<ObjectId>,
+) {
+    match event {
+        GameEvent::ZoneChanged {
+            object_id,
+            from,
+            to: Zone::Battlefield,
+            record,
+        } if *from != Some(Zone::Graveyard)
+            && face_down_observed_ids.contains(object_id)
+            && record
+                .trigger_source_context
+                .as_ref()
+                .is_some_and(|ctx| ctx.face_down) =>
+        {
+            redact_zone_change_record(record);
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                redact_observed_face_down_entry_event(cause, face_down_observed_ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// CR 121.2 + CR 402.3 + CR 401.3 + CR 400.2: project a draw event for a
+/// viewer without private access to the drawer. Draws happen one card at a
+/// time (CR 121.2), so each `CardDrawn` becomes a single-card
+/// `CardsDrawn { count: 1 }` that may also carry `hand_slot`, a display index into the hand as it
+/// stands after the batch. Anyone may count the cards in another player's
+/// hand and library (CR 402.3, CR 401.3), but hand and library are hidden
+/// zones (CR 400.2), so the projected event carries no `object_id` and no
+/// `nth_in_turn` / `nth_in_step` ordinals.
+///
+/// A viewer with private access to the drawer keeps the raw `CardDrawn`.
+///
+/// Delivery gate: `record_drawn_card` records a draw whenever the drawn object
+/// leaves the library, even when a replacement leaves it outside the hand.
+/// Only a card that actually arrived in the hand produces a draw flight for an
+/// opponent, so look back to the LAST earlier `ZoneChanged` for the same
+/// `object_id` in this batch and project only when that move's destination is
+/// `Zone::Hand`. With no earlier move, or any other destination, drop the
+/// event (fail closed).
+fn project_card_drawn_for_viewer(
+    event: &GameEvent,
+    events: &[GameEvent],
+    index: usize,
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<GameEvent> {
+    let GameEvent::CardDrawn {
+        player_id,
+        object_id,
+        ..
+    } = event
+    else {
+        return Some(event.clone());
+    };
+    if viewer_has_private_access_to_player(state, viewer, *player_id) {
+        return Some(event.clone());
+    }
+    let last_earlier_destination = events[..index]
+        .iter()
+        .rev()
+        .find_map(|earlier| match earlier {
+            GameEvent::ZoneChanged {
+                object_id: moved,
+                to,
+                ..
+            } if moved == object_id => Some(*to),
+            _ => None,
+        });
+    if last_earlier_destination != Some(Zone::Hand) {
+        return None;
+    }
+    // Display index, not a rules concept: where this card sits in the drawer's hand after the
+    // batch. A card keeps its id across zones, so the viewer cannot tell a card drawn again
+    // (Timetwister) from one it kept by comparing hands. Only the last draw of an object in the
+    // batch reports a slot, and only if the object ended in the hand.
+    let drawn_again = events[index + 1..].iter().any(|later| {
+        matches!(later, GameEvent::CardDrawn { object_id: again, .. } if again == object_id)
+    });
+    let hand_slot = (!drawn_again)
+        .then(|| {
+            state
+                .players
+                .iter()
+                .find(|player| player.id == *player_id)?
+                .hand
+                .iter()
+                .position(|card| card == object_id)
+        })
+        .flatten()
+        .and_then(|slot| u32::try_from(slot).ok());
+    Some(GameEvent::CardsDrawn {
+        player_id: *player_id,
+        count: 1,
+        hand_slot,
+    })
 }
 
 /// CR 400.2 + CR 708.5: projected casts keep their public stack references.
@@ -5066,12 +6041,34 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
                 || state
                     .objects
                     .get(object_id)
-                    .is_some_and(|object| object.face_down))
+                    .is_some_and(|object| object.face_down || object.is_face_down_component()))
             {
                 *card_id = CardId(0);
                 *cast_mana_value = None;
                 *cast_mana_spent = None;
                 *cast_incarnation = None;
+            }
+        }
+        GameEvent::SpellCopied {
+            card_id,
+            controller,
+            object_id,
+            original_id,
+        } => {
+            if state
+                .objects
+                .get(original_id)
+                .is_some_and(|object| object.face_down || object.is_face_down_component())
+                || (!viewer.is_some_and(|viewer| {
+                    viewer_has_private_access_to_player(state, viewer, *controller)
+                }) && (viewer
+                    .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                    || state
+                        .objects
+                        .get(object_id)
+                        .is_some_and(|object| object.face_down)))
+            {
+                *card_id = CardId(0);
             }
         }
         GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
@@ -5084,12 +6081,45 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
     }
 }
 
+/// CR 400.2 + CR 723.4: Remove private hand arrival linkage from retained event
+/// history before it can follow a live visibility grant.
+fn project_pile_hand_history(record: &mut ZoneChangeRecord, viewer: Option<PlayerId>) {
+    if record
+        .pile_hand_controller
+        .take()
+        .is_some_and(|controller| {
+            viewer.is_none_or(|viewer| viewer != record.arrival.owner && viewer != controller)
+        })
+    {
+        record.object_id = ObjectId(0);
+        record.entered_incarnation = None;
+        redact_zone_change_record(record);
+    }
+}
+
+fn project_retained_pile_event(event: &mut GameEvent, viewer: Option<PlayerId>) {
+    match event {
+        GameEvent::LibraryPileDisclosed(disclosure) => **disclosure = disclosure.for_viewer(viewer),
+        GameEvent::ZoneChanged {
+            object_id, record, ..
+        } if record.pile_hand_controller.is_some() => {
+            project_pile_hand_history(record, viewer);
+            *object_id = record.object_id;
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                project_retained_pile_event(cause, viewer);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The retained event shapes that carry a `ZoneChangeRecord` or a `TriggerSourceContext`:
 /// `ZoneChanged`, `CreatureExploited` (the sacrificed victim's record) and
 /// `SagaChapterAbilityResolved` (the Saga's latched trigger-source context). A record whose
-/// object is hidden is redacted whole; otherwise only hidden-source payment entries and hidden
-/// linked-exile members' mana values are. The Saga context is never redacted whole here;
-/// only those are.
+/// object is hidden is redacted whole; otherwise only its private context data and engine
+/// copy observation are removed. The Saga context is never redacted whole here.
 fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<ObjectId>) {
     match event {
         GameEvent::ZoneChanged {
@@ -5101,7 +6131,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(object_id) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::CreatureExploited {
@@ -5113,7 +6143,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             if hidden_ids.contains(sacrificed) {
                 redact_zone_change_record(record);
             } else {
-                redact_record_payment(record, hidden_ids);
+                redact_public_zone_change_record(record, hidden_ids);
             }
         }
         GameEvent::SagaChapterAbilityResolved {
@@ -5122,7 +6152,7 @@ fn redact_hidden_zone_change_event(event: &mut GameEvent, hidden_ids: &HashSet<O
             chapter: _,
             final_chapter: _,
         } => {
-            redact_source_context_hidden_members(saga, hidden_ids);
+            redact_source_context(saga, hidden_ids);
         }
         // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the
         // observed firing's cause events; each is hidden exactly as the same
@@ -5265,8 +6295,34 @@ fn redact_source_context_hidden_members(
     context: &mut crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
 ) {
-    redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
-    redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
+    if !hidden_ids.is_empty() {
+        redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
+        redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
+    }
+    if context.face_down || hidden_ids.contains(&context.identity.reference.object_id) {
+        context.case_state = None;
+        crate::game::effects::spellbook::clear_source_books(context);
+    }
+}
+
+/// Saved contexts do not record why a source was face down. Live object
+/// projections own disclosure of Class and Case marks, not these snapshots.
+fn redact_source_context(
+    context: &mut crate::types::game_state::TriggerSourceContext,
+    hidden_ids: &HashSet<ObjectId>,
+) {
+    context.case_state = None;
+    context.class_level = None;
+    redact_source_context_hidden_members(context, hidden_ids);
+}
+
+fn source_context_needs_redaction(
+    context: &crate::types::game_state::TriggerSourceContext,
+    hidden_ids: &HashSet<ObjectId>,
+) -> bool {
+    context.case_state.is_some()
+        || context.class_level.is_some()
+        || source_context_names_hidden_member(context, hidden_ids)
 }
 
 /// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
@@ -5277,44 +6333,63 @@ fn source_context_names_hidden_member(
 ) -> bool {
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
+        || ((context.face_down || hidden_ids.contains(&context.identity.reference.object_id))
+            && (context.case_state.is_some()
+                || crate::game::effects::spellbook::source_has_book(context)))
 }
 
 /// A zone-change record of a public object latches the object's payment snapshots inside its
 /// trigger-source context, and the cards linked as exiled with it both on the record and in
-/// that context; blank only the hidden-source payment entries and zero only the hidden
-/// linked-exile members' mana values there.
-fn redact_record_payment(
+/// that context. Remove the engine-only copy data and project those snapshots.
+fn redact_public_zone_change_record(
     record: &mut crate::types::game_state::ZoneChangeRecord,
     hidden_ids: &HashSet<ObjectId>,
 ) {
-    redact_linked_exile_members(&mut record.linked_exile_snapshot, hidden_ids);
+    record.departure_copy = None;
+    if !hidden_ids.is_empty() {
+        redact_linked_exile_members(&mut record.linked_exile_snapshot, hidden_ids);
+    }
     if let Some(context) = record.trigger_source_context.as_mut() {
-        redact_source_context_hidden_members(context, hidden_ids);
+        redact_source_context(context, hidden_ids);
     }
 }
 
-/// A resolved ability latches its source's payment snapshots and linked-exile members in
-/// `trigger_source`, and an activation its own payment's sources in `noted_mana_payment`;
-/// blank only the hidden-source payment entries and zero only the hidden linked-exile
-/// members' mana values, across the whole sub/else chain.
+/// Redact a resolved ability's latched source context and payment snapshots
+/// across its whole sub/else chain.
 fn redact_ability_payment(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
+) {
+    redact_ability_payment_with(ability, hidden_ids, redact_source_context);
+}
+
+fn redact_ability_payment_with(
+    ability: &mut crate::types::ability::ResolvedAbility,
+    hidden_ids: &HashSet<ObjectId>,
+    redact_context: impl Fn(&mut crate::types::game_state::TriggerSourceContext, &HashSet<ObjectId>)
+        + Copy,
 ) {
     // CR 602.2a + CR 602.5c: the announcement-bound usage key and the
     // activation record are engine authority — never shown to a viewer.
     // Cleared on every prompt-held carrier, including resolving abilities,
     // before the trigger-source payment entries below.
     ability.announced_usage_key = None;
+    ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
+    // CR 708.5: the source may be face down by now. Only the engine's token lookup reads this card.
+    ability.context.copied_face = None;
+    // CR 400.2: a spellbook list names the card it is printed on.
+    if hidden_ids.contains(&ability.source_id) {
+        crate::game::effects::spellbook::clear_ability_books(ability);
+    }
     if let Some(context) = ability.trigger_source.as_mut() {
-        redact_source_context_hidden_members(context, hidden_ids);
+        redact_context(context, hidden_ids);
     }
     if let Some(noted) = ability.noted_mana_payment.as_mut() {
         redact_payment_source_snapshots(&mut noted.mana_spent_source_snapshots, hidden_ids);
     }
     for (_, child) in ability.child_links_mut() {
-        redact_ability_payment(child, hidden_ids);
+        redact_ability_payment_with(child, hidden_ids, redact_context);
     }
 }
 
@@ -5330,33 +6405,46 @@ fn payment_names_hidden_source(
         .any(|snapshot| hidden_ids.contains(&snapshot.source_id))
 }
 
-/// Read-only twin of `redact_ability_payment`, over the same sub/else chain: does any
-/// `trigger_source` name a hidden mana source or a hidden linked-exile member?
-fn ability_payment_names_hidden_source(
+/// Read-only selector for a latched ability tree. The caller chooses whether
+/// marks alone are enough to require editing the snapshot.
+fn ability_payment_needs_redaction(
     ability: &crate::types::ability::ResolvedAbility,
     hidden_ids: &HashSet<ObjectId>,
+    context_needs_redaction: impl Fn(&crate::types::game_state::TriggerSourceContext, &HashSet<ObjectId>) -> bool
+        + Copy,
 ) -> bool {
-    ability
-        .trigger_source
-        .as_ref()
-        .is_some_and(|context| source_context_names_hidden_member(context, hidden_ids))
+    (hidden_ids.contains(&ability.source_id) && crate::game::effects::spellbook::has_book(ability))
+        || ability
+            .trigger_source
+            .as_ref()
+            .is_some_and(|context| context_needs_redaction(context, hidden_ids))
         || ability.noted_mana_payment.as_ref().is_some_and(|noted| {
             payment_names_hidden_source(&noted.mana_spent_source_snapshots, hidden_ids)
         })
-        || ability
-            .child_links()
-            .any(|(_, child)| ability_payment_names_hidden_source(child, hidden_ids))
+        || ability.child_links().any(|(_, child)| {
+            ability_payment_needs_redaction(child, hidden_ids, context_needs_redaction)
+        })
 }
 
 /// A paused cast keeps its spell ability; blank only its hidden-source payment entries and
-/// hidden linked-exile members' mana values. Its commit finalization is server authority.
+/// hidden linked-exile members' mana values, and mask `card_id` / `alternative_cost_keyword`
+/// when the cast object's identity is hidden from this viewer (CR 708.5). Its commit
+/// finalization is server authority.
 fn redact_pending_cast_payment(
     pending: &mut crate::types::game_state::PendingCast,
     hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // Dropped early in the projection too, but a prompt rebuilt from the full state since
+    // then has it again. It holds a copy of the announced ability.
+    pending.activation_trigger_collection = None;
+    if hidden_identity_ids.contains(&pending.object_id) {
+        pending.card_id = CardId(0);
+        pending.alternative_cost_keyword = None;
+    }
 }
 
 /// A paused mana ability keeps the ability it pays for in its resume cursors. Its
@@ -5365,11 +6453,13 @@ fn redact_pending_cast_payment(
 fn redact_pending_mana_ability_payment(
     pending: &mut crate::types::game_state::PendingManaAbility,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     // CR 602.2a + CR 602.5c: the paused mana ability's own announced usage
     // key is engine authority — never shown to a viewer. The single
     // choke point: every owner call site routes through here.
     pending.announced_usage_key = None;
+    pending.granted_activation_payment = None;
     pending.selected_taps_for_mana.clear();
     // CR 400.2 + CR 613.1f: the activation-time definition snapshot is a
     // stamped clone like the TCE grant payloads — a mana ability a hidden-zone
@@ -5382,9 +6472,9 @@ fn redact_pending_mana_ability_payment(
             redact_granter_lineage_node(node, hidden_ids);
         });
     }
-    redact_mana_ability_resume_payment(&mut pending.resume, hidden_ids);
+    redact_mana_ability_resume_payment(&mut pending.resume, hidden_ids, face_down_ids);
     if let Some(resume) = pending.cost_move_resume.as_mut() {
-        redact_mana_ability_resume_payment(resume, hidden_ids);
+        redact_mana_ability_resume_payment(resume, hidden_ids, face_down_ids);
     }
 }
 
@@ -5395,6 +6485,7 @@ fn redact_pending_mana_ability_payment(
 fn redact_mana_ability_resume_payment(
     resume: &mut crate::types::game_state::ManaAbilityResume,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     use crate::types::game_state::ManaAbilityResume;
     match resume {
@@ -5415,7 +6506,14 @@ fn redact_mana_ability_resume_payment(
         // CR 605.3a: the outer mana ability whose payment window this one was activated in.
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
+        ManaAbilityResume::OptionalEffectPayment {
+            source_id,
+            source_display_name,
+            ..
+        } if hidden_ids.contains(source_id) || face_down_ids.contains(source_id) => {
+            *source_display_name = Default::default();
+        }
         // CR 400.2 + CR 702.143a: a foretell card in hand is in a hidden zone,
         // and its effective foretell cast cost is not public information. Zero
         // it for viewers who cannot see the card; the {2} payment cost is public.
@@ -5436,9 +6534,10 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
-        // CR 608.2d: the parked optional-effect prompt carries only its
-        // display fields — the resolution authority stays in the parked
-        // `OptionalEffectFrame` on the resolution stack.
+        // CR 608.2d + CR 400.2: the parked optional-effect prompt carries
+        // display fields, including the captured source name; the resolution
+        // authority stays in the parked `OptionalEffectFrame` on the
+        // resolution stack.
         | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -5449,11 +6548,12 @@ fn redact_mana_ability_resume_payment(
 fn redact_mana_choice_context_payment(
     context: &mut crate::types::game_state::ManaChoiceContext,
     hidden_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
 ) {
     use crate::types::game_state::ManaChoiceContext;
     match context {
         ManaChoiceContext::ManaAbility(pending) => {
-            redact_pending_mana_ability_payment(pending, hidden_ids);
+            redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
         }
         ManaChoiceContext::ResolvingEffect(ability) => redact_ability_payment(ability, hidden_ids),
     }
@@ -5478,14 +6578,23 @@ fn redact_mana_choice_context_payment(
 /// `PendingManaAbility`, `ManaAbilityResume`, `CostResume`, `CollectEvidenceResume` or
 /// `ManaChoiceContext` must be listed here or in `pending_cast_mut`; the compiler does not
 /// enforce it.
-fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet<ObjectId>) {
+fn redact_waiting_for_payment(
+    waiting_for: &mut WaitingFor,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+    face_down_ids: &HashSet<ObjectId>,
+) {
     use crate::types::game_state::{CollectEvidenceResume, CostResume};
     // Every casting prompt that holds a `PendingCast` (including a `PayCost` spell resume
     // and a casting `CollectEvidenceChoice`); the match below covers only the rest.
     if let Some(pending) = waiting_for.pending_cast_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     match waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::ResolutionCandidates { pending_effect },
+            ..
+        } => redact_ability_payment(pending_effect, hidden_ids),
         WaitingFor::UnlessPayment { pending_effect, .. }
         | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
         | WaitingFor::WardDiscardChoice { pending_effect, .. }
@@ -5499,7 +6608,12 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
-        | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
+        => {
+            redact_ability_payment(pending_effect, hidden_ids);
+        }
+        WaitingFor::RemoveCountersChoice { available, pending_effect, result_producer, .. } => {
+            available.retain(|row| !hidden_ids.contains(&row.object_id));
+            *result_producer = None;
             redact_ability_payment(pending_effect, hidden_ids);
         }
         WaitingFor::MultiTargetSelection {
@@ -5528,7 +6642,7 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
         | WaitingFor::ManaAbilityManaPayment {
             pending_mana_ability,
             ..
-        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+        } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
         // CR 605.3b: a reveal selection inside a mana ability's immediate
         // resolution (Metalworker) carries the paused activation.
         WaitingFor::PayAmountChoice {
@@ -5540,15 +6654,15 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
             ..
         } => {
             if let Some(pending) = pending_mana_ability.as_deref_mut() {
-                redact_pending_mana_ability_payment(pending, hidden_ids);
+                redact_pending_mana_ability_payment(pending, hidden_ids, face_down_ids);
             }
         }
         WaitingFor::ChooseManaColor { context, .. } => {
-            redact_mana_choice_context_payment(context, hidden_ids);
+            redact_mana_choice_context_payment(context, hidden_ids, face_down_ids);
         }
         WaitingFor::PayCost { resume, .. } => match resume {
             CostResume::ManaAbility { mana_ability } => {
-                redact_pending_mana_ability_payment(mana_ability, hidden_ids);
+                redact_pending_mana_ability_payment(mana_ability, hidden_ids, face_down_ids);
             }
             // The spell resumes are the `pending_cast_mut()` call above.
             // `TeamTapPayment`'s creature ids are public board state (already
@@ -5572,7 +6686,7 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
             CollectEvidenceResume::Resolution { .. } => {}
             CollectEvidenceResume::ManaAbility {
                 pending_mana_ability,
-            } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids),
+            } => redact_pending_mana_ability_payment(pending_mana_ability, hidden_ids, face_down_ids),
             // The casting resume is the `pending_cast_mut()` call above.
             CollectEvidenceResume::Casting { .. } => {}
         },
@@ -5592,12 +6706,17 @@ fn redact_waiting_for_payment(waiting_for: &mut WaitingFor, hidden_ids: &HashSet
 /// CR 615.5). Only hidden-source payment entries are blanked and hidden linked-exile
 /// members' mana values zeroed, except that a `replacement_continuations` entry no shield
 /// names any more is blanked whole once it names a hidden object.
-fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
+fn redact_paused_ability_payment(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
     if let Some(pending) = state.pending_cast.as_deref_mut() {
-        redact_pending_cast_payment(pending, hidden_ids);
+        redact_pending_cast_payment(pending, hidden_ids, hidden_identity_ids);
     }
     if let Some(choice) = state.pending_player_scope_sacrifice_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
+        choice.completion.departure_snapshots.clear();
     }
     if let Some(choice) = state.pending_player_scope_choice.as_mut() {
         redact_ability_payment(&mut choice.ability, hidden_ids);
@@ -5645,7 +6764,11 @@ fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<Obj
         .enumerate()
         .filter(|(_, rider)| {
             hidden_ids.contains(&rider.source_id)
-                || ability_payment_names_hidden_source(rider, hidden_ids)
+                || ability_payment_needs_redaction(
+                    rider,
+                    hidden_ids,
+                    source_context_names_hidden_member,
+                )
         })
         .map(|(index, _)| index)
         .collect();
@@ -5670,7 +6793,9 @@ fn redact_paused_ability_payment(state: &mut GameState, hidden_ids: &HashSet<Obj
         }
     }
     for index in 0..state.replacement_continuations.len() {
-        if ability_payment_names_hidden_source(&state.replacement_continuations[index], hidden_ids)
+        let rider = &state.replacement_continuations[index];
+        if rider.context.copied_face.is_some()
+            || ability_payment_needs_redaction(rider, hidden_ids, source_context_needs_redaction)
         {
             if let Some(rider) = state.replacement_continuations.get_mut(index) {
                 redact_ability_payment(rider, hidden_ids);
@@ -5772,13 +6897,19 @@ fn lineage_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<Obje
 
 /// Projection only: authoritative state keeps the full records the engine reads for
 /// look-back (CR 608.2h, CR 603.10a).
-fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
-    for id in hidden_ids {
+fn redact_hidden_identity_side_tables(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
+    for id in hidden_identity_ids {
         state.lki_cache.remove(id);
         state.lki_by_incarnation.remove(id);
         // CR 707.2: copiable values are the hidden card's printed identity.
         state.lki_copiable_values.remove(id);
         state.lki_copiable_values_by_incarnation.remove(id);
+    }
+    for id in hidden_ids {
         state.departed_stack_spells.remove(id);
         state.linked_exile_lki.remove(id);
     }
@@ -5825,8 +6956,17 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         {
             effect.granting_object = None;
         }
+        let hidden_recipient =
+            crate::game::layers::filter_names_single_object(&effect.affected, effect.source_id)
+                .is_some_and(|id| hidden_identity_ids.contains(&id));
         for modification in effect.modifications.iter_mut() {
             match modification {
+                crate::types::ability::ContinuousModification::CopyValues { values, .. }
+                    if hidden_recipient =>
+                {
+                    values.solve_condition = None;
+                    crate::game::effects::spellbook::clear_copied_books(values);
+                }
                 crate::types::ability::ContinuousModification::GrantAbility { definition } => {
                     granter_symbols_mut::each_node(
                         DefinitionNodeMut::Ability(definition),
@@ -5891,7 +7031,11 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
                         &departed.object.mana_spent_source_snapshots,
                         hidden_ids,
                     ) || departed.entry.ability().is_some_and(|ability| {
-                        ability_payment_names_hidden_source(ability, hidden_ids)
+                        ability_payment_needs_redaction(
+                            ability,
+                            hidden_ids,
+                            source_context_names_hidden_member,
+                        )
                     })
                 })
                 .map(move |(incarnation, _)| (*id, *incarnation))
@@ -5908,7 +7052,11 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
                 hidden_ids,
             );
             if let Some(ability) = departed.entry.ability_mut() {
-                redact_ability_payment(ability, hidden_ids);
+                redact_ability_payment_with(
+                    ability,
+                    hidden_ids,
+                    redact_source_context_hidden_members,
+                );
             }
         }
     }
@@ -5934,7 +7082,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             record.linked_exile.clear();
             if record
                 .spell_object_id
-                .is_some_and(|id| hidden_ids.contains(&id))
+                .is_some_and(|id| hidden_identity_ids.contains(&id))
             {
                 redact_spell_cast_record(record);
             }
@@ -5942,29 +7090,51 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
     }
 
     for record in state.battlefield_entries_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_battlefield_entry_record(record);
         }
     }
     for record in state.sacrificed_permanents_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_record_payment(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_identity_ids);
         }
     }
-    for record in state.damage_dealt_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.source_id) {
+    if state
+        .player_damage_history
+        .iter()
+        .any(|entry| hidden_identity_ids.contains(&entry.source_id))
+    {
+        for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
+            if hidden_identity_ids.contains(&entry.source_id) {
+                redact_damage_source(
+                    &mut entry.source_id,
+                    &mut entry.source_incarnation,
+                    &mut entry.source_name,
+                    &mut entry.source_core_types,
+                );
+            }
+        }
+    }
+    // CR 400.2 + CR 400.7: Redact hidden source identities across both current-
+    // and last-turn damage ledgers so a hidden card cannot leak across a turn boundary.
+    for record in state
+        .damage_dealt_this_turn
+        .iter_mut()
+        .chain(state.damage_dealt_last_turn.iter_mut())
+    {
+        if hidden_identity_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }
     }
     for record in state.attacker_declarations_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_lki_snapshot(&mut record.lki);
         }
     }
     for record in state.counter_added_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_counter_added_record(record);
         }
     }
@@ -6000,11 +7170,11 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     subtypes.clear();
     supertypes.clear();
     keywords.clear();
-    *power = None;
-    *toughness = None;
+    *power = None.into();
+    *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6078,16 +7248,29 @@ fn redact_battlefield_entry_record(record: &mut crate::types::game_state::Battle
     keywords.clear();
 }
 
-/// The damage ledger keeps who dealt how much to what; the hidden source's characteristics
-/// snapshot is blanked.
+/// CR 400.2 + CR 708.5: keep the hit anonymous in both histories. A stable
+/// source id alone could identify a card now in hand or manifested face down.
+/// Use the viewer's placeholder for a required id and drop the incarnation.
+fn redact_damage_source(
+    id: &mut ObjectId,
+    incarnation: &mut Option<u64>,
+    name: &mut String,
+    core_types: &mut Vec<crate::types::card_type::CoreType>,
+) {
+    *id = ObjectId(0);
+    *incarnation = None;
+    *name = HIDDEN_CARD_NAME.to_owned();
+    core_types.clear();
+}
+
 fn redact_damage_record_source(record: &mut crate::types::game_state::DamageRecord) {
     let crate::types::game_state::DamageRecord {
-        source_id: _,
+        source_id,
         source_controller: _,
         target: _,
         target_controller: _,
         target_incarnation: _,
-        source_incarnation: _,
+        source_incarnation,
         amount: _,
         is_combat: _,
         source_name,
@@ -6104,13 +7287,17 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
         source_zone: _,
         excess: _,
     } = record;
-    *source_name = HIDDEN_CARD_NAME.to_string();
-    source_core_types.clear();
+    redact_damage_source(
+        source_id,
+        source_incarnation,
+        source_name,
+        source_core_types,
+    );
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
-    *source_power = None;
-    *source_toughness = None;
+    *source_power = None.into();
+    *source_toughness = None.into();
     source_colors.clear();
     *source_mana_value = 0;
 }
@@ -6149,10 +7336,10 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     // identifies the card as much as its other characteristics do.
     produceable_mana_types.clear();
     *token_image_ref = None;
-    *power = None;
-    *toughness = None;
-    *base_power = None;
-    *base_toughness = None;
+    *power = None.into();
+    *toughness = None.into();
+    *base_power = None.into();
+    *base_toughness = None.into();
     *mana_value = 0;
     card_types.clear();
     subtypes.clear();
@@ -6160,7 +7347,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.clear();
+    counters.read_mut(Reader::Outside).clear();
     attachments.clear();
 }
 
@@ -6173,10 +7360,11 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.keywords.clear();
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
-    record.power = None;
-    record.toughness = None;
-    record.base_power = None;
-    record.base_toughness = None;
+    record.departure_copy = None;
+    record.power = (None).into();
+    record.toughness = (None).into();
+    record.base_power = (None).into();
+    record.base_toughness = (None).into();
     record.colors.clear();
     record.mana_value = 0;
     record.cast_from_zone = None;
@@ -6191,6 +7379,7 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
 }
 
 fn hide_card(state: &mut GameState, obj_id: ObjectId) {
+    state.attribution.remove(&obj_id);
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         // CR 400.2: library and hand are hidden zones — a viewer without
         // look-permission may not see the card's face or any printed-card
@@ -6198,10 +7387,15 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.face_down = true;
         obj.name = HIDDEN_CARD_NAME.to_string();
         redact_printed_identity(obj);
+        obj.case_state = None;
+        obj.class_level = None;
+        obj.forget_face_down_marks();
         // CR 708.2a + CR 708.4: base characteristics clear here, not in `redact_printed_identity`,
         // because a face-down permanent's or spell's base values are its public characteristics.
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
+        obj.set_layer_base_power(None);
+        obj.set_layer_base_toughness(None);
         obj.base_loyalty = None;
         obj.base_printed_loyalty = None;
         obj.base_defense = None;
@@ -6215,11 +7409,11 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.base_color.clear();
         Arc::make_mut(&mut obj.abilities).clear();
         obj.clear_keywords();
-        obj.power = None;
-        obj.toughness = None;
-        obj.loyalty = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_loyalty(None);
         obj.printed_loyalty = None;
-        obj.defense = None;
+        obj.set_defense(None);
         obj.card_types = Default::default();
         obj.mana_cost = Default::default();
         obj.color.clear();
@@ -6228,6 +7422,9 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         obj.static_definitions.clear();
         obj.printed_ref = None;
         obj.foretold = false;
+        // A perpetual change follows the card into the hidden zone and would
+        // tell it apart there.
+        obj.perpetual_mods.clear();
         redact_secret_agenda_choices(obj);
     }
 }
@@ -6272,7 +7469,28 @@ fn reveal_face_down_printed_identity(obj: &mut crate::game::game_object::GameObj
     }
 }
 
+/// Runs before the stored face is removed, which an older save needs for the answer.
+fn redact_face_down_marks(obj: &mut crate::game::game_object::GameObject) {
+    obj.record_public_marks();
+    if !obj.class_level_public {
+        obj.class_level = None;
+    }
+    if obj.case_solved_public {
+        if let Some(case) = &mut obj.case_state {
+            case.solve_condition = None;
+        }
+    } else {
+        obj.case_state = None;
+    }
+}
+
+fn redact_face_down_component(obj: &mut crate::game::game_object::GameObject) {
+    redact_face_down_marks(obj);
+    redact_backing_card(obj);
+}
+
 fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::GameObject) {
+    redact_face_down_marks(obj);
     obj.name = HIDDEN_CARD_NAME.to_string();
     redact_printed_identity(obj);
     obj.printed_ref = None;
@@ -6340,17 +7558,21 @@ fn redact_pending_trigger_context_for_observer(
     ctx.causes.clear();
 }
 
-/// CR 400.2 + CR 401.2: an `EffectResolved` subject snapshot pairs a hidden
-/// library occurrence's object id with its identity. The authoritative event
-/// keeps it (trigger matching reads it); a viewer copy drops it.
+/// CR 400.2 + CR 401.2: an `EffectResolved` subject snapshot, or an
+/// `Explored` explorer snapshot, pairs a hidden library occurrence's object id
+/// with its identity. The authoritative event keeps it (trigger matching reads
+/// it); a viewer copy drops it.
 fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<ObjectId>) {
-    if let GameEvent::EffectResolved { subject, .. } = event {
-        if subject
-            .as_ref()
-            .is_some_and(|snapshot| hidden_library.contains(&snapshot.identity.object_id))
-        {
-            *subject = None;
-        }
+    let snapshot = match event {
+        GameEvent::EffectResolved { subject, .. } => subject,
+        GameEvent::Explored { explorer, .. } => explorer,
+        _ => return,
+    };
+    if snapshot
+        .as_ref()
+        .is_some_and(|snapshot| hidden_library.contains(&snapshot.identity.object_id))
+    {
+        *snapshot = None;
     }
 }
 
@@ -6512,7 +7734,7 @@ fn redact_hidden_library_identity_carriers(
             redact_hidden_library_trigger_context(ctx, hidden_library);
         }
     }
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         redact_hidden_library_trigger_context(ctx, hidden_library);
     }
     match &mut filtered.waiting_for {
@@ -6541,6 +7763,9 @@ fn redact_hidden_library_identity_carriers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, library_card, main_phase_state, resolve_dig,
+    };
     use crate::game::engine::{apply, EngineError};
     use crate::game::merge::{merge_object_onto, MergeSide};
     use crate::game::morph::{apply_face_down_creature_characteristics, manifest};
@@ -6553,7 +7778,7 @@ mod tests {
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, BeholdCostAction, CostPaidObjectSnapshot,
         Effect, FaceDownProfile, QuantityExpr, ReplacementDefinition, ResolvedAbility,
-        TargetFilter,
+        TargetFilter, TypeFilter, TypedFilter,
     };
     use crate::types::ability::{EffectKind, TargetRef};
     use crate::types::actions::GameAction;
@@ -6654,6 +7879,19 @@ mod tests {
                 "viewer {viewer:?} must not receive the observation table"
             );
         }
+    }
+
+    /// In-process projection hygiene (not serialization: the counter is `serde(skip)`): a viewer
+    /// clone carries no priority-window count, and the authoritative state keeps it.
+    #[test]
+    fn viewer_projections_zero_the_priority_window_count() {
+        let mut state = GameState::new_two_player(42);
+        state.priority_windows_opened = 12;
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let filtered = filter_state_for_viewer(&state, viewer);
+            assert_eq!(filtered.priority_windows_opened, 0, "{viewer:?}");
+        }
+        assert_eq!(state.priority_windows_opened, 12);
     }
 
     /// CR 400.2 + CR 401.2: the trigger-limit ledgers are keyed by stable ObjectIds — a
@@ -6907,6 +8145,7 @@ mod tests {
         state
             .sacrificed_permanents_this_turn
             .push_back(ZoneChangeRecord {
+                departed_face_down: None,
                 name: "Ledger Sentinel".to_string(),
                 ..ZoneChangeRecord::test_minimal(secret, Some(Zone::Battlefield), Zone::Graveyard)
             });
@@ -6944,6 +8183,17 @@ mod tests {
             source_mana_value: 4,
             ..Default::default()
         });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: secret,
+            source_controller: owner,
+            target: crate::types::ability::TargetRef::Player(opponent_id),
+            target_controller: opponent_id,
+            amount: 2,
+            source_name: "Ledger Sentinel".to_string(),
+            source_core_types: vec![CoreType::Creature],
+            source_mana_value: 4,
+            ..Default::default()
+        });
         let attack_record = state.objects[&secret].snapshot_for_attack_declaration(secret);
         state.attacker_declarations_this_turn.push(attack_record);
         let counter_record = |object_id: ObjectId, name: &str| CounterAddedRecord {
@@ -6957,13 +8207,13 @@ mod tests {
             subtypes: vec!["Bear".to_string()],
             supertypes: Vec::new(),
             keywords: Vec::new(),
-            power: Some(3),
-            toughness: Some(3),
+            power: (Some(3)).into(),
+            toughness: (Some(3)).into(),
             colors: vec![crate::types::mana::ManaColor::Green],
             mana_value: 4,
             controller: owner,
             owner,
-            counters: HashMap::from([(CounterType::Plus1Plus1, 1)]),
+            counters: (HashMap::from([(CounterType::Plus1Plus1, 1)])).into(),
         };
         state
             .counter_added_this_turn
@@ -6979,6 +8229,10 @@ mod tests {
         );
         assert_eq!(
             state.damage_dealt_this_turn[0].source_name,
+            "Ledger Sentinel"
+        );
+        assert_eq!(
+            state.damage_dealt_last_turn[0].source_name,
             "Ledger Sentinel"
         );
         assert_eq!(
@@ -7066,6 +8320,41 @@ mod tests {
         assert_eq!(damage.source_mana_value, 0);
         assert_eq!(damage.amount, 2, "the damage amount is not identity");
 
+        assert!(
+            opponent.damage_dealt_last_turn.is_empty(),
+            "viewer projection clears damage_dealt_last_turn (no viewer consumer; avoids wire bloat and cross-turn leakage)"
+        );
+
+        let unseated = filter_state_for_unseated_viewer(&state);
+        let unseated_json =
+            serde_json::to_string(&unseated).expect("unseated projection serializes");
+        assert!(
+            !unseated_json.contains("Ledger Sentinel"),
+            "unseated projection must not leak hidden last-turn damage source"
+        );
+        assert!(
+            unseated.damage_dealt_last_turn.is_empty(),
+            "unseated projection clears damage_dealt_last_turn"
+        );
+
+        // Defense-in-depth: `redact_hidden_identity_side_tables` also redacts
+        // `damage_dealt_last_turn` directly when invoked on an un-cleared state.
+        let mut direct_redacted = state.clone();
+        redact_hidden_identity_side_tables(
+            &mut direct_redacted,
+            &HashSet::from([secret]),
+            &HashSet::from([secret]),
+        );
+        assert_eq!(direct_redacted.damage_dealt_last_turn.len(), 1);
+        let last_damage = &direct_redacted.damage_dealt_last_turn[0];
+        assert_eq!(last_damage.source_name, HIDDEN_CARD_NAME);
+        assert!(last_damage.source_core_types.is_empty());
+        assert_eq!(last_damage.source_mana_value, 0);
+        assert_eq!(
+            last_damage.amount, 2,
+            "last-turn damage amount is not identity"
+        );
+
         assert_eq!(opponent.attacker_declarations_this_turn.len(), 1);
         let attack = &opponent.attacker_declarations_this_turn[0];
         assert_eq!(attack.object_id, secret);
@@ -7080,8 +8369,14 @@ mod tests {
         assert!(counter.core_types.is_empty());
         assert!(counter.subtypes.is_empty());
         assert!(counter.colors.is_empty());
-        assert!(counter.counters.is_empty());
-        assert_eq!((counter.power, counter.toughness), (None, None));
+        assert!(counter.counters.read(Reader::Outside).is_empty());
+        assert_eq!(
+            (
+                counter.power.read(Reader::Outside),
+                counter.toughness.read(Reader::Outside)
+            ),
+            (None, None)
+        );
         assert_eq!(counter.mana_value, 0);
         assert_eq!(
             (
@@ -7112,6 +8407,10 @@ mod tests {
         assert_eq!(
             owner_view.damage_dealt_this_turn[0].source_name,
             "Ledger Sentinel"
+        );
+        assert!(
+            owner_view.damage_dealt_last_turn.is_empty(),
+            "owner viewer projection also clears damage_dealt_last_turn"
         );
     }
 
@@ -7313,7 +8612,7 @@ mod tests {
             true,
         ));
         state.pending_trigger = Some(Box::new(pending()));
-        state.deferred_triggers.push(context());
+        state.deferred_triggers.projection_mut().push(context());
         state.pending_trigger_order = Some(PendingTriggerOrder {
             groups: vec![TriggerOrderGroup {
                 controller: opponent_id,
@@ -7352,6 +8651,7 @@ mod tests {
             crate::types::game_state::PendingSimultaneousUnless {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), paid, owner)),
                 unless_pay: crate::types::ability::UnlessPayModifier {
+                    kind: Default::default(),
                     cost: crate::types::ability::AbilityCost::Tap,
                     payer: TargetFilter::ScopedPlayer,
                 },
@@ -7400,6 +8700,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,
@@ -7407,6 +8708,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),
+                public_source_name: Default::default(),
                 // Merge seam (upstream/main): object-anchored test effect,
                 // never an installer-bound bar.
                 bound_actor: None,
@@ -8280,6 +9582,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,
@@ -8287,6 +9590,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 source_name: "Paid Permanent".to_string(),
+                public_source_name: Default::default(),
                 // Merge seam (upstream/main): object-anchored test effect,
                 // never an installer-bound bar.
                 bound_actor: None,
@@ -8702,6 +10006,69 @@ mod tests {
         pending
     }
 
+    /// CR 708.5: the card that an ability keeps for its tokens is for the engine alone, also in a
+    /// choice prompt, in a prompt that waits behind trigger ordering, and in a prevention shield's
+    /// follow-up.
+    #[test]
+    fn no_view_names_a_kept_card_in_a_choice_prompt_or_a_rider() {
+        use crate::types::ability::{Effect, ResolvedAbility, SpellContext};
+        let face = crate::types::card::PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Hex Parasite".to_string(),
+        };
+        let mut state = GameState::new_two_player(42);
+        let mut rider = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        rider.set_copied_face_recursive(Some(face.clone()));
+        state.replacement_continuations.push_back(rider.clone());
+        state.pending_trigger_order = Some(crate::types::game_state::PendingTriggerOrder {
+            groups: Vec::new(),
+            resume_after_ordering: Some(Box::new(WaitingFor::DistributeAmong {
+                player: PlayerId(0),
+                total: 1,
+                targets: Vec::new(),
+                unit: crate::types::game_state::DistributionUnit::Damage,
+                scope: DistributionScope::ResolutionCandidates {
+                    pending_effect: Box::new(rider),
+                },
+            })),
+        });
+        state.waiting_for = WaitingFor::ChooseOneOfBranch {
+            player: PlayerId(0),
+            controller: PlayerId(0),
+            source_id: ObjectId(1),
+            branches: Vec::new(),
+            branch_descriptions: Vec::new(),
+            parent_occurrences: Default::default(),
+            context: SpellContext {
+                copied_face: Some(Box::new(face)),
+                ..Default::default()
+            },
+            continuation: None,
+            replacement_applied: Default::default(),
+            remaining_players: Vec::new(),
+            trigger_context: None,
+        };
+        let faces = |state: &GameState| {
+            let json = serde_json::to_string(state).unwrap();
+            json.matches("copied_face").count()
+        };
+        assert_eq!(faces(&state), 3);
+        for view in [
+            filter_state_for_viewer(&state, PlayerId(0)),
+            filter_state_for_viewer(&state, PlayerId(1)),
+            filter_state_for_unseated_viewer(&state),
+        ] {
+            assert_eq!(view.replacement_continuations.len(), 1);
+            let order = view.pending_trigger_order.as_ref().unwrap();
+            assert!(order.resume_after_ordering.is_some());
+            assert!(matches!(
+                view.waiting_for,
+                WaitingFor::ChooseOneOfBranch { .. }
+            ));
+            assert_eq!(faces(&view), 0);
+        }
+    }
+
     /// CR 601.2h + CR 113.7a + CR 118.12a + CR 400.2: every prompt-held and root-held
     /// paused ability (and paused mana ability) that a viewer receives blanks ONLY the
     /// payment entry of a mana source now hidden from that viewer, keeping ids, slots,
@@ -8849,10 +10216,11 @@ mod tests {
                 2,
                 prompt(WaitingFor::RemoveCountersChoice {
                     player: owner,
-                    source_id: paid,
-                    counter_type: None,
                     available: Vec::new(),
                     max_total: None,
+                    min_total: 0,
+                    optionality: Default::default(),
+                    result_producer: None,
                     pending_effect: effect(),
                 }),
             ),
@@ -9137,6 +10505,7 @@ mod tests {
                         ability: effect(),
                         remaining_players: Vec::new(),
                         selections: Vec::new(),
+                        announced_discarders: Default::default(),
                     });
                 }),
             ),
@@ -9183,6 +10552,7 @@ mod tests {
                         crate::types::game_state::PendingSimultaneousUnless {
                             ability: effect(),
                             unless_pay: crate::types::ability::UnlessPayModifier {
+                                kind: Default::default(),
                                 cost: pay_life(),
                                 payer: TargetFilter::ScopedPlayer,
                             },
@@ -9812,6 +11182,11 @@ mod tests {
         state
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::SkipLowUseWindows);
+        for player in [PlayerId(0), PlayerId(1)] {
+            state
+                .priority_passing_returns
+                .insert(player, PriorityPassingMode::FullControl);
+        }
 
         let p0 = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(p0.priority_passing_modes.len(), 1);
@@ -9823,6 +11198,65 @@ mod tests {
             p0.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::Standard
         );
+        assert_eq!(p0.priority_passing_returns.len(), 1);
+        assert_eq!(
+            p0.priority_passing_returns.get(&PlayerId(0)),
+            Some(&PriorityPassingMode::FullControl)
+        );
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert!(spectator.priority_passing_modes.is_empty());
+        assert!(spectator.priority_passing_returns.is_empty());
+    }
+
+    #[test]
+    fn a_loop_recording_key_is_visible_only_to_its_owner() {
+        use crate::types::phase::PhaseStopScope;
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.loop_keys_held = [
+            (PlayerId(0), PhaseStopScope::OwnTurn),
+            (PlayerId(1), PhaseStopScope::AllTurns),
+        ]
+        .into();
+
+        let p0 = filter_state_for_viewer(&state, PlayerId(0));
+        assert_eq!(
+            p0.loop_keys_held,
+            std::collections::BTreeMap::from([(PlayerId(0), PhaseStopScope::OwnTurn)])
+        );
+        assert_eq!(
+            filter_state_for_viewer(&state, PlayerId(1)).loop_keys_held,
+            std::collections::BTreeMap::from([(PlayerId(1), PhaseStopScope::AllTurns)])
+        );
+        assert!(filter_state_for_viewer(&state, PlayerId(2))
+            .loop_keys_held
+            .is_empty());
+        assert!(filter_state_for_unseated_viewer(&state)
+            .loop_keys_held
+            .is_empty());
+    }
+
+    /// The Auto-pass expiry count rides on the seat, whose count every viewer sees: each
+    /// increment source (a turn start, the opening mulligans and begin-game abilities, the end
+    /// of a game) is public, and the client stamps its Auto-pass pick with its own seat's count.
+    #[test]
+    fn the_auto_pass_expiry_count_reaches_every_viewer() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.players[0].auto_pass_boundary = 2;
+        state.players[1].auto_pass_boundary = 5;
+
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let seen = filter_state_for_viewer(&state, viewer);
+            assert_eq!(
+                (
+                    seen.auto_pass_boundary(PlayerId(0)),
+                    seen.auto_pass_boundary(PlayerId(1))
+                ),
+                (2, 5),
+                "{viewer:?} reads the count of its own seat"
+            );
+        }
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert_eq!(spectator.auto_pass_boundary(PlayerId(0)), 2);
     }
 
     #[test]
@@ -9844,6 +11278,47 @@ mod tests {
         );
         let spectator = filter_state_for_unseated_viewer(&state);
         assert!(spectator.priority_passing_interrupted.is_empty());
+    }
+
+    /// The reaction-aware Pass turn record is visible to its seat and to the
+    /// player who installed it (a controller), and to nobody else.
+    #[test]
+    fn pass_turn_shortcut_is_visible_only_to_its_seat_and_installer() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let record = |installer| PassTurnShortcut {
+            installer,
+            mode: AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+            consumed_step: None,
+            held_for: None,
+            passed_triggers: Vec::new(),
+            released_window: None,
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        // Seat 0 installed its own request; seat 1's request was installed by
+        // seat 2 (a controller).
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(0), record(PlayerId(0)));
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(1), record(PlayerId(2)));
+
+        let seats = |viewer: PlayerId| -> Vec<PlayerId> {
+            filter_state_for_viewer(&state, viewer)
+                .pass_turn_shortcuts
+                .keys()
+                .copied()
+                .collect()
+        };
+        assert_eq!(seats(PlayerId(0)), vec![PlayerId(0)]);
+        assert_eq!(seats(PlayerId(1)), vec![PlayerId(1)]);
+        assert_eq!(seats(PlayerId(2)), vec![PlayerId(1)]);
+        assert!(filter_state_for_unseated_viewer(&state)
+            .pass_turn_shortcuts
+            .is_empty());
     }
 
     fn dummy_pending_cast(
@@ -9891,6 +11366,8 @@ mod tests {
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -9919,11 +11396,12 @@ mod tests {
             alt_cost_grant_source: None,
             activation_trigger_collection: None,
             activation_phyrexian_intent: None,
+            restore_face_down_in_origin_zone: None,
         })
     }
 
     #[test]
-    fn unless_payment_projection_redacts_private_iteration_members() {
+    fn unless_payment_projection_redacts_private_iteration_members_and_damage_receipts() {
         let mut state = GameState::new_two_player(42);
         let mut pending = ResolvedAbility::new(
             Effect::Unimplemented {
@@ -9935,6 +11413,10 @@ mod tests {
             PlayerId(0),
         );
         pending.context.parent_target_iteration_members = Some(vec![ObjectId(1), ObjectId(2)]);
+        pending.context.direct_damage_result = Some(DamageInstructionResult::Dealt {
+            recipient: None,
+            exact_recipients: Some(Arc::new(vec![ObjectIncarnationRef::of(ObjectId(11), 2)])),
+        });
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost: AbilityCost::PayLife {
@@ -9955,6 +11437,16 @@ mod tests {
         assert_eq!(
             pending_effect.context.parent_target_iteration_members, None,
             "a viewer snapshot must not expose the private look-result object ids"
+        );
+        assert!(
+            matches!(
+                pending_effect.context.direct_damage_result,
+                Some(DamageInstructionResult::Dealt {
+                    exact_recipients: None,
+                    ..
+                })
+            ),
+            "the viewer keeps the result tag but receives no private damage receipts"
         );
     }
 
@@ -10004,6 +11496,64 @@ mod tests {
         assert!(members(&state.waiting_for).is_some());
     }
 
+    /// CR 400.2 + CR 614.9: historical recipients can now be in a hidden zone.
+    #[test]
+    fn damage_allocation_redacts_each_origin_without_reordering_rows() {
+        let mut state = GameState::new_two_player(42);
+        let hidden = create_object(&mut state, CardId(1), P1, "Hidden".into(), Zone::Hand);
+        let public = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let first = DamageRow {
+            occurrence: 1,
+            source: None,
+            origin: TargetRef::Object(public),
+            additional_origins: vec![],
+            recipient: TargetRef::Object(public),
+            via: vec![],
+            incoming: 1,
+            max: 1,
+        };
+        let mut merged = DamageRow {
+            occurrence: 2,
+            origin: TargetRef::Player(P1),
+            additional_origins: vec![TargetRef::Object(hidden), TargetRef::Object(public)],
+            recipient: TargetRef::Player(P0),
+            incoming: 3,
+            max: 2,
+            ..first.clone()
+        };
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: vec![first.recipient.clone(), merged.recipient.clone()],
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows: vec![first.clone(), merged.clone()],
+            },
+        };
+        let rows_for = |viewer| {
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, .. },
+                ..
+            } = filter_state_for_scope(&state, viewer).waiting_for
+            else {
+                panic!("expected the damage allocation prompt");
+            };
+            rows
+        };
+        assert_ne!(hidden, ObjectId(0));
+        merged.additional_origins[0] = TargetRef::Object(ObjectId(0));
+        assert_eq!(rows_for(Some(P0)), vec![first, merged]);
+        assert!(rows_for(Some(P1)).is_empty());
+        assert!(rows_for(None).is_empty());
+    }
+
     fn dummy_pending_mana_ability(
         player: PlayerId,
         source_id: ObjectId,
@@ -10014,6 +11564,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -10115,12 +11666,16 @@ mod tests {
         state.push_proliferate_frame(PendingProliferateActions {
             actor: PlayerId(0),
             source_id: ObjectId(9_504),
+            referent_set: None,
             remaining: 1,
         });
         let choice_type = ChoiceType::Labeled {
             options: vec!["Anchor".to_string()],
         };
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -10135,6 +11690,9 @@ mod tests {
         assert!(matches!(
             source_less_view.waiting_for,
             WaitingFor::NamedChoice {
+                substituted_quality: _,
+                purpose: _,
+                prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
                 player: PlayerId(0),
@@ -10164,6 +11722,9 @@ mod tests {
         );
         let expected_prompt = source.prompt.clone();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -10249,7 +11810,7 @@ mod tests {
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
 
         // Advance the ChaCha20 stream as gameplay would and snapshot the offset,
-        // so `rng_word_pos` is non-zero. Issue #5466 sibling: a leaked word
+        // so the high-water is non-zero. Issue #5466 sibling: a leaked word
         // offset hands an attacker the keystream alignment for free, so the
         // filter must redact the stream position as well as the seed.
         for _ in 0..5 {
@@ -10259,7 +11820,7 @@ mod tests {
                 .next_u32();
         }
         state.capture_rng_word_pos();
-        let source_word_pos = state.rng_word_pos;
+        let source_word_pos = state.rng.high_water();
         assert_ne!(
             source_word_pos, 0,
             "test precondition: stream position must be non-zero to prove redaction"
@@ -10274,14 +11835,15 @@ mod tests {
                 "rng_seed must be redacted for viewer {viewer:?}"
             );
             assert_eq!(
-                filtered.rng_word_pos, 0,
+                filtered.rng.high_water(),
+                0,
                 "rng_word_pos must be redacted for viewer {viewer:?}"
             );
         }
 
         // The authoritative source state is untouched by filtering.
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
-        assert_eq!(state.rng_word_pos, source_word_pos);
+        assert_eq!(state.rng.high_water(), source_word_pos);
     }
 
     #[test]
@@ -10348,7 +11910,7 @@ mod tests {
     #[test]
     fn search_found_batch_is_visible_only_to_searcher() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
-        state.pending_search_found_batch = Some(PendingSearchFoundBatch {
+        state.pending_search_found_batch = Some(Box::new(PendingSearchFoundBatch {
             searcher: PlayerId(1),
             library_owner: Some(PlayerId(1)),
             remaining: vec![ObjectIncarnationRef::of(ObjectId(101), 4)],
@@ -10358,7 +11920,7 @@ mod tests {
                 split: None,
             },
             visibility: crate::types::game_state::SearchFoundVisibility::Private,
-        });
+        }));
 
         let searcher_view = filter_state_for_viewer(&state, PlayerId(1));
         let batch = searcher_view.pending_search_found_batch.unwrap();
@@ -10374,38 +11936,273 @@ mod tests {
         }
     }
 
-    #[test]
-    fn filters_library_draw_events_for_non_drawer() {
-        let state = GameState::new_two_player(42);
+    /// Library -> Hand move followed by the `CardDrawn` it records, in
+    /// production order. The record names a real printed card (Brainstorm:
+    /// "Draw three cards, then put two cards from your hand on top of your
+    /// library in any order."; Divination: "Draw two cards.").
+    fn hand_draw_events(
+        object_id: ObjectId,
+        drawer: PlayerId,
+        nth_in_turn: u32,
+        nth_in_step: u32,
+    ) -> Vec<GameEvent> {
         let mut record = crate::types::game_state::ZoneChangeRecord::test_minimal(
-            ObjectId(99),
+            object_id,
             Some(Zone::Library),
             Zone::Hand,
         );
-        record.name = "Secret Card".to_string();
-        record.owner = PlayerId(0);
-        record.arrival.owner = PlayerId(0);
-
-        let events = vec![
-            GameEvent::CardDrawn {
-                player_id: PlayerId(0),
-                object_id: ObjectId(99),
-                nth_in_turn: 1,
-                nth_in_step: 1,
-            },
+        record.name = "Brainstorm".to_string();
+        record.owner = drawer;
+        record.arrival.owner = drawer;
+        // Production order: `record_drawn_card` runs after the zone move, so
+        // the Library -> Hand `ZoneChanged` precedes the `CardDrawn`.
+        vec![
             GameEvent::ZoneChanged {
-                object_id: ObjectId(99),
+                object_id,
                 from: Some(Zone::Library),
                 to: Zone::Hand,
                 record: Box::new(record),
             },
-        ];
+            GameEvent::CardDrawn {
+                player_id: drawer,
+                object_id,
+                nth_in_turn,
+                nth_in_step,
+            },
+        ]
+    }
 
+    #[test]
+    fn filters_library_draw_events_for_non_drawer() {
+        let state = GameState::new_two_player(42);
+        let events = hand_draw_events(ObjectId(99), PlayerId(0), 1, 1);
+
+        // Test 1: the drawer keeps the raw CardDrawn with its ordinals intact.
         let drawer = filter_events_for_viewer(&events, &state, PlayerId(0));
-        assert_eq!(drawer.len(), 2);
+        assert_eq!(drawer, events);
+        assert!(matches!(
+            &drawer[1],
+            GameEvent::CardDrawn {
+                player_id,
+                object_id,
+                nth_in_turn,
+                nth_in_step,
+            } if *player_id == PlayerId(0)
+                && *object_id == ObjectId(99)
+                && *nth_in_turn == 1
+                && *nth_in_step == 1
+        ));
 
+        // Tests 2 + 7: the opponent gets exactly the identity-free projection;
+        // the Library -> Hand ZoneChanged stays hidden.
         let opponent = filter_events_for_viewer(&events, &state, PlayerId(1));
-        assert!(opponent.is_empty());
+        assert_eq!(
+            opponent,
+            vec![GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: 1,
+                hand_slot: None,
+            }]
+        );
+        let json = serde_json::to_string(&opponent[0]).expect("projected draw serializes");
+        assert!(!json.contains("object_id"), "{json}");
+        assert!(!json.contains("nth_in_"), "{json}");
+        assert!(!json.contains("Brainstorm"), "{json}");
+    }
+
+    #[test]
+    fn library_draw_projection_reaches_spectator() {
+        let state = GameState::new_two_player(42);
+        let events = hand_draw_events(ObjectId(99), PlayerId(0), 1, 1);
+
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, PlayerId(u8::MAX)),
+            vec![GameEvent::CardsDrawn {
+                player_id: PlayerId(0),
+                count: 1,
+                hand_slot: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn four_player_draw_projection_reaches_every_non_drawing_seat() {
+        let state = GameState::new(FormatConfig::free_for_all(), 4, 42);
+        let drawer = PlayerId(2);
+        let events = hand_draw_events(ObjectId(99), drawer, 3, 3);
+
+        assert_eq!(filter_events_for_viewer(&events, &state, drawer), events);
+        for seat in 0..4u8 {
+            let viewer = PlayerId(seat);
+            if viewer == drawer {
+                continue;
+            }
+            assert_eq!(
+                filter_events_for_viewer(&events, &state, viewer),
+                vec![GameEvent::CardsDrawn {
+                    player_id: drawer,
+                    count: 1,
+                    hand_slot: None,
+                }],
+                "seat {seat} must receive the identity-free projection"
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_opponent_draws_keep_order_interleaved_with_public_events() {
+        let state = GameState::new_two_player(42);
+        let drawer = PlayerId(1);
+        let mut events = Vec::new();
+        for nth in 1..=3u32 {
+            events.extend(hand_draw_events(
+                ObjectId(100 + u64::from(nth)),
+                drawer,
+                nth,
+                nth,
+            ));
+            if nth == 1 {
+                events.push(GameEvent::PriorityPassed {
+                    player_id: PlayerId(0),
+                });
+            }
+        }
+
+        // Divination ("Draw two cards.") and Brainstorm draw one card at a time
+        // (CR 121.2): three draws become three projections in their original
+        // positions, with the public PriorityPassed keeping its slot.
+        let projected = GameEvent::CardsDrawn {
+            player_id: drawer,
+            count: 1,
+            hand_slot: None,
+        };
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, PlayerId(0)),
+            vec![
+                projected.clone(),
+                GameEvent::PriorityPassed {
+                    player_id: PlayerId(0),
+                },
+                projected.clone(),
+                projected,
+            ]
+        );
+    }
+
+    /// `record_drawn_card` records a draw whenever the drawn object leaves the
+    /// library, wherever it ends up. The projection requires the last earlier
+    /// move for the same object to end in the hand.
+    ///
+    /// The event lists below are made-up inputs for the filter: they pin its
+    /// gate on the last earlier move, not engine output. The Hand → Graveyard
+    /// list in particular is not something a draw produces. The real draw run
+    /// through the engine is `cr121_opponent_draw_projection`.
+    #[test]
+    fn draw_projection_is_gated_on_last_arrival_in_hand() {
+        let state = GameState::new_two_player(42);
+        let drawer = PlayerId(0);
+        let opponent = PlayerId(1);
+        let zone_changed = |object_id: ObjectId, from: Zone, to: Zone, name: &str| {
+            let mut record =
+                crate::types::game_state::ZoneChangeRecord::test_minimal(object_id, Some(from), to);
+            record.name = name.to_string();
+            record.owner = drawer;
+            record.arrival.owner = drawer;
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(from),
+                to,
+                record: Box::new(record),
+            }
+        };
+        let drawn = |object_id: ObjectId, nth: u32| GameEvent::CardDrawn {
+            player_id: drawer,
+            object_id,
+            nth_in_turn: nth,
+            nth_in_step: nth,
+        };
+        let is_draw = |event: &GameEvent| {
+            matches!(
+                event,
+                GameEvent::CardDrawn { .. } | GameEvent::CardsDrawn { .. }
+            )
+        };
+
+        // Library -> Exile (a replacement that sends the drawn card to exile) then
+        // CardDrawn: the opponent gets no draw event; the drawer still gets
+        // the raw CardDrawn.
+        let exiled = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Exile, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_exiled = filter_events_for_viewer(&exiled, &state, opponent);
+        assert!(
+            !opponent_exiled.iter().any(is_draw),
+            "a card sent to Exile is not a hand draw: {opponent_exiled:?}"
+        );
+        let drawer_exiled = filter_events_for_viewer(&exiled, &state, drawer);
+        assert!(
+            drawer_exiled.iter().any(|event| matches!(
+                event,
+                GameEvent::CardDrawn {
+                    player_id,
+                    object_id,
+                    ..
+                } if *player_id == drawer && *object_id == ObjectId(99)
+            )),
+            "the drawer still receives the raw CardDrawn: {drawer_exiled:?}"
+        );
+
+        // Library -> Hand then CardDrawn: the opponent gets the projection.
+        let to_hand = hand_draw_events(ObjectId(99), drawer, 1, 1);
+        assert_eq!(
+            filter_events_for_viewer(&to_hand, &state, opponent),
+            vec![GameEvent::CardsDrawn {
+                player_id: drawer,
+                count: 1,
+                hand_slot: None,
+            }]
+        );
+
+        // A CardDrawn with no earlier ZoneChanged in the slice fails closed.
+        let orphan = vec![drawn(ObjectId(99), 1)];
+        assert!(!filter_events_for_viewer(&orphan, &state, opponent)
+            .iter()
+            .any(is_draw));
+
+        // Two earlier ZoneChanged for one object: the look-back anchors on the
+        // LAST one before the CardDrawn. Library -> Hand then Hand -> Graveyard
+        // leaves the card in the graveyard, so no draw event is projected.
+        let moved_on = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Hand, "Island"),
+            zone_changed(ObjectId(99), Zone::Hand, Zone::Graveyard, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_moved_on = filter_events_for_viewer(&moved_on, &state, opponent);
+        assert!(
+            !opponent_moved_on.iter().any(is_draw),
+            "the last earlier move ended in the graveyard, not the hand: {opponent_moved_on:?}"
+        );
+
+        // The reverse ordering proves the last move wins: Library -> Exile then
+        // Exile -> Hand then CardDrawn projects.
+        let returned = vec![
+            zone_changed(ObjectId(99), Zone::Library, Zone::Exile, "Island"),
+            zone_changed(ObjectId(99), Zone::Exile, Zone::Hand, "Island"),
+            drawn(ObjectId(99), 1),
+        ];
+        let opponent_returned = filter_events_for_viewer(&returned, &state, opponent);
+        assert!(
+            opponent_returned.iter().any(|event| matches!(
+                event,
+                GameEvent::CardsDrawn { player_id, count, .. }
+                    if *player_id == drawer && *count == 1
+            )),
+            "the last earlier move into the hand projects the draw: {opponent_returned:?}"
+        );
+        assert!(!opponent_returned
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. })));
     }
 
     #[test]
@@ -10502,17 +12299,17 @@ mod tests {
         record.owner = drawer;
         record.arrival.owner = drawer;
         let events = vec![
-            GameEvent::CardDrawn {
-                player_id: drawer,
-                object_id: ObjectId(99),
-                nth_in_turn: 1,
-                nth_in_step: 1,
-            },
             GameEvent::ZoneChanged {
                 object_id: ObjectId(99),
                 from: Some(Zone::Library),
                 to: Zone::Hand,
                 record: Box::new(record),
+            },
+            GameEvent::CardDrawn {
+                player_id: drawer,
+                object_id: ObjectId(99),
+                nth_in_turn: 1,
+                nth_in_step: 1,
             },
         ];
 
@@ -10522,9 +12319,14 @@ mod tests {
             events,
             "the controller of the active shared team must receive the teammate's private draw events"
         );
-        assert!(
-            filter_events_for_viewer(&events, &state, observer).is_empty(),
-            "an observer without turn-control authority must not receive the teammate's private draw events"
+        assert_eq!(
+            filter_events_for_viewer(&events, &state, observer),
+            vec![GameEvent::CardsDrawn {
+                player_id: drawer,
+                count: 1,
+                hand_slot: None,
+            }],
+            "an observer without turn-control authority receives only the identity-free draw projection"
         );
     }
 
@@ -11245,10 +13047,10 @@ mod tests {
             obj.token_rules_text = Some("Secret token rules".to_string());
             obj.spellbook = vec!["Secret Spellbook Card".to_string()];
             obj.unimplemented_mechanics = vec!["Secret mechanic".to_string()];
-            obj.power = Some(7);
-            obj.toughness = Some(9);
-            obj.base_power = Some(7);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(7));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_power(Some(7));
+            obj.set_copiable_base_toughness(Some(9));
             obj.card_types = card_types.clone();
             obj.base_card_types = card_types;
             obj.mana_cost = ManaCost::generic(7);
@@ -11267,8 +13069,8 @@ mod tests {
             owned.unimplemented_mechanics,
             vec!["Secret mechanic".to_string()]
         );
-        assert_eq!(owned.base_power, Some(7));
-        assert_eq!(owned.base_toughness, Some(9));
+        assert_eq!(owned.copiable_base_power(Reader::Outside), Some(7));
+        assert_eq!(owned.copiable_base_toughness(Reader::Outside), Some(9));
         assert_ne!(owned.base_card_types, CardType::default());
         assert_eq!(owned.base_mana_cost, ManaCost::generic(7));
 
@@ -11280,10 +13082,10 @@ mod tests {
         assert!(hidden.token_rules_text.is_none());
         assert!(hidden.spellbook.is_empty());
         assert!(hidden.unimplemented_mechanics.is_empty());
-        assert_eq!(hidden.power, None);
-        assert_eq!(hidden.toughness, None);
-        assert_eq!(hidden.base_power, None);
-        assert_eq!(hidden.base_toughness, None);
+        assert_eq!(hidden.power(Reader::Outside), None);
+        assert_eq!(hidden.toughness(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_power(Reader::Outside), None);
+        assert_eq!(hidden.copiable_base_toughness(Reader::Outside), None);
         assert_eq!(hidden.card_types, CardType::default());
         assert_eq!(hidden.base_card_types, CardType::default());
         assert_eq!(hidden.mana_cost, ManaCost::default());
@@ -11573,6 +13375,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn redacted_dig_choice_preserves_mode_for_private_and_public_piles() {
+        use crate::types::game_state::DigChoiceMode;
+
+        let mut state = GameState::new_two_player(42);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Ordered card".to_string(),
+            Zone::Library,
+        );
+        state.waiting_for = WaitingFor::DigChoice {
+            mode: DigChoiceMode::ReorderAllToLibraryTop,
+            player: PlayerId(0),
+            library_owner: PlayerId(0),
+            cards: vec![card],
+            keep_count: 1,
+            public_keep_count: Some(1),
+            up_to: false,
+            selectable_cards: vec![card],
+            kept_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Library),
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            source_id: None,
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
+            constraint: None,
+            explore_completion: None,
+        };
+        for revealed in [false, true] {
+            if revealed {
+                state.revealed_cards.insert(card);
+            }
+            for (viewer, expected_card) in [(PlayerId(0), card), (PlayerId(1), ObjectId(0))] {
+                let filtered = filter_state_for_viewer(&state, viewer);
+                let WaitingFor::DigChoice {
+                    mode,
+                    cards,
+                    selectable_cards,
+                    ..
+                } = filtered.waiting_for
+                else {
+                    panic!("expected DigChoice");
+                };
+                assert_eq!(mode, DigChoiceMode::ReorderAllToLibraryTop);
+                assert_eq!(cards, vec![expected_card]);
+                assert_eq!(selectable_cards, cards);
+            }
+        }
+    }
+
     /// CR 101.4a + CR 701.23i: In a three-player simultaneous library search,
     /// each selector sees only their own already-found cards and only the
     /// current searcher sees that search's candidates. The deferred delivery
@@ -11652,7 +13511,7 @@ mod tests {
         assert_eq!(selections[0].1[0].object_id, p0_selected);
         assert!(matches!(
             p0_view.waiting_for,
-            WaitingFor::SearchChoice { cards, .. } if cards == vec![ObjectId(0)]
+            WaitingFor::SearchChoice { cards, count: 0, .. } if cards.is_empty()
         ));
 
         let p1_view = filter_state_for_viewer(&state, p1);
@@ -11666,7 +13525,7 @@ mod tests {
         else {
             panic!("expected CollectSelections")
         };
-        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(selections[0].1.is_empty());
         assert!(matches!(
             p1_view.waiting_for,
             WaitingFor::SearchChoice { cards, .. } if cards == vec![p1_candidate]
@@ -11683,10 +13542,10 @@ mod tests {
         else {
             panic!("expected CollectSelections")
         };
-        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(selections[0].1.is_empty());
         assert!(matches!(
             p2_view.waiting_for,
-            WaitingFor::SearchChoice { cards, .. } if cards == vec![ObjectId(0)]
+            WaitingFor::SearchChoice { cards, count: 0, .. } if cards.is_empty()
         ));
     }
 
@@ -11892,25 +13751,25 @@ mod tests {
                 .iter()
                 .find(|choice| choice.player == p0)
                 .unwrap();
-            let expected = if can_see_p0_search {
-                p0_hidden
+            if can_see_p0_search {
+                assert_eq!(prepared.candidates[0].object_id, p0_hidden);
+                assert_eq!(prepared.offered_count, Some(1));
+                assert_eq!(
+                    prepared.announced_selection.as_ref().unwrap()[0].object_id,
+                    p0_hidden,
+                );
+                assert_eq!(selections[0].1[0].object_id, p0_hidden);
+                assert_eq!(frozen_dispositions[0].identity.object_id, p0_hidden);
             } else {
-                ObjectId(0)
-            };
-            assert_eq!(
-                prepared.candidates[0].object_id, expected,
-                "viewer {viewer:?}"
-            );
-            assert_eq!(
-                prepared.announced_selection.as_ref().unwrap()[0].object_id,
-                expected,
-                "viewer {viewer:?}",
-            );
-            assert_eq!(selections[0].1[0].object_id, expected, "viewer {viewer:?}");
-            assert_eq!(
-                frozen_dispositions[0].identity.object_id, expected,
-                "viewer {viewer:?}",
-            );
+                assert!(prepared.candidates.is_empty());
+                assert_eq!(prepared.offered_count, Some(0));
+                assert!(prepared
+                    .announced_selection
+                    .as_ref()
+                    .is_some_and(Vec::is_empty));
+                assert!(selections[0].1.is_empty());
+                assert!(frozen_dispositions.is_empty());
+            }
         }
     }
 
@@ -12167,6 +14026,82 @@ mod tests {
         ));
     }
 
+    /// CR 400.2 + CR 701.20e: a dig keep's budget is printed on the card, so a
+    /// viewer without private access still sees it on both rebuilt prompts —
+    /// the private pile (full pile, public count) and the pile revealed to
+    /// every seat (eligibility lengths kept) — while every card identity is
+    /// blanked.
+    #[test]
+    fn dig_budget_survives_both_non_chooser_rebuilds() {
+        let opponent_prompt = |reveal: bool| {
+            let (mut state, source) = main_phase_state();
+            for mana_value in [1, 3, 2] {
+                library_card(
+                    &mut state,
+                    ManaCost::generic(mana_value),
+                    CoreType::Artifact,
+                );
+            }
+            for _ in 0..2 {
+                library_card(&mut state, ManaCost::zero(), CoreType::Land);
+            }
+            let mut effect = budget_dig(Some(budget_le_4()));
+            let Effect::Dig {
+                filter,
+                reveal: dig_reveal,
+                ..
+            } = &mut effect
+            else {
+                unreachable!("budget_dig builds a Dig");
+            };
+            // Ao's "nonland permanent cards": three of the five looked-at cards.
+            *filter = TargetFilter::Typed(
+                TypedFilter::permanent().with_type(TypeFilter::Non(Box::new(TypeFilter::Land))),
+            );
+            *dig_reveal = reveal;
+            resolve_dig(&mut state, source, effect);
+            filter_state_for_viewer(&state, P1).waiting_for
+        };
+
+        let WaitingFor::DigChoice {
+            cards,
+            selectable_cards,
+            keep_count,
+            constraint,
+            ..
+        } = opponent_prompt(false)
+        else {
+            panic!("expected the opponent's DigChoice projection");
+        };
+        assert_eq!((cards.len(), selectable_cards.len(), keep_count), (5, 5, 5));
+        assert!(cards
+            .iter()
+            .chain(&selectable_cards)
+            .all(|id| *id == ObjectId(0)));
+        assert_eq!(constraint, Some(budget_le_4()), "private pile");
+
+        let WaitingFor::DigChoice {
+            cards,
+            selectable_cards,
+            keep_count,
+            constraint,
+            ..
+        } = opponent_prompt(true)
+        else {
+            panic!("expected the opponent's DigChoice projection");
+        };
+        assert_eq!((cards.len(), selectable_cards.len(), keep_count), (5, 3, 3));
+        assert!(cards
+            .iter()
+            .chain(&selectable_cards)
+            .all(|id| *id == ObjectId(0)));
+        assert_eq!(
+            constraint,
+            Some(budget_le_4()),
+            "pile revealed to every seat"
+        );
+    }
+
     /// CR 701.25a: surveil is "look at the top N cards of your library" — the
     /// surveilling player must see those identities while the prompt is open,
     /// and no one else may. Regression guard for the surveil prompt rendering
@@ -12321,8 +14256,8 @@ mod tests {
     /// owner's library becomes a new object. If that card is later drawn
     /// again, the persistent reveal memory must NOT leak into the new
     /// hand-zone object — opponents should not retroactively know the
-    /// freshly drawn card's identity. This drives the cleanup in
-    /// `apply_zone_exit_cleanup` (zones.rs) through real `move_to_zone`
+    /// freshly drawn card's identity. This drives the reveal clear in
+    /// `zone_exit_bookkeeping` (zones.rs) through real `move_to_zone`
     /// calls, not a shape assertion on the HashSet directly.
     #[test]
     fn public_reveal_memory_clears_when_card_changes_zones() {
@@ -13546,8 +15481,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -13570,8 +15505,8 @@ mod tests {
         let controller_obj = controller_view.objects.get(&secret).unwrap();
         assert!(controller_obj.face_down);
         assert_eq!(controller_obj.name, "Secret Manifest");
-        assert_eq!(controller_obj.power, Some(2));
-        assert_eq!(controller_obj.toughness, Some(2));
+        assert_eq!(controller_obj.power(Reader::Outside), Some(2));
+        assert_eq!(controller_obj.toughness(Reader::Outside), Some(2));
         let controller_back = controller_obj
             .back_face
             .as_ref()
@@ -13589,8 +15524,8 @@ mod tests {
             opponent_obj.back_face.is_none(),
             "opponent must not see the manifested card's hidden identity"
         );
-        assert_eq!(opponent_obj.power, Some(2));
-        assert_eq!(opponent_obj.toughness, Some(2));
+        assert_eq!(opponent_obj.power(Reader::Outside), Some(2));
+        assert_eq!(opponent_obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -13612,7 +15547,9 @@ mod tests {
             .expect("finality permanent exists");
         finality.face_down = true;
         finality.back_face = Some(finality_back_face);
-        finality.counters.insert(CounterType::Finality, 1);
+        finality
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -13801,7 +15738,9 @@ mod tests {
             .expect("hidden replacement source exists");
         hidden_object.face_down = true;
         hidden_object.back_face = Some(hidden_back_face);
-        hidden_object.counters.insert(CounterType::Finality, 1);
+        hidden_object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Finality, 1);
 
         let redirect_source = create_object(
             &mut state,
@@ -13965,8 +15904,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14073,8 +16012,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&secret).unwrap();
-            obj.power = Some(6);
-            obj.toughness = Some(3);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(3));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14211,8 +16150,8 @@ mod tests {
         );
         for (id, p, t) in [(p1_secret, 6, 3), (p2_secret, 1, 1)] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(p);
-            obj.toughness = Some(t);
+            obj.set_power(Some(p));
+            obj.set_toughness(Some(t));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -14471,6 +16410,9 @@ mod tests {
         // P0 has already answered; P1 is the pending chooser.
         state.players[0].chosen_attributes = vec![ChosenAttribute::Number(4)];
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -14663,6 +16605,8 @@ mod tests {
         pending.chosen_discards = vec![hidden];
         pending.chosen_exiled = vec![hidden];
         pending.cost_paid_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: hidden,
             lki: state.objects[&hidden].snapshot_for_mana_spent(),
             incarnation: 0,
@@ -14701,6 +16645,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::Foretell {
                 player: PlayerId(0),
@@ -14721,6 +16666,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             PendingCostMoveResume::SacrificeForCost {
                 player: PlayerId(0),
@@ -14729,6 +16675,7 @@ mod tests {
                 paused_at_index: 0,
                 completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                     frame: Box::new(OptionalEffectFrame {
+                        completed_look: Default::default(),
                         parked_poll: None,
                         ability: Box::new(ResolvedAbility::new(
                             Effect::NoOp,
@@ -14748,6 +16695,7 @@ mod tests {
                 },
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                departure_snapshots: Vec::new(),
             },
             mana_resume,
         ];
@@ -14844,6 +16792,10 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out: None,
                 preceding_events: Vec::new(),
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());
@@ -15001,6 +16953,7 @@ mod tests {
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),
                         amount: 3,
+                        damage_source: Default::default(),
                     },
                 ]),
                 staged_gains: Vec::new(),
@@ -15015,7 +16968,7 @@ mod tests {
                 prevention_tally: Vec::new(),
                 sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                 replacement: None,
-                unpreventable_counter_riders: Vec::new(),
+                unpreventable_damage_riders: Vec::new(),
                 phase_c_remnant: None,
             }));
 
@@ -15132,6 +17085,194 @@ mod tests {
     }
 
     #[test]
+    fn face_down_source_name_is_redacted_from_the_parked_mana_resume() {
+        use crate::types::game_state::{
+            CastPaymentMode, ManaAbilityResume, PendingManaAbility, WaitingFor,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(80_011),
+            PlayerId(1),
+            "Sneaky".to_string(),
+            Zone::Battlefield,
+        );
+        let source_object = state.objects.get_mut(&source).unwrap();
+        source_object.face_down = true;
+        source_object.back_face = Some(crate::game::game_object::BackFaceData {
+            name: "Sneaky".to_string(),
+            ..Default::default()
+        });
+        let resume = ManaAbilityResume::OptionalEffectPayment {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: source,
+            source_display_name: crate::types::display_only::DisplayOnly::new(Some(
+                "Sneaky".to_string(),
+            )),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        state.waiting_for = WaitingFor::ManaAbilityManaPayment {
+            player: PlayerId(0),
+            pending_mana_ability: Box::new(PendingManaAbility {
+                player: PlayerId(0),
+                source_id: source,
+                ability_index: None,
+                rules_execution_node: None,
+                ability_snapshot: None,
+                granted_activation_payment: None,
+                announced_source_incarnation: None,
+                announced_usage_key: None,
+                color_override: None,
+                resume,
+                cost_move_resume: None,
+                selected_taps_for_mana: Vec::new(),
+                chosen_tappers: None,
+                chosen_discards: Vec::new(),
+                chosen_mana_payment: None,
+                payment_mode: CastPaymentMode::Auto,
+                pinned_pool_units: Vec::new(),
+                chosen_counter_counts: Vec::new(),
+                chosen_x: None,
+                collected_evidence: Vec::new(),
+                chosen_exiled: Vec::new(),
+                chosen_sacrificed_battlefield: Vec::new(),
+                cost_paid_object: None,
+                cost_removed_counters: None,
+                batch_siblings: Vec::new(),
+            }),
+        };
+
+        let projected = filter_state_for_viewer(&state, PlayerId(0));
+        let WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        } = &projected.waiting_for
+        else {
+            panic!(
+                "projection changed the mana prompt: {:?}",
+                projected.waiting_for
+            );
+        };
+        let ManaAbilityResume::OptionalEffectPayment {
+            source_display_name,
+            ..
+        } = &pending_mana_ability.resume
+        else {
+            panic!("projection changed the mana resume");
+        };
+        assert!(
+            source_display_name.is_none(),
+            "a face-down source's captured name must not reach an opponent through the parked resume"
+        );
+
+        let WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("authoritative prompt changed");
+        };
+        let ManaAbilityResume::OptionalEffectPayment {
+            source_display_name,
+            ..
+        } = &pending_mana_ability.resume
+        else {
+            panic!("authoritative resume changed");
+        };
+        assert_eq!(
+            source_display_name.get().as_deref(),
+            Some("Sneaky"),
+            "the authoritative prompt keeps the captured name"
+        );
+    }
+
+    #[test]
+    fn optional_source_display_name_is_only_redacted_for_a_present_hidden_source() {
+        for opponent_may in [false, true] {
+            for (zone, exists, hidden) in [
+                (Zone::Hand, true, true),
+                (Zone::Graveyard, true, false),
+                (Zone::Graveyard, false, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let source = if exists {
+                    create_object(
+                        &mut state,
+                        CardId(80_010),
+                        PlayerId(1),
+                        "Hidden Source".to_string(),
+                        zone,
+                    )
+                } else {
+                    ObjectId(80_010)
+                };
+                let captured = Some("Captured Name".to_string());
+                state.waiting_for = if opponent_may {
+                    WaitingFor::OpponentMayChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        remaining: vec![PlayerId(1)],
+                    }
+                } else {
+                    WaitingFor::OptionalEffectChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: crate::types::display_only::DisplayOnly::new(
+                            captured.clone(),
+                        ),
+                        description: None,
+                        may_trigger_key: None,
+                        same_card_may_trigger_choice_available: false,
+                    }
+                };
+
+                let projected = filter_state_for_viewer(&state, PlayerId(0));
+                let projected_name = match &projected.waiting_for {
+                    WaitingFor::OptionalEffectChoice {
+                        source_display_name,
+                        ..
+                    }
+                    | WaitingFor::OpponentMayChoice {
+                        source_display_name,
+                        ..
+                    } => source_display_name.get().clone(),
+                    other => panic!("projection changed the prompt variant: {other:?}"),
+                };
+                assert_eq!(
+                    projected_name,
+                    (!hidden).then(|| "Captured Name".to_string()),
+                    "a hidden present source is redacted; a public or absent one keeps its captured LKI name"
+                );
+                assert_eq!(
+                    match &state.waiting_for {
+                        WaitingFor::OptionalEffectChoice {
+                            source_display_name,
+                            ..
+                        }
+                        | WaitingFor::OpponentMayChoice {
+                            source_display_name,
+                            ..
+                        } => source_display_name.get().clone(),
+                        _ => unreachable!(),
+                    },
+                    captured,
+                    "projection must not mutate the authoritative prompt"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn optional_decision_subject_identity_is_projected_for_both_prompt_siblings() {
         for opponent_may in [false, true] {
             for (zone, face_down, subject_exists, visible) in [
@@ -15167,6 +17308,7 @@ mod tests {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
+                        source_display_name: Default::default(),
                         description: None,
                         remaining: vec![PlayerId(1)],
                     }
@@ -15175,6 +17317,7 @@ mod tests {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
+                        source_display_name: Default::default(),
                         description: None,
                         may_trigger_key: None,
                         same_card_may_trigger_choice_available: false,
@@ -15280,6 +17423,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: hidden,
+            source_display_name: Default::default(),
             description: Some("Accepted triggered mana may".to_string()),
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -16062,6 +18206,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,
@@ -17193,8 +19338,7 @@ mod tests {
         );
     }
 
-    /// **`proposer_hidden_view` applies the two leaves that HIDE and skips the one that
-    /// reveals.**
+    /// `proposer_hidden_view` applies the redaction leaves and skips the reveal.
     ///
     /// CR 708.2a: the drive clone is `apply()`ed, so it must not carry a name a face-down
     /// permanent does not have. The hand card is the paired positive proving the clone
@@ -17249,6 +19393,303 @@ mod tests {
         // never firing anywhere.
         let wire = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(wire.objects[&fd].name, "Grizzly Bears");
+    }
+
+    #[test]
+    fn shortcut_drive_can_turn_and_split_a_pile_without_the_buried_face() {
+        use crate::database::CardDatabase;
+        use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::{ManaType, ManaType::*, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let class = scenario.add_real_card(P0, "Barbarian Class", Zone::Library, &db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let shift = scenario.add_real_card(P0, "Reality Shift", Zone::Hand, &db);
+        let top = scenario.add_real_card(P0, "Migratory Greathorn", Zone::Hand, &db);
+        let cyber = scenario.add_real_card(P1, "Cyber Conversion", Zone::Hand, &db);
+        let open = scenario.add_real_card(P1, "Break Open", Zone::Hand, &db);
+        let swords = scenario.add_real_card(P1, "Swords to Plowshares", Zone::Hand, &db);
+        let model = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        let weave = scenario.add_real_card(P1, "Mirrorweave", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        let fund = |runner: &mut GameRunner, player: PlayerId, mana: &[ManaType]| {
+            for &kind in mana {
+                runner.state_mut().players[usize::from(player.0)]
+                    .mana_pool
+                    .add(ManaUnit::new(kind, ObjectId(0), false, vec![]));
+            }
+        };
+        let round = |runner: &mut GameRunner| {
+            for _ in 0..2 {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+        };
+        fund(&mut runner, P0, &[Blue, Colorless]);
+        runner
+            .cast(shift)
+            .target_object(bears)
+            .resolve()
+            .assert_zone(&[class], Zone::Battlefield);
+        assert!(runner.state().objects[&class].face_down);
+        assert!(proposer_hidden_view(runner.state(), P0).objects[&class]
+            .back_face
+            .is_some());
+        assert!(proposer_hidden_view(runner.state(), P1).objects[&class]
+            .back_face
+            .is_none());
+        fund(&mut runner, P0, &[Green, Colorless, Colorless]);
+        runner.cast(top).target_object(class).commit();
+        round(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { merging_id, target_id, .. }
+                if merging_id == top && target_id == class
+        ));
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Top,
+            })
+            .unwrap();
+        round(&mut runner);
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::SearchChoice { cards, .. } if cards.contains(&forest)
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![forest],
+            })
+            .unwrap();
+
+        let start = runner.state();
+        assert_eq!(
+            start.objects[&class].merged_components.as_slice(),
+            &[top, class]
+        );
+        assert!(proposer_hidden_view(start, P0).objects[&class]
+            .back_face
+            .is_some());
+        let mut copy_drive = GameRunner::from_state(proposer_hidden_view(start, P1));
+        copy_drive.act(GameAction::PassPriority).unwrap();
+        fund(&mut copy_drive, P1, &[White, White, Colorless, Colorless]);
+        let copy = copy_drive.cast(weave).target_object(model).resolve();
+        copy.assert_zone(&[weave], Zone::Graveyard);
+        assert!(copy.state().stack.is_empty());
+        assert_eq!(copy.state().objects[&class].name, "Grizzly Bears");
+        assert!(copy.state().objects[&class].back_face.is_none());
+
+        let (shared, blanked) = shared_hidden_view(start, &[P0, P1], KnownTo::EveryViewer);
+        assert!(blanked.contains(&class));
+        for (frame, knows_face) in [
+            (start.clone(), true),
+            (proposer_hidden_view(start, P1), false),
+            (shared, false),
+        ] {
+            assert_eq!(frame.objects[&class].back_face.is_some(), knows_face);
+            assert_eq!(frame.objects[&class].name, "Migratory Greathorn");
+            let mut drive = GameRunner::from_state(frame);
+            for (spell, mana) in [
+                (cyber, &[Blue, Blue][..]),
+                (open, &[Red, Colorless][..]),
+                (swords, &[White][..]),
+            ] {
+                assert!(matches!(
+                    drive.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                drive.act(GameAction::PassPriority).unwrap();
+                fund(&mut drive, P1, mana);
+                let outcome = drive.cast(spell).target_object(class).resolve();
+                outcome.assert_zone(&[spell], Zone::Graveyard);
+                assert!(outcome.state().stack.is_empty());
+                match spell {
+                    id if id == cyber => assert!(outcome.state().objects[&class].face_down),
+                    id if id == open => {
+                        assert!(!outcome.state().objects[&class].face_down);
+                        assert_eq!(outcome.state().objects[&class].name, "Migratory Greathorn");
+                    }
+                    _ => outcome.assert_zone(&[class, top], Zone::Exile),
+                }
+            }
+            let end = drive.state();
+            assert_eq!(end.objects[&top].name, "Migratory Greathorn");
+            assert_eq!(end.objects[&class].name == "Barbarian Class", knows_face);
+            let as_of = proposer_hidden_view_as_of(start, end, P1);
+            assert_ne!(as_of.objects[&class].name, "Barbarian Class");
+            assert!(shown(end, P1, &blanked).contains(&class));
+        }
+    }
+
+    #[test]
+    fn proposer_hidden_view_as_of_redacts_class_and_case_marks_only_on_live_objects() {
+        use crate::game::game_object::CaseState;
+        use crate::game::morph::manifest_card;
+        use crate::types::ability::SolveCondition;
+
+        let mut state = GameState::new_two_player(7);
+        let class = create_object(
+            &mut state,
+            CardId(1),
+            P0,
+            "Barbarian Class".into(),
+            Zone::Hand,
+        );
+        let case = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Case of the Stashed Skeleton".into(),
+            Zone::Hand,
+        );
+        state.objects[&class].class_level = Some(1);
+        state.objects[&case].case_state = Some(CaseState {
+            is_solved: false,
+            solve_condition: Some(Arc::new(SolveCondition::Text {
+                description: "You control no suspected Skeletons.".into(),
+            })),
+        });
+        let assert_projection = |state: &GameState, step| {
+            let read_marks = |state: &GameState| {
+                (
+                    state.objects[&class].class_level,
+                    state.objects[&case].case_state.clone(),
+                )
+            };
+            let observer = proposer_hidden_view_as_of(state, state, P1);
+            assert_eq!(
+                read_marks(&observer),
+                (None, None),
+                "7, {step}, opponent: live marks"
+            );
+            let controller = proposer_hidden_view_as_of(state, state, P0);
+            if state.objects[&class].zone != Zone::Library {
+                assert_eq!(
+                    read_marks(&controller),
+                    read_marks(state),
+                    "7, {step}, controller: live marks"
+                );
+            }
+            for (view, label) in [(&observer, "opponent"), (&controller, "controller")] {
+                assert_eq!(
+                    view.zone_changes_this_turn, state.zone_changes_this_turn,
+                    "7, {step}, {label}: saved contexts must remain executable"
+                );
+            }
+        };
+        assert_projection(&state, "hand");
+        let mut events = Vec::new();
+        move_to_zone(&mut state, class, Zone::Library, &mut events);
+        move_to_zone(&mut state, case, Zone::Library, &mut events);
+        for id in [class, case] {
+            let context = state
+                .zone_changes_this_turn
+                .iter()
+                .find(|row| row.object_id == id)
+                .and_then(|row| row.trigger_source_context.as_ref())
+                .expect("7, active board: hand-to-library move captured a source context");
+            assert_eq!(
+                context.class_level,
+                (id == class).then_some(1),
+                "7, active board: saved level"
+            );
+            assert_eq!(
+                context.case_state.is_some(),
+                id == case,
+                "7, active board: saved case"
+            );
+        }
+        assert_projection(&state, "library");
+        for id in [class, case] {
+            manifest_card(
+                &mut state,
+                P0,
+                id,
+                id,
+                FaceDownProfile::cloaked_2_2(),
+                None,
+                &mut events,
+            )
+            .expect("7, active board: cloak from the library");
+        }
+        assert_projection(&state, "cloaked");
+        let top = create_object(
+            &mut state,
+            CardId(3),
+            P0,
+            "Migratory Greathorn".into(),
+            Zone::Stack,
+        );
+        assert!(
+            merge_object_onto(&mut state, top, class, MergeSide::Top, &mut events),
+            "7, active board: merge onto the cloaked Class"
+        );
+        assert!(
+            !state.objects[&class].face_down
+                && state.objects[&class].component_face_down == Some(true),
+            "7, active board: Class component is hidden under a face-up card"
+        );
+        assert_projection(&state, "mutated");
+
+        // A recording from before the rule plays its loops with the view it was made with.
+        let looked_ahead = |state: &GameState| {
+            let view = proposer_hidden_view_as_of(state, state, P1);
+            let pile = &view.objects[&class];
+            (
+                pile.back_face.is_some(),
+                pile.class_level,
+                hidden_from(state, P1).contains(&class),
+            )
+        };
+        assert_eq!(looked_ahead(&state), (false, None, true));
+        let mut older = state.clone();
+        older.card_identity_rules = CardIdentityRules::Lost;
+        assert_eq!(looked_ahead(&older), (true, Some(1), false));
+        // Face down again, the pile is hidden under both rules; only its level was still seen.
+        let pile = older.objects.get_mut(&class).unwrap();
+        pile.face_down = true;
+        pile.case_state = Some(CaseState {
+            is_solved: false,
+            solve_condition: Some(Arc::new(SolveCondition::Text {
+                description: "kept".into(),
+            })),
+        });
+        assert_eq!(looked_ahead(&older), (false, Some(1), true));
+        // Played on from the blanked view, the pile is no longer tracked: turning it up reveals
+        // nothing, and a later frame is left alone.
+        let source = proposer_hidden_view_as_of(&older, &older, P1);
+        let case = source.objects[&class].case_state.as_ref();
+        assert!(case.is_some_and(|case| case.solve_condition.is_some()));
+        assert!(!hidden_from(&source, P1).contains(&class));
+        let mut later = older.clone();
+        later.objects.get_mut(&class).unwrap().face_down = false;
+        let seen = proposer_hidden_view_as_of(&source, &later, P1);
+        assert!(seen.objects[&class].back_face.is_some());
+        assert!(shown(&later, P1, &hidden_from(&source, P1)).is_empty());
+
+        // The view over several seats withholds the level unless each of them may see it.
+        for (viewers, known, level) in [
+            (&[P1][..], KnownTo::EveryViewer, None),
+            (&[P0, P1][..], KnownTo::EveryViewer, None),
+            (&[P0, P1][..], KnownTo::AnyViewer, Some(1)),
+            (&[P0][..], KnownTo::EveryViewer, Some(1)),
+        ] {
+            let (view, blanked) = shared_hidden_view(&state, viewers, known);
+            assert_eq!(
+                view.objects[&class].class_level, level,
+                "7, mutated, {viewers:?} {known:?}: level"
+            );
+            assert_eq!(
+                blanked.contains(&class),
+                level.is_none(),
+                "7, mutated, {viewers:?} {known:?}: track a blanked component for reveals"
+            );
+        }
     }
 
     /// CR 401.2 + CR 401.4: the shared viewer projection breaks the
@@ -17404,7 +19845,7 @@ mod tests {
             2,
             "reach guard: both real departures are stamped"
         );
-        assert_eq!(origins[&hidden].departed_from, Zone::Battlefield);
+        assert_eq!(origins[&hidden].departed_from, Some(Zone::Battlefield));
         crate::game::zones::move_to_zone(&mut state, hidden, Zone::Library, &mut events);
 
         // CR 401.2: no audience may recover a hidden library position from
@@ -17426,6 +19867,77 @@ mod tests {
         assert_eq!(state.tracked_object_sets[&set], vec![hidden, public]);
         assert_eq!(state.tracked_set_member_causes[&set].len(), 2);
         assert_eq!(state.tracked_set_member_origins[&set], origins);
+    }
+
+    /// CR 400.2 + CR 401.2: an `Explored` explorer snapshot naming a hidden
+    /// library occurrence is dropped from the viewer's copy; a snapshot naming a
+    /// public object is kept; the `EffectResolved` subject redaction is
+    /// unchanged beside it.
+    #[test]
+    fn redact_hidden_library_event_drops_hidden_explorer_snapshot() {
+        use crate::types::triggers::ExploredCard;
+        let mut state = GameState::new_two_player(42);
+        let library_card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Tomb Robber".to_string(),
+            Zone::Library,
+        );
+        let permanent = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        let hidden_library = hidden_library_ids(&state, Some(PlayerId(1)));
+        assert!(
+            hidden_library.contains(&library_card) && !hidden_library.contains(&permanent),
+            "reach guard: only the library card is hidden from the opponent"
+        );
+        let explored = |object: ObjectId| GameEvent::Explored {
+            explorer: state.capture_event_object_snapshot(object).map(Box::new),
+            revealed: Some(ExploredCard::Land),
+        };
+
+        let mut hidden_event = explored(library_card);
+        assert!(
+            matches!(
+                &hidden_event,
+                GameEvent::Explored {
+                    explorer: Some(_),
+                    ..
+                }
+            ),
+            "reach guard: the library snapshot was captured"
+        );
+        redact_hidden_library_event(&mut hidden_event, &hidden_library);
+        assert_eq!(
+            hidden_event,
+            GameEvent::Explored {
+                explorer: None,
+                revealed: Some(ExploredCard::Land),
+            }
+        );
+
+        let public_event = explored(permanent);
+        let mut public_copy = public_event.clone();
+        redact_hidden_library_event(&mut public_copy, &hidden_library);
+        assert_eq!(public_copy, public_event);
+
+        let mut resolved = GameEvent::EffectResolved {
+            kind: EffectKind::RevealUntil,
+            source_id: ObjectId(900),
+            subject: state
+                .capture_event_object_snapshot(library_card)
+                .map(Box::new),
+        };
+        redact_hidden_library_event(&mut resolved, &hidden_library);
+        assert!(matches!(
+            resolved,
+            GameEvent::EffectResolved { subject: None, .. }
+        ));
     }
 
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library
@@ -18385,8 +20897,10 @@ mod tests {
             subtypes: vec!["Angel".to_string()],
         };
         obj.base_card_types = obj.card_types.clone();
-        (obj.power, obj.toughness) = (Some(4), Some(4));
-        (obj.base_power, obj.base_toughness) = (Some(4), Some(4));
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
+        obj.set_copiable_base_power(Some(4));
+        obj.set_copiable_base_toughness(Some(4));
         obj.keywords = vec![Keyword::Flying, Keyword::Vigilance];
         obj.base_keywords = obj.keywords.clone();
         angel
@@ -18435,8 +20949,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
     }
@@ -18475,7 +20998,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&angel];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );
@@ -18519,8 +21045,17 @@ mod tests {
 
         let view = after_layer_pass(proposer_hidden_view(&state, P1));
         let obj = &view.objects[&angel];
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(2)));
-        assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(3), Some(2))
+        );
         assert_eq!(obj.base_card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(obj.keywords, ward);
         assert_eq!(obj.base_keywords, ward);
@@ -18604,7 +21139,10 @@ mod tests {
         for (label, view) in &views {
             let obj = &view.objects[&slayer];
             assert_eq!(
-                (obj.base_power, obj.base_toughness),
+                (
+                    obj.copiable_base_power(Reader::Outside),
+                    obj.copiable_base_toughness(Reader::Outside)
+                ),
                 (Some(2), Some(2)),
                 "{label}"
             );

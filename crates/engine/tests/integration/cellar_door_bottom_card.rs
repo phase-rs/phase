@@ -7,6 +7,7 @@
 //! targeted the ability's controller instead of the announced player target.
 
 use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, Effect, TargetRef};
 
@@ -119,10 +120,10 @@ fn stage_cellar_door_with(
             .objects
             .get_mut(&bottom)
             .expect("staged bottom card");
-        obj.power = Some(BOTTOM_CREATURE_POWER);
-        obj.toughness = Some(BOTTOM_CREATURE_TOUGHNESS);
-        obj.base_power = Some(BOTTOM_CREATURE_POWER);
-        obj.base_toughness = Some(BOTTOM_CREATURE_TOUGHNESS);
+        obj.set_power(Some(BOTTOM_CREATURE_POWER));
+        obj.set_toughness(Some(BOTTOM_CREATURE_TOUGHNESS));
+        obj.set_copiable_base_power(Some(BOTTOM_CREATURE_POWER));
+        obj.set_copiable_base_toughness(Some(BOTTOM_CREATURE_TOUGHNESS));
     }
 
     (runner, cellar_door, bottom, target)
@@ -295,8 +296,8 @@ fn cellar_door_targets_opponent_bottom_creature_goes_to_opponent_graveyard() {
         Zone::Battlefield,
         "Zombie token must be on battlefield"
     );
-    assert_eq!(zombie.power, Some(2));
-    assert_eq!(zombie.toughness, Some(2));
+    assert_eq!(zombie.power(Reader::Outside), Some(2));
+    assert_eq!(zombie.toughness(Reader::Outside), Some(2));
 
     // The top filler cards should stay in P1's library
     let library_count = run

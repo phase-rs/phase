@@ -6,6 +6,7 @@
 //! The same self-return class also covers a chain that moves the source first
 //! (Lamplight Phoenix, CR 400.7j) and an otherwise branch (Bogardan Phoenix).
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::game_object::AttachTarget;
@@ -191,7 +192,9 @@ fn bogardan_phoenix_otherwise_branch_returns_the_dying_phoenix() {
         "without a death counter the otherwise branch returns the Phoenix"
     );
     assert_eq!(
-        returned.counters.get(&parse_counter_type("death")),
+        returned
+            .counters(Reader::Outside)
+            .get(&parse_counter_type("death")),
         Some(&1),
         "the returned Phoenix gets a death counter"
     );

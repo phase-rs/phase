@@ -21,7 +21,8 @@ jobs:
     # Restrict the whole release graph to the canonical repository.
     if: github.repository == 'phase-rs/phase'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Must outlast the CI wait below (4h) plus cutting and pushing the release.
+    timeout-minutes: 270
     outputs:
       dispatch_recovery: ${{ steps.release-run.outputs.dispatch_recovery }}
       release_tag: ${{ steps.version.outputs.tag }}
@@ -348,7 +349,10 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA=$(git rev-parse HEAD)
-          deadline=$((SECONDS + 3600))
+          # ci.yml queues main runs one at a time, so this commit's run can sit
+          # behind the one in flight before it starts. Runs take 55-95 minutes:
+          # allow for two back to back, with room for slow runners.
+          deadline=$((SECONDS + 14400))
 
           # ci.yml's push trigger is paths-filtered, so a tip commit that touches
           # none of those paths (workflow chores, docs) never gets a push run and
@@ -406,8 +410,8 @@ jobs:
                     exit 0
                     ;;
                   cancelled|skipped|stale|neutral)
-                    # ci.yml uses cancel-in-progress on the shared CI-<ref> group,
-                    # so any later push to main cancels this commit's run. Tell that
+                    # ci.yml keeps one pending run per ref, so a later push to main
+                    # cancels this commit's run if it has not started yet. Tell that
                     # benign supersession apart from a genuine transient cancel by
                     # asking whether main has advanced *past* the release commit.
                     git fetch --force origin main
@@ -453,7 +457,7 @@ jobs:
           git fetch --force origin main
           # The tag points at the release commit, which is a permanent ancestor of
           # main once pushed — it does NOT need to be main's current tip. main
-          # legitimately advances during the up-to-1h CI wait. Only fail if the
+          # legitimately advances during the up-to-4h CI wait. Only fail if the
           # release commit is no longer contained in main (orphaned by a revert or
           # history rewrite), which would leave the tag pointing off-branch.
           if ! git merge-base --is-ancestor "$RELEASE_SHA" origin/main; then

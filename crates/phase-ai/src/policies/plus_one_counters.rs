@@ -8,6 +8,7 @@
 //! CR 701.34: proliferate adds one counter of each kind to chosen permanents.
 //! CR 614.1a: doubling replacements modify counter quantities.
 
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::counter::{has_positive_counters, CounterType};
 use engine::types::game_state::GameState;
@@ -191,7 +192,7 @@ fn count_permanents_with_counters(state: &GameState, player: PlayerId) -> usize 
                         .players
                         .iter()
                         .any(|p| p.id != player && p.poison_counters > 0))
-                && has_positive_counters(&obj.counters)
+                && has_positive_counters(obj.counters(Reader::Outside))
         })
         .count()
 }
@@ -258,7 +259,7 @@ fn any_creature_with_p1p1_on_board(state: &GameState, player: PlayerId) -> bool 
                     .contains(&engine::types::card_type::CoreType::Creature)
         })
         .any(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -488,7 +489,7 @@ mod tests {
             .objects
             .get_mut(&creature_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let candidate = activate_candidate(gen_id, 0);
@@ -578,7 +579,7 @@ mod tests {
             .objects
             .get_mut(&stale)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let candidate = activate_candidate(gen_id, 0);

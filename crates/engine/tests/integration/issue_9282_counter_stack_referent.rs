@@ -6,6 +6,7 @@
 //! The ward activation row distinguishes the triggering referent from the stack entry that was countered.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1145,7 +1146,10 @@ fn ward_counters_an_activated_ability_that_targeted_the_warded_creature() {
     assert!(runner.state().objects[&pinger].tapped);
     assert!(!on_stack(&runner, ability), "ward countered the ability");
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&warded].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&warded].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// Ward counters a triggered ability whose target was assigned automatically.
@@ -1348,5 +1352,8 @@ fn ward_counters_a_divided_damage_ability() {
     resolve_wards(&mut runner, warded);
     assert!(!on_stack(&runner, ability), "ward countered the ability");
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&warded].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&warded].damage_marked(Reader::Outside),
+        0
+    );
 }

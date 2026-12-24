@@ -28,6 +28,7 @@
 //!    you pay its upkeep cost for each age counter on it.)\nWhen this creature
 //!    dies, draw a card for each age counter on it."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::ability::{AbilityCost, QuantityExpr};
 use engine::types::actions::GameAction;
@@ -94,7 +95,7 @@ fn vexing_sphinx_cumulative_upkeep_demands_discard_per_age_counter() {
     // per-counter unless-cost is computed.
     assert_eq!(
         runner.state().objects[&sphinx]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Age)
             .copied(),
         Some(2),

@@ -65,7 +65,31 @@ export type AttentionObservation =
 export function windowKey(gameState: GameState, seat: PlayerId): string {
   const stack = gameState.stack.map((entry) => entry.id).join(",");
   const occurrence = gameState.steps_started_this_turn?.[gameState.phase] ?? 0;
-  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${stack}`;
+  // CR 117.3c: playing a land is a special action that does not use the stack,
+  // and the player receives priority afterward, so the window that follows has
+  // the same turn, step, seat and stack. The land count is the engine's record
+  // of that action.
+  const landsPlayed = gameState.lands_played_this_turn ?? 0;
+  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${landsPlayed}:${stack}`;
+}
+
+/**
+ * The engine's identity of the live ordinary priority window
+ * (`derived.priority_window_identity`), the same for every viewer and
+ * spectator, or `""` when the engine did not publish one (outside an ordinary
+ * priority window, or an older server). The engine opens a new window at every
+ * applied action boundary that ends at ordinary priority (a special action such
+ * as Foretell returns priority to the same player, CR 117.3c) and keeps it
+ * through display-only actions (a hand reorder, CR 402.3, and preference
+ * writes that move no decision), so it separates windows that no published state field does. When
+ * present it alone keys the pause; the state-field `windowKey` keys it only for
+ * a frame that omits it. The count restarts at 0 for a restored game or an undo
+ * to a checkpoint; the clock key also carries the session generation and the
+ * rewind count, so a reset count cannot repeat a key.
+ */
+export function windowIdentity(gameState: GameState | null | undefined): string {
+  const identity = gameState?.derived?.priority_window_identity;
+  return typeof identity === "number" ? String(identity) : "";
 }
 
 /**

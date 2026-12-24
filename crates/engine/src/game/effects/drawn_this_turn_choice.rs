@@ -47,14 +47,14 @@ pub fn resolve(
     }
 
     let min_count = minimum_topdeck_count(state, player, count, life_payment);
-    state.waiting_for = WaitingFor::DrawnThisTurnTopdeckChoice {
+    state.set_waiting_for(WaitingFor::DrawnThisTurnTopdeckChoice {
         player,
         cards: eligible,
         count,
         min_count,
         life_payment,
         source_id: ability.source_id,
-    };
+    });
     Ok(())
 }
 

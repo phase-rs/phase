@@ -34,6 +34,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::combat::CombatRequirement;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ChosenAttribute;
 use engine::types::card_type::{CoreType, Supertype};
@@ -842,13 +843,14 @@ fn make_into_siege(
     obj.card_types.core_types.push(CoreType::Battle);
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.defense = Some(printed_defense);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(printed_defense));
     obj.base_defense = Some(printed_defense);
-    obj.counters.insert(CounterType::Defense, printed_defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, printed_defense);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
 }

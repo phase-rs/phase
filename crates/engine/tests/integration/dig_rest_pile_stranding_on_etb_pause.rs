@@ -55,6 +55,7 @@ fn dig_rest_pile_not_stranded_when_kept_aura_pauses_on_attachment_choice() {
     // Drive the DigChoice prompt directly: keep the Aura (entering the
     // battlefield), the rest pile goes to the graveyard.
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P1,
         library_owner: P1,
         cards: vec![kept, rest0, rest1],
@@ -74,6 +75,8 @@ fn dig_rest_pile_not_stranded_when_kept_aura_pauses_on_attachment_choice() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
+        explore_completion: None,
     };
 
     runner

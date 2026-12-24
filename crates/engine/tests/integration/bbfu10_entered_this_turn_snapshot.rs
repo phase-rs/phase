@@ -16,11 +16,15 @@
 //! creatures you control and count each one that entered this turn" — a LIVE set
 //! (CR 608.2h). That form must NOT migrate.
 
+use super::support::shared_card_db;
+use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::restrictions::{check_activation_restrictions, record_battlefield_entry};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -32,13 +36,14 @@ use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
     EntryTokenStatus, GameState, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    PersistedRestoreFinalization, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use engine::types::ResolvedRulesJournalError;
 
 const HOBGOBLIN: &str = "Other Goblins you control get +1/+1.\n{R}, {T}: This creature deals \
 damage equal to the number of Goblins that entered the battlefield under your control this turn \
@@ -531,7 +536,7 @@ fn bbfu10_kinbinding_token_entry_updates_existing_creatures() {
     // and it is the CONTROLLER-scoped tally (1), not the all-players tally (2).
     let by = &runner.state().objects[&bystander];
     assert_eq!(
-        (by.power, by.toughness),
+        (by.power(Reader::Outside), by.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "(1) CR 611.3a: the pre-existing bystander must be 2/2 + X where X = 1 \
          (only P0's Kithkin entry counts)"
@@ -540,7 +545,7 @@ fn bbfu10_kinbinding_token_entry_updates_existing_creatures() {
     // (2) affected-set guard — the anthem is `controller: You`, so P1 is untouched.
     let opp = &runner.state().objects[&opponent_creature];
     assert_eq!(
-        (opp.power, opp.toughness),
+        (opp.power(Reader::Outside), opp.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "(2) affected-set guard: Kinbinding's anthem must not spray across controllers"
     );
@@ -593,7 +598,7 @@ fn bbfu10_bioengineered_future_departed_land_counts() {
              the battlefield"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -602,7 +607,7 @@ fn bbfu10_bioengineered_future_departed_land_counts() {
              whether or not it is still on the battlefield"
         );
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(3), Some(3)),
             "(depart={depart}) the +1/+1 counter must be reflected in P/T"
         );
@@ -1455,13 +1460,7 @@ fn legacy_save_without_entry_token_status(state: &GameState) -> PersistedGameSta
     serde_json::from_value(save).unwrap()
 }
 
-fn legacy_payment_checkpoint_save() -> (serde_json::Value, ObjectId, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    let gyome = scenario
-        .add_creature(P0, "Gyome, Master Chef", 5, 3)
-        .from_oracle_text_with_keywords(&["Trample"], GYOME)
-        .id();
+fn add_checkpoint_payment_setup(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
     let pet = scenario
         .add_creature_from_oracle(P0, "Blood Pet", 1, 1, "Sacrifice this creature: Add {B}.")
         .id();
@@ -1497,6 +1496,17 @@ fn legacy_payment_checkpoint_save() -> (serde_json::Value, ObjectId, ObjectId, O
             mana(ManaType::Colorless),
         ],
     );
+    (zoraline, pet)
+}
+
+fn legacy_payment_checkpoint_save() -> (serde_json::Value, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let gyome = scenario
+        .add_creature(P0, "Gyome, Master Chef", 5, 3)
+        .from_oracle_text_with_keywords(&["Trample"], GYOME)
+        .id();
+    let (zoraline, pet) = add_checkpoint_payment_setup(&mut scenario);
     let mut runner = scenario.build();
     runner
         .cast(zoraline)
@@ -1598,6 +1608,351 @@ fn legacy_payment_checkpoint_refuses_unrecoverable_entry_token_status() {
         Err(PersistedRestoreError::UnrecoverableBattlefieldEntryTokenStatus { object_id })
             if object_id == missing
     ));
+}
+
+/// The recovery checkpoint becomes the game when its payment settles, so its own
+/// exhausted journal refuses the save although the outer journal is usable.
+#[test]
+fn legacy_payment_checkpoint_refuses_an_exhausted_checkpoint_journal() {
+    let (mut save, _, _, _) = legacy_payment_checkpoint_save();
+    let next_command = save["state"]["payment_transaction"]["recovered"]["state"]
+        .get_mut("resolved_rules_journal")
+        .and_then(|journal| journal.get_mut("next_command_ordinal"))
+        .expect("the checkpoint saves its journal");
+    *next_command = serde_json::json!(u64::MAX);
+    let result = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state();
+    assert_eq!(
+        result.err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            ResolvedRulesJournalError::CommandOrdinalOverflow
+        ))
+    );
+}
+
+#[test]
+fn legacy_payment_checkpoint_refuses_missing_departed_copy_observation() {
+    fn passes(runner: &mut GameRunner, seats: u8) {
+        for _ in 0..seats {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+    }
+
+    fn expect_exile_replacement(runner: &GameRunner, object: ObjectId) {
+        assert_eq!(runner.state().objects[&object].zone, Zone::Battlefield);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected an exile replacement, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        let mut sources: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.source_name.as_str())
+            .collect();
+        sources.sort_unstable();
+        assert_eq!(sources, ["Leyline of the Void", "Rest in Peace"]);
+    }
+
+    let db = shared_card_db().expect("integration card database");
+    let departing = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let (zoraline, pet) = add_checkpoint_payment_setup(&mut scenario);
+    let donor = scenario.add_real_card(P0, "Delver of Secrets", Zone::Battlefield, db);
+    let condemn = scenario.add_real_card(P1, "Condemn", Zone::Hand, db);
+    let mirror = if db.get_face_by_name("Mirror Mockery").is_some() {
+        scenario.add_real_card(P0, "Mirror Mockery", Zone::Hand, db)
+    } else {
+        assert!(std::env::var_os("FORGE_TEST_FULL_DB").is_none());
+        const ORACLE: &str = "Enchant creature\nWhenever enchanted creature attacks, you may create a token that's a copy of that creature. Exile that token at end of combat.";
+        scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Mirror Mockery", ORACLE)
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .from_oracle_text_with_keywords(&["Enchant"], ORACLE)
+            .id()
+    };
+    scenario.add_real_card(P0, "Opt", Zone::Library, db);
+    for seat in [P0, P1, departing] {
+        scenario.add_real_card(seat, "Forest", Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .cast(zoraline)
+        .commit()
+        .stop_at_optional()
+        .resolve()
+        .assert_zone(&[zoraline], Zone::Battlefield);
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == zoraline));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    for color in [ManaType::Colorless, ManaType::Blue] {
+        runner.state_mut().add_mana_to_pool(P0, mana(color));
+    }
+    runner.cast(mirror).target_object(donor).commit();
+    passes(&mut runner, 3);
+    assert_eq!(
+        runner.state().objects[&mirror].attached_to,
+        Some(donor.into())
+    );
+    let mirror_ref = ObjectIncarnationRef::of(mirror, runner.state().objects[&mirror].incarnation);
+    let donor_ref = ObjectIncarnationRef::of(donor, runner.state().objects[&donor].incarnation);
+
+    runner.advance_to_combat();
+    runner.declare_attackers(&[]).unwrap();
+    for seat in [P1, departing, P0] {
+        runner.advance_to_upkeep();
+        assert_eq!(
+            (runner.state().phase, runner.state().active_player),
+            (Phase::Upkeep, seat)
+        );
+        if seat != P0 {
+            runner.advance_to_phase(Phase::PreCombatMain);
+            assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        }
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, donor);
+    passes(&mut runner, 3);
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == donor));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert_eq!(runner.state().objects[&donor].name, "Insectile Aberration");
+    assert!(runner.state().objects[&donor].transformed);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (zoraline, AttackTarget::Player(P1)),
+            (donor, AttackTarget::Player(P1)),
+        ])
+        .unwrap();
+    let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the attack triggers, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mirror_index = triggers
+        .iter()
+        .position(|trigger| trigger.source_id == mirror)
+        .unwrap();
+    assert_eq!(triggers.len(), 3);
+    let order = std::iter::once(mirror_index)
+        .chain((0..triggers.len()).filter(|&index| index != mirror_index))
+        .collect();
+    runner.act(GameAction::OrderTriggers { order }).unwrap();
+    assert_eq!(runner.state().stack.len(), 3);
+    let mirror_entry = runner.state().stack[0].id;
+    assert_eq!(runner.state().stack[0].source_id, mirror);
+
+    // Condemn moves the donor directly to the library. The now-unattached
+    // Aura goes to exile after the choice between Rest in Peace and Leyline.
+    passes(&mut runner, 1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner
+        .state_mut()
+        .add_mana_to_pool(P1, mana(ManaType::White));
+    runner.cast(condemn).target_object(donor).commit();
+    passes(&mut runner, 3);
+    assert_eq!(runner.state().objects[&donor].zone, Zone::Library);
+    assert_eq!(runner.state().objects[&mirror].attached_to, None);
+    expect_exile_replacement(&runner, mirror);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_eq!(runner.state().objects[&mirror].zone, Zone::Exile);
+    assert_eq!(runner.state().stack[0].id, mirror_entry);
+    for _ in 0..2 {
+        assert!(runner.state().stack.len() > 1);
+        passes(&mut runner, 3);
+        if matches!(runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == zoraline)
+        {
+            break;
+        }
+    }
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == zoraline));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    expect_exile_replacement(&runner, pet);
+    apply(
+        runner.state_mut(),
+        departing,
+        GameAction::Concede {
+            player_id: departing,
+        },
+    )
+    .unwrap();
+    runner.state_mut().capture_rng_word_pos();
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+
+    let state = runner.state();
+    let recovered = &state
+        .payment_transaction
+        .as_deref()
+        .unwrap()
+        .recovered
+        .as_deref()
+        .expect("the outside concession installed a checkpoint")
+        .state;
+    for board in [state, recovered] {
+        assert_eq!(board.stack[0].id, mirror_entry);
+        assert_eq!(
+            board.stack[0]
+                .ability()
+                .unwrap()
+                .trigger_source
+                .as_ref()
+                .unwrap()
+                .identity
+                .reference,
+            mirror_ref
+        );
+        let row = board
+            .zone_changes_this_turn
+            .iter()
+            .find(|row| {
+                row.trigger_source_context()
+                    .is_some_and(|source| source.identity.reference == donor_ref)
+            })
+            .expect("exact transformed donor in each board");
+        assert!(row.trigger_source_context().unwrap().transformed_permanent);
+        assert!(row.departure_copy.is_some());
+    }
+
+    let mut missing = save.clone();
+    let nested = &mut missing["state"]["payment_transaction"]["recovered"]["state"];
+    let donor_ref = serde_json::to_value(donor_ref).unwrap();
+    let row = nested["zone_changes_this_turn"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["trigger_source_context"]["identity"]["reference"] == donor_ref)
+        .expect("nested donor row");
+    assert_eq!(
+        row["departure_copy"]["source"]["double_faces"]["up"],
+        "TransformedBack"
+    );
+    assert!(row
+        .as_object_mut()
+        .unwrap()
+        .remove("departure_copy")
+        .is_some());
+    let result = serde_json::from_value::<PersistedGameState>(missing)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated);
+    assert!(
+        matches!(result, Err(PersistedRestoreError::UnsupportedStackObject(reason))
+        if reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_COPY:")),
+        "{result:?}"
+    );
+
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|state| {
+            engine::game::rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                engine::game::CardDbRehydrationFinalization::Defer,
+            );
+            engine::game::combat::refresh_combat_declaration_waiting_for(state);
+            state.rehydrate_rng();
+            Ok(())
+        })
+        .unwrap();
+    let mut runner = GameRunner::from_state(restored);
+    expect_exile_replacement(&runner, pet);
+    let life = runner.life(P0);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert!(runner.state().payment_transaction.is_none());
+    assert_eq!(runner.state().objects[&pet].zone, Zone::Exile);
+    assert_eq!(runner.life(P0), life - 2);
+    assert_eq!(runner.state().stack[0].id, mirror_entry);
+    if runner.state().stack.len() == 2 {
+        assert_eq!(runner.state().stack[1].source_id, zoraline);
+        passes(&mut runner, 2);
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    passes(&mut runner, 2);
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == mirror));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert_priority(&runner);
+    let mut tokens = runner
+        .state()
+        .objects
+        .values()
+        .filter(|object| object.is_token && object.zone == Zone::Battlefield);
+    let token = tokens
+        .next()
+        .expect("the settled Mirror trigger creates a token");
+    assert!(tokens.next().is_none());
+    assert_eq!(token.name, "Insectile Aberration");
+    assert!(token.transformed);
+    assert_eq!(token.back_face.as_ref().unwrap().name, "Delver of Secrets");
+    let token = token.id;
+    // Finish the restored combat through its actual priority and blocking windows.
+    for _ in 0..8 {
+        if runner.state().phase == Phase::EndCombat {
+            break;
+        }
+        assert!(runner.state().stack.is_empty());
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player: P0 | P1 } => passes(&mut runner, 1),
+            WaitingFor::DeclareBlockers { player: P1, .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            ref unexpected => panic!("unexpected combat prompt: {unexpected:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mirror);
+    let events = {
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.act(GameAction::PassPriority).unwrap().events
+    };
+    assert!(events.iter().any(|event| matches!(event,
+        engine::types::events::GameEvent::ZoneChanged {object_id, from: Some(Zone::Battlefield), to: Zone::Exile, ..} if *object_id == token)));
+    assert!(runner.state().stack.is_empty());
+    assert_priority(&runner);
 }
 
 fn legacy_bears_entry() -> (GameRunner, ObjectId, ObjectId) {

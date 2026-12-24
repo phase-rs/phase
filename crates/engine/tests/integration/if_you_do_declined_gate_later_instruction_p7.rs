@@ -19,6 +19,7 @@ use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::BackFaceData;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::specialize::SpecializeFaceMap;
 use engine::game::static_abilities::{check_static_ability, StaticCheckContext};
@@ -175,7 +176,7 @@ fn static_mode_recipients(runner: &GameRunner, mode: &StaticMode) -> Vec<ObjectI
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn has_kw(runner: &mut GameRunner, id: ObjectId, keyword: &Keyword) -> bool {
@@ -521,11 +522,9 @@ fn wyll(accept: bool) -> (GameRunner, ObjectId, ObjectId) {
             payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         })
         .expect("specialize is activated");
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard],
-        })
-        .expect("the discard is accepted");
+    // CR 701.9b: the white card is the whole hand, so the discard is paid
+    // without a selection prompt.
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
     for _ in 0..8 {
         if matches!(
             runner.state().waiting_for,
@@ -1198,7 +1197,7 @@ fn iroh_declined_creates_no_ally() {
     runner.advance_to_phase(Phase::BeginCombat);
     let events = drive(
         &mut runner,
-        &[TargetRef::Object(c1), TargetRef::Player(P1)],
+        &[TargetRef::Player(P1), TargetRef::Object(c1)],
         false,
         vec![],
     );
@@ -1290,6 +1289,7 @@ fn a_declined_gate_that_would_repeat_its_later_instructions_resolves_nothing_aft
         ("counted unless", |gate| {
             gate.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
             gate.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: QuantityExpr::Fixed { value: 1 },
                 },

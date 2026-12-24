@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "full"
+  ],
+  "reason": "Server-hosted drafts become reachable from the lobby and the draft menu. A client at this number shows a native pod's lobby, enables its Start and runs its FIFO prompts only from what a server at this number publishes: each seat's view on create, join, departure and return, the start rule that every published seat is filled, and FIFO for public pick-and-pass pods. A server at the previous number publishes none of these, so that pairing would show a lobby that never starts, with no error: a silent capability loss that only the handshake can refuse. Full pairing stays exact-match; wire, lobby, draft and directory are unchanged."
+}

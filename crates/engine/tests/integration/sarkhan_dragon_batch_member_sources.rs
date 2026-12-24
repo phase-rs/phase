@@ -15,6 +15,7 @@
 //! gain — and the final life assertion fails.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
@@ -313,7 +314,12 @@ fn sarkhan_second_dragon_keeps_own_lifelink_through_replacement_pause() {
     // ends one life short.
     assert_eq!(life_of(&runner, P0), p0_life);
     assert_eq!(
-        runner.state().objects.get(&attacker).unwrap().damage_marked,
+        runner
+            .state()
+            .objects
+            .get(&attacker)
+            .unwrap()
+            .damage_marked(Reader::Outside),
         1,
         "only Dromoka's 1 reaches the attacker; member 0 redirected to P0"
     );

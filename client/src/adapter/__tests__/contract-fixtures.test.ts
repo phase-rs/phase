@@ -4,9 +4,11 @@ import { fileURLToPath } from "node:url";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getKeywordRows } from "../../viewmodel/keywordRows";
 import type { InteractionSubmission } from "../generated/interaction";
-import type { GameAction, GameObject, GameState, WaitingFor } from "../types";
+import type { DerivedViews, GameAction, GameObject, GameState, KeywordView, WaitingFor } from "../types";
 import { PROTOCOL_VERSION, WebSocketAdapter } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 
 class MockWebSocket extends EventTarget {
   static OPEN = 1;
@@ -34,6 +36,7 @@ class MockWebSocket extends EventTarget {
 }
 
 vi.stubGlobal("WebSocket", MockWebSocket);
+disposePingingAdaptersAfterEach();
 
 const SERVER_HELLO = JSON.stringify({
   type: "ServerHello",
@@ -112,6 +115,9 @@ describe("shared adapter contract fixtures", () => {
       data: { state: GameState; events: unknown[] };
     }>("state_update.json");
 
+    const digChoice = readFixture<WaitingFor>("waiting_for_dig_choice.json");
+    stateUpdateFixture.data.state.waiting_for = digChoice;
+
     // Explicit opt-out: these fixtures pin snapshot delivery, so no decoder
     // preparation may introduce an await before the socket is created.
     const adapter = new WebSocketAdapter(
@@ -170,6 +176,38 @@ describe("shared adapter contract fixtures", () => {
     }
     expect(gameObject.name).toBe("Fixture Bear");
     expect(gameObject.id).toBe(1);
+  });
+
+  it("resolves keyword rows and reads battlefield statuses from the shared fixture", () => {
+    const derived = readFixture<
+      Pick<DerivedViews, "keyword_lists" | "keyword_markers" | "preview_only_keywords" | "battlefield_statuses">
+    >("keyword_status_views.json");
+
+    expect(getKeywordRows(derived, 1)).toStrictEqual([
+      { keyword: "Flying", origin: { kind: "printed" } },
+      { keyword: "Haste", origin: { kind: "granted", source_name: "Barbarian Class" } },
+    ] satisfies KeywordView[]);
+    expect(getKeywordRows(derived, 1, "preview_only_keywords")).toStrictEqual([
+      {
+        keyword: { Evoke: { type: "Mana", data: { type: "Cost", shards: ["Blue"], generic: 2 } } },
+        origin: { kind: "printed" },
+      },
+    ] satisfies KeywordView[]);
+    expect(getKeywordRows(derived, 4)).toStrictEqual([
+      {
+        keyword: { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } },
+        origin: { kind: "cloaked" },
+      },
+      { keyword: "Haste", origin: { kind: "granted", source_name: "Barbarian Class" } },
+    ] satisfies KeywordView[]);
+    expect(getKeywordRows(derived, 2)).toBeUndefined();
+    expect(getKeywordRows(derived, 2, "preview_only_keywords")).toBeUndefined();
+
+    expect(derived.battlefield_statuses).toStrictEqual({
+      2: [{ kind: "goaded", players: [0] }],
+      3: [{ kind: "class_level", level: 3 }],
+      4: [{ kind: "cant_be_blocked" }],
+    } satisfies DerivedViews["battlefield_statuses"]);
   });
 
   it("loads the curated shortcut allocation submission", () => {

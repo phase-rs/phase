@@ -31,6 +31,7 @@
 //!     counters actually removed.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -109,7 +110,7 @@ fn thorna_gain_clause_reads_the_anchored_x_when_the_life_loss_clause_totals_zero
         .objects
         .get_mut(&thorna)
         .expect("Thorna is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Minus1Minus1, 2);
 
     let life_before = runner.state().players[P0.0 as usize].life;
@@ -125,7 +126,7 @@ fn thorna_gain_clause_reads_the_anchored_x_when_the_life_loss_clause_totals_zero
     // the life assertion below could pass on a chain that never ran.
     assert_eq!(
         runner.state().objects.get(&thorna).map(|o| o
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0)),
@@ -171,7 +172,7 @@ fn thorna_gain_clause_still_matches_the_life_loss_on_the_ordinary_path() {
         .objects
         .get_mut(&thorna)
         .expect("Thorna is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Minus1Minus1, 2);
 
     let life_before = runner.state().players[P0.0 as usize].life;
