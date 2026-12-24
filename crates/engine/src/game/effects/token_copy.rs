@@ -770,7 +770,7 @@ fn unobserved_departure_faces(
     }
 }
 
-/// CR 608.2h + CR 707.8a: a pending copy of a permanent that left the battlefield
+/// CR 608.2h + CR 707.8a: a pending token copy of a permanent that left the battlefield
 /// needs both of its faces, which an older save may not have recorded.
 pub(crate) fn lacks_departed_copy_observation(
     state: &GameState,
@@ -804,6 +804,16 @@ fn lacks_attachment_host_observation(state: &GameState, ability: &ResolvedAbilit
         )
 }
 
+/// CR 707.8a + CR 707.8: the guard's face-read key: only an effect that creates a
+/// token copy reads a departed donor's other face; an object that becomes a copy
+/// takes the face that's up.
+fn creates_copy_token(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf { .. } | Effect::Myriad | Effect::Encore
+    )
+}
+
 /// `CopySource::last_known` reads a departed own-source or event-named donor
 /// without supplementing it, so only a verified single face is complete
 /// without an observed source.
@@ -812,9 +822,10 @@ fn reads_unobserved_double_face(
     node: &ResolvedAbility,
     event: Option<&GameEvent>,
 ) -> bool {
-    let own = (copies_own_source(&node.effect) || may_infer_own_copy_source(&node.effect))
-        .then(|| captured_own_source(node))
-        .flatten();
+    let own = (creates_copy_token(&node.effect)
+        && (copies_own_source(&node.effect) || may_infer_own_copy_source(&node.effect)))
+    .then(|| captured_own_source(node))
+    .flatten();
     let named = match (&node.effect, event) {
         (Effect::CopyTokenOf { target, .. }, Some(event))
             if !copies_attachment_host(&node.effect) =>

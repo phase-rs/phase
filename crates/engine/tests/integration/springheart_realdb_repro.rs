@@ -2308,7 +2308,10 @@ fn set_departure_observation(
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
+        .find(|row| {
+            row["from_zone"] == "Battlefield"
+                && row["trigger_source_context"]["identity"]["reference"] == reference
+        })
         .expect("the exact battlefield departure");
     let observation = record
         .as_object_mut()
@@ -2917,4 +2920,103 @@ fn furnace_blessed_conqueror_v0149_save_copying_itself_after_murder_needs_its_fa
         )
     );
     assert!(only_battlefield_token(&runner).transformed);
+}
+
+/// Kiki-Jiki copies The Flood of Mars; the token attacks targeting Kiki-Jiki,
+/// and P1 destroys the token while its trigger waits.
+fn flood_token_destroyed_with_its_trigger_waiting() -> (GameRunner, ObjectId, ObjectIncarnationRef)
+{
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    let flood = scenario.add_real_card(P0, "The Flood of Mars", Zone::Battlefield, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    for _ in 0..3 {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .activate(kiki, 0)
+        .target_object(flood)
+        .try_resolve()
+        .expect("Kiki-Jiki copies The Flood of Mars");
+    let token = battlefield_tokens(&runner)
+        .next()
+        .expect("Kiki-Jiki creates a token")
+        .id;
+    let token_ref = current_ref(&runner, token);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(token, AttackTarget::Player(P1))])
+        .expect("the token attacks");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(kiki)),
+        })
+        .expect("target Kiki-Jiki");
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(token).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    // CR 111.7: the destroyed token ceases to exist.
+    assert!(runner
+        .state()
+        .objects
+        .get(&token)
+        .is_none_or(|object| object.zone != Zone::Battlefield));
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1);
+    let trigger = stack[0].ability().expect("the attack trigger waits");
+    assert!(matches!(
+        trigger.sub_ability.as_deref().map(|sub| &sub.effect),
+        Some(Effect::BecomeCopy {
+            target: TargetFilter::SelfRef,
+            ..
+        })
+    ));
+    (runner, kiki, token_ref)
+}
+
+fn flood_copy_reading(runner: &GameRunner, kiki: ObjectId) -> (String, u32) {
+    let kiki = &runner.state().objects[&kiki];
+    (
+        kiki.name.clone(),
+        kiki.counters(Reader::Outside)
+            .get(&CounterType::Generic("flood".to_owned()))
+            .copied()
+            .unwrap_or(0),
+    )
+}
+
+#[test]
+fn flood_of_mars_v0149_save_after_its_token_is_destroyed_still_copies_it() {
+    let (mut runner, kiki, token) = flood_token_destroyed_with_its_trigger_waiting();
+    let save = capture_save(&mut runner);
+    // CR 608.2h + CR 707.2: the copy takes the departed token's last-known copiable values.
+    let expected = ("The Flood of Mars".to_owned(), 1);
+    assert_eq!(
+        flood_copy_reading(&restore_and_settle(save.clone()), kiki),
+        expected
+    );
+    for observation in [Some(serde_json::json!({})), None] {
+        let mut projected = save.clone();
+        set_departure_observation(&mut projected["state"], token, observation);
+        assert_eq!(
+            flood_copy_reading(&restore_and_settle(projected), kiki),
+            expected
+        );
+    }
 }
