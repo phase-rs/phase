@@ -890,9 +890,12 @@ async function runAction(
     && (sentOwnerCurrent() || (isLocalGameBindingCurrent(binding) && !isEngineRecovering(useGameStore.getState())));
   const canPresentTyped = () => !!binding && typedOwnerRetained() && isLocalGameBindingCurrent(binding)
     && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
-  // Steps 5-7 for this dispatch's own board, at most once per batch (`animatedBatches`).
+  // Not `animatedBatches`: a hidden tab asks for the banner but queues no animation.
+  let boardPresented = false;
+  // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
   const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean) => {
+    boardPresented = true;
     const newState = snapshot.state;
     const turnEvent = events.filter((e) => e.type === "TurnStarted").at(-1);
 
@@ -947,7 +950,7 @@ async function runAction(
     }
     // An undo, a lost connection or a newer board during those steps drops them.
     const lastSeq = useGameStore.getState().lastCommittedSeq;
-    if (!committed && reports.length > 0 && isDispatchContextCurrent(generation, session)
+    if (reports.length > 0 && isDispatchContextCurrent(generation, session)
       && targetsIllegalClearCount() === clears && lastSeq < snapshot.seq) {
       director.presentImmediately({ steps: reports, snapshotSeq: snapshot.seq, state: newState });
     }
@@ -969,7 +972,7 @@ async function runAction(
     }
     // A board the store published without this dispatch's presentation (a retried read).
     const shown = binding.delivered.get(completed)?.snapshot;
-    if (shown && !animatedBatches.has(events) && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
+    if (shown && !boardPresented && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
       await presentOwnBoard(events, shown, true);
     }
     if (canPresentTyped()) playGameOverStinger(events);
