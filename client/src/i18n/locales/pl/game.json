@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analiza silnika",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Analiza",
     "rulings": "Interpretacje",
     "rulingCount_one": "{{count}} interpretacja",

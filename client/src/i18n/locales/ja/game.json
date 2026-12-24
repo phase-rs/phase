@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "エンジン解析",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "parse": "解析",
     "rulings": "裁定",
     "rulingCount_one": "裁定{{count}}件",

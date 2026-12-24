@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine Parse",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} ruling",

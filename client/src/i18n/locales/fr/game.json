@@ -195,6 +195,7 @@
     "debugId": "ID : {{id}}",
     "engineParse": "Analyse du moteur",
     "altKey": "Alt",
+    "pageKeys": "Page ↑ / Page ↓",
     "parse": "Analyse",
     "rulings": "Décisions",
     "rulingCount_one": "{{count}} décision",
