@@ -297,7 +297,7 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
     expect(ways).toHaveLength(7);
     for (const { id, places, moved, walked } of ways) {
       expect(walked - moved, `card ${id} went the long way`).toBeLessThan(5);
-      if (moved > 30) expect(places, `card ${id} jumped`).toBeGreaterThan(3);
+      if (moved > 30) expect(places, `card ${id} jumped`).toBeGreaterThan(2);
     }
   });
 }

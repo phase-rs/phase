@@ -92,6 +92,14 @@ describe("HandFanCardLayer, a leaving card", () => {
     expect(getByTestId("b").parentElement!.style.position).toBe("");
   });
 
+  it("lets a card that a finger had lifted out of the row fade at its own width", () => {
+    const { getByTestId, rerender } = render(<Row cards={["a", "b"]} slimBar={false} />);
+    Object.defineProperty(getByTestId("a"), "offsetWidth", { configurable: true, value: 0 });
+    act(() => rerender(<Row cards={["b"]} slimBar={false} />));
+    expect(getByTestId("a").parentElement!.style.position).toBe("absolute");
+    expect(getByTestId("a").parentElement!.style.width).toBe("max-content");
+  });
+
   it("makes room at once for a companion too", () => {
     const row = (cards: string[]) => (
       <div data-row="">

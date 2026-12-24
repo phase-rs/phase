@@ -814,8 +814,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     resumeHover(id);
   }, [resumeHover]);
 
-  // Which cards, in any order: a reorder leaves the hand's centre alone.
-  const fanCards = [...organizer.ordered, ...[...exileCards, ...graveyardCards].map(({ id }) => id)].sort((a, b) => a - b).join();
+  // Which cards, in any order: a reorder leaves the hand's centre alone. Side by side, because a discarded card can
+  // go straight to the graveyard's.
+  const fanCards = [organizer.ordered, exileCards.map(({ id }) => id), graveyardCards.map(({ id }) => id)]
+    .map((ids) => [...ids].sort((a, b) => a - b).join()).join("|");
   const centredFor = useRef("");
   useLayoutEffect(() => {
     const cards = `${fanCards}|${companionCards.length}`;

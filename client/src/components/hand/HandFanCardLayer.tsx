@@ -26,7 +26,8 @@ function placeOutsideRow(layer: HTMLElement | null, slimBar: boolean): Record<st
     position: "absolute",
     left: `calc(50% + ${offsetLeft - margin - row.clientWidth / 2}px)`,
     ...(slimBar ? { bottom: `${row.clientHeight - offsetTop - offsetHeight}px` } : { top: `${offsetTop}px` }),
-    width: `${offsetWidth + margin}px`,
+    // A card lifted by touch has no width in the row until its play is through: it then fades at its own.
+    width: offsetWidth > 0 ? `${offsetWidth + margin}px` : "max-content",
     height: `${offsetHeight}px`,
     ...Object.fromEntries(HAND_SIZE.map((name) => [name, style.getPropertyValue(name)])),
   };
