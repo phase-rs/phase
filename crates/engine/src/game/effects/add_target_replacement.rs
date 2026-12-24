@@ -795,14 +795,9 @@ pub fn resolve(
                     // base+live replacement defs, CR 708.2a) would end the lock
                     // early — an under-prune, strictly safer than a revival; rare
                     // corner, out of scope.
-                    let host_lifetime =
-                        crate::game::printed_cards::is_runtime_host_lifetime_replacement(
+                    let install_to_base =
+                        crate::game::printed_cards::is_runtime_base_resident_replacement(
                             &replacement,
-                        );
-                    let install_to_base = host_lifetime
-                        || matches!(
-                            replacement.condition,
-                            Some(ReplacementCondition::ControllerControlsSource { .. })
                         );
                     if let Some(obj) = state.objects.get_mut(&obj_id) {
                         if install_to_base {

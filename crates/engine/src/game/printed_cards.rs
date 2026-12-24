@@ -912,10 +912,44 @@ pub(crate) fn is_runtime_host_lifetime_replacement(def: &ReplacementDefinition) 
     matches!(def.expiry, Some(RestrictionExpiry::UntilHostLeavesPlay))
 }
 
+/// CR 611.2b + CR 702.84a: True for a runtime replacement that an effect installs in
+/// the BASE store of the object it is attached to: the "for as long as you control ~"
+/// lock and the "if it would leave the battlefield, exile it instead" rider. The base
+/// store otherwise holds printed text only, so whatever rewrites it from the card data
+/// has to keep these. Every other runtime replacement lives in the live store alone.
+pub(crate) fn is_runtime_base_resident_replacement(def: &ReplacementDefinition) -> bool {
+    is_runtime_control_gated_replacement(def) || is_runtime_host_lifetime_replacement(def)
+}
+
 pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -> bool {
-    is_runtime_control_gated_replacement(def)
-        || is_runtime_target_die_exile_replacement(def)
-        || is_runtime_host_lifetime_replacement(def)
+    is_runtime_base_resident_replacement(def) || is_runtime_target_die_exile_replacement(def)
+}
+
+/// The base-resident runtime replacements of an object, in their stored order.
+fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
+    obj.base_replacement_definitions
+        .iter()
+        .filter(|def| is_runtime_base_resident_replacement(def))
+        .cloned()
+        .collect()
+}
+
+/// CR 611.2b + CR 702.84a: puts the runtime replacements collected by
+/// [`runtime_base_replacements`] back after the base store was rewritten with printed
+/// text. They go behind the printed entries, where their installer put them, and the
+/// live store is seeded from the new base with the `Resolution`-installed effects last.
+/// That is the order of a layer pass, and a saved CR 616.1 prompt names its candidates
+/// by position in the live store.
+fn restore_runtime_base_replacements(obj: &mut GameObject, runtime: Vec<ReplacementDefinition>) {
+    if runtime.is_empty() {
+        return;
+    }
+    Arc::make_mut(&mut obj.base_replacement_definitions).extend(runtime);
+    obj.replacement_definitions =
+        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
+            &obj.replacement_definitions,
+            &obj.base_replacement_definitions,
+        );
 }
 
 /// CR 707.2 + CR 712.4b: Build the copiable values for a melded permanent
@@ -2340,6 +2374,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             || crate::game::casting::is_spell_being_cast(state, object_id);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
+            let runtime_replacements = runtime_base_replacements(obj);
 
             if is_face_down_battlefield {
                 if obj.back_face.is_none() {
@@ -2372,6 +2407,9 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                     // revive it.
                     crate::game::casting::clear_prototype_form(obj);
                 }
+                // CR 611.2b + CR 702.84a: a load or an undo ends no effect. The refresh
+                // above wrote the printed replacements only.
+                restore_runtime_base_replacements(obj, runtime_replacements);
                 // CR 702.103b: Rehydration re-stamps printed characteristics from
                 // card-data.json, which clobbers the synthesized Aura subtype while
                 // `bestow_form` remains set (issue #3253). Re-apply the bestow

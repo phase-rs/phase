@@ -6630,6 +6630,64 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
+    /// CR 702.84a: an unearthed creature that would leave the battlefield is exiled instead.
+    /// Two undos keep that effect on Dregscape Zombie, so Murder exiles it.
+    #[test]
+    fn undo_keeps_the_exile_clause_of_an_unearthed_creature() {
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::zones::Zone;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::clone(&db)));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let zombie = scenario.add_real_card(P0, "Dregscape Zombie", Zone::Graveyard, &db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), db);
+        for _ in 0..4 {
+            let unit = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+            runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+        }
+        runner.activate(zombie, 0).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&zombie].zone, Zone::Battlefield);
+        install_recorded_game(runner.state().clone());
+
+        for _ in 0..2 {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            assert!(matches!(
+                submit_action_inner(P0, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+        }
+
+        let mut undone =
+            GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+        undone.cast(murder).target_object(zombie).resolve();
+        undone.advance_until_stack_empty();
+        assert_eq!(undone.state().objects[&zombie].zone, Zone::Exile);
+        clear_game_state();
+    }
+
     /// Selects `mode` for P0 through the real preference action.
     fn select_priority_mode(
         state: &mut GameState,
