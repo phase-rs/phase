@@ -39,6 +39,8 @@ use engine::types::ability::{AbilityCondition, AbilityKind, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -296,18 +298,43 @@ fn treasures(runner: &GameRunner) -> usize {
         .count()
 }
 
+const PATIENT_NATURALIST_ORACLE: &str = "When this creature enters, mill three cards. Put a land card from among the milled cards into your hand. If you can't, create a Treasure token. (To mill three cards, put the top three cards of your library into your graveyard.)";
+
+/// Patient Naturalist in hand with {2}{G} in the pool, cast once the library is staged so its
+/// real enters trigger does the mill.
+fn patient_naturalist_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario
+        .add_creature_to_hand_from_oracle(P0, "Patient Naturalist", 2, 3, PATIENT_NATURALIST_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .id()
+}
+
+fn assert_trigger_finished(runner: &GameRunner, naturalist: ObjectId) {
+    assert_eq!(runner.state().objects[&naturalist].zone, Zone::Battlefield);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.waiting_for_kind(), "Priority");
+}
+
 #[test]
 fn patient_naturalist_creates_no_treasure_when_a_land_is_put_into_hand() {
     let mut scenario = GameScenario::new();
-    let source = scenario.add_creature(P0, "Patient Naturalist", 1, 1).id();
-    let forest = scenario.add_card_to_library_top(P0, "Forest");
-    scenario.add_card_to_library_top(P0, "Filler A");
-    let swamp = scenario.add_card_to_library_top(P0, "Swamp");
+    let naturalist = patient_naturalist_in_hand(&mut scenario);
+    let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+    scenario.add_creature_to_library_top(P0, "Grizzly Bears", 2, 2);
+    let swamp = scenario.add_land_to_library_top(P0, "Swamp").id();
     let mut runner = scenario.build();
-    make_land(&mut runner, forest, &["Forest"]);
-    make_land(&mut runner, swamp, &["Swamp"]);
 
-    resolve_body(&mut runner, PATIENT_NATURALIST, source);
+    runner.cast(naturalist).resolve();
     expect_selection(&runner);
     // CR 608.2c + CR 609.3: "put a land card" has no "may", so a milled land must be taken.
     assert!(
@@ -323,11 +350,40 @@ fn patient_naturalist_creates_no_treasure_when_a_land_is_put_into_hand() {
         Zone::Hand,
         "the land really was put into hand — that is what makes the gate false"
     );
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
     assert_eq!(
         treasures(&runner),
         0,
         "a land WAS put this way, so `if you can't` must NOT fire"
     );
+    assert_trigger_finished(&runner, naturalist);
+}
+
+/// CR 608.2c + CR 609.3: with exactly one milled land the mandatory put has no choice to offer,
+/// so the land goes to hand without a prompt and no Treasure is created.
+#[test]
+fn patient_naturalist_puts_the_only_milled_land_into_hand_without_a_prompt() {
+    let mut scenario = GameScenario::new();
+    let naturalist = patient_naturalist_in_hand(&mut scenario);
+    let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+    let bears = [
+        scenario
+            .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+            .id(),
+        scenario
+            .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+            .id(),
+    ];
+    let mut runner = scenario.build();
+
+    runner.cast(naturalist).resolve();
+
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+    for id in bears {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert_eq!(treasures(&runner), 0);
+    assert_trigger_finished(&runner, naturalist);
 }
 
 /// Non-vacuity partner for the leg above: it proves the Treasure branch can fire

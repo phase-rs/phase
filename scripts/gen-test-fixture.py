@@ -94,6 +94,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sojourner's companion",
     "sphinx of foresight",
     "spoils of the vault",
+    "tracker's instincts",
     "voltaic visionary",
     "witherbloom apprentice",
     "yamabushi's flame",
