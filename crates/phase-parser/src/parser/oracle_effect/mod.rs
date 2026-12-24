@@ -49085,8 +49085,9 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     }
 }
 
-/// CR 608.2c + CR 607.2a: the cause-filtered sibling of
-/// [`rewrite_filter_parent_to_tracked_set`], used for the CAST anaphor only.
+/// CR 608.2c + CR 400.7j: binds a cast or counter continuation to the cards
+/// exiled by an earlier instruction in the same resolution. This is the
+/// cause-filtered sibling of [`rewrite_filter_parent_to_tracked_set`].
 ///
 /// `publish_tracked_set` EXTENDS the chain set rather than replacing it
 /// (`game/effects/mod.rs`), so any intervening publisher in the same chain
