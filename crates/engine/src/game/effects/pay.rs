@@ -192,8 +192,9 @@ pub fn resolve(
                 "PayCost.scale requires a Mana cost base".to_string(),
             ));
         };
-        // A scale without X (TrackedSetSize: Thelon's Curse, Magnetic Mountain,
-        // Mudslide, Dream Tides) is a count, paid directly.
+        // A scale without X is a count, paid directly: a chosen set's TrackedSetSize
+        // (Thelon's Curse, Magnetic Mountain, Mudslide, Dream Tides), or a printed
+        // "for each" count (Overencumbered) when a remembered answer skipped the offer.
         let Some(scaled) = counted_payment_cost(state, ability, payer) else {
             // CR 107.1c + CR 107.3f + CR 118.1: a scale that still carries the unannounced X
             // ("pay any amount of {R}") is a player-chosen multiplier — offer 0..=max and pay

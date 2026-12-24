@@ -38,7 +38,7 @@ fn overencumbered(lands: usize) -> Setup {
     let aura = scenario
         .add_creature_to_hand(P0, "Overencumbered", 0, 0)
         .as_enchantment()
-        .with_subtypes(vec!["Aura", "Curse"])
+        .with_subtypes(vec!["Aura"])
         .with_mana_cost(ManaCost::zero())
         .from_oracle_text_with_keywords(&["Enchant opponent"], OVERENCUMBERED)
         .id();
