@@ -36278,6 +36278,7 @@ fn demote_net_reaches_every_ability_carrier() {
     }
     fn refused_unless_pay() -> crate::types::ability::UnlessPayModifier {
         crate::types::ability::UnlessPayModifier {
+            kind: Default::default(),
             cost: refused_cost(),
             payer: TargetFilter::Controller,
         }

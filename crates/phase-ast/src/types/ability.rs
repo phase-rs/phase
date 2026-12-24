@@ -23450,6 +23450,26 @@ pub struct UnlessPayModifier {
     /// Who must pay — resolved via TargetFilter at trigger resolution time.
     /// Typically TargetFilter::TriggeringPlayer for "that player".
     pub payer: TargetFilter,
+    /// CR 702.21a + CR 118.12a: Typed origin of this payment. Written only for
+    /// Ward, so a printed "unless" cost keeps its serialized card-data shape.
+    #[serde(default, skip_serializing_if = "UnlessPaymentKind::is_unless")]
+    pub kind: UnlessPaymentKind,
+}
+
+/// CR 702.21a + CR 118.12a: Whether an unless payment originates from the Ward
+/// keyword or from a printed "unless" cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlessPaymentKind {
+    Ward,
+    #[default]
+    Unless,
+}
+
+impl UnlessPaymentKind {
+    fn is_unless(&self) -> bool {
+        matches!(self, Self::Unless)
+    }
 }
 
 /// Forward-compatible deserializer for `UnlessPayModifier::cost` and
