@@ -33259,27 +33259,43 @@ pub struct PreventedDamage {
     /// follow-up for the whole application, including any forced remainder.
     pub runtime_execute: Option<ReplacementContinuationId>,
     /// Display only: each source's share, empty when unknown.
-    pub hits: DisplayOnly<im::Vector<PreventedHit>>,
+    pub hits: DisplayOnly<PreventedShares>,
     /// Display only: combat damage or not, `None` when unknown or mixed.
     pub is_combat: DisplayOnly<Option<bool>>,
 }
 
-/// Adds one source's share to a breakdown, clamped like the tally's own `i32` amount.
-fn add_prevented_hit(hits: &mut im::Vector<PreventedHit>, hit: PreventedHit) {
-    match hits.iter().position(|h| h.source_id == hit.source_id) {
-        Some(at) => {
-            hits[at].amount = hits[at]
-                .amount
-                .saturating_add(hit.amount)
-                .min(i32::MAX as u32);
-        }
-        None => hits.push_back(hit),
+/// Display only: each source's share of a prevented amount while its batch is in
+/// flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
+/// over the others; ordered, so that the list made from it is the same every time.
+pub type PreventedShares = im::OrdMap<ObjectId, u32>;
+
+/// Adds one source's share, clamped like the tally's own `i32` amount.
+fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
+    let share = shares.entry(hit.source_id).or_insert(0);
+    *share = share.saturating_add(hit.amount).min(i32::MAX as u32);
+}
+
+/// The shares of a parked or finished row, keyed again.
+pub(crate) fn prevented_shares(hits: &im::Vector<PreventedHit>) -> PreventedShares {
+    let mut shares = PreventedShares::new();
+    for hit in hits {
+        add_prevented_share(&mut shares, *hit);
     }
+    shares
+}
+
+/// The list a row or an event carries, by source id.
+pub(crate) fn prevented_hits(shares: &PreventedShares) -> im::Vector<PreventedHit> {
+    shares
+        .iter()
+        .map(|(&source_id, &amount)| PreventedHit { source_id, amount })
+        .collect()
 }
 
 /// The display breakdown of several prevention rows taken together. Rows that
-/// prevented nothing say nothing. One row without a breakdown (saved by an older
-/// build) leaves the whole unknown, so a partial list is never shown.
+/// prevented nothing say nothing, and a row that stands alone is used as it is. One
+/// row without a breakdown (saved by an older build) leaves the whole unknown, so a
+/// partial list is never shown.
 pub(crate) fn combine_prevented_display<'a>(
     rows: impl Iterator<
         Item = (
@@ -33292,27 +33308,31 @@ pub(crate) fn combine_prevented_display<'a>(
     DisplayOnly<im::Vector<PreventedHit>>,
     DisplayOnly<Option<bool>>,
 ) {
-    let mut hits = im::Vector::<PreventedHit>::new();
-    let mut unknown = false;
-    let mut kind: Option<Option<bool>> = None;
-    for (amount, row_hits, row_kind) in rows {
-        if amount <= 0 {
-            continue;
+    let mut rows = rows.filter(|(amount, _, _)| *amount > 0).peekable();
+    let Some((_, first_hits, first_kind)) = rows.next() else {
+        return Default::default();
+    };
+    if rows.peek().is_none() {
+        return (first_hits.clone(), *first_kind);
+    }
+    let mut shares = prevented_shares(first_hits.get());
+    let mut unknown = first_hits.is_empty();
+    let mut kind = *first_kind.get();
+    for (_, row_hits, row_kind) in rows {
+        if kind != *row_kind.get() {
+            kind = None;
         }
-        let row_kind = *row_kind.get();
-        kind = Some(match kind {
-            Some(previous) if previous != row_kind => None,
-            _ => row_kind,
-        });
         unknown |= row_hits.is_empty();
         for hit in row_hits.get() {
-            add_prevented_hit(&mut hits, *hit);
+            add_prevented_share(&mut shares, *hit);
         }
     }
-    if unknown {
-        hits.clear();
-    }
-    (DisplayOnly::new(hits), DisplayOnly::new(kind.flatten()))
+    let hits = if unknown {
+        im::Vector::new()
+    } else {
+        prevented_hits(&shares)
+    };
+    (DisplayOnly::new(hits), DisplayOnly::new(kind))
 }
 
 /// The breakdown left once `paid`, the part whose rider was already paid for, is
@@ -33320,20 +33340,22 @@ pub(crate) fn combine_prevented_display<'a>(
 /// an older build's row, so what is left is unknown. It is never a
 /// zero, removal-only row: those belong to shield counters, whose rows hold no
 /// rider and so are never split.
-pub(crate) fn prevented_hits_less(
-    total: &DisplayOnly<im::Vector<PreventedHit>>,
+pub(crate) fn prevented_shares_less(
+    total: &DisplayOnly<PreventedShares>,
     paid: &DisplayOnly<im::Vector<PreventedHit>>,
-) -> DisplayOnly<im::Vector<PreventedHit>> {
+) -> DisplayOnly<PreventedShares> {
     if paid.is_empty() {
         return DisplayOnly::default();
     }
     let mut left = total.get().clone();
     for hit in paid.get() {
-        if let Some(at) = left.iter().position(|h| h.source_id == hit.source_id) {
-            left[at].amount = left[at].amount.saturating_sub(hit.amount);
+        let share = left.get(&hit.source_id).copied().unwrap_or(0);
+        if share > hit.amount {
+            left.insert(hit.source_id, share - hit.amount);
+        } else {
+            left.remove(&hit.source_id);
         }
     }
-    left.retain(|hit| hit.amount > 0);
     DisplayOnly::new(left)
 }
 
@@ -33348,11 +33370,11 @@ impl PreventedDamage {
             // The same rule as `combine_prevented_display`, added in place: a Fog over a
             // wide attack merges once per attacker. A clamped total no longer equals the
             // sum of the shares.
-            if total.is_none() || self.hits.is_empty() || other.hits.is_empty() {
+            if total.is_none() || self.hits.get().is_empty() || other.hits.get().is_empty() {
                 self.hits = DisplayOnly::default();
             } else {
-                for hit in other.hits.get() {
-                    add_prevented_hit(self.hits.get_mut(), *hit);
+                for (&source_id, &amount) in other.hits.get() {
+                    add_prevented_share(self.hits.get_mut(), PreventedHit { source_id, amount });
                 }
             }
             if self.is_combat.get() != other.is_combat.get() {
@@ -93057,20 +93079,32 @@ mod prevented_display_tests {
         );
     }
 
+    /// The one finished row of a Fog over a wide attack is not built again to be published.
+    #[test]
+    fn a_row_that_stands_alone_is_used_as_it_is() {
+        let shares: Vec<_> = (1..=200).map(|source| (source, 1)).collect();
+        let finished = row(200, &shares, Some(true));
+        let removal_only = row(0, &[], None);
+        let (hits, is_combat) = combine_prevented_display(
+            [&removal_only, &finished]
+                .into_iter()
+                .map(|(a, h, c)| (*a, h, c)),
+        );
+        assert!(hits.get().ptr_eq(finished.1.get()));
+        assert_eq!(*is_combat.get(), Some(true));
+    }
+
     /// CR 615.5 + CR 615.13: what was already paid for comes off the remaining row.
     #[test]
     fn an_already_reported_prefix_comes_off_the_breakdown() {
         let total = row(5, &[(1, 2), (2, 3)], Some(true)).1;
+        let total = DisplayOnly::new(prevented_shares(total.get()));
         let paid = row(3, &[(1, 2), (2, 1)], Some(true)).1;
-        let left = prevented_hits_less(&total, &paid);
-        assert_eq!(
-            left.get()
-                .iter()
-                .map(|h| (h.source_id.0, h.amount))
-                .collect::<Vec<_>>(),
-            vec![(2, 2)]
-        );
-        assert!(prevented_hits_less(&total, &DisplayOnly::default()).is_empty());
+        let left = prevented_shares_less(&total, &paid);
+        assert_eq!(left.get(), &im::ordmap! { ObjectId(2) => 2 });
+        assert!(prevented_shares_less(&total, &DisplayOnly::default())
+            .get()
+            .is_empty());
     }
 
     /// Shares never disagree with the amount beside them: a clamped total has none.
@@ -93080,7 +93114,7 @@ mod prevented_display_tests {
             amount,
             damage_source: None,
             runtime_execute: None,
-            hits: PreventedHit::alone(ObjectId(source), amount as u32),
+            hits: DisplayOnly::new(im::ordmap! { ObjectId(source) => amount as u32 }),
             is_combat: DisplayOnly::new(Some(true)),
         };
         let mut total = share(1, i32::MAX - 1);

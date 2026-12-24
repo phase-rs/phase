@@ -145,6 +145,44 @@ fn fog_names_every_attacker_and_blocker_that_would_have_dealt_damage() {
     );
 }
 
+/// A wide attack under Fog lists every attacker with its own share, by source id
+/// whatever the order of the attack.
+#[test]
+fn a_wide_attack_under_fog_lists_every_attacker_with_its_share() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let powers = (0..150).map(|i| 1 + i % 7);
+    let expected: Vec<(ObjectId, u32)> = powers
+        .map(|power| {
+            let id = scenario.add_creature(P0, "Attacker", power, 1).id();
+            (id, power as u32)
+        })
+        .collect();
+    let fog = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(fog).resolve();
+    let attackers: Vec<_> = expected.iter().rev().map(|(id, _)| *id).collect();
+
+    let events = fight(&mut runner, &attackers, &[]);
+
+    let listed: Vec<Vec<(ObjectId, u32)>> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { amount, hits, .. } => {
+                assert_eq!(
+                    *amount,
+                    expected.iter().map(|(_, power)| power).sum::<u32>()
+                );
+                Some(hits.get().iter().map(|h| (h.source_id, h.amount)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(listed, vec![expected]);
+}
+
 #[test]
 fn a_partly_prevented_hit_lists_only_the_prevented_part() {
     let mut scenario = GameScenario::new();
@@ -262,16 +300,24 @@ fn each_combat_damage_step_reports_only_its_own_hits() {
         .add_creature(P0, "Fencing Ace", 1, 1)
         .with_keyword(Keyword::DoubleStrike)
         .id();
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
     let fog = scenario
         .add_spell_to_hand_from_oracle(P0, "Fog", true, FOG)
         .id();
     let mut runner = scenario.build();
     runner.cast(fog).resolve();
 
-    let events = fight(&mut runner, &[striker], &[]);
+    let events = fight(&mut runner, &[striker, giant], &[]);
 
-    let step = (TargetRef::Player(P1), 1, vec![(striker, 1)], Some(true));
-    assert_eq!(prevented(&events), vec![step.clone(), step]);
+    // CR 510.4: only the double striker deals damage in the first step.
+    let step = |amount, hits| (TargetRef::Player(P1), amount, hits, Some(true));
+    assert_eq!(
+        prevented(&events),
+        vec![
+            step(1, vec![(striker, 1)]),
+            step(4, vec![(striker, 1), (giant, 3)]),
+        ]
+    );
 }
 
 /// CR 122.1c: the same counter outside combat, where nothing is batched.
@@ -325,6 +371,11 @@ fn the_display_fields_make_no_difference_to_rules_and_load_when_absent() {
     let bare = event(Default::default(), Default::default());
     let mut json = serde_json::to_value(&bare).unwrap();
     assert!(json["data"].get("hits").is_none() && json["data"].get("is_combat").is_none());
+    let old: GameEvent = serde_json::from_value(json.clone()).expect("an older event loads");
+    assert_eq!(
+        prevented(&[old]),
+        vec![(TargetRef::Player(P1), 3, vec![], None)]
+    );
     json["data"]["hits"] = serde_json::json!([{ "source_id": 1, "amount": 3 }]);
     json["data"]["is_combat"] = serde_json::json!(true);
     let full: GameEvent = serde_json::from_value(json.clone()).unwrap();

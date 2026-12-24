@@ -45,7 +45,7 @@ use crate::types::game_state::{
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
     PayableResource, PendingCombatDamageEntry, PendingCombatLegChoice, PendingCombatLegProgress,
     PendingCostMoveResume, PendingReplacement, PendingTokenSubstitute, PostReplacementDrain,
-    PostReplacementDrainStack, PreventedDamage, ReplacementAutoChoiceId,
+    PostReplacementDrainStack, PreventedDamage, PreventedShares, ReplacementAutoChoiceId,
     ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
     ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
     ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
@@ -3800,7 +3800,10 @@ pub(crate) fn accumulate_batch_prevention(
         damage_source: Some(source),
         runtime_execute: None,
         // Clamped like `amount` above, so the two always agree.
-        hits: PreventedHit::alone(source, prevented_amount.min(i32::MAX as u32)),
+        hits: DisplayOnly::new(PreventedShares::unit(
+            source,
+            prevented_amount.min(i32::MAX as u32),
+        )),
         is_combat: DisplayOnly::new(Some(is_combat)),
     };
     match tally.entry((applied_key, recipient.clone())) {
@@ -38510,7 +38513,7 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
-                    hits: PreventedHit::alone(ObjectId(50), 2),
+                    hits: DisplayOnly::new(PreventedShares::unit(ObjectId(50), 2)),
                     is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
@@ -38519,13 +38522,7 @@ mod tests {
         );
         // Display-only values always compare equal, so read them.
         let shown = tally.values().next().unwrap();
-        assert_eq!(
-            shown.hits.get().iter().copied().collect::<Vec<_>>(),
-            vec![PreventedHit {
-                source_id: ObjectId(50),
-                amount: 2,
-            }]
-        );
+        assert_eq!(shown.hits.get(), &PreventedShares::unit(ObjectId(50), 2));
         assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
