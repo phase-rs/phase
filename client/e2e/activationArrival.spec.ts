@@ -95,14 +95,6 @@ for (const cardAnimationStyle of ["classic", "webgl"]) {
     expect(Math.hypot(flying[0].copy!.left - source.left, flying[0].copy!.top - source.top), "it left from the creature")
       .toBeLessThan(Math.hypot(frames.at(-1)!.entry!.left - source.left, frames.at(-1)!.entry!.top - source.top) / 2);
     expectSameBox(flying.at(-1)!.copy!, frames.at(-1)!.entry!, 8);
-    // The stack is still sliding in when the flight's 264 ms are up: a copy that stays on is on its
-    // entry in each frame, not where the entry was at first. It reads the box of the frame before.
-    const landed = frames.flatMap((frame, i) => frame.copy && frame.at >= flying[0].at + 264 ? [i] : []);
-    expect(landed.length, "the copy stayed for the stack to stop").toBeGreaterThan(0);
-    for (const i of landed) {
-      const off = Math.min(...[frames[i], frames[i - 1]].map((frame) => Math.abs(frames[i].copy!.left - frame.place!.left)));
-      expect(off, "the copy moved with its entry").toBeLessThanOrEqual(8);
-    }
     expect(flying.every((frame) => frame.entry === null), "the entry shows only once its copy lands").toBe(true);
     // It tilts as it taps for the cost, so its centre is what stays.
     const centre = (box: Box) => ({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
@@ -110,6 +102,30 @@ for (const cardAnimationStyle of ["classic", "webgl"]) {
       expect(frame.source, "the creature stayed in play").not.toBeNull();
       expect(Math.hypot(centre(frame.source!).x - centre(source).x, centre(frame.source!).y - centre(source).y), "the creature stayed in place")
         .toBeLessThan(source.width / 2);
+    }
+  });
+}
+
+// At a quarter of the usual time the flight is over in 66 ms, long before the stack has slid in.
+for (const cardAnimationStyle of ["classic", "webgl"]) {
+  test(`a fast copy stays on its entry until the stack stops (${cardAnimationStyle})`, async ({ page }) => {
+    await openGame(page, gameState({ board: [["giant killer", 0]], mana: { color: "White", count: 2 } }),
+      { cardAnimationStyle, animationSpeedMultiplier: 0.25 });
+    await boxOf(page, permanent);
+    await recordFrames(page);
+    await page.locator(permanent).click();
+    const frames = await framesAtRest(page);
+
+    const flying = frames.filter((frame) => frame.copy !== null);
+    expect(flying.length, "a copy flew").toBeGreaterThan(1);
+    expectSameBox(flying.at(-1)!.copy!, frames.at(-1)!.entry!, 8);
+    // Every frame painted after the flight itself: the copy moved with its entry. It reads the box of
+    // the frame before.
+    const held = frames.flatMap((frame, i) => frame.copy && frames[i - 1]?.copy && frames[i - 1].at - flying[0].at >= 66 ? [i] : []);
+    expect(held.length, "the copy stayed for the stack to stop").toBeGreaterThan(0);
+    for (const i of held) {
+      const off = Math.min(...[frames[i], frames[i - 1]].map((frame) => Math.abs(frames[i].copy!.left - frame.place!.left)));
+      expect(off, "the copy moved with its entry").toBeLessThanOrEqual(8);
     }
   });
 }

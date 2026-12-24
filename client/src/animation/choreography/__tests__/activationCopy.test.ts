@@ -149,9 +149,13 @@ describe("activation copy", () => {
     document.body.append(row);
     const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
     aim();
+    aim();
+    expect(holdLanding?.(), "the slide has not painted its first step").toBe(true);
     left = 640;
     aim();
     expect(holdLanding?.(), "the entry is on its way").toBe(true);
+    aim();
+    expect(holdLanding?.(), "one still frame").toBe(true);
     aim();
     expect(holdLanding?.(), "it has stopped").toBe(false);
     left = 621;

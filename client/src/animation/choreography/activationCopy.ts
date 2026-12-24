@@ -64,21 +64,22 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;
   let mountBy: number | undefined;
   let holdBy: number | undefined;
-  // Whether the place the copy aims at moved since the frame before.
+  // How many frames in a row the place the copy aims at has held still. One is not
+  // enough: a slide that has not painted its first step looks like a finished one.
   let aimed: CardPose | null = null;
-  let moving = false;
+  let stillFrames = 0;
   const releasePass = holdAutomaticPass();
   context.classic.spawnCastArc(face, "activation-copy", pace, {
     objectId: entryId, snapshotSeq: context.snapshotSeq, signal: context.presentationLifetime,
     from,
     aim: () => {
       const next = stackCardPose(entryId);
-      moving = !!next && !!aimed && Math.hypot(next.x - aimed.x, next.y - aimed.y) > 0.5;
+      stillFrames = next && aimed && Math.hypot(next.x - aimed.x, next.y - aimed.y) <= 0.5 ? stillFrames + 1 : 0;
       aimed = next;
       return next;
     },
     waitForAim: () => performance.now() < (mountBy ??= performance.now() + ENTRY_MOUNT_MS),
-    holdLanding: () => (moving || stackEntryPicturePending(entryId)) && performance.now() < (holdBy ??= performance.now() + LANDING_HOLD_MS),
+    holdLanding: () => ((!!aimed && stillFrames < 2) || stackEntryPicturePending(entryId)) && performance.now() < (holdBy ??= performance.now() + LANDING_HOLD_MS),
     startBack: back, endBack: back, endFace: face,
     // The board shows a token's full picture in both displays.
     imageSize: usePreferencesStore.getState().battlefieldCardDisplay === "art_crop" && !face?.isToken ? "art_crop" : "normal",
