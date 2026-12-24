@@ -5,7 +5,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
 use nom::multi::{many0, many_till};
-use nom::sequence::{delimited, preceded, terminated};
+use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use crate::types::ability::AttackRelationReading;
@@ -12352,6 +12352,19 @@ fn parse_color_relative_clause_suffix(
     leading_ws: usize,
 ) -> Option<(Vec<FilterProp>, usize)> {
     let (after_intro, intro_len, negated) = parse_relative_clause_intro(trimmed)?;
+    // No printed card negates the conjunction ("that isn't both ..."), so that
+    // form declines: negating each color separately would mean "neither".
+    if !negated {
+        if let Ok((rest, props)) = terminated(
+            parse_color_conjunction,
+            not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+        )
+        .parse(after_intro)
+        {
+            let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
+            return Some((props, consumed));
+        }
+    }
     let (rest, prop) = terminated(
         alt((
             value(
@@ -12488,6 +12501,29 @@ fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
         .chain(tail.into_iter().map(|color| FilterProp::HasColor { color }))
         .collect();
     Ok((rest, FilterProp::AnyOf { props }))
+}
+
+/// CR 105.2: "both red and white" (Battlegate Mimic: "Whenever you cast a spell
+/// that's both red and white") requires each listed color. The two properties
+/// are AND-combined by the property list; any further color is irrelevant.
+fn parse_color_conjunction(input: &str) -> OracleResult<'_, Vec<FilterProp>> {
+    map(
+        preceded(
+            tag("both "),
+            separated_pair(
+                nom_primitives::parse_color,
+                tag(" and "),
+                nom_primitives::parse_color,
+            ),
+        ),
+        |(first, second)| {
+            vec![
+                FilterProp::HasColor { color: first },
+                FilterProp::HasColor { color: second },
+            ]
+        },
+    )
+    .parse(input)
 }
 
 fn preceded_color_separator(input: &str) -> super::oracle_nom::error::OracleResult<'_, ManaColor> {
@@ -27152,6 +27188,65 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    /// CR 105.2: the relative clauses of Battlegate, Nightsky, Riverfall,
+    /// Shorecrasher and Woodlurker Mimic each require both listed colors.
+    #[test]
+    fn that_s_both_colors_emits_color_conjunction() {
+        for (clause, first, second) in [
+            // Battlegate Mimic
+            (
+                " that's both red and white",
+                ManaColor::Red,
+                ManaColor::White,
+            ),
+            // Nightsky Mimic
+            (
+                " that's both white and black",
+                ManaColor::White,
+                ManaColor::Black,
+            ),
+            // Riverfall Mimic
+            (" that's both blue and red", ManaColor::Blue, ManaColor::Red),
+            // Shorecrasher Mimic
+            (
+                " that's both green and blue",
+                ManaColor::Green,
+                ManaColor::Blue,
+            ),
+            // Woodlurker Mimic
+            (
+                " that's both black and green",
+                ManaColor::Black,
+                ManaColor::Green,
+            ),
+        ] {
+            assert_eq!(
+                parse_that_clause_suffix(clause, None),
+                Some((
+                    vec![
+                        FilterProp::HasColor { color: first },
+                        FilterProp::HasColor { color: second },
+                    ],
+                    clause.len(),
+                )),
+                "{clause}"
+            );
+        }
+
+        for clause in [
+            // Printed on no card; the nearest is Battlegate Mimic's "a spell
+            // that's both red and white". They pin the word boundary, the
+            // declined negation, and the incomplete pair.
+            " that's both red and whitewashed",
+            " that isn't both red and white",
+            " that's both red",
+            // The Strixhaven-Lorwyn Rover: no color words, so no conjunction.
+            " that's both the chosen college's colors",
+        ] {
+            assert_eq!(parse_that_clause_suffix(clause, None), None, "{clause}");
+        }
     }
 
     /// #641 (Urza's Ruinous Blast — "Exile all nonland permanents that aren't

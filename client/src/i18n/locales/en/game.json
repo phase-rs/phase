@@ -1392,6 +1392,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Only for {{spellType}} spells or abilities of {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Only for {{spellType}} spells or abilities.",
       "onlyForActivation": "Only for activating abilities.",
+      "onlyForActivationOfTypeSources": "Only for activating abilities of {{spellType}} sources.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Only for activating {{tag}} abilities.",
       "onlyForXCosts": "Only for costs containing X.",
       "onlyForSpellWithKeywordKind": "Only for spells with {{keyword}}.",
