@@ -10219,6 +10219,7 @@ fn resolve_optional_effect_decision_step(
             return Ok(progress);
         }
         AutoMayChoice::Decline => {
+            publish_unperformed_instruction_tracked_set(state, &ability);
             // CR 107.1c + CR 608.2c: a declined player-scoped "may reveal any
             // number" contributes an explicit empty reveal set. Without this
             // marker, the co-scoped quantity reader would fall back to the
@@ -22369,6 +22370,18 @@ pub(crate) fn publish_tracked_set_for_resolution(
     publish_tracked_set_with_damage_delivery(state, producer, input, None);
 }
 
+/// CR 608.2c: an instruction that does not happen affects nothing, so a following
+/// "those cards" binds an empty set, never an earlier resolution's.
+fn publish_unperformed_instruction_tracked_set(state: &mut GameState, skipped: &ResolvedAbility) {
+    if matches!(
+        tracked_set_publication_mode(skipped),
+        TrackedSetPublicationMode::Normal
+    ) && resolution_next_needs_tracked_set(state, skipped)
+    {
+        publish_tracked_set_with_causes(state, Vec::new());
+    }
+}
+
 fn publish_tracked_set_with_damage_delivery(
     state: &mut GameState,
     producer: &ResolvedAbility,
@@ -23955,6 +23968,35 @@ fn optional_instruction_is_infeasible(
 ) -> bool {
     match &ability.effect {
         Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
+        // CR 608.2d + CR 800.4a: exiling from an empty library is impossible, and a
+        // departed player's library left the game with them.
+        Effect::ExileTop { player, .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            resolve_player_for_context_ref(state, effective.as_ref(), player)
+                .is_none_or(|p| state.library_of(p).is_empty())
+        }
+        // CR 701.17b: the player given the choice can't choose to mill past their
+        // library; a player another's choice instructs mills as many as possible.
+        Effect::Mill {
+            count,
+            target,
+            destination,
+            position,
+        } if mill::is_mill_move(*destination, position) => {
+            let effective = hydrate_event_context_targets(state, ability);
+            let Some(miller) = resolve_player_for_context_ref(state, effective.as_ref(), target)
+            else {
+                return true;
+            };
+            let count = crate::game::quantity::resolve_quantity_with_targets(
+                state,
+                count,
+                effective.as_ref(),
+            )
+            .max(0) as usize;
+            optional_prompt_player(state, ability) == Some(miller)
+                && state.library_of(miller).len() < count
+        }
         Effect::BecomeCopy { .. } => {
             become_copy::linked_copy_is_infeasible(state, ability, pending)
         }
@@ -34202,6 +34244,7 @@ fn resolve_chain_body(
     }
     if let Some(ref condition) = ability.condition {
         if !evaluate_condition(condition, state, ability) {
+            publish_unperformed_instruction_tracked_set(state, ability);
             // CR 608.2c: A skipped return instruction has a settled empty
             // result. Publish before an independent following instruction can
             // read it. An alternative branch declaring this SAME instruction
@@ -34493,6 +34536,11 @@ fn resolve_chain_body(
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
+            // CR 608.2d: an exile from a library with no card is a declined option.
+            | Effect::ExileTop { .. }
+            // CR 701.17b: the resolver would mill the short library the player
+            // couldn't choose to mill.
+            | Effect::Mill { .. }
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
@@ -77073,7 +77121,16 @@ mod tests {
         sequential.sub_ability.as_mut().expect("sub").sub_link = SubAbilityLink::SequentialSibling;
         assert!(!optional_effect_is_infeasible(&state, &sequential));
 
-        // Unmodeled head: a mill may add cards to the later evidence pool.
+        // Unmodeled head: a mill may add cards to the later evidence pool. The library
+        // holds a card, so the mill itself can be chosen (CR 701.17b).
+        let mut state = state;
+        create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Library Card".to_string(),
+            Zone::Library,
+        );
         let mut mill_and_collect = ResolvedAbility::new(
             Effect::Mill {
                 count: QuantityExpr::Fixed { value: 1 },

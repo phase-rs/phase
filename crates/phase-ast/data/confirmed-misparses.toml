@@ -602,7 +602,6 @@ face = [
   { key = "every last vestige shall rot", class = "wrong_count", clauses = ["If you do, put each nonland permanent target player controls with mana value X or less on the bottom of its owner's library."] },
   { key = "exclusion ritual", class = "dropped_qualifier", clauses = ["Players can't cast spells with the same name as the exiled card."] },
   { key = "exhaustion", class = "wrong_duration", clauses = ["Creatures and lands target opponent controls don't untap during their next untap step."] },
-  { key = "expedited inheritance", class = "wrong_player", clauses = ["Whenever a creature is dealt damage, its controller may exile that many cards from the top of their library.", "They may play those cards until the end of their next turn."] },
   { key = "experimental augury", class = "dropped_qualifier", clauses = ["Put one of them into your hand and the rest on the bottom of your library in any order."] },
   { key = "experimental frenzy", class = "missing_effect", clauses = ["You can't play lands or cast spells from your hand."] },
   { key = "experimental lab", class = "wrong_object", clauses = ["then put two +1/+1 counters and a trample counter on that creature."] },

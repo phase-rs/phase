@@ -22165,6 +22165,121 @@ fn active_voice_damage_trigger_possessive_binds_recipient_controller() {
     }
 }
 
+/// CR 120.1 + CR 109.4: in a passive "X is dealt damage" trigger, the
+/// controller anaphor names the damaged creature's controller.
+#[test]
+fn passive_voice_damage_trigger_possessive_binds_recipient_controller() {
+    let cases: [(&str, &str); 6] = [
+        (
+            "Repercussion",
+            "Whenever a creature is dealt damage, this enchantment deals that much damage to that creature's controller.",
+        ),
+        (
+            "Binding Agony",
+            "Whenever enchanted creature is dealt damage, this Aura deals that much damage to that creature's controller.",
+        ),
+        (
+            "Druid's Call",
+            "Whenever enchanted creature is dealt damage, its controller creates that many 1/1 green Squirrel creature tokens.",
+        ),
+        (
+            "Expedited Inheritance",
+            "Whenever a creature is dealt damage, its controller may exile that many cards from the top of their library. They may play those cards until the end of their next turn.",
+        ),
+        (
+            "Ragged Veins",
+            "Whenever enchanted creature is dealt damage, its controller loses that much life.",
+        ),
+        (
+            "Spiteful Shadows",
+            "Whenever enchanted creature is dealt damage, it deals that much damage to its controller.",
+        ),
+    ];
+
+    for (name, text) in cases {
+        let def = parse_trigger_line(text, name);
+        assert_eq!(def.mode, TriggerMode::DamageReceived, "{name}");
+        let json = serde_json::to_string(&def).expect("trigger serializes");
+        assert!(
+            json.contains("EventTargetController"),
+            "{name}: expected EventTargetController, got: {json}"
+        );
+        assert!(
+            !json.contains("ParentTargetController") && !json.contains("TriggeringSpellController"),
+            "{name}: no dealer-derived controller ref may survive, got: {json}"
+        );
+    }
+
+    let def = parse_trigger_line(cases[3].1, cases[3].0);
+    let execute = def.execute.as_deref().expect("execute");
+    assert!(execute.optional, "Expedited Inheritance's exile is a may");
+    assert_eq!(
+        execute.optional_player,
+        Some(TargetFilter::EventTargetController)
+    );
+    let grant = execute.sub_ability.as_deref().expect("play grant");
+    assert!(
+        matches!(
+            grant.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                grantee: PermissionGrantee::ObjectExiler,
+                ..
+            }
+        ),
+        "the play grant follows the exiler, got {:?}",
+        grant.effect
+    );
+
+    let def = parse_trigger_line(cases[5].1, cases[5].0);
+    let execute = def.execute.as_deref().expect("execute");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::DealDamage {
+                damage_source: Some(DamageSource::EventTarget),
+                ..
+            }
+        ),
+        "Spiteful Shadows' damaged creature stays the damage source, got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 120.1: in "a source deals damage to this creature", "that source's
+/// controller" stays the dealer's controller.
+#[test]
+fn source_deals_damage_to_self_keeps_dealer_controller() {
+    let cases: [(&str, &str); 4] = [
+        (
+            "Belltower Sphinx",
+            "Whenever a source deals damage to this creature, that source's controller mills that many cards.",
+        ),
+        (
+            "Crag Saurian",
+            "Whenever a source deals damage to this creature, that source's controller gains control of this creature.",
+        ),
+        (
+            "Phyrexian Obliterator",
+            "Whenever a source deals damage to this creature, that source's controller sacrifices that many permanents of their choice.",
+        ),
+        (
+            "Reaper of Sheoldred",
+            "Whenever a source deals damage to this creature, that source's controller gets a poison counter.",
+        ),
+    ];
+
+    for (name, text) in cases {
+        let def = parse_trigger_line(text, name);
+        assert_eq!(def.mode, TriggerMode::DamageReceived, "{name}");
+        assert_eq!(def.valid_card, Some(TargetFilter::SelfRef), "{name}");
+        let json = serde_json::to_string(&def).expect("trigger serializes");
+        assert!(
+            json.contains("ParentTargetController") && !json.contains("EventTargetController"),
+            "{name}: that source's controller is the dealer's, got: {json}"
+        );
+    }
+}
+
 /// CR 115.1d + CR 120.1 + CR 608.2c: an OPTIONAL object target does not
 /// suppress the possessive rebind.
 ///
