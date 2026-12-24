@@ -12,7 +12,7 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::multispace0;
-use nom::combinator::value;
+use nom::combinator::{opt, value};
 use nom::sequence::preceded;
 use nom::Parser;
 
@@ -26,6 +26,7 @@ use crate::parser::oracle_ir::effect_chain::{
 };
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_nom::primitives as nom_primitives;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_variant_name, AbilityCondition, AbilityCost,
@@ -35,7 +36,7 @@ use crate::types::ability::{
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
     QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
-    TargetFilter, TypeFilter, TypedFilter,
+    TargetChoiceTiming, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -102,11 +103,11 @@ use super::{
     rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
     release_iteration_destination, resolve_difference_anaphor_in_ability,
     retarget_counter_additional_cost_to_target, rewrite_delayed_singular_recall_to_self,
-    rewrite_grant_parent_to_filter, rewrite_parent_targets_to_tracked_set,
-    rewrite_plural_library_recall_to_tracked_set, rewrite_rounding_mode,
-    rewrite_singular_battlefield_recall_to_self, rewrite_that_type_mana_instead,
-    scan_contains_phrase, singular_battlefield_recall, stamp_delayed_returns,
-    starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
+    rewrite_filter_parent_to_exiled_tracked_set, rewrite_grant_parent_to_filter,
+    rewrite_parent_targets_to_tracked_set, rewrite_plural_library_recall_to_tracked_set,
+    rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
+    rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
+    stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
     starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
     try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
     PrintedColorCarrierScope,
@@ -2080,6 +2081,33 @@ fn declares_published_object_target(effect: &Effect) -> bool {
         && effect
             .target_filter()
             .is_some_and(|filter| !filter.is_context_ref() && !matches!(filter, TargetFilter::Any))
+}
+
+/// CR 115.10a + CR 608.2d: an exile whose object is chosen while the effect is
+/// applied, so no declared target carries the chosen object to later clauses.
+fn is_resolution_exile_pick(def: &AbilityDefinition) -> bool {
+    def.target_choice_timing == TargetChoiceTiming::Resolution
+        && matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+}
+
+/// Whether the first "counter(s) on ..." recipient printed in the clause is a
+/// bare object pronoun, as opposed to "that creature".
+fn counter_recipient_is_object_pronoun(clause_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(clause_lower, |i| {
+        preceded(
+            alt((tag("counters on "), tag("counter on "))),
+            opt(nom_primitives::parse_object_recipient_pronoun),
+        )
+        .parse(i)
+    })
+    .flatten()
+    .is_some()
 }
 
 /// CR 207.2c + CR 608.2c: the "each other `<X>` that shares a color with it"
@@ -4918,6 +4946,24 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 {
                     for current in &mut current_defs {
                         rewrite_grant_parent_to_filter(&mut current.effect, &filter);
+                    }
+                }
+            }
+
+            // CR 400.7j + CR 608.2c: in "exile a card from your hand and put a counter on
+            // it", "it" is the card this effect just exiled. The pick was not a target
+            // (CR 115.10a), so read it from the chain's exiled set. A sentence break or
+            // "that creature" keeps its own referent.
+            if defs.last().is_some_and(is_resolution_exile_pick)
+                && counter_recipient_is_object_pronoun(&source_text_lower)
+            {
+                for current in &mut current_defs {
+                    if current.sub_link == SubAbilityLink::ContinuationStep
+                        && current.condition.is_none()
+                    {
+                        if let Effect::PutCounter { target, .. } = &mut *current.effect {
+                            rewrite_filter_parent_to_exiled_tracked_set(target);
+                        }
                     }
                 }
             }
