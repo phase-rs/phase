@@ -15,6 +15,8 @@ interface Frame {
   copy: Box | null;
   /** The new entry's box while the stack paints it. */
   entry: Box | null;
+  /** The new entry's box whether or not the copy still hides it. */
+  place: Box | null;
   /** The permanent's box while the board paints it. */
   source: Box | null;
 }
@@ -34,6 +36,7 @@ async function recordFrames(page: Page) {
         at,
         copy: box(document.querySelector('[data-board-card-flight="activation-copy"]')),
         entry: box(document.querySelector("[data-stack-entry]")),
+        place: document.querySelector("[data-stack-entry]")?.getBoundingClientRect().toJSON() ?? null,
         source: box(permanent),
       });
       requestAnimationFrame(sample);
@@ -92,6 +95,14 @@ for (const cardAnimationStyle of ["classic", "webgl"]) {
     expect(Math.hypot(flying[0].copy!.left - source.left, flying[0].copy!.top - source.top), "it left from the creature")
       .toBeLessThan(Math.hypot(frames.at(-1)!.entry!.left - source.left, frames.at(-1)!.entry!.top - source.top) / 2);
     expectSameBox(flying.at(-1)!.copy!, frames.at(-1)!.entry!, 8);
+    // The stack is still sliding in when the flight's 264 ms are up: a copy that stays on is on its
+    // entry in each frame, not where the entry was at first. It reads the box of the frame before.
+    const landed = frames.flatMap((frame, i) => frame.copy && frame.at >= flying[0].at + 264 ? [i] : []);
+    expect(landed.length, "the copy stayed for the stack to stop").toBeGreaterThan(0);
+    for (const i of landed) {
+      const off = Math.min(...[frames[i], frames[i - 1]].map((frame) => Math.abs(frames[i].copy!.left - frame.place!.left)));
+      expect(off, "the copy moved with its entry").toBeLessThanOrEqual(8);
+    }
     expect(flying.every((frame) => frame.entry === null), "the entry shows only once its copy lands").toBe(true);
     // It tilts as it taps for the cost, so its centre is what stays.
     const centre = (box: Box) => ({ x: box.left + box.width / 2, y: box.top + box.height / 2 });
