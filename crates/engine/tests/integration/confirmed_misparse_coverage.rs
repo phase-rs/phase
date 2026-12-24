@@ -788,8 +788,8 @@ fn sand_scout_stale_census_row_is_retired() {
 const FACE_YOURSELF_KEY: &str = "face yourself";
 
 /// Face Yourself is not in the committed fixture, so build its face through the
-/// production MTGJSON -> Oracle path from its verbatim Oracle text and printed
-/// type line ({5}{R}{R} Sorcery).
+/// production MTGJSON -> Oracle path from its verbatim Oracle text, printed
+/// mana cost ({5}{R}{R}) and type line (Sorcery).
 fn face_yourself_face() -> CardFace {
     use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
     let card = AtomicCard {
