@@ -63,7 +63,8 @@ pub struct LandPlayFacts {
     /// Hand and command-zone sources castable at empty-stack priority.
     pub enabled_now: Vec<ObjectId>,
     /// How many other forecastable hand lands would then enter tapped. None
-    /// when this land's own later entry can't be forecast.
+    /// when the outlook after another forecast play can't tell how this land
+    /// would enter.
     pub tapped_left_behind: Option<u8>,
 }
 
