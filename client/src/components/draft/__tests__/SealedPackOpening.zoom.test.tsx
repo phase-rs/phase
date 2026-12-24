@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MotionGlobalConfig } from "framer-motion";
 
 import { SealedPackOpening } from "../SealedPackOpening";
 import type { DraftCardInstance, DraftPlayerView } from "../../../adapter/draft-adapter";
@@ -60,11 +61,14 @@ const mouse = { pointerType: "mouse" };
 describe("SealedPackOpening zoom", () => {
   beforeEach(() => {
     usePreferencesStore.setState({ draftCardPreviewMode: "follow" });
+    MotionGlobalConfig.skipAnimations = true;
   });
 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+    MotionGlobalConfig.skipAnimations = false;
   });
 
   it("zooms the flipped side of a pull, in the pull's printing", async () => {
@@ -105,6 +109,8 @@ describe("SealedPackOpening zoom", () => {
   });
 
   it("keeps the zoom when the pointer moves onto it, and closes it when the pointer leaves both", async () => {
+    // A narrow window, where the zoom's picture lies over the pulls and takes the pointer.
+    vi.stubGlobal("innerWidth", 800);
     const tile = await openPack();
     fireEvent.pointerEnter(tile, mouse);
     await waitFor(() => expect(zoomSrc()).not.toBeNull());
@@ -112,6 +118,8 @@ describe("SealedPackOpening zoom", () => {
 
     fireEvent.pointerLeave(tile, { ...mouse, relatedTarget: picture });
     fireEvent.pointerMove(picture, mouse);
+    // A closing zoom stays in the DOM until its exit ends, so wait that out.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
     expect(zoom()).not.toBeNull();
 
     fireEvent.pointerMove(document.body, mouse);
