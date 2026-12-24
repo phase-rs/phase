@@ -1266,6 +1266,7 @@ mod tests {
                 visibility,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
         let history = vec![
             entry("Player 1 attacks", LogVisibility::Public),
@@ -1326,6 +1327,7 @@ mod tests {
                 visibility,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
 
         let history = vec![
@@ -1408,6 +1410,7 @@ mod tests {
                 visibility: LogVisibility::Public,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         };
 
         let history = vec![entry(vec![
@@ -1537,6 +1540,7 @@ mod tests {
                 visibility: LogVisibility::Public,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         }];
 
         let request = build_game_decision_prompt(
@@ -1685,6 +1689,7 @@ mod tests {
                             importance: LogImportance::Essential,
                             ..LogPresentation::default()
                         },
+                        token_image_ref: None,
                     })
                 })
                 .collect()
@@ -5078,6 +5083,7 @@ mod tests {
                 importance: LogImportance::Essential,
                 ..LogPresentation::default()
             },
+            token_image_ref: None,
         }
     }
 
