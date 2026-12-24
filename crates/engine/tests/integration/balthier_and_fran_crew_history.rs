@@ -991,6 +991,9 @@ fn luxurious_locomotive_ignores_another_vehicles_crewers() {
 }
 
 /// `relation` picks the side of the ledger the source sits on.
+/// No printed card counts the Vehicles a creature crewed; the nearest is
+/// Balthier and Fran ("Whenever a Vehicle crewed by Balthier and Fran this
+/// turn attacks, …").
 #[test]
 fn crew_history_count_reads_its_side_of_the_ledger() {
     let mut s = GameScenario::new();
@@ -1160,8 +1163,8 @@ fn luxurious_locomotive_count_reads_the_crew_ledger() {
 
 /// Crew-history counts the ledger lift does not cover stay honest gaps: a
 /// filtered crewer type, an unrouted "the number of" wording, and the
-/// crewed-by side. The texts edit the nearest printed cards (Luxurious
-/// Locomotive; Balthier and Fran).
+/// crewed-by side. No printed card carries these shapes; the texts edit the
+/// nearest printed cards (Luxurious Locomotive; Balthier and Fran).
 #[test]
 fn crew_history_counts_outside_the_lift_fail_closed() {
     let balthier = engine::parser::oracle::parse_oracle_text(

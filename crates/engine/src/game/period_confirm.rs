@@ -5926,6 +5926,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::ZoneCardCount { .. }
         | Q::TargetZoneCardCount { .. }
         | Q::CardsExiledBySource { .. }
+        | Q::CrewHistoryCount { .. }
         | Q::DeployedBossCount
         | Q::Devotion { .. }
         | Q::UnspentMana { .. }
@@ -6008,7 +6009,6 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::AdditionalCostPaymentCount
         | Q::AdditionalCostPaymentCountFor { .. }
         | Q::ConvokedCreatureCount
-        | Q::CrewHistoryCount { .. }
         | Q::TimesCostPaidThisResolution
         | Q::ManaSpentToCast { .. }
         | Q::ColorsInCommandersColorIdentity
@@ -9938,6 +9938,16 @@ mod tests {
         let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
         let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
         assert!(crossing_explains(&[five], &[six]));
+    }
+
+    /// CR 702.122c: each crew payment adds to this turn's crew ledger, so its count is a tally.
+    #[test]
+    fn in_class_reads_crew_history_count_on_both_sides() {
+        use crate::types::ability::{CrewRelation, QuantityRef};
+
+        for relation in [CrewRelation::CrewedSource, CrewRelation::CrewedBySource] {
+            assert!(in_class(&QuantityRef::CrewHistoryCount { relation }));
+        }
     }
 
     /// CR 500.1 + CR 514.2 + CR 603.4: `DamageDealtThisTurn` is in-class only for
