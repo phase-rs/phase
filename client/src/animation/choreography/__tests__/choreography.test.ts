@@ -1084,11 +1084,11 @@ describe("a combat pair's returning hit", () => {
       expect(calls).toEqual(["particles.playerDamage", "landDamageHit:2:true"]);
     });
 
-    it("shows the number of the half of an exchange that got through", () => {
+    it("shows the number of the half of an exchange that got through, and shakes for it", () => {
       const { calls } = present(() => boardObjectElement(), [caught(strike(X, Y)), strike(Y, X)]);
       slams.impact!();
       expect(shields()).toEqual([[3, 0]]);
-      expect(calls).toEqual(["float:-3:#ef4444"]);
+      expect(calls).toEqual(["landDamageHit:3:false"]);
     });
 
     it("shields at once, with a streak, a spell that nothing shows on its way", () => {

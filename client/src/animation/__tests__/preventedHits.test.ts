@@ -57,8 +57,14 @@ describe("prevented hits", () => {
     expect(hitsOf([prevented(ME, [[1, 4]]), prevented(ME, [[1, 2]])])).toEqual([[[1, 0, 6]]]);
   });
 
+  it("are one swing when the first shield also did something before the second reported", () => {
+    const gained: GameEvent = { type: "LifeChanged", data: { player_id: 0, amount: 4 } };
+    expect(hitsOf([prevented(ME, [[1, 4]]), gained, prevented(ME, [[1, 1]])]).flat()).toEqual([[1, 0, 5]]);
+  });
+
   it("swing once in each damage step of a double striker", () => {
     const pass: GameEvent = { type: "PriorityPassed", data: { player_id: 0 } };
+    expect(hitsOf([dealt(1, ME, 1), pass, prevented(ME, [[1, 1]])])).toEqual([[[1, 1, undefined]], [[1, 0, 1]]]);
     expect(hitsOf([prevented(ME, [[1, 1]]), pass, prevented(ME, [[1, 1]])])).toEqual([[[1, 0, 1]], [[1, 0, 1]]]);
     // The shield ran out: the second hit is dealt in full.
     expect(hitsOf([prevented(ME, [[1, 1]]), pass, dealt(1, ME, 1)])).toEqual([[[1, 0, 1]], [[1, 1, undefined]]]);
@@ -72,6 +78,24 @@ describe("prevented hits", () => {
     expect(steps[0].effects[0]).toMatchObject({
       event: { type: "GroupedDamageFlurry", data: { total_damage: 0, hit_count: 12 } },
       prevented: 24,
+    });
+  });
+
+  it("join the flurry of the attackers that got through, counted together", () => {
+    // Ten 1/1s were dealt and one 3-point hit partly; the engine reports the total before what was prevented.
+    const through = Array.from({ length: 10 }, (_, id) => id + 1);
+    const total: GameEvent = {
+      type: "CombatDamageDealtToPlayer",
+      data: { player_id: 0, source_amounts: [...through.map((id): [number, number] => [id, 1]), [11, 2]], total_damage: 12 },
+    };
+    const steps = normalizeEvents([
+      ...through.map((id) => dealt(id, ME, 1)), dealt(11, ME, 2), total, prevented(ME, [[11, 1], [12, 1], [13, 1]]),
+    ]);
+
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects[0]).toMatchObject({
+      event: { type: "GroupedDamageFlurry", data: { source_ids: [...through, 11, 12, 13], total_damage: 12, hit_count: 13 } },
+      prevented: 3,
     });
   });
 

@@ -61,7 +61,7 @@ const presentCombatDamage: Choreography = (effect, context) => {
   // Every presentation reports through the step's once-only landing, so changes waiting on this hit are released.
   const land = landings.registerHit(effect, () => {
     if (signal?.aborted || (targetNode && !targetNode.isConnected)) return;
-    if (paired) { cue(); return; }
+    if (landings.followsShake(lead)) { cue(); return; }
     shield();
     if (!hurts) return;
     knockBack();

@@ -314,6 +314,9 @@ class AudioManager {
     for (const effect of effects) {
       if (effect.displayOnly) continue;
       const { event } = effect;
+      // A hit that was prevented in full still plays, but hurts nothing.
+      if ((event.type === "DamageDealt" && event.data.amount === 0)
+          || (event.type === "GroupedDamageFlurry" && event.data.total_damage === 0)) continue;
       if (effect.drawSound || event.type === "CardDrawn") {
         if (scheduleDraw) scheduleDraw(effect.drawFlight?.delayMs ?? 0);
         else draws++;

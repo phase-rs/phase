@@ -9,8 +9,9 @@ const shown = new WeakMap<readonly StepEffect[], TargetRef[]>();
 
 /**
  * A prevention whose hits the engine did not name (an older host): one shield
- * per protected creature or player, holding the total, with a streak from each
- * source. Named hits play as attacks instead (`withPreventedHits`).
+ * per protected creature or player, holding the total. It draws no streak: the
+ * event's source may be what prevented the damage. Named hits play as attacks
+ * instead (`withPreventedHits`).
  */
 export const presentDamagePrevented: Choreography = ({ event }, context) => {
   if (event.type !== "DamagePrevented" || !(context.pace > 0)) return;
@@ -25,6 +26,5 @@ export const presentDamagePrevented: Choreography = ({ event }, context) => {
     context,
     target,
     all.reduce((total, { amount }) => total + amount, 0),
-    all.map(({ source_id }) => source_id),
   );
 };

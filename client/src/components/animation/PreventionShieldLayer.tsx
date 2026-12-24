@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import type { ObjectId } from "../../adapter/types.ts";
 import type { Point } from "../../animation/presenters/types.ts";
-import { travellingCard } from "./CardSlamAnimation.tsx";
+import { paintedSwing, travellingCard } from "./CardSlamAnimation.tsx";
 import { permanentSurface } from "./cardVfx/cardAnchors.ts";
 import { PREVENTION_SHIELD_MS, PREVENTION_STREAK_MS, usePreventionCues, type PreventionCue } from "../../animation/preventionCues.ts";
 
@@ -12,8 +12,15 @@ import { PREVENTION_SHIELD_MS, PREVENTION_STREAK_MS, usePreventionCues, type Pre
 function cardCentre(id: ObjectId): Point | null {
   const flying = travellingCard(id);
   if (flying) return { x: flying.x, y: flying.y };
-  const box = permanentSurface(id)?.getBoundingClientRect();
+  const card = permanentSurface(id);
+  const box = card && paintedSwing(card).getBoundingClientRect();
   return box && box.width > 0 ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+}
+
+/** The top of a player's shield: under their plate, or above it when it would leave the screen there. */
+function playerShieldTop({ at, size }: PreventionCue, height: number): number {
+  const under = at.y + size * 0.45;
+  return under + height <= window.innerHeight ? under : at.y - size * 0.45 - height;
 }
 
 const SHIELD = "M50 4 92 18v32c0 28-19 45-42 54C27 95 8 78 8 50V18z";
@@ -45,7 +52,7 @@ function Shield({ cue }: { cue: PreventionCue }) {
   }, [at, on]);
 
   const height = cue.size * 1.08;
-  const top = cue.underBar ? cue.at.y + cue.size * 0.45 : cue.at.y + (cue.drop ?? 0) - height / 2;
+  const top = cue.underBar ? playerShieldTop(cue, height) : cue.at.y + (cue.drop ?? 0) - height / 2;
   const centre = { x: cue.at.x, y: top + height / 2 };
   return (
     <>

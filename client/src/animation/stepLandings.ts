@@ -100,6 +100,11 @@ export class StepLandings {
     return Math.max(...hits.map(({ event }) => event.type === "DamageDealt" ? event.data.amount : 0));
   }
 
+  /** Whether this half shows only its number: the exchange shakes once, with its lead, unless that was prevented in full. */
+  followsShake(lead: StepEffect | undefined): boolean {
+    return lead?.event.type === "DamageDealt" && lead.event.data.amount > 0;
+  }
+
   isPending(effect: StepEffect): boolean {
     return !this.closed && this.hits.get(effect)?.landed === false;
   }

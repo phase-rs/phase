@@ -286,8 +286,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
           audioManager.playSfx("DamageDealt");
           return;
         }
-        if (lead) {
-          // The exchange shakes once, with its lead.
+        if (landings.followsShake(lead)) {
           audioManager.playSfx("DamageDealt");
           context.classic.spawnFloat(position, -event.data.amount, "#ef4444");
           return;

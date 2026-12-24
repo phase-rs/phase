@@ -582,9 +582,6 @@ function findAggregateReplacements(
     if (event.type !== "CombatDamageDealtToPlayer") continue;
 
     const sourceAmounts = (event.data.source_amounts ?? []).filter(([, amount]) => amount > 0);
-    if (sourceAmounts.length < GROUPED_COMBAT_DAMAGE_THRESHOLD) continue;
-
-    const playerId = event.data.player_id;
     const expectedAmounts = sourceAmountMap(sourceAmounts);
     const matchedDamageIndices = new Set<number>();
     const matchedLifeIndices = new Set<number>();
@@ -593,6 +590,15 @@ function findAggregateReplacements(
     const previousAggregateIndex = aggregateIndices[runStartPosition - 1] ?? -1;
     const segmentStart = previousAggregateIndex + 1;
     const segmentEnd = aggregateIndex - 1;
+    const playerId = event.data.player_id;
+    // Hits of 0 were prevented (`withPreventedHits`): their attackers belong to the same swarm.
+    const stopped: DamageIndexEntry[] = [];
+    for (let index = segmentStart; index <= segmentEnd; index++) {
+      const hit = events[index];
+      if (isCombatPlayerDamage(hit, playerId) && hit.data.amount === 0) stopped.push({ index, event: hit });
+    }
+    if (sourceAmounts.length === 0 || sourceAmounts.length + stopped.length < GROUPED_COMBAT_DAMAGE_THRESHOLD) continue;
+
     const damageIndex = buildCombatDamageIndex(events, segmentStart, segmentEnd);
 
     for (const [sourceId, amount] of expectedAmounts) {
@@ -628,18 +634,21 @@ function findAggregateReplacements(
       continue;
     }
 
-    const skipIndices = new Set<number>([aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices]);
+    const skipIndices = new Set<number>([
+      aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices, ...stopped.map(({ index }) => index),
+    ]);
+    const sourceIds = [...expectedAmounts.keys(), ...stopped.map(({ event: hit }) => hit.data.source_id)];
     replacements.push({
       aggregateIndex,
-      sourceIds: new Set(expectedAmounts.keys()),
+      sourceIds: new Set(sourceIds),
       maxMatchedDamageIndex: Math.max(...matchedDamageIndices),
       skipIndices,
       steps: [
         buildGroupedStep(
           playerId,
-          [...expectedAmounts.keys()],
+          sourceIds,
           event.data.total_damage,
-          sourceAmounts.length,
+          sourceAmounts.length + stopped.length,
           consumedLifeChanges,
           duration,
         ),

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { PREVENTION_SHIELD_MS, usePreventionCues } from "../../../animation/preventionCues.ts";
+import * as slams from "../CardSlamAnimation.tsx";
 import { PreventionShieldLayer } from "../PreventionShieldLayer.tsx";
 
 beforeEach(() => {
@@ -23,6 +24,40 @@ describe("PreventionShieldLayer", () => {
 
     act(() => vi.advanceTimersByTime(PREVENTION_SHIELD_MS));
     expect(screen.queryByText("3")).not.toBeInTheDocument();
+  });
+
+  it("hangs a player's shield under their plate, or above it at the bottom of the screen", () => {
+    const { container } = render(<PreventionShieldLayer />);
+    const boxAt = (y: number) => {
+      act(() => usePreventionCues.setState({ cues: [{ id: y, at: { x: 200, y }, underBar: true, amount: 3, froms: [], size: 76, speed: 1 }] }));
+      const { top, height } = container.querySelector<HTMLElement>("[data-prevention-shield]")!.style;
+      return [parseFloat(top), parseFloat(top) + parseFloat(height)];
+    };
+    expect(boxAt(100)[0]).toBeGreaterThan(100);
+    // The viewer's own bar sits on the screen's edge.
+    const bar = window.innerHeight - 17;
+    expect(boxAt(bar)[1]).toBeLessThan(bar);
+  });
+
+  it("follows the copy that swings for a card lifted out of a scrolling row", () => {
+    const at = (left: number) => () => new DOMRect(left, 200, 80, 60);
+    const card = document.createElement("div");
+    card.setAttribute("data-permanent-card", "8");
+    Object.defineProperty(card, "offsetWidth", { value: 80 });
+    card.getBoundingClientRect = at(100);
+    const copy = document.createElement("div");
+    copy.getBoundingClientRect = at(300);
+    document.body.append(card);
+    const painted = vi.spyOn(slams, "paintedSwing").mockReturnValue(copy);
+    try {
+      const { container } = render(<PreventionShieldLayer />);
+      act(() => usePreventionCues.getState().show({ at: { x: 140, y: 230 }, on: 8, underBar: false, amount: 3, froms: [], size: 60, speed: 1 }));
+      expect(container.querySelector("[data-prevention-shield]")!.parentElement!.style.transform).toBe("translate(200px, 0px)");
+      expect(painted).toHaveBeenCalledWith(card);
+    } finally {
+      painted.mockRestore();
+      card.remove();
+    }
   });
 
   it("stays on its card while the card swings, and where the card was last once it is gone", () => {

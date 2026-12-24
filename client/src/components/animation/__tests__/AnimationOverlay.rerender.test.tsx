@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { director } from "../../../animation/director.ts";
+import { usePreventionCues } from "../../../animation/preventionCues.ts";
 import { CARD_SLAM_FLIGHT_MS } from "../../../animation/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
@@ -366,6 +367,7 @@ describe("settled P/T mounted one-shot ownership", () => {
       act(() => enqueue(growth()));
       expect(handles).toHaveLength(2);
       if (reason === "clearDrained") act(() => vi.advanceTimersByTime(150));
+      usePreventionCues.getState().show({ at: { x: 0, y: 0 }, underBar: false, amount: 1, froms: [], size: 40, speed: 1 });
       act(() => {
         switch (reason) {
           case "clearActive": case "clearDrained": useAnimationStore.getState().clearQueue(); break;
@@ -387,6 +389,7 @@ describe("settled P/T mounted one-shot ownership", () => {
       expect(handles[0].animation.cancel).toHaveBeenCalledTimes(1);
       expect(handles[1].animation.cancel).toHaveBeenCalledTimes(1);
       expect(document.querySelector("[data-pt-float]")).toBeNull();
+      expect(usePreventionCues.getState().cues).toEqual([]);
       if (reason !== "unmount") {
         act(() => { useAnimationStore.getState().clearQueue(); enqueue(growth()); });
         expect(handles).toHaveLength(4);

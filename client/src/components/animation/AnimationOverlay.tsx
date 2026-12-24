@@ -20,6 +20,7 @@ import { clearCardLandings } from "../../animation/cardLanding.ts";
 import { clearReleaseOrigins } from "../../animation/releaseOrigin.ts";
 import { boardFlightTimingAtLaunch, stackSlideWaitMs } from "../../animation/boardMotion.ts";
 import { holdFlightVeil } from "../../animation/presenters/flightVeilHold.ts";
+import { usePreventionCues } from "../../animation/preventionCues.ts";
 import { cancelTargetsIllegalHolds, clearTargetsIllegalCues, cutTargetsIllegalAnnouncements, targetsIllegalHoldFor, type TargetsIllegalHold } from "../../animation/targetsIllegalCues.ts";
 import { presentEffect } from "../../animation/choreography/index.ts";
 import { createClassicPresenter, nextDeathCloneId } from "../../animation/presenters/classic.ts";
@@ -526,6 +527,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
       clearTargetsIllegalCues();
+      usePreventionCues.getState().clear();
       cancelCardSlams();
       clearCardLandings();
       clearReleaseOrigins();
