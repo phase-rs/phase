@@ -14161,6 +14161,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             },
         )
         .unless_pay(UnlessPayModifier {
+            kind: Default::default(),
             cost,
             payer: TargetFilter::Controller,
         })
@@ -20851,6 +20852,7 @@ mod typed_carrier_tests {
             .as_deref_mut()
             .expect("copy consumer");
         consumer.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },

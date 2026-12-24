@@ -5,7 +5,10 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
-use crate::parser::oracle_target::{filter_prop_names_non_battlefield_zone, is_object_host_filter};
+use crate::parser::oracle_target::{
+    attachment_kinds_filter_prop, filter_prop_names_non_battlefield_zone, is_object_host_filter,
+    parse_attachment_kind_disjunction,
+};
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{BlockPairDirection, PlayerScope};
@@ -5806,15 +5809,14 @@ pub(crate) fn strip_with_qualifier_prefix(text: &str) -> Option<(Vec<FilterProp>
 pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<TargetFilter> {
     let lower = subject.to_lowercase();
     let tp = TextPair::new(subject, &lower);
+    // CR 301.5f: the singular "equipped creature" refers to this source's host.
     if tp.lower == "equipped creature" {
         return Some(TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::EquippedBy]),
         ));
     }
-    if tp.lower == "equipped creatures you control" {
-        return Some(attachment_creatures_you_control_filter(
-            AttachmentKind::Equipment,
-        ));
+    if let Some(filter) = parse_controlled_attachment_subject(tp.lower) {
+        return Some(filter);
     }
 
     let controlled_patterns = [
@@ -5927,35 +5929,37 @@ pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     ))
 }
 
-pub(crate) fn parse_attachment_creatures_you_control_descriptor(
-    descriptor: &str,
-) -> Option<TargetFilter> {
-    // CR 303.4b + CR 301.5a: plural/global "enchanted/equipped creatures you
-    // control" is not source-relative. It means creatures with a qualifying
-    // Aura/Equipment attached, unlike Aura/Equipment text such as "Enchanted
-    // creature gets ..." where `EnchantedBy`/`EquippedBy` intentionally points
-    // at the static ability's source.
-    let kind = if descriptor.eq_ignore_ascii_case("enchanted") {
-        AttachmentKind::Aura
-    } else if descriptor.eq_ignore_ascii_case("equipped") {
-        AttachmentKind::Equipment
-    } else {
-        return None;
-    };
+/// CR 301.5a + CR 303.4b: "equipped" and "enchanted" qualify the creature
+/// noun by the presence of an Equipment or Aura attached to it.
+fn parse_controlled_attachment_subject(lower: &str) -> Option<TargetFilter> {
+    let adjective = nom::combinator::verify(
+        parse_attachment_kind_disjunction,
+        |kinds: &[AttachmentKind]| kinds.len() == 1,
+    );
+    let noun = alt((
+        value(TypedFilter::creature(), tag("creatures")),
+        map_opt(nom_target::parse_type_filter_word, |ty| {
+            let TypeFilter::Subtype(name) = ty else {
+                return None;
+            };
+            // CR 205.3m: a creature type further restricts the eligible hosts.
+            crate::types::text_grammar::is_creature_subtype(&name)
+                .then(|| TypedFilter::creature().subtype(name))
+        }),
+    ));
+    let (_, (kinds, base)) = all_consuming((
+        terminated(adjective, space1),
+        terminated(noun, tag(" you control")),
+    ))
+    .parse(lower)
+    .ok()?;
 
-    Some(attachment_creatures_you_control_filter(kind))
-}
-
-pub(crate) fn attachment_creatures_you_control_filter(kind: AttachmentKind) -> TargetFilter {
-    TargetFilter::Typed(
-        TypedFilter::creature()
-            .controller(ControllerRef::You)
-            .properties(vec![FilterProp::HasAttachment {
-                kind,
-                controller: None,
-                exclude_source: crate::types::ability::SourceExclusion::Include,
-            }]),
-    )
+    // CR 109.5 + CR 301.5d + CR 303.4e: "you control" scopes the creature.
+    // The attachment can have a different controller.
+    Some(TargetFilter::Typed(
+        base.controller(ControllerRef::You)
+            .properties(vec![attachment_kinds_filter_prop(kinds, None)]),
+    ))
 }
 
 /// CR 903.3d: Parse "commander(s) [you control | your opponents control]"

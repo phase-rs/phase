@@ -704,10 +704,28 @@ for (const [end, seat, width, height] of [["source", 1, 1440, 900], ["target", 0
       const seat = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       const real = window.requestAnimationFrame.bind(window);
       const waiting: FrameRequestCallback[] = [];
+      // A frame that looks up the seat's own cards is one that waits for them to rest. It asks for itself again.
+      const looks = new Set<FrameRequestCallback>();
+      let running: FrameRequestCallback | undefined;
+      const content = seat.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col")!;
+      const query = content.querySelectorAll.bind(content);
+      content.querySelectorAll = (selector: string) => {
+        if (running && selector === "[data-permanent-card]") looks.add(running);
+        return query(selector);
+      };
       window.requestAnimationFrame = (frame) => {
-        if (!seat.querySelector(":scope > [data-seat-hold]") || !String(frame).includes("[data-permanent-card]")) return real(frame);
-        waiting.push(frame);
-        return 0;
+        if (seat.querySelector(":scope > [data-seat-hold]") && looks.has(frame)) {
+          waiting.push(frame);
+          return 0;
+        }
+        return real((time) => {
+          running = frame;
+          try {
+            frame(time);
+          } finally {
+            running = undefined;
+          }
+        });
       };
       (window as unknown as { goOn: () => void }).goOn = () => {
         window.requestAnimationFrame = real;

@@ -693,8 +693,9 @@ fn private_zone_pick_stash(
 /// isolated clone of the projection's flushed baseline. Shared by every
 /// resolution-time pick so a card the caster could not cast is never offered.
 /// A required additional cost with no payable non-mana part cannot be paid, so
-/// the cast is impossible and the card is not offered; mana affordability is
-/// left to payment.
+/// the cast is impossible and the card is not offered; nor is one cast for an
+/// alternative cost, or for free, whose total mana can't be paid at the lowest X it
+/// allows (`spell_face_legality`). A printed mana cost is left to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,
@@ -718,7 +719,8 @@ fn resolution_cast_is_possible(
 /// cast `card` right now, with the instruction's cap frozen as the cast will
 /// read it. Covers both free and paid (`FullCost`/`Alternative`) immediate
 /// casts; used by optional-effect feasibility probes and the paid single-card
-/// offer so an impossible cast is never offered.
+/// offer so an impossible cast is never offered. A free cast [`resolve`] makes now
+/// whatever the driver ([`free_cast_resolves_now`]) is judged as one made now.
 pub(crate) fn immediate_resolution_cast_is_possible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -726,8 +728,76 @@ pub(crate) fn immediate_resolution_cast_is_possible(
 ) -> bool {
     let mut stash = ability.clone();
     snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
+    if free_cast_resolves_now(ability, state.objects.get(&card)) {
+        if let Effect::CastFromZone { driver, .. } = &mut stash.effect {
+            *driver = crate::types::ability::CastFromZoneDriver::DuringResolution;
+        }
+    }
     let projection = crate::game::casting::ResolutionCastProjection::new(state);
     resolution_cast_is_possible(&projection, &stash, card)
+}
+
+/// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
+/// for a Play instruction, plays it) as the ability resolves: the `DuringResolution`
+/// driver, and any instruction with no duration for a card in a graveyard. The one
+/// routing authority of [`resolve`] and the optional-effect feasibility probe.
+fn free_cast_resolves_now(
+    ability: &ResolvedAbility,
+    object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    let Effect::CastFromZone {
+        without_paying_mana_cost: true,
+        alt_ability_cost: None,
+        driver,
+        duration,
+        mode,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    let driver_free_cast = driver.is_during_resolution()
+        && !(mode.is_play()
+            && object.map(resolution_play_route)
+                == Some(ResolutionPlayRoute::LingeringFaceElection));
+    let immediate_graveyard_free_cast =
+        duration.is_none() && object.is_some_and(|object| object.zone == Zone::Graveyard);
+    driver_free_cast || immediate_graveyard_free_cast
+}
+
+/// CR 608.2d + CR 118.9d: whether `ability` would have its single bound `card` cast for
+/// free now, and that cast can't be made: no legal target, a prohibition, or a total cost
+/// (Sphere of Resistance) the player can't pay. The free casts [`resolve`] makes another
+/// way answer `false`: a window or a private pick filters its own cards, and a copy
+/// already on the stack isn't cast through a permission.
+pub(crate) fn single_free_cast_is_impossible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+) -> bool {
+    let (Effect::CastFromZone { target, driver, .. }, Some(object)) =
+        (&ability.effect, state.objects.get(&card))
+    else {
+        return false;
+    };
+    let looked_at_pick = object.zone == Zone::Library && target.references_exiled_by_source();
+    free_cast_resolves_now(ability, Some(object))
+        && driver.window_bounds().is_none()
+        && cast_slot_group(ability).is_empty()
+        && !looked_at_pick
+        && !is_stack_spell_copy(state, card)
+        && !immediate_resolution_cast_is_possible(state, ability, card)
+}
+
+/// CR 310.12b + CR 608.2c: the card a self-referential instruction ("you may cast it")
+/// binds when it has no object target: the ability's source (Suspend, a defeated Siege).
+pub(crate) fn self_ref_card(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+) -> Option<ObjectId> {
+    (matches!(target, TargetFilter::SelfRef) && ability.self_ref_is_current(state))
+        .then_some(ability.source_id)
 }
 
 /// CR 607.2a + CR 608.2g: Offer one card of the source's linked exile for a
@@ -1188,11 +1258,8 @@ pub fn resolve(
     // Siege defeat and Suspend self-cast triggers), fall back to the source
     // directly so the card can be cast during resolution rather than silently
     // staying in exile.
-    if target_ids.is_empty()
-        && matches!(target_filter, TargetFilter::SelfRef)
-        && ability.self_ref_is_current(state)
-    {
-        target_ids = vec![ability.source_id];
+    if target_ids.is_empty() {
+        target_ids.extend(self_ref_card(state, ability, target_filter));
     }
 
     if target_ids.is_empty() {
@@ -1321,11 +1388,6 @@ pub fn resolve(
         .filter(|_| mode.is_play())
         .and_then(|id| state.objects.get(&id))
         .map(resolution_play_route);
-    let driver_free_cast = driver.is_during_resolution()
-        && without_paying
-        && alt_ability_cost.is_none()
-        && single_card.is_some()
-        && play_route != Some(ResolutionPlayRoute::LingeringFaceElection);
 
     // CR 608.2g: A targeted immediate free-cast of a card in a graveyard must
     // be driven DURING resolution — the controller chooses whether to cast as
@@ -1345,15 +1407,10 @@ pub fn resolve(
     //
     // `play_route` is never `LingeringFaceElection` here: this gate requires the
     // Graveyard, which `resolution_play_route` excludes from that route by
-    // construction.
-    let immediate_graveyard_free_cast = without_paying
-        && alt_ability_cost.is_none()
-        && duration.is_none()
-        && target_ids.len() == 1
-        && state
-            .objects
-            .get(&target_ids[0])
-            .is_some_and(|obj| obj.zone == Zone::Graveyard);
+    // construction. Both gates (`driver_free_cast` and `immediate_graveyard_free_cast`)
+    // live in `free_cast_resolves_now`.
+    let free_cast_now =
+        single_card.is_some_and(|id| free_cast_resolves_now(ability, state.objects.get(&id)));
 
     // CR 608.2g + CR 609.4b: paid during-resolution cast of a CHOSEN target. The
     // caster pays the real printed cost as the granting ability resolves; the mana
@@ -1577,7 +1634,7 @@ pub fn resolve(
         );
     }
 
-    if driver_free_cast || immediate_graveyard_free_cast {
+    if free_cast_now {
         // CR 608.2g: both gates require `alt_ability_cost.is_none()`, so the
         // pre-targeted free-cast path never carries a borrowed keyword cost —
         // The Face of Boe (alt=Some) reaches the hand-pick path instead.
@@ -4877,7 +4934,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(7);
             obj.keywords.push(Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: MC::zero(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5755,7 +5812,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(5);
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5783,7 +5840,7 @@ mod tests {
                         .properties(vec![
                             FilterProp::WithKeyword {
                                 value: Keyword::Suspend {
-                                    count: 0,
+                                    count: crate::types::keywords::SuspendCount::Fixed(0),
                                     cost: MC::zero(),
                                 },
                             },
