@@ -618,6 +618,61 @@ describe("StackTargetArcs", () => {
     expect(drawn()!.tip.x).toBeLessThan(160);
   });
 
+  /** A card with its name in a bar along its top. */
+  function named(id: string, box: DOMRect) {
+    const card = anchor("data-object-id", id, 0);
+    card.setAttribute("data-permanent-card", id);
+    card.getBoundingClientRect = () => box;
+    const name = document.createElement("div");
+    name.setAttribute("data-card-label", "name");
+    name.getBoundingClientRect = () => new DOMRect(box.x, box.y, box.width, 20);
+    card.append(name);
+    return card;
+  }
+  const maskPath = (index: number) => document.querySelectorAll("mask path")[index].getAttribute("d");
+
+  it("stays whole over the panel, whatever names lie hidden under it", () => {
+    anchor("data-stack-entry", "7", 500);
+    named("42", new DOMRect(100, 300, 100, 100));
+    named("43", new DOMRect(500, 95, 100, 100));
+    const panel = anchor("data-stack-panel", "", 0);
+    panel.getBoundingClientRect = () => new DOMRect(480, 90, 200, 300);
+    render(arcs(false));
+    settle();
+    expect(maskPath(1), "only the name in view").toBe("M100.0 300.0L200.0 300.0L200.0 320.0L100.0 320.0Z");
+    expect(maskPath(2), "the panel's own box").toBe("M480.0 90.0L680.0 90.0L680.0 390.0L480.0 390.0Z");
+  });
+
+  it("shows its head on the only strip of the target in view, though the name is there", () => {
+    anchor("data-stack-entry", "7", 500);
+    named("42", new DOMRect(100, 100, 100, 100));
+    const panel = anchor("data-stack-panel", "", 0);
+    panel.getBoundingClientRect = () => new DOMRect(50, 118, 600, 300);
+    render(arcs(false));
+    settle();
+    expect(drawn()!.tip.y).toBeLessThan(118);
+    expect(maskPath(1)).toBe("");
+  });
+
+  it("glides to another part of its target when the panel's edge passes", () => {
+    anchor("data-stack-entry", "7", 500);
+    const target = anchor("data-object-id", "42", 100);
+    target.getBoundingClientRect = () => new DOMRect(100, 100, 200, 100);
+    let left = 180;
+    const panel = anchor("data-stack-panel", "", 0);
+    panel.getBoundingClientRect = () => new DOMRect(left, 90, 60, 500);
+    render(arcs(false));
+    settle();
+    const before = drawn()!.tip.x;
+    expect(before).toBeLessThan(180);
+    left = 150;
+    act(() => { document.dispatchEvent(new Event("scroll")); vi.advanceTimersToNextFrame(); });
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(drawn()!.tip.x - before).toBeLessThan(60);
+    settle();
+    expect(drawn()!.tip.x).toBeGreaterThan(210);
+  });
+
   it("draws one arrow for each target, a player among them", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);

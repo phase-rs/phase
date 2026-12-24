@@ -11,6 +11,7 @@ import {
 import {
   boxOf,
   cardTipPoint,
+  contains,
   covers,
   chooseBow,
   cornersBetween,
@@ -112,6 +113,8 @@ interface Arrow {
   turned: boolean;
   /** The tip has yet to glide to another place on the same card or plate. */
   shifted: boolean;
+  /** Where on its target the tip belonged last, as shares of the target's size from its middle. */
+  goal: Point | null;
   /** The edge of its plate that the tip is at. */
   edge: ReturnType<typeof plateEdge> | null;
   bow: number;
@@ -127,6 +130,9 @@ interface Arrow {
   leaving: boolean;
   lostAt: number | null;
 }
+
+/** A tip whose place on its target changes by more than this at once glides there. */
+const PART_CHANGE = 0.15;
 
 const ease = (share: number) => 1 - (1 - Math.min(1, Math.max(0, share))) ** 3;
 const freshEnd = (): End => ({ found: null, missing: true, point: null, landing: null, onPlate: false, glide: null });
@@ -154,8 +160,13 @@ export class ArrowStage {
   private shownLabels = "";
   private cover: { readonly element: Element; readonly rect: LiveRect } | null = null;
 
-  /** `plane` holds the arrows; `labels` are the paths that make them see-through over text. */
-  constructor(private readonly plane: SVGGElement, private readonly labels: readonly SVGPathElement[]) {}
+  /** `plane` holds the arrows; `labels` are the paths that make them see-through over text,
+   *  and `solid` the one that undoes that where the cover hides the text. */
+  constructor(
+    private readonly plane: SVGGElement,
+    private readonly labels: readonly SVGPathElement[],
+    private readonly solid: SVGPathElement,
+  ) {}
 
   update(input: StageInput): void {
     const wanted = new Map(input.relations.map((relation) => [relation.key, relation]));
@@ -211,7 +222,7 @@ export class ArrowStage {
     this.size = null;
     for (const [key, arrow] of this.arrows) {
       if (wanted.has(key)) {
-        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null });
+        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null, goal: null });
       } else {
         arrow.drawing.group.remove();
         this.arrows.delete(key);
@@ -232,6 +243,7 @@ export class ArrowStage {
       out: 0,
       turned: false,
       shifted: false,
+      goal: null,
       edge: null,
       bow: 0,
       fromBeside: false,
@@ -373,7 +385,7 @@ export class ArrowStage {
 
   /** Draws every arrow. True while one has further to go. */
   private draw(input: StageInput, seen: Seen, now: number, elapsed: number): boolean {
-    const labels = this.arrows.size > 0 ? readLabels(seen) : [];
+    const labels = (this.arrows.size > 0 ? readLabels(seen) : []).filter((label) => !this.cover || !covers(this.cover.rect, label));
     const share = input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS);
     const closingUp = this.shareEnds(share);
 
@@ -517,6 +529,12 @@ export class ArrowStage {
     if (edge && arrow.edge && edge !== arrow.edge) arrow.shifted = true;
     arrow.edge = edge;
     const middle = boxOf(target);
+    if (this.cover && middle.width > 0 && middle.height > 0) {
+      const goal = { x: (end.x - middle.x) / middle.width, y: (end.y - middle.y) / middle.height };
+      // The panel's edge has passed and another part of the target is the one in view.
+      if (arrow.goal && Math.hypot(goal.x - arrow.goal.x, goal.y - arrow.goal.y) > PART_CHANGE) arrow.shifted = true;
+      arrow.goal = goal;
+    }
     if (!to.missing && (arrow.turned || to.onPlate !== to.found.plate)) {
       to.glide = to.point && { start: { x: to.point.x - end.x, y: to.point.y - end.y }, at: now, onSurface: false };
     } else if (!to.missing && arrow.shifted && to.landing) {
@@ -577,10 +595,14 @@ export class ArrowStage {
   }
 
   private cutLabels(labels: readonly Label[]): void {
-    const outline = labels.map(outlinePath).join("");
-    if (outline === this.shownLabels) return;
-    this.shownLabels = outline;
+    // A tip that keeps to the strip beside the panel can only stand on the card's name.
+    const tips = this.cover ? [...this.arrows.values()].flatMap(({ to }) => (to.point && !to.glide ? [to.point] : [])) : [];
+    const outline = labels.filter((label) => !tips.some((tip) => contains(label, tip))).map(outlinePath).join("");
+    const cover = this.cover ? outlinePath(boxOf(this.cover.rect)) : "";
+    if (outline + cover === this.shownLabels) return;
+    this.shownLabels = outline + cover;
     for (const path of this.labels) path.setAttribute("d", outline);
+    this.solid.setAttribute("d", cover);
   }
 }
 

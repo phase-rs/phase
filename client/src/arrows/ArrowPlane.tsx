@@ -22,10 +22,11 @@ export function ArrowPlane({ level, ...input }: ArrowPlaneProps) {
   const planeRef = useRef<SVGGElement>(null);
   const edgeRef = useRef<SVGPathElement>(null);
   const labelRef = useRef<SVGPathElement>(null);
+  const coverRef = useRef<SVGPathElement>(null);
   const stageRef = useRef<ArrowStage | null>(null);
 
   useLayoutEffect(() => {
-    stageRef.current ??= new ArrowStage(planeRef.current!, [edgeRef.current!, labelRef.current!]);
+    stageRef.current ??= new ArrowStage(planeRef.current!, [edgeRef.current!, labelRef.current!], coverRef.current!);
     stageRef.current.update({ ...input, session, motionScale, cancellation });
   });
   useEffect(() => () => {
@@ -40,6 +41,8 @@ export function ArrowPlane({ level, ...input }: ArrowPlaneProps) {
         <rect width="100%" height="100%" fill="#fff" />
         <path ref={edgeRef} fill="#8a8a8a" stroke="#8a8a8a" strokeWidth={5} strokeLinejoin="round" />
         <path ref={labelRef} fill="#2a2a2a" />
+        {/* What lies under the panel isn't seen, so nothing makes way for it there. */}
+        <path ref={coverRef} fill="#fff" />
       </mask>
       <g ref={planeRef} mask={`url(#${mask})`} />
     </svg>,
