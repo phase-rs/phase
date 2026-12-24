@@ -102,12 +102,17 @@ impl<'a> PolicySweep<'a> {
     /// Candidate traces build a fresh sweep and show the old card-local verdict.
     /// Require complete forecasts for two to four issued hand lands. Check
     /// hand spell sources or own commanders in the command zone for instant
-    /// timing and newly enabled casts. Instant timing rules out ranking.
-    /// Allow only land, mana or pass offers at root. Refuse if a further land
-    /// play remains, a land face is a creature or has a static definition,
+    /// timing and newly enabled casts. Instant timing, or a second face that
+    /// is not a land face on any such source, rules out ranking. Allow only
+    /// land, mana or pass offers at root. Refuse if a further land play remains,
+    /// a land face is a creature, has a static definition or has any trigger
+    /// definition other than an attack trigger that watches the land itself,
     /// or a play changes the entrant's types or abilities, another object,
-    /// a player beyond normal play accounting, or which battlefield statics apply.
-    /// Self-entry triggers and pending triggers also rule out ranking.
+    /// a player beyond normal play accounting, a player designation set
+    /// (city's blessing, enduring story), or which battlefield statics apply.
+    /// Compare whole objects only when the actor can see their identities
+    /// in both states, counting visibility changes and observable moves.
+    /// Pending triggers also rule out ranking.
     /// Only a unique best land may offer an action other than mana or passing.
     ///
     /// This misses mana uses offered only later in the turn cycle, including

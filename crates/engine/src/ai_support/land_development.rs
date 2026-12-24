@@ -10,6 +10,7 @@ use crate::game::{
     replacement,
     restrictions::spell_confined_to_sorcery_timing,
     turn_control,
+    visibility::hidden_from,
 };
 use crate::types::{
     ability::{AbilityCost, ReplacementMode, ResolvedAbility, TargetFilter, TriggerDefinition},
@@ -100,7 +101,7 @@ enum SpellTiming {
 }
 
 /// CR 305.1: the successor of a simulated hand land play, including entry choices.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct LandPlayFacts {
     pub land: ObjectId,
     pub entry: EtbTapState,
@@ -118,7 +119,7 @@ pub struct LandPlayFacts {
 /// Observations at priority, excluding the entrant.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LandSideEffects {
-    /// Objects added, removed or changed in any zone, counted once per ID.
+    /// Objects added, removed or observably changed, counted once per ID.
     pub changed_objects: usize,
     /// Seats changed beyond the hand play and land count.
     pub changed_players: usize,
@@ -148,12 +149,28 @@ impl LandSideEffects {
         next: &GameState,
         land: ObjectId,
         root_statics: &BTreeSet<(ObjectId, usize)>,
+        root_hidden: &BTreeSet<ObjectId>,
     ) -> Self {
+        // CR 400.2 + CR 708.5: compare identities only when the actor may
+        // see them in both states. Player records track zone membership and order.
+        let next_hidden = hidden_from(next, root.active_player);
         // CR 613.1: continuous effects can change characteristics in place.
         let changed_or_gone = root
             .objects
             .iter()
-            .filter(|&(id, old)| *id != land && next.objects.get(id) != Some(old))
+            .filter(|&(id, old)| {
+                if *id == land {
+                    return false;
+                }
+                let Some(new) = next.objects.get(id) else {
+                    return true;
+                };
+                match (root_hidden.contains(id), next_hidden.contains(id)) {
+                    (false, false) => old != new,
+                    (true, true) => old.zone != new.zone,
+                    (true, false) | (false, true) => true,
+                }
+            })
             .count();
         let appeared = next
             .objects
@@ -327,6 +344,7 @@ pub fn analyze_land_plays_with_work(
         return None;
     }
     let root_statics = applying_statics(state);
+    let root_hidden = hidden_from(state, actor);
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
         // CR 712.12: both comparisons use the same elected land face.
@@ -385,7 +403,8 @@ pub fn analyze_land_plays_with_work(
                 }
             }
         }
-        let side_effects = LandSideEffects::between(state, &next, land, &root_statics);
+        let side_effects =
+            LandSideEffects::between(state, &next, land, &root_statics, &root_hidden);
         // CR 305.1: the play itself never goes on the stack. Decline the slot
         // if a non-trigger object or inconsistent source would go unreported.
         let pending = next
@@ -570,9 +589,101 @@ impl Forecast<'_> {
 mod tests {
     use super::*;
     use crate::game::{
-        scenario::{GameScenario, P0},
+        scenario::{GameScenario, P0, P1},
         scenario_db::GameScenarioDbExt,
     };
+
+    #[test]
+    fn hidden_identities_do_not_change_land_facts() {
+        let db = crate::test_support::shared_card_db();
+        for (owner, zone) in [(P0, Zone::Library), (P1, Zone::Hand), (P1, Zone::Library)] {
+            let position = |name| {
+                let mut s = GameScenario::new_n_player(4, 42);
+                s.at_phase(Phase::PreCombatMain);
+                s.add_real_card(P0, "Island", Zone::Hand, db);
+                s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db);
+                let card = s.add_real_card(owner, name, zone, db);
+                (s.build(), card)
+            };
+            let (root, card) = position("Forest");
+            let (other, alternate) = position("Mountain");
+            assert_eq!(card, alternate);
+            let root = root.state();
+            assert_ne!(root.objects[&card].name, other.state().objects[&card].name);
+            if zone == Zone::Library {
+                assert_eq!(root.library_of(owner).front(), Some(&card));
+            }
+            let plays = candidate_actions(root)
+                .into_iter()
+                .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                .collect::<Vec<_>>();
+            assert_eq!(plays.len(), 2);
+            let analyze = |state| {
+                analyze_land_plays(
+                    state,
+                    P0,
+                    &plays,
+                    LandAnalysisLimits {
+                        max_lands: 4,
+                        max_spell_sources: 16,
+                    },
+                    Deadline::none(),
+                )
+                .unwrap()
+                .lands
+            };
+            let facts = analyze(root);
+            assert_eq!(facts, analyze(other.state()));
+            assert_eq!(facts.len(), 2);
+            for (play, fact) in plays.iter().zip(facts) {
+                let fact = fact.unwrap();
+                assert_eq!(fact.side_effects, LandSideEffects::default());
+                let mut next = other.state().clone();
+                apply_interaction_for_simulation(&mut next, P0, P0, play.action.clone()).unwrap();
+                assert_eq!(next.objects[&fact.land].zone, Zone::Battlefield);
+                assert!(next.stack.is_empty());
+                assert!(matches!(
+                    next.waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+
+                // Cross the paired roots so whole-object equality would see
+                // Forest vs Mountain even though neither identity is known.
+                let compare = |before: &GameState, after: &GameState| {
+                    LandSideEffects::between(
+                        before,
+                        after,
+                        fact.land,
+                        &applying_statics(before),
+                        &hidden_from(before, P0),
+                    )
+                };
+                assert_eq!(compare(root, &next), fact.side_effects);
+                let mut known = other.state().clone();
+                known.remember_card_identities([P0], &[card]);
+                assert_eq!(compare(&known, &next).changed_objects, 1);
+                let mut shown = next.clone();
+                shown.remember_card_identities([P0], &[card]);
+                assert_eq!(compare(other.state(), &shown).changed_objects, 1);
+                assert_eq!(compare(&known, &shown), fact.side_effects);
+                known = root.clone();
+                known.remember_card_identities([P0], &[card]);
+                assert_eq!(compare(&known, &shown).changed_objects, 1);
+
+                if (owner, zone) == (P1, Zone::Library) {
+                    // Construct the observable move separately: the forecast
+                    // stops at priority before a landfall trigger resolves.
+                    crate::game::zones::move_to_zone(&mut next, card, Zone::Hand, &mut Vec::new());
+                    assert!(next.players[1].hand.contains(&card));
+                    assert!(next.library_of(P1).is_empty());
+                    let moved = compare(other.state(), &next);
+                    assert_eq!(moved.changed_players, 1);
+                    assert_eq!(moved.changed_objects, 1);
+                }
+            }
+        }
+    }
+
     #[test]
     fn refused_before_work() {
         let db = crate::test_support::shared_card_db();
