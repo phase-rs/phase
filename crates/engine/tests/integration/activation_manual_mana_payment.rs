@@ -2279,9 +2279,10 @@ fn manual_hex_parasite_life_paid_after_mana_ability_life_gain() {
     resolve_hex_removing_one(&mut runner, hex, chosen, other);
 }
 
-/// B3's negative: the same one-life announcement is accepted, but with no life
-/// gained in the window the payment cannot be made (CR 119.4 + CR 118.3): it is
-/// refused, the window stays and nothing is placed. A three-life sibling pays.
+/// B3's negative: the same one-life announcement is accepted, since the Talisman
+/// could gain the second life, but with no life gained in the window the payment
+/// cannot be made (CR 119.4 + CR 118.3): it is refused, the window stays and
+/// nothing is placed. A three-life sibling pays.
 #[test]
 fn manual_hex_parasite_life_intent_without_the_life_is_refused_at_payment() {
     for (life_total, payable) in [(1, false), (3, true)] {
@@ -2290,6 +2291,7 @@ fn manual_hex_parasite_life_intent_without_the_life_is_refused_at_payment() {
         let hex = add(&mut scenario, P0, "Hex Parasite", Zone::Battlefield);
         let chosen = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
         let wastes = add(&mut scenario, P0, "Wastes", Zone::Battlefield);
+        add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield);
         let mut runner = build(scenario);
 
         activate_index(&mut runner, hex, 0, CastPaymentMode::Manual);

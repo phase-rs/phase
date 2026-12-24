@@ -60,7 +60,8 @@ pub use ability_graph::{
 pub use ability_graph::{pair_audit_report, PairAuditReport, COMBO_AUDIT_BLIND_SPOT};
 #[cfg(any(test, feature = "combo-verify"))]
 pub use corpus::{
-    corpus_len, drive_row, row, ComboRow, DeferralBucket, ResourceFamily, RowReport, RowStatus,
+    corpus_len, drive_row, row, ComboRow, Deferral, Driven, Expect, NotReached, ResourceFamily,
+    RowReport, RowStatus,
 };
 pub use decision_template::{
     predictability_gate, resolve, ConcreteDecision, ConcreteTarget, DecisionSlot, DecisionSource,

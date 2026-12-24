@@ -846,6 +846,14 @@ fn a_v29_save_paused_at_the_one_card_tracked_set_pick_is_refused() {
         "expected the tracked-set pick refusal, got: {err}"
     );
 
+    let mut last_legacy = wire.clone();
+    last_legacy["state"]["resolution_state_version"] = 30.into();
+    let err = restore_error(last_legacy);
+    assert!(
+        err.contains("RESTORE_INCOMPATIBLE_TRACKED_SET_PICK"),
+        "expected the v30 pick to be refused too, got: {err}"
+    );
+
     let mut current = wire;
     current["state"]["resolution_state_version"] = RESOLUTION_STATE_WIRE_VERSION.into();
     let WaitingFor::EffectZoneChoice { cards, count, .. } = restore(current).waiting_for else {
