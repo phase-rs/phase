@@ -124,12 +124,28 @@ describe("one press passes one window", () => {
   });
 
   it("a key that went down before the window was there does not pass it when it is let go", () => {
+    // Reached by Tab, the button owns its keys: the page's Space does not pass.
+    fireEvent.keyDown(document.body, { key: "Tab", code: "Tab" });
+    main().focus();
     fireEvent.keyDown(main(), { key: " ", code: "Space" });
     later(20);
-    vi.mocked(dispatchAction).mockClear();
     commit(board(0, 1));
     later(400);
     fireEvent.click(main(), { detail: 0 });
+    expect(passes()).toBe(0);
+    fireEvent.keyDown(main(), { key: " ", code: "Space" });
+    fireEvent.click(main(), { detail: 0 });
+    expect(passes()).toBe(1);
+  });
+
+  it("a click that a blocked page hands over seconds late counts from when it was made", () => {
+    later(3000);
+    const made = performance.now() - 2000;
+    commit(board(0, 1));
+    const late = new MouseEvent("pointerdown", { bubbles: true });
+    Object.defineProperty(late, "timeStamp", { value: made });
+    act(() => { main().dispatchEvent(late); });
+    up();
     expect(passes()).toBe(0);
   });
 
@@ -242,6 +258,14 @@ describe("one press makes one visible change", () => {
     // Its next Enter does nothing yet, and is not the page's End turn.
     press(0);
     expect(sent()).toEqual(["PassPriority"]);
+    // Nor once it says Waiting: at no time is it `disabled`, which would drop the focus.
+    commit(board(1));
+    await settle();
+    later(2500);
+    expect(main()).toHaveTextContent("Waiting");
+    expect(main().disabled).toBe(false);
+    press(0);
+    expect(sent()).toEqual(["PassPriority"]);
     commit(board(0, 1));
     await settle();
     expect(document.activeElement).toBe(main());
@@ -256,8 +280,9 @@ describe("one press makes one visible change", () => {
     space();
     press();
     expect(passes()).toBe(0);
-    // However long the game takes over it.
+    // However long the game takes over it, and nobody is waited for.
     later(5000);
+    expect(main()).toHaveTextContent("Go to Combat");
     expect(off()).toBe(true);
     press();
     expect(passes()).toBe(0);
@@ -292,6 +317,30 @@ describe("one press makes one visible change", () => {
     fireEvent.click(turn, { detail: 1 });
     expect(sent()).toHaveLength(1);
     expect(sent()).not.toContain("PassPriority");
+  });
+
+  it("offers Resolve All, which the last window had no use for, in a window the game passes by itself", () => {
+    commit(board(1));
+    act(() => setAutomaticPass(true));
+    commit(board(0, 1), true);
+    later(300);
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(off()).toBe(true);
+    expect(off(screen.getByRole("button", { name: "Resolve all" }))).toBe(false);
+  });
+
+  it("takes Stop passing away once there is nothing left to stop", () => {
+    const passing = { ...board(1), auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } as unknown as GameState;
+    commit(passing);
+    later(3000);
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    commit(board(1));
+    expect(off(screen.getByRole("button", { name: "Stop passing" }))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Stop passing" }), { detail: 0 });
+    expect(sent()).toEqual([]);
+    later(160);
+    expect(screen.queryByRole("button", { name: "Stop passing" })).toBeNull();
+    expect(main()).toHaveTextContent("Waiting");
   });
 
   it("stopping works while the buttons are held", () => {

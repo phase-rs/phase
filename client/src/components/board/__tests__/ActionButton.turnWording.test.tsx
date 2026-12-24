@@ -211,7 +211,7 @@ describe.each([2, 4])("the pass buttons with %i seats", (seats) => {
     it("idle reads Waiting, with nothing to press", () => {
       mount({ seats, owner: seat(other), holder: other });
       expect(labels()).toEqual(["Waiting", "Pass All"]);
-      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      for (const button of screen.getAllByRole("button")) expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
     });
 
     it("a press while Waiting still fades out is dropped when priority arrives; a press after it passes", () => {
@@ -287,7 +287,7 @@ describe("whose turn it is comes from the engine's turn view", () => {
       derived: { ...toCombat, unique_authorized_submitter: 0 },
     });
     expect(labels()).toEqual(["Waiting", "End turn"]);
-    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole("button")) expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
   });
 
   it("a turn whose player left the game is nobody's: a pass is only a pass", () => {

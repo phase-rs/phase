@@ -34,14 +34,15 @@ export function pressTime(event: { timeStamp: number }): number {
  * no pass of the player's is on its way, and not as the second half of a double click.
  */
 export function passOnce(began: number): void {
-  if (usePassPress.getState().sending) return;
   const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration;
+  // A pass left behind by another game holds nothing up in this one.
+  if (usePassPress.getState().sending === game) return;
   if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
   if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
   passPresses.last = { at: began, game };
   const send = ++passPresses.sends;
-  usePassPress.setState({ sending: true });
+  usePassPress.setState({ sending: game });
   // Every way a dispatch ends settles it: applied, dropped, abandoned with its game, or refused (reported there).
-  const settled = () => { if (send === passPresses.sends) usePassPress.setState({ sending: false }); };
+  const settled = () => { if (send === passPresses.sends) usePassPress.setState({ sending: null }); };
   void Promise.resolve(dispatchAction({ type: "PassPriority" })).then(settled, settled);
 }

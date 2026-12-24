@@ -1,11 +1,11 @@
 import { create } from "zustand";
 
 export const usePassPress = create<{
-  /** True from a press that passes until the game has answered it and played what it did. */
-  sending: boolean;
+  /** The game (its session) whose pass is on its way: from the press until the game has answered it and played what it did. */
+  sending: number | null;
   /** True while the game loop is about to pass the window on offer by itself, or is doing so; false once it gave up on it. */
   automatic: boolean;
-}>()(() => ({ sending: false, automatic: false }));
+}>()(() => ({ sending: null, automatic: false }));
 
 /** The game loop reports what it does with the window on offer. */
 export function setAutomaticPass(automatic: boolean): void {
@@ -29,5 +29,5 @@ export function forgetPassPresses(): void {
   passPresses.shown = undefined;
   passPresses.last = never;
   passPresses.sends++;
-  usePassPress.setState({ sending: false, automatic: false });
+  usePassPress.setState({ sending: null, automatic: false });
 }
