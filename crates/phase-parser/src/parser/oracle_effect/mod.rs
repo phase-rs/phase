@@ -45009,10 +45009,12 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
 /// Cosmic-Cube-family constraint: `... with mana value <comparator> <quantity> ...`.
 /// CR 202.3: mana value is the comparison subject. CR 601.2e: the ceiling gates
 /// cast legality (re-checked at finalization once the resulting MV is known).
-/// The comparator is a PRE-value prefix; the quantity may be a dynamic aggregate
-/// (e.g. "the greatest power among attacking creatures you control") whose
-/// combinator returns the trailing remainder ("... without paying its mana
-/// cost") for the caller to ignore — class-general, no card-specific delimiter.
+/// The comparator is a PRE-value prefix. The quantity is a leading reference or
+/// number (e.g. "the greatest power among attacking creatures you control"), whose
+/// trailing remainder is ignored, or a composite ("1 plus the greatest mana value
+/// among other permanents you control") that `parse_cda_quantity` reads whole up
+/// to the CR 118.9 "without paying" rider. CR 608.2h: the bound is determined
+/// once, when the cast instruction is applied.
 fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstraint> {
     type E<'a> = OracleError<'a>;
     // Skip any preamble up to the mana-value anchor, then consume the anchor.
@@ -45032,12 +45034,25 @@ fn parse_with_mana_value_constraint(lower: &str) -> Option<CastPermissionConstra
     ))
     .parse(after_anchor)
     .ok()?;
-    // Quantity: dynamic aggregate/ref first (remainder-returning), then fixed N / X.
     let (_, value) = alt((
-        map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
-            qty,
-        }),
-        nom_quantity::parse_quantity_expr_number,
+        // CR 202.3: a leading reference or number is the whole threshold only
+        // when no arithmetic follows it. Stopping after the "1" of "1 plus the
+        // greatest mana value among ..." would cap the cast at mana value 1.
+        terminated(
+            alt((
+                map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
+                    qty,
+                }),
+                nom_quantity::parse_quantity_expr_number,
+            )),
+            not(alt((tag::<_, _, E>(" plus "), tag(" minus ")))),
+        ),
+        // CR 118.9: the free-cast rider ends the threshold phrase, which must
+        // be read whole; an unread operand declines instead of truncating.
+        map_opt(
+            take_until::<_, _, E>(" without paying "),
+            crate::parser::oracle_quantity::parse_cda_quantity,
+        ),
     ))
     .parse(after_comparator)
     .ok()?;
