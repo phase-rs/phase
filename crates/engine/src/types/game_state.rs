@@ -45371,6 +45371,15 @@ impl PostReplacementDrainStack {
         });
     }
 
+    /// CR 800.4a: whether a player leaving the game controls one of the continuations.
+    pub(crate) fn has_drain_of(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.drains.iter().any(|drain| {
+            drain
+                .controller
+                .is_some_and(|controller| leaving.contains(&controller))
+        })
+    }
+
     /// This frame's identity, or `None` if it has never been dispatched.
     ///
     /// "Unstamped" is carried by the type, not by a reserved value: a legacy
@@ -45787,6 +45796,13 @@ impl DrawSequenceStack {
     /// rewind, as in [`Self::abandon_all`].
     pub(crate) fn abandon_sequences_of(&mut self, leaving: &HashSet<PlayerId>) {
         self.frames.retain(|frame| !leaving.contains(&frame.player));
+    }
+
+    /// CR 800.4a: whether a player who stays in the game has an instruction in flight.
+    pub(crate) fn has_sequence_outside(&self, leaving: &HashSet<PlayerId>) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| !leaving.contains(&frame.player))
     }
 
     /// CR 104.4b: loop-equality projection — compares game *position*, not history.
@@ -49277,6 +49293,16 @@ impl GameState {
         if let Some(frame) = surviving_draws {
             self.resolution_stack.push_multi_draw(frame);
         }
+    }
+
+    /// CR 800.4a: whether the active post-replacement frame holds a continuation that a
+    /// leaving player controls.
+    pub(crate) fn active_replacement_tail_belongs_to(&self, leaving: &HashSet<PlayerId>) -> bool {
+        matches!(
+            self.resolution_stack.last(),
+            Some(super::resolution::ResolutionFrame::PostReplacement(drains))
+                if drains.has_drain_of(leaving)
+        )
     }
 
     /// CR 400.7 + CR 701.50b/f: Capture the original conniver before any

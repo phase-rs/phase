@@ -72,9 +72,12 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// branch above flips or rewards still owed, a run of several flips that followed a
 /// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
 /// a concession that leaves the game going while a run is parked, or an action that made
-/// several flips, or finished a parked run, and also passed into a new turn. Every other
-/// recording replays: within a turn, a single flip, several flips with no branch to follow,
-/// and any other flip-until-you-lose run are unchanged.
+/// several flips, or finished a parked run, and also passed into a new turn. Version 17
+/// also finishes a surviving player's draws when another player concedes at a choice inside
+/// a substitute for one of them (Notion Thief, then Abundance; CR 800.4a), where earlier
+/// formats dropped them; an older recording is rejected at such a concession unless it ends
+/// the game. Every other recording replays: within a turn, a single flip, several flips
+/// with no branch to follow, and any other flip-until-you-lose run are unchanged.
 pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
 
 /// First format version whose multi-coin instructions flip every coin at once.

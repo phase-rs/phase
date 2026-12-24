@@ -9,12 +9,15 @@
 //! caching so scrubbing to an arbitrary point doesn't re-simulate the whole
 //! game from turn 1 every time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
+use crate::game::elimination::living_loss_departure_seats;
+use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{Effect, EffectKind, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
@@ -423,6 +426,8 @@ impl ReplayPlayer {
                 .flatten();
             let explore_before = ExploreStepContext::capture(self.log.format_version, &state);
             let flips_before = FlipStepContext::capture(&state);
+            let choice_in_surviving_work_before =
+                concedes_inside_surviving_work(&state, &recorded.action);
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -498,6 +503,12 @@ impl ReplayPlayer {
             reject_pre_simultaneous_flip_concession(
                 self.log.format_version,
                 flips_before.run_parked,
+                &state,
+                recorded,
+            )?;
+            reject_pre_surviving_work_concession(
+                self.log.format_version,
+                choice_in_surviving_work_before,
                 &state,
                 recorded,
             )?;
@@ -718,6 +729,50 @@ fn reject_pre_simultaneous_flip_concession(
                 "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
                  player conceded during a run of coin flips, which stayed parked when it was \
                  recorded (CR 800.4a)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 800.4a + CR 121.6b: whether `action` is a concession at a choice inside a substitute
+/// in a surviving player's work. A parked draw unless payment finished its other draws in
+/// every format.
+fn concedes_inside_surviving_work(state: &GameState, action: &GameAction) -> bool {
+    let GameAction::Concede { player_id } = action else {
+        return false;
+    };
+    let leaving: HashSet<PlayerId> = living_loss_departure_seats(state, *player_id).collect();
+    (state.pending_replacement.is_some()
+        || state
+            .waiting_for
+            .acting_player()
+            .is_some_and(|chooser| leaving.contains(&chooser)))
+        && !draw_payment_is_parked(state)
+        && departed_choice_sits_in_surviving_work(state, &leaving)
+}
+
+/// CR 800.4a + CR 121.6b: a recording made before `SIMULTANEOUS_FLIP_FORMAT_VERSION` dropped
+/// a surviving player's other draws, or the rest of their spell or ability, when a player
+/// conceded at a choice inside a substitute for one of those draws. The current engine
+/// performs them. Such a concession is refused unless it ends the game, even one
+/// after which nothing was owed.
+fn reject_pre_surviving_work_concession(
+    format_version: Option<u32>,
+    choice_in_surviving_work_before: bool,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    if choice_in_surviving_work_before
+        && format_version.is_some_and(|version| version < SIMULTANEOUS_FLIP_FORMAT_VERSION)
+        && state.game_end.is_none()
+    {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
+                 player conceded at a choice inside another player's draw, and what that \
+                 player was still owed was dropped when it was recorded (CR 800.4a)"
             ),
         });
     }
@@ -3749,6 +3804,83 @@ mod tests {
                 if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
             "{error:?}"
         );
+    }
+
+    /// CR 800.4a + CR 121.6b: Notion Thief makes the first card of P0's "Draw two cards" P1's,
+    /// and P1 concedes when their Abundance asks. P0 still draws the second card. An older
+    /// engine dropped it, so its recording is refused there. P2, who is asked nothing, may
+    /// concede in either.
+    #[test]
+    fn older_replay_refuses_a_concession_inside_another_players_draw() {
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [p0, p1, p2] {
+            for _ in 0..3 {
+                scenario.add_real_card(player, "Forest", Zone::Library, db);
+            }
+        }
+        scenario.add_real_card(p1, "Notion Thief", Zone::Battlefield, db);
+        scenario.add_real_card(p1, "Abundance", Zone::Battlefield, db);
+        let counsel = scenario
+            .add_spell_to_hand_from_oracle(p0, "Counsel", true, "Draw two cards.")
+            .with_mana_cost(crate::types::mana::ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        drop(runner.cast(counsel).commit());
+        for _ in 0..3 {
+            runner.act(GameAction::PassPriority).expect("a legal pass");
+        }
+        let asked = runner.state().clone();
+        assert!(
+            matches!(asked.waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == p1),
+            "reach guard: {:?}",
+            asked.waiting_for
+        );
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P1 may use Abundance");
+        let choosing = runner.state().clone();
+        assert!(
+            matches!(choosing.waiting_for, WaitingFor::NamedChoice { player, .. } if player == p1),
+            "reach guard: {:?}",
+            choosing.waiting_for
+        );
+
+        for initial in [&asked, &choosing] {
+            let recording = |player_id, version| {
+                let mut log = ReplayLog::new(ReplayHeader {
+                    player_count: 3,
+                    ..two_player_header(initial.rng_seed)
+                });
+                log.format_version = Some(version);
+                log.push_action(player_id, GameAction::Concede { player_id });
+                player_from(initial, log)
+            };
+            let mut current = recording(p1, REPLAY_FORMAT_VERSION);
+            let after = current.seek(1).expect("a current recording replays");
+            assert_eq!(after.players[0].hand.len(), 1, "P0 draws the second card");
+
+            let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+            let error = recording(p1, before)
+                .seek(1)
+                .expect_err("an older recording is refused at the concession");
+            assert!(
+                matches!(&error, ReplayError::Desync { index: 0, message }
+                    if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+                "{error:?}"
+            );
+        }
+        let mut log = ReplayLog::new(ReplayHeader {
+            player_count: 3,
+            ..two_player_header(choosing.rng_seed)
+        });
+        log.format_version = Some(SIMULTANEOUS_FLIP_FORMAT_VERSION - 1);
+        log.push_action(p2, GameAction::Concede { player_id: p2 });
+        player_from(&choosing, log)
+            .seek(1)
+            .expect("a bystander's concession replays");
     }
 
     fn settled_face_only_coins(events: &[GameEvent]) -> usize {

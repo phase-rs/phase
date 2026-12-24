@@ -892,13 +892,11 @@ fn a_keep_choice_ends_when_the_runs_controller_or_its_flipper_leaves() {
     }
 }
 
-/// CR 800.4a: P0's "Flip two coins. For each flip you win, each opponent discards a card."
-/// asks P1 inside the branch of the first won flip, and P0 concedes there. P1's own answer
-/// stands, but the second flip's branch belonged to P0 and never happens. No printed card
-/// has this shape; the nearest is Mutalith Vortex Beast, whose lost flips reach an opponent,
-/// so the spell is an effect literal.
-#[test]
-fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
+/// P0's "Flip two coins. For each flip you win, each opponent discards a card.", both flips
+/// won, at P1's discard in the branch of the first. No printed card has this shape; the
+/// nearest is Mutalith Vortex Beast, whose lost flips reach an opponent, so the spell is an
+/// effect literal.
+fn two_won_coins_at_p1s_discard() -> (GameRunner, ObjectId) {
     let mut scenario = three_players();
     for player in [P1, PlayerId(2)] {
         for card in ["Hand 1", "Hand 2", "Hand 3"] {
@@ -939,6 +937,15 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
         "reach guard: the run is parked with the second flip's branch owed"
     );
     reload(&mut runner);
+    (runner, spell)
+}
+
+/// CR 800.4a: P0's "Flip two coins. For each flip you win, each opponent discards a card."
+/// asks P1 inside the branch of the first won flip, and P0 concedes there. P1's own answer
+/// stands, but the second flip's branch belonged to P0 and never happens.
+#[test]
+fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
+    let (mut runner, spell) = two_won_coins_at_p1s_discard();
 
     runner
         .act(GameAction::Concede { player_id: P0 })
@@ -973,6 +980,41 @@ fn a_run_ends_when_its_controller_leaves_while_another_player_answers() {
         "P1 answered the open choice"
     );
     assert_eq!(finished_runs(&after, spell), 0, "the run never finishes");
+}
+
+/// CR 800.4a: the same, but P1 concedes at their own discard. P0 still controls the run, so
+/// P2 discards for both won flips and the run finishes.
+#[test]
+fn a_run_goes_on_when_another_player_leaves_at_their_own_discard() {
+    let (mut runner, spell) = two_won_coins_at_p1s_discard();
+    let mut after = Drive {
+        pauses: Vec::new(),
+        flips: Vec::new(),
+        events: runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("P1 may concede")
+            .events,
+    };
+    for _ in 0..12 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, cards, .. } => {
+                assert_eq!(player, PlayerId(2));
+                GameAction::SelectCards {
+                    cards: cards[..1].to_vec(),
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        let result = runner.act(action).expect("the action is legal");
+        after.events.extend(result.events);
+    }
+    let state = runner.state();
+    assert!(state.resolution_stack.is_empty() && state.stack.is_empty());
+    assert!(state.resolving_stack_entry.is_none());
+    assert_eq!(state.players[2].hand.len(), 1, "P2 discards for both flips");
+    assert_eq!(finished_runs(&after, spell), 1);
 }
 
 /// CR 800.4a + CR 614.12a: Mirror March copies Metallic Mimic twice, and P0 concedes while
@@ -1034,5 +1076,266 @@ fn a_run_ends_when_its_controller_leaves_at_a_copy_tokens_entry_choice() {
             matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0)
         );
         runner.act(GameAction::PassPriority).expect("a legal pass");
+    }
+}
+
+/// Where P1 leaves while Abundance asks about the draw Notion Thief made theirs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AbundancePrompt {
+    UseIt,
+    LandOrNonland,
+    /// Land was chosen and the reveal is still owed: the engine gives P1 priority here.
+    RevealOwed,
+    /// "Put all other cards revealed this way on the bottom of your library in any order."
+    BottomOrder,
+}
+
+/// P1 controls Notion Thief and Abundance and P0's draw has just become P1's. Go on to
+/// `prompt` and let P1 concede there. Returns everything that happened from the concession on.
+fn p1_leaves_at_abundance(runner: &mut GameRunner, prompt: AbundancePrompt) -> Vec<GameEvent> {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ),
+        "reach guard: Abundance asks P1: {:?}",
+        runner.state().waiting_for
+    );
+    if prompt != AbundancePrompt::UseIt {
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P1 may use Abundance");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::NamedChoice { player: P1, .. }
+            ),
+            "reach guard: P1 chooses land or nonland: {:?}",
+            runner.state().waiting_for
+        );
+    }
+    if matches!(
+        prompt,
+        AbundancePrompt::RevealOwed | AbundancePrompt::BottomOrder
+    ) {
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Land".to_string(),
+            })
+            .expect("P1 may choose land");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ) && !runner.state().resolution_stack.is_empty(),
+            "reach guard: the reveal is owed: {:?}",
+            runner.state().waiting_for
+        );
+    }
+    if prompt == AbundancePrompt::BottomOrder {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1 goes on to the reveal");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::RevealUntilBottomOrder { player: P1, .. }
+            ),
+            "reach guard: P1 orders the revealed cards: {:?}",
+            runner.state().waiting_for
+        );
+    }
+    reload(runner);
+    let mut events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 may concede")
+        .events;
+    for _ in 0..4 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the others play on")
+                .events,
+        );
+    }
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player != P1),
+        "{prompt:?}: {:?}",
+        state.waiting_for
+    );
+    assert!(
+        state.resolution_stack.is_empty() && state.resolving_stack_entry.is_none(),
+        "{prompt:?}: {:?}",
+        state.resolution_stack
+    );
+    events
+}
+
+fn cards_drawn_by(events: &[GameEvent], player: PlayerId) -> usize {
+    events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::CardDrawn { player_id, .. } if *player_id == player),
+        )
+        .count()
+}
+
+/// P0 casts an instant with `text` while P1 controls Notion Thief and Abundance and P2
+/// watches. Returns the spell.
+fn cast_beside_thief_and_abundance(text: &str, coins: &[bool]) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("printed integration card database");
+    let mut scenario = three_players();
+    for card in ["Forest", "Grizzly Bears", "Hill Giant"] {
+        scenario.add_real_card(P1, card, Zone::Library, db);
+    }
+    scenario.add_real_card(P1, "Notion Thief", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Abundance", Zone::Battlefield, db);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Counsel", true, text)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    pin(&mut runner, coins);
+    drop(runner.cast(spell).commit());
+    pass_to_prompt(&mut runner);
+    (runner, spell)
+}
+
+/// CR 800.4a + CR 608.2c: P0 flips three coins and wins the first and the third. Notion
+/// Thief turns the first draw into P1's, and P1 leaves while their Abundance asks. That draw
+/// is gone, but the run belongs to P0: the third flip still draws a card, now for P0, and
+/// then P0 gains the life. The spell has the wording of Yusri, Fortune's Flame, whose
+/// chosen number of flips the engine does not read yet.
+#[test]
+fn a_run_goes_on_when_another_player_leaves_inside_its_branch() {
+    for prompt in [
+        AbundancePrompt::UseIt,
+        AbundancePrompt::LandOrNonland,
+        AbundancePrompt::RevealOwed,
+        AbundancePrompt::BottomOrder,
+    ] {
+        let (mut runner, spell) = cast_beside_thief_and_abundance(
+            "Flip three coins. For each flip you win, draw a card. You gain 3 life.",
+            &[W, L, W],
+        );
+        assert!(
+            runner
+                .state()
+                .resolution_stack
+                .iter()
+                .any(|frame| matches!(frame, ResolutionFrame::CoinFlip(_))),
+            "reach guard: the run is parked with two flips' branches owed"
+        );
+        let life = runner.state().players[0].life;
+
+        let events = p1_leaves_at_abundance(&mut runner, prompt);
+
+        assert_eq!(cards_drawn_by(&events, P1), 0, "{prompt:?}");
+        assert_eq!(
+            cards_drawn_by(&events, P0),
+            1,
+            "{prompt:?}: the third flip's draw"
+        );
+        assert_eq!(runner.state().players[0].life, life + 3, "{prompt:?}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved { kind: EffectKind::FlipCoins, source_id, .. }
+                        if *source_id == spell
+                ))
+                .count(),
+            1,
+            "{prompt:?}: the run finishes"
+        );
+        assert_eq!(
+            runner.state().objects[&spell].zone,
+            Zone::Graveyard,
+            "{prompt:?}"
+        );
+    }
+}
+
+/// CR 800.4a + CR 608.2c: the same without a coin. P0's "Draw two cards. You gain 3 life."
+/// loses only the card Notion Thief gave to the player who left.
+#[test]
+fn a_spell_goes_on_when_another_player_leaves_inside_its_replaced_draw() {
+    for prompt in [
+        AbundancePrompt::UseIt,
+        AbundancePrompt::LandOrNonland,
+        AbundancePrompt::RevealOwed,
+    ] {
+        let (mut runner, spell) =
+            cast_beside_thief_and_abundance("Draw two cards. You gain 3 life.", &[]);
+        let life = runner.state().players[0].life;
+
+        let events = p1_leaves_at_abundance(&mut runner, prompt);
+
+        assert_eq!(cards_drawn_by(&events, P1), 0, "{prompt:?}");
+        assert_eq!(
+            cards_drawn_by(&events, P0),
+            1,
+            "{prompt:?}: the second draw"
+        );
+        assert_eq!(runner.state().players[0].life, life + 3, "{prompt:?}");
+        assert_eq!(
+            runner.state().objects[&spell].zone,
+            Zone::Graveyard,
+            "{prompt:?}"
+        );
+    }
+}
+
+/// CR 800.4a: P0's own spell makes P1 draw two cards. P0's Notion Thief takes the first, and
+/// P0 leaves while their Abundance asks. The spell leaves with P0, so P1 draws nothing.
+#[test]
+fn a_spell_ends_when_its_controller_leaves_inside_the_draw_they_replaced() {
+    let db = shared_card_db().expect("printed integration card database");
+    for land_or_nonland in [false, true] {
+        let mut scenario = three_players();
+        scenario.add_real_card(P0, "Notion Thief", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Abundance", Zone::Battlefield, db);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Counsel", true, "Target player draws two cards.")
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+        drop(runner.cast(spell).target_player(P1).commit());
+        pass_to_prompt(&mut runner);
+        if land_or_nonland {
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("P0 may use Abundance");
+        }
+        assert_eq!(
+            runner.state().waiting_for.acting_player(),
+            Some(P0),
+            "reach guard: Abundance asks P0"
+        );
+        assert!(
+            runner.state().active_draw_sequence().is_some(),
+            "reach guard: P1's draw is in flight"
+        );
+        reload(&mut runner);
+        let events = runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("P0 may concede")
+            .events;
+
+        let state = runner.state();
+        assert_eq!(cards_drawn_by(&events, P1), 0, "{land_or_nonland}");
+        assert!(state.players[1].hand.is_empty(), "{land_or_nonland}");
+        assert!(state.resolution_stack.is_empty() && state.stack.is_empty());
+        assert!(state.resolving_stack_entry.is_none());
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player != P0),
+            "{land_or_nonland}: {:?}",
+            state.waiting_for
+        );
     }
 }
