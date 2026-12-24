@@ -1,4 +1,5 @@
 use crate::game::object_reads::Reader;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -8196,33 +8197,57 @@ fn debit_cast_energy(
     events.push(GameEvent::EnergyChanged { player, delta });
     Ok(())
 }
+
 fn validate_deferred_spell_sacrifices_at_commit(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
 ) -> Result<(), EngineError> {
+    let sacrifices = &pending.deferred_sacrificed_permanents;
+    let check = SacrificeCheck::WholeCost;
+    payable_spell_sacrifices(state, player, pending, sacrifices, check).map(drop)
+}
+
+/// What is asked about a permanent that a spell's cost sacrifices.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SacrificeCheck {
+    /// Whether the player can sacrifice it, and whether it is what the cost asks for.
+    WholeCost,
+    /// Only whether the player can sacrifice it.
+    CanBeSacrificed,
+}
+
+/// The permanents that `sacrifices` take, if all of them pass `check` on this board.
+fn payable_spell_sacrifices(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    sacrifices: &[DeferredSpellSacrifice],
+    check: SacrificeCheck,
+) -> Result<Vec<ObjectId>, EngineError> {
     // CR 601.2h: Costs are paid only if they remain payable; a deferred
     // sacrifice selection must still satisfy the original cost at commit.
-    for selection in &pending.deferred_sacrificed_permanents {
+    let mut members = Vec::new();
+    for selection in sacrifices {
         let (id, filter) = match selection {
             DeferredSpellSacrifice::Selected {
                 object_id, filter, ..
             } => (*object_id, filter),
             DeferredSpellSacrifice::All { filter, .. } => {
-                if super::casting::find_determined_sacrifice_set(
+                let set = super::casting::find_determined_sacrifice_set(
                     state,
                     player,
                     pending.object_id,
                     pending.ability.context.granting_object,
                     filter,
                 )
-                .is_none()
-                {
-                    return Err(EngineError::ActionNotAllowed(
+                .ok_or_else(|| {
+                    EngineError::ActionNotAllowed(
                         "A permanent in the determined sacrifice set can't be sacrificed"
                             .to_string(),
-                    ));
-                }
+                    )
+                })?;
+                members.extend(set);
                 continue;
             }
         };
@@ -8255,26 +8280,158 @@ fn validate_deferred_spell_sacrifices_at_commit(
                 "Deferred sacrifice permanent cannot be sacrificed as a cost".to_string(),
             ));
         }
-        if !super::filter::matches_target_filter(
-            state,
-            id,
-            filter,
-            // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
-            // activated ability).
-            &super::filter::FilterContext::from_source_with_controller(pending.object_id, player),
-        ) {
+        if check == SacrificeCheck::WholeCost
+            && !super::filter::matches_target_filter(
+                state,
+                id,
+                filter,
+                // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
+                // activated ability).
+                &super::filter::FilterContext::from_source_with_controller(
+                    pending.object_id,
+                    player,
+                ),
+            )
+        {
             return Err(EngineError::ActionNotAllowed(
                 "Deferred sacrifice permanent no longer matches the sacrifice cost".to_string(),
             ));
         }
+        members.push(id);
     }
+    Ok(members)
+}
+
+/// A spell's sacrifices, split into the payments they belong to.
+fn spell_sacrifice_payments(
+    sacrifices: &[DeferredSpellSacrifice],
+) -> Vec<&[DeferredSpellSacrifice]> {
+    // CR 702.153b: identical filters can name separate payments. Legacy selections have no
+    // boundary key and are delivered one at a time.
+    let key = |sacrifice: &DeferredSpellSacrifice| match sacrifice {
+        DeferredSpellSacrifice::Selected {
+            instance,
+            payment_start,
+            ..
+        } => (instance.is_some() || payment_start.is_some()).then_some((*instance, *payment_start)),
+        DeferredSpellSacrifice::All { .. } => None,
+    };
+    sacrifices
+        .chunk_by(|previous, next| key(previous).is_some() && key(previous) == key(next))
+        .collect()
+}
+
+/// More payments than this keep the order in which they were chosen. Five have 120 orders.
+const MAX_ORDERED_SACRIFICE_PAYMENTS: usize = 5;
+
+/// CR 601.2h: puts a spell's sacrifices in an order in which each payment is legal, before mana
+/// and life are paid. If none keeps what every cost asks for, such as a creature's power, an order
+/// in which each permanent can still be sacrificed will do, because other costs and choices
+/// between two sacrifices can change that. "Unpayable costs can't be paid", so without such an
+/// order the cast is refused.
+fn order_spell_sacrifices(
+    state: &GameState,
+    player: PlayerId,
+    pending: &mut PendingCast,
+) -> Result<(), EngineError> {
+    let payments = spell_sacrifice_payments(&pending.deferred_sacrificed_permanents);
+    if !(2..=MAX_ORDERED_SACRIFICE_PAYMENTS).contains(&payments.len()) {
+        return Ok(());
+    }
+    let boards = std::slice::from_ref(state);
+    let ordered = [SacrificeCheck::WholeCost, SacrificeCheck::CanBeSacrificed]
+        .into_iter()
+        .find_map(|check| legal_spell_sacrifice_order(boards, player, pending, &payments, check))
+        .ok_or_else(|| {
+            EngineError::ActionNotAllowed(
+                "The sacrifices for this spell can't be paid in any order".to_string(),
+            )
+        })?
+        .concat();
+    pending.deferred_sacrificed_permanents = ordered;
     Ok(())
+}
+
+/// An order in which each payment passes `check` on every board that the payments before it can
+/// leave. A permanent that leaves can end what makes another sacrifice legal: the loss of "can't
+/// be sacrificed", the payer's control, or the power that a cost asks for. The given order is
+/// tried first.
+fn legal_spell_sacrifice_order<'a>(
+    boards: &[GameState],
+    player: PlayerId,
+    pending: &PendingCast,
+    payments: &[&'a [DeferredSpellSacrifice]],
+    check: SacrificeCheck,
+) -> Option<Vec<&'a [DeferredSpellSacrifice]>> {
+    if payments.is_empty() {
+        return Some(Vec::new());
+    }
+    (0..payments.len()).find_map(|index| {
+        let mut later = payments.to_vec();
+        let payment = later.remove(index);
+        let mut boards_after = Vec::new();
+        for board in boards {
+            let members = payable_spell_sacrifices(board, player, pending, payment, check).ok()?;
+            boards_after.extend(boards_after_sacrificing(board, player, &members));
+        }
+        let mut order = legal_spell_sacrifice_order(&boards_after, player, pending, &later, check)?;
+        order.insert(0, payment);
+        Some(order)
+    })
+}
+
+/// The boards that `members` can leave when they are sacrificed as one payment. Each is a copy
+/// of the game that takes the steps of the payment itself, because an effect that replaces the
+/// move (CR 614.6) can change what a later payment needs: with Leyline of the Void, the card
+/// isn't in the graveyard. A choice between such effects (CR 616.1) gives one board for each
+/// option, which it applies to all of `members`. What waits for a choice after the move is
+/// missing on the board.
+fn boards_after_sacrificing(
+    state: &GameState,
+    player: PlayerId,
+    members: &[ObjectId],
+) -> Vec<GameState> {
+    let mut boards = Vec::new();
+    let mut options = 1;
+    while boards.len() < options {
+        let option = boards.len();
+        let mut board = state.clone();
+        let mut events = Vec::new();
+        let mut deliveries = Vec::new();
+        for &id in members {
+            let mut consult =
+                sacrifice::consult_sacrifice_payment_member(&mut board, id, player, &mut events);
+            while let SacrificeConsult::NeedsChoice(_) = consult {
+                let offered = board.pending_replacement.as_ref().map_or(0, |pending| {
+                    super::replacement::pending_replacement_option_count(&board, pending)
+                });
+                options = options.max(offered);
+                let answer = if option < offered { option } else { 0 };
+                consult = sacrifice::consult_answered_sacrifice(
+                    &mut board,
+                    &mut events,
+                    |board, events| super::replacement::continue_replacement(board, answer, events),
+                );
+            }
+            if let SacrificeConsult::Ready(delivery) = consult {
+                deliveries.push(*delivery);
+            }
+        }
+        for delivery in deliveries {
+            sacrifice::deliver_consulted_sacrifice(&mut board, delivery, &mut events);
+        }
+        // CR 610.3: a card that was exiled until one of them leaves returns immediately after.
+        super::engine::check_exile_returns(&mut board, &mut events);
+        crate::game::layers::flush_layers(&mut board);
+        boards.push(board);
+    }
+    boards
 }
 
 fn pay_spell_mana_before_deferred_sacrifice(
     state: &mut GameState,
     player: PlayerId,
-    pending: &PendingCast,
+    pending: &mut PendingCast,
     phyrexian_choices: Option<&[crate::types::game_state::ShardChoice]>,
     resume: Option<&ManaAbilityResume>,
     events: &mut Vec<GameEvent>,
@@ -8288,6 +8445,7 @@ fn pay_spell_mana_before_deferred_sacrifice(
         state, player, pending, resume, events,
     )?;
     validate_deferred_spell_sacrifices_at_commit(state, player, pending)?;
+    order_spell_sacrifices(state, player, pending)?;
     stamp_convoked_creatures(state, pending.object_id, &pending.convoked_creatures);
     let resume_at_resolution_depth = state.resolution_stack.len();
     let payment = super::casting::pay_mana_cost_from_pool_with_choices(
@@ -8335,51 +8493,43 @@ fn pay_deferred_spell_sacrifices_at_commit(
     let mut payments: Vec<Vec<ObjectId>> = Vec::new();
     let mut determined = Vec::new();
     let mut determined_payments = Vec::new();
-    let mut previous_selection = None;
     let mut selected_origins = Vec::new();
-    for entry in &pending.deferred_sacrificed_permanents {
-        match entry {
-            DeferredSpellSacrifice::Selected {
-                object_id,
-                instance,
-                payment_start,
-                origin,
-                ..
-            } => {
-                selected_origins.push((*object_id, *origin));
-                // CR 702.153b: identical filters can name separate payments.
-                // Legacy selections have no boundary key and were delivered
-                // one at a time. Preserve that order on restore.
-                let payment = (instance.is_some() || payment_start.is_some())
-                    .then_some((instance, payment_start));
-                if payment.is_some() && previous_selection == payment {
-                    payments.last_mut().unwrap().push(*object_id);
-                } else {
-                    payments.push(vec![*object_id]);
+    for payment in spell_sacrifice_payments(&pending.deferred_sacrificed_permanents) {
+        let mut members = Vec::new();
+        for entry in payment {
+            match entry {
+                DeferredSpellSacrifice::Selected {
+                    object_id, origin, ..
+                } => {
+                    selected_origins.push((*object_id, *origin));
+                    members.push(*object_id);
                 }
-                previous_selection = payment;
-            }
-            DeferredSpellSacrifice::All { filter, origin } => {
-                let mut set = super::casting::find_determined_sacrifice_set(
-                    state,
-                    player,
-                    pending.object_id,
-                    pending.ability.context.granting_object,
-                    filter,
-                )
-                .ok_or_else(|| {
-                    EngineError::ActionNotAllowed(
-                        "A permanent in the determined sacrifice set can't be sacrificed"
-                            .to_string(),
-                    )
-                })?;
-                set.retain(|id| !reserved.contains(id) && !determined.contains(id));
-                determined.extend(&set);
-                determined_payments.push((payments.len(), *origin));
-                payments.push(set);
-                previous_selection = None;
+                DeferredSpellSacrifice::All { origin, .. } => {
+                    // CR 601.2h: the payments before this one can change its set. A creature
+                    // that one of them gives back to its owner isn't in it anymore.
+                    let mut board = Cow::Borrowed(&*state);
+                    for paid in &payments {
+                        let mut after = boards_after_sacrificing(&board, player, paid);
+                        board = Cow::Owned(after.swap_remove(0));
+                    }
+                    let check = SacrificeCheck::WholeCost;
+                    members = payable_spell_sacrifices(&board, player, &pending, payment, check)?;
+                    // What those payments give the player isn't taken: a token, a card that
+                    // returns from exile (CR 610.3), or a creature that another player had taken.
+                    // On `state` it isn't theirs yet.
+                    members.retain(|id| {
+                        !reserved.contains(id)
+                            && !determined.contains(id)
+                            && state.objects.get(id).is_some_and(|object| {
+                                object.zone == Zone::Battlefield && object.controller == player
+                            })
+                    });
+                    determined.extend(&members);
+                    determined_payments.push((payments.len(), *origin));
+                }
             }
         }
+        payments.push(members);
     }
     // CR 404.3: the payer arranges its own sacrificed cards; the prompt resumes this commit.
     let determined = match arrangement {
@@ -8472,7 +8622,8 @@ fn pay_deferred_spell_sacrifices_at_commit(
 /// before delivering its moves. Consult the next payment against the board
 /// the preceding payments produced. Whether each permanent may be sacrificed was
 /// settled for all payments at once, before the first one moved
-/// (`validate_deferred_spell_sacrifices_at_commit`).
+/// (`validate_deferred_spell_sacrifices_at_commit`), and their order before mana
+/// and life were paid (`order_spell_sacrifices`).
 #[allow(clippy::too_many_arguments)]
 fn continue_deferred_spell_sacrifice_batch(
     state: &mut GameState,
@@ -25686,7 +25837,7 @@ fn finalize_mana_payment_with_resume(
             None => pay_spell_mana_before_deferred_sacrifice(
                 state,
                 player,
-                &pending,
+                &mut pending,
                 None,
                 Some(&mana_resume),
                 events,
@@ -26168,7 +26319,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             None => pay_spell_mana_before_deferred_sacrifice(
                 state,
                 player,
-                &pending,
+                &mut pending,
                 Some(phyrexian_choices),
                 Some(&mana_resume),
                 events,
@@ -43711,7 +43862,7 @@ its replicate cost was paid.)\nDraw a card.";
             let outcome = pay_spell_mana_before_deferred_sacrifice(
                 &mut state,
                 PlayerId(0),
-                &pending,
+                &mut pending,
                 None,
                 None,
                 &mut events,

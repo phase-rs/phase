@@ -24,6 +24,7 @@ use engine::game::ability_utils::{
 };
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach;
+use engine::game::engine::EngineError;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::AttachTarget as AttachTo;
 use engine::game::layers::evaluate_layers;
@@ -36,8 +37,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::object_has_static_other;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    give_control_recipient_slot_filter, AbilityKind, ContinuousModification, Effect, EffectKind,
-    FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
+    give_control_recipient_slot_filter, AbilityKind, AdditionalCostOrigin, ContinuousModification,
+    Effect, EffectKind, FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
@@ -55,7 +56,7 @@ use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{battlefield_departures, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1088,19 +1089,30 @@ fn citadel_is_paid_with_dress_down_named_before_the_bear() {
     }
 }
 
-/// CR 601.2h: the costs of a spell are paid in any order, so its sacrifices are legal
-/// when they were legal before the first one. P2 casts Village Rites ("As an
-/// additional cost to cast this spell, sacrifice a creature.") with casualty from
-/// Anhelo, the Painter ("The first instant or sorcery spell you cast each turn has
-/// casualty 2."). The game asks for casualty first, and P2 names Sludge Monster, which
-/// took the bear's ability away.
+/// CR 601.2h: a spell's costs are paid in any order, and "Unpayable costs can't be
+/// paid." P2 casts Village Rites ("As an additional cost to cast this spell, sacrifice
+/// a creature.") with casualty from Anhelo, the Painter ("The first instant or sorcery
+/// spell you cast each turn has casualty 2."). The game asks for casualty first, and P2
+/// names Sludge Monster, which took the bear's ability away. The bear can be sacrificed
+/// only while Sludge Monster is on the battlefield, so the bear leaves first.
 #[test]
 fn village_rites_is_paid_with_sludge_monster_named_before_the_bear() {
     let db = shared_card_db().expect("fixture database");
-    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+    // What P1 and P2 control, and how many of the two creatures wait for P2 to choose
+    // which enchantment exiles them (CR 616.1). "If a card would be put into an
+    // opponent's graveyard from anywhere, exile it instead." covers the bear, which P0
+    // owns, when Leyline of the Void is P2's.
+    for (p1_controls, p2_controls, choices) in [
+        (&[][..], &[][..], 0),
+        (&["Rest in Peace", "Leyline of the Void"][..], &[][..], 2),
+        (&["Rest in Peace"][..], &["Leyline of the Void"][..], 1),
+    ] {
         let (mut runner, bear, (sludge, rites)) = p2_turn_with_jons_bear(|scenario| {
-            for name in exilers {
+            for name in p1_controls {
                 scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+            for name in p2_controls {
+                scenario.add_real_card(P2, name, Zone::Battlefield, db);
             }
             scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
             scenario.add_basic_land(P2, ManaColor::Black);
@@ -1122,15 +1134,107 @@ fn village_rites_is_paid_with_sludge_monster_named_before_the_bear() {
         runner
             .act(GameAction::DecideOptionalCost { index: 0 })
             .expect("P2 pays casualty");
-        sacrifice_as_one_payment(&mut runner, &[&[sludge], &[bear]], !exilers.is_empty());
+        let mut events = Vec::new();
+        for named in [sludge, bear] {
+            let result = runner
+                .act(GameAction::SelectCards { cards: vec![named] })
+                .expect("the creature pays the cost");
+            events.extend(result.events);
+        }
+        for _ in 0..choices {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::ReplacementChoice { player: P2, .. }
+                ),
+                "expected a replacement choice, found {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                runner.state().objects[&sludge].zone,
+                Zone::Battlefield,
+                "Sludge Monster stays until the bear has left"
+            );
+            let result = runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("the payment goes on after the choice");
+            events.extend(result.events);
+        }
+        assert_eq!(
+            battlefield_departures(&events),
+            [bear, sludge],
+            "{p1_controls:?}"
+        );
+
+        // The bear paid for Village Rites itself, so Sludge Monster paid casualty.
         let stack = &runner.state().stack;
-        assert_eq!(stack.front().map(|entry| entry.id), Some(rites));
         assert_eq!(
             stack.len(),
             2,
             "Village Rites and the casualty trigger that copies it"
         );
+        let spell = stack.front().expect("Village Rites is on the stack");
+        assert_eq!(spell.id, rites);
+        let paid = spell
+            .ability()
+            .and_then(|ability| ability.cost_paid_object.as_ref())
+            .expect("Village Rites knows what was sacrificed for it");
+        assert_eq!(
+            (paid.object_id, paid.cost_origin),
+            (bear, AdditionalCostOrigin::Printed)
+        );
     }
+}
+
+/// CR 601.2h + CR 118.3: P2 casts Soulblast ("As an additional cost to cast this spell,
+/// sacrifice all creatures you control.") with casualty from Anhelo, the Painter. Once Sludge
+/// Monster has left for casualty, the bear can't be sacrificed, and paying for Soulblast first
+/// takes Sludge Monster too. So Sludge Monster can't pay casualty, and nothing leaves. Hill
+/// Giant can: then Sludge Monster and the bear leave together.
+#[test]
+fn soulblast_cannot_be_paid_after_sludge_monster_leaves_for_casualty() {
+    let db = shared_card_db().expect("fixture database");
+    let (mut runner, bear, (anhelo, giant, sludge, soulblast)) =
+        p2_turn_with_jons_bear(|scenario| {
+            for _ in 0..6 {
+                scenario.add_basic_land(P2, ManaColor::Red);
+            }
+            (
+                scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db),
+                scenario.add_real_card(P2, "Hill Giant", Zone::Battlefield, db),
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Soulblast", Zone::Hand, db),
+            )
+        });
+    slime_the_bear(&mut runner, sludge, bear);
+
+    let refused = runner
+        .cast(soulblast)
+        .accept_optional()
+        .sacrifice_with(&[sludge])
+        .target_player(P1)
+        .try_resolve();
+    assert!(matches!(refused, Err(EngineError::ActionNotAllowed(_))));
+    for id in [anhelo, giant, sludge, bear] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P2 takes Soulblast back");
+
+    // P2 also arranges Anhelo and Sludge Monster for its graveyard (CR 404.3).
+    let cast = runner
+        .cast(soulblast)
+        .accept_optional()
+        .sacrifice_with(&[giant, anhelo, sludge])
+        .target_player(P1)
+        .commit();
+    let departures = battlefield_departures(cast.events());
+    assert_eq!(departures[0], giant);
+    assert_eq!(
+        HashSet::from_iter(departures[1..].iter().copied()),
+        HashSet::from([anhelo, sludge, bear])
+    );
 }
 
 /// CR 118.12a: P2 may sacrifice other creatures for Phyrexian Dreadnought
