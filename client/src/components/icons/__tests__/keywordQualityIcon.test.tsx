@@ -74,6 +74,18 @@ describe("keyword quality drawings", () => {
     }
   });
 
+  it("tells Baneslayer Angel's two creature-type protections apart by their letters", () => {
+    const [demons, dragons] = ["demons", "dragons"].map((type) => {
+      const { container, unmount } = render(<KeywordMarker keyword={{ Protection: { CardType: type } }} diamond={false} />);
+      const marker = { badge: container.querySelector("span.absolute")?.textContent, html: container.innerHTML };
+      unmount();
+      return marker;
+    });
+    expect(demons.badge).toBe("de");
+    expect(dragons.badge).toBe("dr");
+    expect(demons.html).not.toBe(dragons.html);
+  });
+
   it("lets the wide outline reach past the art box, which would cut it off", () => {
     for (const [keyword, overflow] of [[artifactProtection, "visible"], [redProtection, null], ["Flying", null]] as const) {
       const { container, unmount } = render(<KeywordMarker keyword={keyword} diamond />);
