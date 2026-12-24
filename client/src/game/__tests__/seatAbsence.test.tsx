@@ -31,24 +31,19 @@ function away(seat: number, newest?: EngineSnapshot) {
 const awaited = () => [...useMultiplayerStore.getState().disconnectedPlayers].sort();
 const countdowns = () => [...useMultiplayerStore.getState().toasts.keys()].sort();
 
-/** The last board seq; each commit takes the next unless a test names one. */
-let committed = 0;
-
-/** The board: `seats` seats with `eliminated` of them out, committed at `seq`. */
-function table(seats: number, eliminated: number[], winner?: number, seq = ++committed) {
+/** The board: `seats` seats with `eliminated` of them out. */
+function table(seats: number, eliminated: number[], winner?: number) {
   const base = gameStateFactory.build();
   const players = Array.from({ length: seats }, (_, id) => ({ ...base.players[0], id }));
   const gameState = { ...base, players, eliminated_players: eliminated };
   setGameStoreForTest(
     winner === undefined
-      ? { gameState, lastCommittedSeq: seq }
-      : { gameState, lastCommittedSeq: seq, waitingFor: { type: "GameOver", data: { winner } } },
+      ? { gameState }
+      : { gameState, waitingFor: { type: "GameOver", data: { winner } } },
   );
 }
 
 beforeEach(() => {
-  committed = 0;
-  useMultiplayerStore.setState({ activePlayerId: 0 });
   table(4, []);
 });
 
@@ -58,9 +53,8 @@ afterEach(() => {
     disconnectedPlayers: new Set(),
     absenceBaselines: new Map(),
     toasts: new Map(),
-    activePlayerId: null,
   });
-  useGameStore.setState({ gameState: null, waitingFor: null, lastCommittedSeq: 0 });
+  useGameStore.setState({ gameState: null, waitingFor: null });
 });
 
 describe("the seat a notice names", () => {
@@ -90,10 +84,10 @@ describe("a seat that comes back", () => {
   it("ends only its own wait in a running game", () => {
     away(1, received(5, []));
     away(2, received(5, []));
-    expect(clearAbsenceOnReturn(2)).toBe(true);
+    expect(clearAbsenceOnReturn(2, received(6, [3]))).toBe(true);
     expect(awaited()).toEqual([1]);
     expect(countdowns()).toEqual([playerToastKey(1)]);
-    expect(clearAbsenceOnReturn(1)).toBe(false);
+    expect(clearAbsenceOnReturn(1, received(7, [3]))).toBe(false);
   });
 
   it.each([
@@ -131,6 +125,13 @@ describe("a seat that comes back", () => {
     expect(awaited()).toEqual([3]);
   });
 
+  it("goes by the latest notice for a seat, as after a takeback", () => {
+    away(1, received(5, [0, 3]));
+    away(3, received(5, [0, 3]));
+    away(3, received(6, [0]));
+    expect(clearAbsenceOnReturn(1, received(7, [0, 3]))).toBe(false);
+  });
+
   it("trusts a wait again once the server repeats it after the reconnect", () => {
     away(1, received(5, []));
     useMultiplayerStore.getState().doubtAbsences();
@@ -149,112 +150,24 @@ describe("a seat that comes back", () => {
 });
 
 describe("useClearEndedAbsences", () => {
-  it("drops the knocked-out seat's countdown and keeps the other", () => {
+  it.each([
+    { why: "this viewer plays on", before: [], after: [3] },
+    { why: "only AI seats play on", before: [0], after: [0, 3] },
+  ])("keeps a knocked-out seat's countdown for the server to end: $why", ({ before, after }) => {
     const onNone = vi.fn();
-    away(1);
-    away(2);
+    table(4, before);
+    away(3, received(5, before));
     renderHook(() => useClearEndedAbsences("game", onNone));
-    expect(awaited()).toEqual([1, 2]);
-
-    act(() => table(4, [2]));
-    expect(awaited()).toEqual([1]);
-    expect(countdowns()).toEqual([playerToastKey(1)]);
-    expect(onNone).not.toHaveBeenCalled();
-
-    act(() => table(4, [1, 2]));
-    expect(countdowns()).toEqual([]);
-    expect(onNone).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a countdown raised while the board lags behind a takeback", () => {
-    const onNone = vi.fn();
-    // The board still shows seat 3 out; the state received since has it back in.
-    table(4, [3], undefined, 5);
-    renderHook(() => useClearEndedAbsences("game", onNone));
-    act(() => away(3, received(6, [])));
-    expect(awaited()).toEqual([3]);
-
-    act(() => table(4, [], undefined, 6));
-    expect(awaited()).toEqual([3]);
-    expect(onNone).not.toHaveBeenCalled();
-
-    act(() => table(4, [3], undefined, 7));
-    expect(awaited()).toEqual([]);
-    expect(countdowns()).toEqual([]);
-    expect(onNone).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a countdown for a seat that was already out, until the game ends", () => {
-    const onNone = vi.fn();
-    // Only AI seats play on: the server still waits for the knocked-out seat.
-    table(4, [3], undefined, 5);
-    renderHook(() => useClearEndedAbsences("game", onNone));
-    act(() => away(3, received(5, [3])));
-    act(() => table(4, [3], undefined, 6));
+    act(() => table(4, after));
+    // This viewer goes out next, if not out yet: only AI seats are left.
+    act(() => table(4, [0, 3]));
     expect(awaited()).toEqual([3]);
     expect(countdowns()).toEqual([playerToastKey(3)]);
     expect(onNone).not.toHaveBeenCalled();
 
-    act(() => table(4, [3], 0, 7));
+    act(() => table(4, [0, 3], 1));
     expect(countdowns()).toEqual([]);
     expect(onNone).toHaveBeenCalledOnce();
-  });
-
-  it("keeps the last human's countdown when only AI seats play on", () => {
-    const onNone = vi.fn();
-    // This viewer, seat 0, is out already; seat 3 is away and then out too.
-    table(4, [0], undefined, 5);
-    away(3, received(5, [0]));
-    renderHook(() => useClearEndedAbsences("game", onNone));
-    act(() => table(4, [0, 3], undefined, 6));
-    expect(awaited()).toEqual([3]);
-    expect(countdowns()).toEqual([playerToastKey(3)]);
-    expect(onNone).not.toHaveBeenCalled();
-
-    act(() => table(4, [0, 3], 1, 7));
-    expect(countdowns()).toEqual([]);
-    expect(onNone).toHaveBeenCalledOnce();
-  });
-
-  it.each([null, 255])("leaves a knocked-out seat to the server's return for a viewer without a seat (%s)", (viewer) => {
-    useMultiplayerStore.setState({ activePlayerId: viewer });
-    away(3, received(5, []));
-    renderHook(() => useClearEndedAbsences("game", vi.fn()));
-    act(() => table(4, [3], undefined, 6));
-    expect(awaited()).toEqual([3]);
-    act(() => {
-      expect(clearAbsenceOnReturn(3)).toBe(false);
-    });
-    expect(countdowns()).toEqual([]);
-  });
-
-  it("compares with the latest notice for a seat", () => {
-    const onNone = vi.fn();
-    table(4, [], undefined, 5);
-    away(3, received(5, [3]));
-    away(3, received(6, []));
-    renderHook(() => useClearEndedAbsences("game", onNone));
-    act(() => table(4, [3], undefined, 7));
-    expect(awaited()).toEqual([]);
-    expect(onNone).toHaveBeenCalledOnce();
-  });
-
-  it("shows the countdown again for a seat a takeback puts back in", () => {
-    const onNone = vi.fn();
-    away(3);
-    renderHook(() => useClearEndedAbsences("game", onNone));
-    act(() => table(4, [3]));
-    expect(countdowns()).toEqual([]);
-
-    // The restored state arrives, then the server's new notice.
-    act(() => table(4, []));
-    act(() => away(3));
-    expect(awaited()).toEqual([3]);
-    expect(countdowns()).toEqual([playerToastKey(3)]);
-    act(() => {
-      expect(clearSeatAbsence(3)).toBe(false);
-    });
-    expect(countdowns()).toEqual([]);
   });
 
   it("drops every countdown when the game ends", () => {

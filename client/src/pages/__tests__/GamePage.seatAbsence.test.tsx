@@ -160,14 +160,20 @@ describe("GamePage — absent seats of a server game", () => {
     expect(popup()).toBeInTheDocument();
   });
 
-  it("keeps the popup when the last human still in is knocked out while away", () => {
-    act(() => showBoard(2, [0]));
+  it.each([
+    { why: "this viewer plays on", before: [], after: [3] },
+    { why: "only AI seats play on", before: [0], after: [0, 3] },
+  ])("keeps a knocked-out seat's popup until the server ends the wait: $why", ({ before, after }) => {
+    act(() => showBoard(2, before));
     leaves(3);
 
-    // Only AI seats play on: the server's timer runs, and ends the game.
-    act(() => showBoard(3, [0, 3]));
+    act(() => showBoard(3, after));
     expect(toast(3)).toContain("Cat");
     expect(popup()).toBeInTheDocument();
+
+    returns(3);
+    expect(toast(3)).toBeUndefined();
+    expect(popup()).toBeNull();
   });
 
   it("takes a knocked-out viewer's popup down when the game goes on with everyone in it back", () => {
@@ -185,27 +191,5 @@ describe("GamePage — absent seats of a server game", () => {
     });
     expect(awaited()).toEqual([]);
     expect(popup()).toBeNull();
-  });
-
-  it("takes the popup down when the absent seat is knocked out and this viewer plays on", () => {
-    leaves(3);
-
-    act(() => showBoard(2, [3]));
-    expect(toast(3)).toBeUndefined();
-    expect(popup()).toBeNull();
-  });
-
-  it("keeps a notice whose newest state has the seat in while the board shows it out", () => {
-    act(() => showBoard(5, [3]));
-
-    send({
-      type: "opponentDisconnected",
-      graceSeconds: 120,
-      playerId: 3,
-      newestSnapshot: { ...running, seq: 6 },
-    });
-
-    expect(awaited()).toEqual([3]);
-    expect(popup()).toBeInTheDocument();
   });
 });

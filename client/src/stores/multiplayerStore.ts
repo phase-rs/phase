@@ -1800,11 +1800,9 @@ interface MultiplayerState {
   serverInfo: ServerInfo | null;
 }
 
-/** The newest state received when a seat was announced away. */
+/** What was known when a seat was announced away. */
 export interface AbsenceBaseline {
-  /** Its `EngineSnapshot.seq`. */
-  newestSeq: number;
-  /** Whether it already listed the seat as eliminated. */
+  /** Whether the newest state received had the seat out of the game. */
   alreadyOut: boolean;
   /** This viewer's own connection dropped since, so the seat's return may have been missed. */
   returnMayBeMissed?: boolean;
