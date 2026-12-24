@@ -34,12 +34,17 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::CastingPermission;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const FLAYED_NIM_TEXT: &str = "Whenever this creature deals combat damage to a creature, that \
                                creature's controller loses that much life.";
@@ -318,12 +323,13 @@ fn maarika_excess_damage_makes_the_victims_controller_sacrifice() {
     );
 }
 
-const REPERCUSSION_TEXT: &str = "Whenever a creature is dealt damage, this enchantment deals that \
-                                 much damage to that creature's controller.";
-
 const BLASPHEMOUS_ACT_TEXT: &str = "This spell costs {1} less to cast for each creature on the \
                                     battlefield.\nBlasphemous Act deals 13 damage to each \
                                     creature.";
+
+fn card_db() -> &'static engine::database::CardDatabase {
+    shared_card_db().expect("the integration card fixture must load")
+}
 
 fn life(runner: &engine::game::scenario::GameRunner, player: PlayerId) -> i32 {
     runner
@@ -353,7 +359,7 @@ fn repercussion_damages_each_damaged_creatures_controller_not_the_dealers() {
     scenario.with_life(P0, 40);
     scenario.with_life(P1, 40);
 
-    scenario.add_enchantment_from_oracle(P0, "Repercussion", REPERCUSSION_TEXT);
+    scenario.add_real_card(P0, "Repercussion", Zone::Battlefield, card_db());
     let bears = [
         scenario.add_creature(P0, "Grizzly Bears", 2, 2).id(),
         scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
@@ -374,15 +380,6 @@ fn repercussion_damages_each_damaged_creatures_controller_not_the_dealers() {
     assert_eq!(life(&runner, P0), 27, "P0 controlled one damaged creature");
     assert_eq!(life(&runner, P1), 14, "P1 controlled two damaged creatures");
 }
-
-const DRUIDS_CALL_TEXT: &str = "Enchant creature\nWhenever enchanted creature is dealt damage, \
-                                its controller creates that many 1/1 green Squirrel creature \
-                                tokens.";
-
-const EXPEDITED_INHERITANCE_TEXT: &str = "Whenever a creature is dealt damage, its controller may \
-                                          exile that many cards from the top of their library. \
-                                          They may play those cards until the end of their next \
-                                          turn.";
 
 const SHOCK_TEXT: &str = "Shock deals 2 damage to any target.";
 
@@ -406,31 +403,21 @@ fn druids_call_tokens_go_to_the_enchanted_creatures_controller() {
     scenario.at_phase(Phase::PreCombatMain);
 
     let host = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
-    let aura = scenario
-        .add_creature(P0, "Druid's Call", 0, 0)
-        .as_enchantment()
-        .with_subtypes(vec!["Aura"])
-        .from_oracle_text_with_keywords(&["enchant"], DRUIDS_CALL_TEXT)
-        .id();
+    let aura = scenario.add_real_card(P0, "Druid's Call", Zone::Hand, card_db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 2],
+    );
     let shock = scenario
         .add_spell_to_hand_from_oracle(P0, "Shock", true, SHOCK_TEXT)
         .id();
 
     let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&aura)
-        .unwrap()
-        .attached_to = Some(AttachTarget::Object(host));
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&host)
-        .unwrap()
-        .attachments
-        .push(aura);
-    runner.state_mut().layers_dirty.mark_full();
+    runner.cast(aura).target_object(host).resolve();
+    assert_eq!(
+        runner.state().objects[&aura].attached_to,
+        Some(AttachTarget::Object(host))
+    );
 
     runner.cast(shock).target_object(host).resolve();
     runner.advance_until_stack_empty();
@@ -461,9 +448,8 @@ fn shock_p1_creature_under_expedited_inheritance() -> ExpeditedFixture {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
-    let expedited = scenario
-        .add_enchantment_from_oracle(P0, "Expedited Inheritance", EXPEDITED_INHERITANCE_TEXT)
-        .id();
+    let expedited =
+        scenario.add_real_card(P0, "Expedited Inheritance", Zone::Battlefield, card_db());
     let host = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
     let p0_library = [
         scenario.add_card_to_library_top(P0, "P0 Card A"),
