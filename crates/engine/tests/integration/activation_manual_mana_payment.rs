@@ -5237,3 +5237,27 @@ fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
         "cancelling the spell reports it once"
     );
 }
+
+/// CR 601.2b + CR 601.2f: an `{X}` ability whose X can't be 0 is offered when its
+/// cost at the floor, after the reduction, is payable. Lair of the Hydra's
+/// "{X}{G}: ... X can't be 0." with Zirda, the Dawnwaker ("cost {2} less ... can't
+/// reduce the mana in that cost to less than one mana") costs {G} at X = 1, and the
+/// Lair's own {T}: Add {G} pays it. Folding the reduction over the symbolic {X}{G}
+/// first would lose it (no generic mana yet) and judge {1}{G}: unpayable by one land.
+#[test]
+fn an_x_floor_ability_is_offered_when_the_reduced_floor_cost_is_payable() {
+    let mut scenario = scenario_at_main();
+    add(&mut scenario, P0, "Zirda, the Dawnwaker", Zone::Battlefield);
+    let lair = add(&mut scenario, P0, "Lair of the Hydra", Zone::Battlefield);
+    let runner = build(scenario);
+
+    let (_, _, grouped) = legal_actions_full(runner.state());
+    assert!(
+        grouped
+            .get(&lair)
+            .into_iter()
+            .flatten()
+            .any(|action| matches!(action, GameAction::ActivateAbility { .. })),
+        "the Lair's X = 1 activation costs {{G}} under Zirda and is payable"
+    );
+}
