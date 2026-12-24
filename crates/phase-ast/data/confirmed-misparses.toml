@@ -438,7 +438,6 @@ face = [
   { key = "decimator beetle", class = "missing_effect", clauses = ["Whenever this creature attacks, remove a -1/-1 counter from target creature you control", "and put a -1/-1 counter on up to one target creature defending player controls."] },
   { key = "decoy gambit", class = "target_wrong", clauses = ["For each opponent, choose up to one target creature that player controls"] },
   { key = "deep-cavern bat", class = "wrong_object", clauses = ["You may exile a nonland card from it until this creature leaves the battlefield."] },
-  { key = "defense grid", class = "dropped_qualifier", clauses = ["Each spell costs {3} more to cast except during its controller's turn."] },
   { key = "defensive maneuvers", class = "dropped_qualifier", clauses = ["Creatures of the creature type of your choice get +0/+4 until end of turn."] },
   { key = "deflecting palm", class = "wrong_duration", clauses = ["The next time a source of your choice would deal damage to you this turn, prevent that damage."] },
   { key = "defossilize", class = "wrong_object", clauses = ["That creature explores, then it explores again."] },
