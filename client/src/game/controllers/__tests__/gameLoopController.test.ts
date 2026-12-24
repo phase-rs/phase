@@ -63,6 +63,7 @@ vi.mock("../aiController", () => ({
   }),
 }));
 
+import { usePassPress } from "../../passPressState";
 import { createGameLoopController } from "../gameLoopController";
 import { newCardGestureHoldOwner, useUiStore } from "../../../stores/uiStore";
 
@@ -118,6 +119,31 @@ describe("gameLoopController auto-pass authorization", () => {
 
     expect(dispatchAction).toHaveBeenCalledTimes(passes);
     controller.dispose();
+  });
+
+  it("says that it passes the window by itself until it has given up on it", async () => {
+    const automatic = () => usePassPress.getState().automatic;
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    let answer = () => {};
+    dispatchAction.mockImplementation(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+    expect(automatic()).toBe(true);
+    // The window stays on offer after every one of its tries, each of which takes a while.
+    for (let tries = 1; tries <= 3; tries++) {
+      await vi.advanceTimersByTimeAsync(5000);
+      expect([dispatchAction.mock.calls.length, automatic()]).toEqual([tries, true]);
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(automatic()).toBe(false);
+    // The next window is a new offer.
+    storeState = { ...storeState, waitingFor: priority(0), gameState: { ...storeState.gameState! }, lastCommittedSeq: 2 } as typeof storeState;
+    storeSubscribers.forEach((notify) => notify());
+    expect(automatic()).toBe(true);
+    controller.dispose();
+    expect(automatic()).toBe(false);
   });
 
   it("auto-passes when the local player controls another player's turn", async () => {

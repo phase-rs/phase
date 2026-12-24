@@ -1344,7 +1344,7 @@ test.describe("one press, one pass", () => {
     seen.faces = [];
     const look = () => {
       const button = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-action-button-panel] [data-corner-slot="main"]')).find((each) => !each.closest(".corner-action-fading"));
-      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.disabled ? " (off)" : ""}` : "none";
+      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.matches(':disabled, [aria-disabled="true"]') ? " (off)" : ""}` : "none";
       if (seen.faces.at(-1) !== face) seen.faces.push(face);
       requestAnimationFrame(look);
     };

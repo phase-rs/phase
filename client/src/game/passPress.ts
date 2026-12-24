@@ -24,8 +24,9 @@ export function showPassWindow(key: string | null | undefined): void {
 /** When the press behind an event began, on `performance.now()`'s clock. */
 export function pressTime(event: { timeStamp: number }): number {
   const now = performance.now();
-  // A blocked page hands the event over late: its own time is the honest one.
-  return event.timeStamp > 0 && event.timeStamp <= now && now - event.timeStamp < 1000 ? event.timeStamp : now;
+  // A blocked page hands the event over late: its own time is the honest one. Beyond ten seconds it is no late event but
+  // another clock, and a press on that clock would never count again.
+  return event.timeStamp > 0 && event.timeStamp <= now && now - event.timeStamp < 10_000 ? event.timeStamp : now;
 }
 
 /**

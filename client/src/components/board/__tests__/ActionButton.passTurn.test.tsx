@@ -681,8 +681,9 @@ describe("End turn while its own look is still fading", () => {
       expect(document.querySelector(".corner-action-panel")).toHaveAttribute("data-corner-held");
       expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
       act(() => { vi.advanceTimersByTime(160); });
-      expect(screen.getByRole("button", { name: "End turn" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Go to Combat" })).toBeDisabled();
+      // Switched off by attribute: `disabled` would take the focus from the button that was pressed.
+      expect(screen.getByRole("button", { name: "End turn" })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("button", { name: "Go to Combat" })).toHaveAttribute("aria-disabled", "true");
     });
   });
 

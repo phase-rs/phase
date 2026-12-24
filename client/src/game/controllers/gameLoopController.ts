@@ -6,6 +6,7 @@ import { isCardGestureHeld, useUiStore } from "../../stores/uiStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
+import { setAutomaticPass } from "../passPressState";
 import { shouldAutoPass } from "../autoPass";
 import { isAutomaticPassHeld } from "../automaticPassHold";
 import { dispatchAction } from "../dispatch";
@@ -115,13 +116,14 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function onWaitingForChanged(): void {
     if (!active) return;
+    const next = currentOfferKey();
+    setAutomaticPass(next !== null && (next !== offered || submitting || attempts < MAX_AUTO_PASS_ATTEMPTS));
     // A held card gesture owns the priority decision until it settles. The offer
     // and its attempt count are left alone, so releasing the card resumes them.
     if (isCardGestureHeld(useUiStore.getState())) {
       clearAutoPassTimeout();
       return;
     }
-    const next = currentOfferKey();
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;
@@ -231,6 +233,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
     staleStateWatchdog.stop();
     clearAutoPassTimeout();
+    setAutomaticPass(false);
     offered = null;
     attempts = 0;
 

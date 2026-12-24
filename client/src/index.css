@@ -198,7 +198,7 @@
   word-break: normal;
   hyphens: manual;
 
-  &:disabled {
+  &:is(:disabled, [aria-disabled="true"]) {
     isolation: isolate;
     background-color: transparent;
     border-color: transparent;

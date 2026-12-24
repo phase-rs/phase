@@ -205,8 +205,8 @@ function labelOpacity(el: HTMLElement): number {
  * Class names that only tests and controls go by stay behind; the font they set is written out.
  */
 function pictureOf(el: HTMLElement): HTMLElement {
-  // A disabled button draws its dimmed look from :disabled, so its picture is a disabled button too.
-  const disabled = el instanceof HTMLButtonElement && el.disabled;
+  // A disabled button draws its dimmed look from :disabled (or aria-disabled), so its picture is a disabled button too.
+  const disabled = el instanceof HTMLButtonElement && (el.disabled || el.getAttribute("aria-disabled") === "true");
   const copy = document.createElement(disabled ? "button" : "div");
   if (copy instanceof HTMLButtonElement) { copy.disabled = true; copy.tabIndex = -1; copy.type = "button"; }
   copy.className = el.className.replace(/\bcorner-action-(?:primary|secondary-button|offer|turn)\b/g, "");
