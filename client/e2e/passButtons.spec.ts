@@ -211,6 +211,8 @@ async function passAndPressAgain(page: Page, label: string) {
   const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
   await page.mouse.click(...at);
   await expect(button).toHaveAttribute("aria-disabled", "true");
+  // End turn, or Pass All on another player's turn, is off once another player is deciding.
+  await expect(page.locator('[data-action-button-panel] [data-corner-slot="turn"]:not(.corner-action-fading *)')).toHaveAttribute("aria-disabled", "true");
   await page.mouse.click(...at);
   await page.keyboard.press(" ");
   // Reached by keyboard, the button owns Enter and Space.

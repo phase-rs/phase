@@ -174,7 +174,7 @@ function useSettledRows(rows: ReactNode, pending: boolean, own: boolean, run: st
     settledRun.current = run;
   }
   const still = useStillFor(pending) > 0;
-  waitingSince.current = own ? null : pending ? waitingSince.current ?? now : passing ? waitingSince.current : null;
+  waitingSince.current = own || (!pending && !passing) ? null : passing ? waitingSince.current : waitingSince.current ?? now;
   const waited = now - (waitingSince.current ?? now);
   const holding = pending && settled.current !== null && waited < WAITING_AFTER_MS && (still || settledRun.current === run);
   const left = holding && !own && !still ? WAITING_AFTER_MS - waited : 0;
@@ -836,7 +836,10 @@ export function ActionButton() {
   ] : [];
   const open = (press: string | undefined) => !actionBlocked && press !== undefined
     && (press === run || (press === "stopPassing" && turnControl === stopPassingButton) || standing.includes(press));
-  const held = useSettledRows(panelRows, pending, own, run, open, mainStill, selfPassing);
+  // Online the game's own pass is on its way like a press, and is none of the player's: it does not start the wait over.
+  const gameSends = useRef(false);
+  gameSends.current = actionBlocked && (gameSends.current || selfPassing);
+  const held = useSettledRows(panelRows, pending, sending || (actionBlocked && !gameSends.current), run, open, mainStill, selfPassing);
   if (!showPriorityPanel) lastMain.current = null;
   else if (!pending || !held.holding) lastMain.current = mainFace;
   const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);

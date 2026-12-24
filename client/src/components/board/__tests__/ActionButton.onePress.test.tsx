@@ -593,6 +593,47 @@ describe("Waiting comes in the end", () => {
     expect(main()).toHaveTextContent("Waiting");
   });
 
+  it("counts on while the game's own pass of such a window is on its way online", async () => {
+    press();
+    commit(board(1));
+    await settle();
+    later(1200);
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    later(100);
+    // The answer may be drawn before the command is reported as done.
+    commit(board(2));
+    act(() => setAutomaticPass(false));
+    later(50);
+    act(() => useMultiplayerStore.setState({ actionPending: false }));
+    later(649);
+    expect(main()).toHaveTextContent("Go to Combat");
+    later(1);
+    expect(main()).toHaveTextContent("Waiting");
+  });
+
+  it("starts the wait again after a command of the player's own", async () => {
+    press();
+    commit(board(1));
+    await settle();
+    later(1500);
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    later(100);
+    act(() => useMultiplayerStore.setState({ actionPending: false }));
+    later(1900);
+    expect(main()).not.toHaveTextContent("Waiting");
+    later(100);
+    expect(main()).toHaveTextContent("Waiting");
+  });
+
+  it("Enter on the page after a click is the End turn shortcut, as before, and passes nothing", () => {
+    press();
+    later(100);
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    expect(sent()).toEqual(["PassPriority", "SetAutoPass"]);
+  });
+
   it("starts the wait again after a window that is the player's to decide", async () => {
     press();
     commit(board(1));
