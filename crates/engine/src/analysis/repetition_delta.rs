@@ -876,6 +876,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_face_registry,
         meld_pair_registry,
         card_db,
+        card_identity_rules,
         copied_card_data,
         booster_shelf,
         booster_pack_pool,
@@ -1081,8 +1082,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
-        all_creature_types, all_card_names, copied_card_data, booster_shelf, booster_pack_pool,
-        log_player_names,
+        all_creature_types, all_card_names, card_identity_rules, copied_card_data, booster_shelf,
+        booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
         last_parent_target_missing_reason, last_searched_zone_owner, private_look_ids,
@@ -4765,6 +4766,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             end_permission,
             granting_object,
             source_name: _,
+            public_source_name: _, // Display only; contains no advancing operands.
             bound_actor: _,
         } = self;
         f(Operand::Id(Allocator::ContinuousEffect, id));
@@ -7060,6 +7062,7 @@ impl AdvanceOperands for GameEvent {
                 count,
                 actor: _,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             }
             | Self::CounterRemoved {
@@ -7067,6 +7070,7 @@ impl AdvanceOperands for GameEvent {
                 counter_type: _,
                 count,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _, // DisplayOnly: no part of the position
             } => {
                 object_id.operands(f);
@@ -14485,7 +14489,7 @@ mod tests {
                 row.origins = Some(vec![(
                     card,
                     TrackedMemberOrigin {
-                        departed_from: Zone::Library,
+                        departed_from: Some(Zone::Library),
                         departure_incarnation: 0,
                     },
                 )]);
@@ -14528,7 +14532,7 @@ mod tests {
             origins: Some(vec![(
                 successor,
                 TrackedMemberOrigin {
-                    departed_from: Zone::Library,
+                    departed_from: Some(Zone::Library),
                     departure_incarnation: 3,
                 },
             )]),
@@ -14618,7 +14622,7 @@ mod tests {
             (
                 id,
                 TrackedMemberOrigin {
-                    departed_from,
+                    departed_from: Some(departed_from),
                     departure_incarnation: state.objects[&id].incarnation,
                 },
             )
@@ -14709,7 +14713,7 @@ mod tests {
 
         let (kept, card, successor) = (ObjectId(10), ObjectId(30), ObjectId(5));
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = s1.clone();
@@ -14912,7 +14916,7 @@ mod tests {
         let strides = Strides::measure(&start, &end).expect("every mark moved forward");
 
         let origin = |departure_incarnation| TrackedMemberOrigin {
-            departed_from: Zone::Library,
+            departed_from: Some(Zone::Library),
             departure_incarnation,
         };
         let mut recorded = start.clone();

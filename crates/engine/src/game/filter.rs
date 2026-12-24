@@ -5308,8 +5308,9 @@ pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
 /// the type reading alone cannot exclude a card in another zone, since a
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
-/// replacements) and `trigger_matchers::match_becomes_target` (Horobi,
-/// Death's Wail's "Whenever a creature becomes the target...").
+/// replacements), `trigger_matchers::counter_event_subject_matches` (counter
+/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }
@@ -9866,9 +9867,10 @@ fn filter_inner_for_object(
         // Needle's activation-prohibition leg or Brain Pry's discard would
         // silently miss names that differ only by casing ("éowyn" / "Éowyn")
         // from the player's typed input.
-        // CR 709.4a + CR 709.4d: an object has the chosen name if one of its
-        // names is the chosen name; a fused split spell on the stack has both
-        // halves' names, so its right half's name counts.
+        // CR 709.4a + CR 709.3b + CR 709.4d: use the object's names in
+        // its current zone. A spell being announced can still be stored
+        // in hand, so protection checks use source_has_chosen_name instead.
+        // CR 712.8a: a double-faced card in hand has only its front name.
         TargetFilter::HasChosenName => {
             let source_ctx = source_context_from_filter(
                 state,
@@ -9881,7 +9883,12 @@ fn filter_inner_for_object(
                 granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => source_has_chosen_name(Some(obj), None, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&obj.name, n)
+                        || obj
+                            .split_half_to_combine(obj.zone)
+                            .is_some_and(|half| card_names_match(&half.name, n))
+                }
                 _ => false,
             })
         }
