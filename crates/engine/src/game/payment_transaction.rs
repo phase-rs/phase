@@ -425,7 +425,7 @@ fn replay_resolution_payment(
             // is still clamped as it happens.
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::LatchedSuffix;
             // CR 608.2c: the replayed payment continues the resolution in flight
-            // (depth 1), as `begin`'s does.
+            // (depth 1) instead of starting a new one.
             let root_outcome =
                 effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered, 1);
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::FreshChoice;
