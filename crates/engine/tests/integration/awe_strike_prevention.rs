@@ -786,6 +786,7 @@ fn awe_strike_prevents_both_trample_portions_and_gains_five_life_once() {
                 source_id,
                 target,
                 amount,
+                ..
             } => Some((*source_id, target.clone(), *amount)),
             _ => None,
         })

@@ -5,13 +5,14 @@ use std::sync::LazyLock;
 
 use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
-    rewrite_filter_props, AbilityTag, BlockerCountThreshold, CoinFlipResult, ControllerRef,
-    DamageKindFilter, DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter,
-    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    rewrite_filter_props, AbilityTag, BlockerCountThreshold, ControllerRef, DamageKindFilter,
+    DestinationConstraint, EffectKind, FilterProp, ManaAbilityProducedFilter, OriginConstraint,
+    PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
     ZoneChangeOccurrence,
 };
 use crate::types::events::{
-    BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind, TriggeredAbilityOrigin,
+    flip_result, BoundActivationCost, ExertOrigin, GameEvent, PlayerActionKind,
+    TriggeredAbilityOrigin,
 };
 use crate::types::game_state::{DamageRecord, GameState, TriggerSourceContext};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -538,14 +539,18 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
         ),
         (
             TriggerCause::EntersBattlefield {
-                core_types: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: crate::types::statics::CausingObject::Any,
             },
             CausedAbilitySource::CausingObject,
         ),
         (
             TriggerCause::EntersBattlefield {
-                core_types: Vec::new(),
+                entrant_filter: crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::permanent(),
+                ),
                 entrant: crate::types::statics::CausingObject::Any,
             },
             CausedAbilitySource::Any,
@@ -3589,9 +3594,11 @@ pub(super) fn match_counter_added(
         count,
         actor,
         instruction_lead: _,
+        zone,
+        battlefield_incarnation: _,
     } = event
     {
-        if !valid_card_matches(trigger, state, *object_id, source_context) {
+        if !counter_event_subject_matches(trigger, state, *object_id, *zone, source_context) {
             return false;
         }
         // CR 603.2c: "whenever you put …" / "whenever an opponent puts …" gates
@@ -3789,6 +3796,27 @@ pub(super) fn match_touched(
         && valid_player_matches(trigger, state, *player, source_context)
 }
 
+/// CR 109.2 + CR 110.1 + CR 122.6: a counter trigger whose subject is a type
+/// description without a zone ("a permanent you control") sees only counters
+/// on a permanent, judged where the object was at the counter event (CR 603.10).
+fn counter_event_subject_matches(
+    trigger: &TriggerDefinition,
+    state: &GameState,
+    object_id: ObjectId,
+    zone: Option<Zone>,
+    source_context: &TriggerSourceContext,
+) -> bool {
+    // A `None` zone (an event serialized before the field) reads the live zone.
+    let on_battlefield =
+        zone.or_else(|| state.objects.get(&object_id).map(|o| o.zone)) == Some(Zone::Battlefield);
+    let needs_battlefield = trigger
+        .valid_card
+        .as_ref()
+        .is_some_and(super::filter::filter_denotes_battlefield_permanent);
+    (on_battlefield || !needs_battlefield)
+        && valid_card_matches(trigger, state, object_id, source_context)
+}
+
 pub(super) fn match_counter_removed(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -3798,10 +3826,11 @@ pub(super) fn match_counter_removed(
     if let GameEvent::CounterRemoved {
         object_id,
         counter_type,
+        zone,
         ..
     } = event
     {
-        if !valid_card_matches(trigger, state, *object_id, source_context) {
+        if !counter_event_subject_matches(trigger, state, *object_id, *zone, source_context) {
             return false;
         }
         // CR 310.12b + CR 714.2b-mirror: Apply counter filter (type + optional
@@ -4666,7 +4695,7 @@ pub(super) fn match_milled(
 /// zone the trigger's verb implies when neither field is set (leaves-the-
 /// battlefield defaults to Battlefield; the exiled/changes-zone family to any).
 /// Single authority for every zone-change matcher so the fold cannot drift.
-fn zone_change_origin(
+pub(crate) fn zone_change_origin(
     trigger: &TriggerDefinition,
     default_origin: Option<Zone>,
 ) -> OriginConstraint {
@@ -6110,8 +6139,9 @@ pub(super) fn damage_received_filters_match(
 /// is the recipient, and vice versa.
 ///
 /// `trigger.damage_kind` and `trigger.valid_source` are consulted only as a
-/// refusal: `GameEvent::DamagePrevented` carries no `is_combat` flag and its
-/// `source_id` names the shield host, so a kind qualifier or source filter
+/// refusal: `GameEvent::DamagePrevented` carries no combat flag a rule may
+/// read (`is_combat` and `hits` are display only) and its `source_id` names
+/// the shield host, so a kind qualifier or source filter
 /// cannot be honored on this event and the def stays silent. The parser
 /// refuses those phrasings rather than accepting the text and dropping the
 /// qualifier; this matcher extends the same honesty to typed defs.
@@ -6125,6 +6155,7 @@ pub(super) fn match_damage_prevented(
         source_id: damage_source_id,
         target,
         amount,
+        ..
     } = event
     else {
         return false;
@@ -6135,7 +6166,7 @@ pub(super) fn match_damage_prevented(
         return false;
     }
     // CR 615.13 (Matt M5): qualifier-bearing defs never fire — the event
-    // carries no combat flag and names the shield host, not the damage
+    // carries no rules-readable combat flag and names the shield host, not the damage
     // source, so neither qualifier has a true reading. Shared authority
     // with the three coverage gates (see `TriggerDefinition::
     // unsupported_damage_prevention_qualifiers`).
@@ -6556,19 +6587,18 @@ pub(super) fn match_flipped_coin(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    if let GameEvent::CoinFlipped { player_id, won } = event {
-        // CR 705.2: If the trigger specifies a result filter, check it.
-        if let Some(required) = &trigger.coin_flip_result {
-            let event_won = *won;
-            let matches = match required {
-                CoinFlipResult::Won => event_won,
-                CoinFlipResult::Lost => !event_won,
-            };
-            if !matches {
-                return false;
-            }
-        }
-        valid_player_matches(trigger, state, *player_id, source_context)
+    if let GameEvent::CoinFlipped {
+        player_id,
+        won,
+        reading,
+    } = event
+    {
+        // CR 705.2: An uncalled flip without an indicated result can match
+        // the occurrence, but matches neither a win nor a loss.
+        trigger
+            .coin_flip_result
+            .is_none_or(|required| flip_result(*won, *reading) == Some(required))
+            && valid_player_matches(trigger, state, *player_id, source_context)
     } else {
         false
     }
@@ -7510,8 +7540,8 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle_trigger::parse_trigger_line;
     use crate::types::ability::{
-        Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold, DieResultFilter,
-        FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
+        CoinFlipResult, Comparator, ControllerRef, DamageAmountScope, DamageAmountThreshold,
+        DieResultFilter, FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TriggerCondition,
         TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::CoreType;
@@ -7743,6 +7773,8 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         assert!(
             from_registry(
@@ -7791,6 +7823,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -7807,6 +7841,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Player(other),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7825,6 +7861,8 @@ mod tests {
                         source_id: source,
                         target: TargetRef::Object(object),
                         amount: 3,
+                        hits: Default::default(),
+                        is_combat: Default::default(),
                     },
                     &trigger,
                     &ctx,
@@ -7844,6 +7882,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(source),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7857,6 +7897,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7870,6 +7912,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Object(bystander),
                     amount: 3,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &self_trigger,
                 &ctx,
@@ -7898,6 +7942,9 @@ mod tests {
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
+            // Filled in, and still nothing a qualifier may read.
+            hits: crate::types::events::PreventedHit::alone(source, 3),
+            is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);
 
@@ -7959,6 +8006,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 0,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -7975,6 +8024,8 @@ mod tests {
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 1,
+                    hits: Default::default(),
+                    is_combat: Default::default(),
                 },
                 &trigger,
                 &ctx,
@@ -8059,14 +8110,18 @@ mod tests {
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::CausingObject,
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::Any,
@@ -9048,6 +9103,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9057,6 +9113,7 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(0),
                 won: false,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
@@ -9066,11 +9123,63 @@ mod tests {
             &GameEvent::CoinFlipped {
                 player_id: PlayerId(1),
                 won: true,
+                reading: None,
             },
             &trigger,
             &test_trigger_source_context(&state, source),
             &state,
         ));
+    }
+
+    #[test]
+    fn face_only_coin_is_neither_a_loss_nor_an_unknown_legacy_event() {
+        use crate::types::ability::CoinFace;
+        use crate::types::events::CoinFlipReading;
+
+        let mut state = setup();
+        let source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Karplusan Minotaur".to_string(),
+            Zone::Battlefield,
+        );
+        let source = test_trigger_source_context(&state, source);
+        let legacy: GameEvent =
+            serde_json::from_str(r#"{"type":"CoinFlipped","data":{"player_id":0,"won":false}}"#)
+                .expect("older events have no reading");
+        assert!(matches!(
+            legacy,
+            GameEvent::CoinFlipped { reading: None, .. }
+        ));
+
+        let make_event = |reading| GameEvent::CoinFlipped {
+            player_id: PlayerId(0),
+            won: false,
+            reading: Some(reading),
+        };
+        let tails = make_event(CoinFlipReading::FaceOnly {
+            face: CoinFace::Tails,
+            result: None,
+        });
+        let lost = make_event(CoinFlipReading::Called {
+            result: CoinFlipResult::Lost,
+        });
+        let minotaur = crate::test_support::shared_card_db()
+            .get_face_by_name("Karplusan Minotaur")
+            .expect("printed loss observer");
+        let trigger = minotaur
+            .triggers
+            .iter()
+            .find(|trigger| trigger.coin_flip_result == Some(CoinFlipResult::Lost))
+            .expect("Minotaur has a loss trigger");
+        let mut unfiltered = trigger.clone();
+        unfiltered.coin_flip_result = None;
+        // CR 705.2: The unfiltered trigger sees the flip; a loss filter does not see tails.
+        assert!(match_flipped_coin(&tails, &unfiltered, &source, &state));
+        assert!(!match_flipped_coin(&tails, trigger, &source, &state));
+        assert!(match_flipped_coin(&lost, trigger, &source, &state));
+        assert!(match_flipped_coin(&legacy, trigger, &source, &state));
     }
 
     #[test]
@@ -15661,6 +15770,8 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Trigger for chapter 1 (threshold=1) should fire: 0 < 1 <= 1
@@ -15731,6 +15842,8 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
         assert!(
             match_counter_added(
@@ -15780,6 +15893,8 @@ mod tests {
             count: 3,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
         assert!(
             match_counter_added(
@@ -15807,6 +15922,8 @@ mod tests {
             count: 2,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
         let p1p1_trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
             .valid_card(TargetFilter::SelfRef)
@@ -15847,6 +15964,8 @@ mod tests {
             count: 2, // Added 2 at once
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Both chapter 1 (threshold=1) and chapter 2 (threshold=2) should fire
@@ -15919,6 +16038,8 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
 
         let trigger = TriggerDefinition::new(TriggerMode::CounterAdded)
@@ -15961,6 +16082,8 @@ mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         };
 
         // Filter with no threshold fires on any addition of the matching type

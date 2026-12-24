@@ -250,6 +250,11 @@ pub struct SpellMeta {
     /// MV/X spend restrictions (`OnlyForSpellMatchingCostCriteria`). `false` at
     /// payment sites with no associated spell, or when the spell has no `{X}`.
     pub has_x_in_cost: bool,
+    /// CR 601.2f + CR 118.9d: whether the total cost being paid contains an `{X}`: the
+    /// mana cost or the alternative cost chosen instead, plus any additional costs.
+    /// Consulted by [`ManaRestriction::OnlyForXCosts`]. A spell cast for a suspend or
+    /// flashback cost can differ here from `has_x_in_cost`, which stays the printed cost.
+    pub total_cost_x: CostXSymbol,
     /// CR 708.4: Whether the spell is being CAST FACE DOWN (morph/disguise/cloak
     /// cast as a 2/2 face-down creature). Consulted by the "cast face-down
     /// spells" spend restriction ([`ManaRestriction::OnlyForFaceDownSpell`],
@@ -346,7 +351,10 @@ pub enum PaymentContext<'a> {
     /// matching action class. Parameterized over [`SpecialAction`] so one
     /// context variant covers every restrictable special-action class rather
     /// than a sibling per action.
-    SpecialAction(SpecialAction),
+    SpecialAction {
+        action: SpecialAction,
+        cost_x: CostXSymbol,
+    },
 }
 
 impl PaymentContext<'_> {
@@ -360,7 +368,28 @@ impl PaymentContext<'_> {
                 mana_color_constraint,
                 ..
             } => mana_color_constraint.permits(mana_type),
-            Self::Spell(_) | Self::Effect | Self::SpecialAction(_) => true,
+            Self::Spell(_) | Self::Effect | Self::SpecialAction { .. } => true,
+        }
+    }
+}
+
+/// CR 106.6 + CR 107.3: whether the cost being paid for a spell or special action
+/// contains {X}, for mana that may be spent "only on costs that contain {X}" (Rosheen
+/// Meanderer). It is read before X is announced, because the cost shows a number after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CostXSymbol {
+    #[default]
+    Absent,
+    Present,
+}
+
+impl CostXSymbol {
+    /// Whether any of `costs`, the parts of one total cost, contains {X}.
+    pub fn in_any<'a>(costs: impl IntoIterator<Item = &'a ManaCost>) -> Self {
+        if costs.into_iter().any(ManaCost::has_x) {
+            Self::Present
+        } else {
+            Self::Absent
         }
     }
 }
@@ -870,8 +899,9 @@ impl ManaRestriction {
             ManaRestriction::OnlyForActivation => false,
             // CR 106.6: Tag-scoped activation mana cannot be used to cast spells.
             ManaRestriction::OnlyForTaggedActivation(_) => false,
-            // CR 106.6: X-cost restriction — spell must have {X} in its mana cost.
-            ManaRestriction::OnlyForXCosts => meta.has_x_in_cost,
+            // CR 106.6 + CR 601.2f: X-cost restriction — the spell's total cost must
+            // contain {X}, whatever its printed mana cost says.
+            ManaRestriction::OnlyForXCosts => meta.total_cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpellWithKeywordKind(required_keyword) => {
                 meta.keyword_kinds.contains(required_keyword)
             }
@@ -1046,7 +1076,9 @@ impl ManaRestriction {
             // exact special-action class (directly or through a disjunction).
             // A negative restriction naming only one spell-cast class does not
             // restrict special-action payments.
-            PaymentContext::SpecialAction(action) => self.allows_special_action(*action),
+            PaymentContext::SpecialAction { action, cost_x } => {
+                self.allows_special_action(*action, *cost_x)
+            }
         }
     }
 
@@ -1055,8 +1087,10 @@ impl ManaRestriction {
     /// [`ManaRestriction::OnlyForSpecialAction`] or a matching disjunction may
     /// authorize one; a restriction that prohibits only a spell-cast class does
     /// not restrict special actions at all.
-    pub fn allows_special_action(&self, action: SpecialAction) -> bool {
+    pub fn allows_special_action(&self, action: SpecialAction, cost_x: CostXSymbol) -> bool {
         match self {
+            // CR 107.3d: a special action's cost, such as a suspend cost, can have an {X}.
+            ManaRestriction::OnlyForXCosts => cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpecialAction(allowed) => *allowed == action,
             ManaRestriction::CannotCastSpellFromZone(_) => true,
             ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
@@ -1064,14 +1098,13 @@ impl ManaRestriction {
                 AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
             },
             ManaRestriction::OnlyForAny(subs) => {
-                subs.iter().any(|r| r.allows_special_action(action))
+                subs.iter().any(|r| r.allows_special_action(action, cost_x))
             }
             ManaRestriction::OnlyForSpell
             | ManaRestriction::OnlyForSpellType(_)
             | ManaRestriction::OnlyForCreatureType(_)
             | ManaRestriction::OnlyForActivation
             | ManaRestriction::OnlyForTaggedActivation(_)
-            | ManaRestriction::OnlyForXCosts
             | ManaRestriction::OnlyForSpellWithKeywordKind(_)
             | ManaRestriction::OnlyForSpellWithKeywordKindFromZone(_, _)
             | ManaRestriction::OnlyForSpellWithManaValue { .. }
@@ -2685,6 +2718,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2702,6 +2736,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2719,6 +2754,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2752,6 +2788,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2769,6 +2806,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2786,6 +2824,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2841,6 +2880,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2858,6 +2898,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -2875,6 +2916,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3038,6 +3080,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3072,6 +3115,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3089,6 +3133,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3106,6 +3151,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3137,6 +3183,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3154,6 +3201,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3171,6 +3219,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3188,6 +3237,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3219,6 +3269,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3236,6 +3287,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3253,6 +3305,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3314,6 +3367,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3331,6 +3385,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3377,6 +3432,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3394,6 +3450,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3411,6 +3468,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3428,6 +3486,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3475,6 +3534,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3492,6 +3552,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3602,7 +3663,8 @@ mod tests {
 
         // CR 106.6: a spell property never authorizes a non-spell payment.
         assert!(!commander_restriction.allows_activation(&[], &[], None));
-        assert!(!commander_restriction.allows_special_action(SpecialAction::UnlockDoor));
+        assert!(!commander_restriction
+            .allows_special_action(SpecialAction::UnlockDoor, CostXSymbol::Absent));
     }
 
     // CR 708.4: "Spend this mana only to cast face-down spells" (Tin Street
@@ -3642,8 +3704,31 @@ mod tests {
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
+    }
+
+    // CR 106.6 + CR 107.3d: "Spend this mana only on costs that contain {X}" (Rosheen
+    // Meanderer) covers a special action whose cost has an {X}, and no other.
+    #[test]
+    fn restriction_x_costs_reads_the_special_actions_cost() {
+        for (cost_x, allowed) in [(CostXSymbol::Present, true), (CostXSymbol::Absent, false)] {
+            let suspend = PaymentContext::SpecialAction {
+                action: SpecialAction::Suspend,
+                cost_x,
+            };
+            assert_eq!(ManaRestriction::OnlyForXCosts.allows(&suspend), allowed);
+            assert!(!ManaRestriction::OnlyForSpell.allows(&suspend));
+            assert!(
+                !ManaRestriction::OnlyForSpecialAction(SpecialAction::UnlockDoor).allows(&suspend)
+            );
+        }
     }
 
     // CR 116.2b + CR 702.37e: "turn permanents face up" lowers to a
@@ -3653,9 +3738,15 @@ mod tests {
     fn restriction_turn_face_up_special_action_gate() {
         let restriction = ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp);
         // Accepts the matching special action.
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects the unrelated door-unlock special action.
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects spell casts (face-down or not), activations, and effects.
         let spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3699,7 +3790,10 @@ mod tests {
         // LEGAL: enchantment cast (first branch).
         assert!(restriction.allows(&PaymentContext::Spell(&enchantment)));
         // LEGAL: door-unlock special action (second branch).
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // ILLEGAL: a non-enchantment (creature) cast satisfies no branch.
         assert!(!restriction.allows(&PaymentContext::Spell(&creature)));
     }
@@ -3757,6 +3851,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3774,6 +3869,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3791,6 +3887,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3840,6 +3937,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -3857,6 +3955,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -4402,6 +4501,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
@@ -4421,6 +4521,7 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,

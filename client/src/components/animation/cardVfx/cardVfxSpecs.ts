@@ -8,7 +8,7 @@ import {
 import type { AnimationEvent } from "../../../animation/types.ts";
 import { pairBattlefieldDepartures, quietRemovalFor } from "../../../animation/quietRemoval.ts";
 import { quietRemovalSurfaces } from "../../../animation/presenters/quietRemovalVeil.ts";
-import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
+import { type AnimationImageSnapshot, paintedPermanentSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import {
   type CardFlightSpec,
   type CardFlightSpecContext,
@@ -289,7 +289,7 @@ function damageStrikeSpecFor(
   } else {
     const object = pre?.objects[ref.Object];
     if (!object) return null;
-    target = { kind: "permanent", objectId: ref.Object, face: visibleAnimationImageSnapshot(object) };
+    target = { kind: "permanent", objectId: ref.Object, face: paintedPermanentSnapshot(object) };
   }
   const strike = { kind: "damage" as const, ...cause, target, pace, owningStepMs, snapshotSeq };
   // What was prevented sizes the strike that would have dealt it.

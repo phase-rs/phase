@@ -1436,14 +1436,18 @@ mod tests {
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::CausingObject,
             ),
             (
                 TriggerCause::EntersBattlefield {
-                    core_types: vec![],
+                    entrant_filter: crate::types::ability::TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::permanent(),
+                    ),
                     entrant: crate::types::statics::CausingObject::Any,
                 },
                 CausedAbilitySource::Any,
@@ -1508,6 +1512,8 @@ mod tests {
                 source_id: ObjectId(1),
                 target: crate::types::ability::TargetRef::Player(PlayerId(0)),
                 amount: 4,
+                hits: Default::default(),
+                is_combat: Default::default(),
             },
             &state,
         );

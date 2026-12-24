@@ -404,6 +404,27 @@ pub(crate) fn win_by_effect(state: &mut GameState, winner: PlayerId, events: &mu
     }
 }
 
+/// Public wording for recorded loss reasons, in their deterministic enum order.
+/// This reports the game's decision, not a deduction from final life or counters.
+pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
+    let mut result = String::new();
+    for reason in reasons {
+        if !result.is_empty() {
+            result.push_str("; ");
+        }
+        result.push_str(match reason {
+            LossReason::LifeTotal => "life total at 0 or less",
+            LossReason::DrewFromEmptyLibrary => "attempted to draw from an empty library",
+            LossReason::Poison => "poison limit reached",
+            LossReason::CommanderDamage => "commander combat-damage limit reached",
+            LossReason::Conceded => "concession",
+            LossReason::EffectStatedLoss => "an effect says they lose",
+            LossReason::OpponentWon => "an opponent won by an effect",
+        });
+    }
+    result
+}
+
 /// CR 104.3e + CR 104.2b + CR 104.3f + CR 104.4a + CR 810.8a: a simultaneous event's
 /// effect-stated outcomes settle together. A player who would both win and lose loses; each
 /// remaining winner's opponents lose; then every loser is eliminated at once, so players who all
@@ -2837,7 +2858,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 // CR 601.2c + CR 601.2e + CR 733.1: a required declaration lost
                 // every legal target, so no rebuilt set exists and the illegal
                 // cast returns to the moment before it was proposed. Reverse it as
-                // a cancel would and give the caster priority.
+                // a cancel would.
                 Err(build_error) => {
                     tracing::debug!(
                         %error,
@@ -2997,8 +3018,8 @@ fn rebuild_cast_target_selection_prompt_after_departure(
 /// walk has nothing left to answer, so an `Err` cancels the announcement
 /// instead — an engine-fallback rollback, not a rules-mandated cancellation:
 /// undo everything the partial settlement touched, then return the
-/// spell/ability to before it was proposed and give its controller priority
-/// (the same outcome `CancelCast` has at this prompt).
+/// spell/ability to before it was proposed, with the outcome `CancelCast` has
+/// at this prompt.
 fn complete_rebuilt_cast_target_selection(
     state: &mut GameState,
     pending_cast: &PendingCast,
@@ -3064,7 +3085,7 @@ fn try_departure_announcement_tail(
 /// undoing the concession (CR 104.3a), so the cast is reversed with the same
 /// authority a `CancelCast` uses at this prompt: the announcement's placeholder
 /// stack entry is removed, its payments are restored, and the controller
-/// receives priority.
+/// receives priority, or the madness or miracle offer the cast came from.
 fn cancel_after_failed_rebuild(
     state: &mut GameState,
     pending_cast: &PendingCast,
@@ -9498,6 +9519,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,
@@ -9589,6 +9611,7 @@ mod r4b_staged_elimination_tests {
             asking: None,
             replacement_destructions: Vec::new(),
             deferred_library_shuffles: Vec::new(),
+            pre_choice_player_life: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -9745,6 +9768,7 @@ mod r4b_staged_elimination_tests {
                 asking: None,
                 replacement_destructions: Vec::new(),
                 deferred_library_shuffles: Vec::new(),
+                pre_choice_player_life: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

@@ -911,6 +911,48 @@ function boardObjectElement(): HTMLElement {
   return element;
 }
 
+// CR 708.5: a player may look at a face-down permanent they control, so their
+// own state carries its real name. The board still shows its back.
+describe("a hit on a face-down permanent that stays on the battlefield", () => {
+  const faceDown = (params: Partial<GameObject> = {}): GameObject => ({
+    ...damageTarget, name: "Coral Trickster", face_down: true, ...params,
+  });
+  const faceUp = (params: Partial<GameObject> = {}): GameObject => faceDown({ face_down: false, ...params });
+  const knockbackFace = (pre: GameObject, hit: StepEffect, post = pre) => {
+    seed(gameState(damageSource, pre), gameState(damageSource, post));
+    const { specs } = run(hit, "accept", { cardElement: boardObjectElement });
+    const knockback = specs.find((spec) => spec.kind === "knockback");
+    if (!knockback) throw new Error("the hit offered no knockback");
+    return knockback.face;
+  };
+
+  describe.each([["combat", slamAtCreature], ["noncombat", damageDealt]])("%s", (_kind, hit) => {
+    it("offers no face for a face-down creature its controller may look at", () => {
+      expect(knockbackFace(faceDown(), hit)).toBeNull();
+    });
+
+    it("offers no face for a face-down creature its viewer has stolen", () => {
+      expect(knockbackFace(faceDown({ owner: 1, controller: 0 }), hit)).toBeNull();
+    });
+
+    it("keeps the art of a face-up creature", () => {
+      expect(knockbackFace(faceUp(), hit)).toMatchObject({ cardName: "Coral Trickster" });
+    });
+
+    it("follows the board when the same update turns the creature over", () => {
+      expect(knockbackFace(faceDown(), hit, faceUp())).toBeNull();
+      expect(knockbackFace(faceUp(), hit, faceDown())).toMatchObject({ cardName: "Coral Trickster" });
+    });
+
+    it("lands once in the Classic style, which draws no face and rocks no card", () => {
+      seed(gameState(damageSource, faceDown()), gameState(damageSource, faceDown()));
+      const { calls, knockbacks } = run(hit, "none", { cardElement: boardObjectElement });
+      expect(calls.filter((call) => call.startsWith("landDamageHit:"))).toEqual(["landDamageHit:3:false"]);
+      expect(knockbacks).toBe(0);
+    });
+  });
+});
+
 describe("a combat pair's returning hit", () => {
   const band = COMBAT_STRIKE_BANDS.heavy;
   const strike = (source: number, target: number): StepEffect => ({
