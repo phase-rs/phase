@@ -41,6 +41,10 @@ const later = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 const settle = () => act(async () => { answer(); await Promise.resolve(); await Promise.resolve(); });
 /** Switched off, whether by the wait (which keeps the focus) or for good. */
 const off = (button: HTMLElement = main()) => button.matches(':disabled, [aria-disabled="true"]');
+/** Drawn switched off; a button may take nothing for a moment before it looks it. */
+const dim = (button: HTMLElement = main()) => button.matches(':disabled, [aria-disabled="true"]:not([data-corner-still])');
+/** Everything on a button that the eye sees. */
+const look = (button: HTMLElement = main()) => [button.dataset.cornerFace, button.className, button.textContent, dim(button)];
 const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action.type);
 const passes = () => vi.mocked(dispatchAction).mock.calls.filter(([action]) => action.type === "PassPriority").length;
 const main = () => document.querySelector<HTMLButtonElement>('[data-corner-slot="main"]')!;
@@ -201,8 +205,8 @@ describe("a pass and the attack that follows it", () => {
     // Online, another command is on its way: the button waits, first as it was, then switched off.
     act(() => useMultiplayerStore.setState({ actionPending: true }));
     press(3);
-    later(200);
-    expect(off()).toBe(true);
+    later(300);
+    expect([off(), dim()]).toEqual([true, true]);
     press(4);
     expect(declared()).toBe(0);
     act(() => useMultiplayerStore.setState({ actionPending: false }));
@@ -214,15 +218,15 @@ describe("a pass and the attack that follows it", () => {
 });
 
 describe("one press makes one visible change", () => {
-  it("keeps the button's words while the others answer, disabled after a moment, and only then says Waiting", async () => {
+  it("keeps the button's words while the others answer, dimmed after a moment, and only then says Waiting", async () => {
     press();
     commit(board(1));
     await settle();
     expect(main()).toHaveTextContent("Go to Combat");
-    expect(off()).toBe(false);
-    later(160);
+    expect([off(), dim()]).toEqual([true, false]);
+    later(260);
     expect(main()).toHaveTextContent("Go to Combat");
-    expect(off()).toBe(true);
+    expect([off(), dim()]).toEqual([true, true]);
     // The next player's window is no new wait.
     commit(board(2));
     later(1500);
@@ -301,11 +305,11 @@ describe("one press makes one visible change", () => {
     later(100);
     // It looks as it did, and takes nothing.
     expect(main()).toHaveTextContent("Go to Combat");
-    expect(off()).toBe(false);
+    expect([off(), dim()]).toEqual([true, false]);
     press();
     expect(passes()).toBe(1);
-    later(60);
-    expect(off()).toBe(true);
+    later(160);
+    expect(dim()).toBe(true);
     act(() => setAutomaticPass(false));
     commit(board(0, 2));
     expect(off()).toBe(false);
@@ -357,7 +361,7 @@ describe("one press makes one visible change", () => {
     expect(off(screen.getByRole("button", { name: "Stop passing" }))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Stop passing" }), { detail: 0 });
     expect(sent()).toEqual([]);
-    later(160);
+    later(260);
     expect(screen.queryByRole("button", { name: "Stop passing" })).toBeNull();
     expect(main()).toHaveTextContent("Waiting");
   });
@@ -373,5 +377,101 @@ describe("one press makes one visible change", () => {
     fireEvent.pointerDown(stop, { clientX: 0, clientY: 0 });
     fireEvent.click(stop, { detail: 1 });
     expect(vi.mocked(dispatchAction).mock.calls.map(([action]) => action.type)).toContain("CancelAutoPass");
+  });
+});
+
+describe("a button that stops acting keeps its look for a moment", () => {
+  const turn = () => document.querySelector<HTMLButtonElement>('[data-corner-slot="turn"]')!;
+  const all = () => screen.getByRole<HTMLButtonElement>("button", { name: "Resolve all" });
+
+  it.each(ways)("takes nothing at once, looks the same at 249ms and dimmed after it (%s)", (_, pass) => {
+    const lit = look();
+    pass();
+    expect(main()).toHaveAttribute("aria-disabled", "true");
+    expect(main().disabled).toBe(false);
+    expect(look()).toEqual(lit);
+    later(249);
+    expect(look()).toEqual(lit);
+    later(1);
+    expect(dim()).toBe(true);
+    expect(main().dataset.cornerFace).toMatch(/^dim /);
+    expect(main()).toHaveTextContent("Go to Combat");
+  });
+
+  it("treats the buttons beside it alike", async () => {
+    commit(board(0, 1));
+    later(1000);
+    const lit = [look(), look(turn()), look(all())];
+    press();
+    commit(board(1, 1));
+    await settle();
+    expect([off(), off(turn()), off(all())]).toEqual([true, true, true]);
+    later(249);
+    expect([look(), look(turn()), look(all())]).toEqual(lit);
+    later(1);
+    expect([dim(), dim(turn()), dim(all())]).toEqual([true, true, true]);
+  });
+
+  it.each([0, 100, 240])("stays as it was when the next decision is there after %sms", async (wait) => {
+    commit(board(0, 2));
+    later(1000);
+    const lit = [look(), look(turn()), look(all())];
+    press();
+    commit(board(1, 2));
+    await settle();
+    later(wait);
+    expect([look(), look(turn()), look(all())]).toEqual(lit);
+    commit(board(0, 1));
+    expect([off(), off(turn()), off(all())]).toEqual([false, false, false]);
+    expect([look(), look(turn()), look(all())]).toEqual(lit);
+    later(1000);
+    expect([look(), look(turn()), look(all())]).toEqual(lit);
+  });
+
+  it("dims 250ms after the press, once, across a window that passes itself", async () => {
+    press();
+    later(100);
+    act(() => setAutomaticPass(true));
+    commit(board(0, 1), true);
+    await settle();
+    later(100);
+    act(() => setAutomaticPass(false));
+    commit(board(1));
+    expect(dim()).toBe(false);
+    later(49);
+    expect(dim()).toBe(false);
+    later(1);
+    expect(dim()).toBe(true);
+    // A second such window between two waits does not light it again.
+    act(() => setAutomaticPass(true));
+    commit(board(0), true);
+    expect(dim()).toBe(true);
+    act(() => setAutomaticPass(false));
+    commit(board(2));
+    expect(dim()).toBe(true);
+  });
+
+  it("keeps the look for the same time online, while the command is on its way", () => {
+    const lit = [look(), look(turn())];
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    expect([off(), off(turn())]).toEqual([true, true]);
+    later(249);
+    expect([look(), look(turn())]).toEqual(lit);
+    later(1);
+    expect([dim(), dim(turn())]).toEqual([true, true]);
+  });
+
+  it.each([["game speed 0", 0], ["reduced motion", 1]])("still changes after 250ms at %s", (_, speed) => {
+    const before = usePreferencesStore.getState().animationSpeedMultiplier;
+    const matchMedia = window.matchMedia;
+    if (speed) window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+    act(() => usePreferencesStore.setState({ animationSpeedMultiplier: speed }));
+    press();
+    later(249);
+    expect([off(), dim()]).toEqual([true, false]);
+    later(1);
+    expect(dim()).toBe(true);
+    window.matchMedia = matchMedia;
+    act(() => usePreferencesStore.setState({ animationSpeedMultiplier: before }));
   });
 });
