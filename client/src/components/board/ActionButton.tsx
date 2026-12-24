@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -10,17 +10,19 @@ import {
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
+import { shouldAutoPass } from "../../game/autoPass.ts";
+import { passOnce, passWindowKey, pressTime, showPassWindow } from "../../game/passPress.ts";
+import { usePassPress } from "../../game/passPressState.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
-import { controlMotionMs } from "../../animation/controlMotion.ts";
-import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
 import { useCornerPressGuard } from "./useCornerPressGuard.ts";
@@ -92,16 +94,39 @@ function CornerLabel({ children }: { children: ReactNode }) {
   return <span data-corner-label="" className="corner-action-label">{children}</span>;
 }
 
-/** The longest a pending spell is drawn as the settled buttons before the panel shows it. */
-const SETTLE_HOLD_MS = 150;
+/** A press the game answers within this time changes nothing on screen until the next decision is there. */
+const STILL_MS = 150;
+/** How long the last buttons stay, disabled, before the panel says it is waiting. */
+const WAITING_AFTER_MS = 2000;
+
+/** The settled rows as disabled buttons: same words, same place, the disabled look. `open` names the presses that still act. */
+function disabledRows(node: ReactNode, open: (press: string) => boolean): ReactNode {
+  if (Array.isArray(node)) return node.map((child) => disabledRows(child, open));
+  if (!isValidElement<Record<string, unknown>>(node)) return node;
+  const props = node.props;
+  if (node.type !== "button") {
+    const children = props.children as ReactNode;
+    if (children === undefined) return node;
+    // Spread as JSX does, so the same children keep their places and none is asked for a key.
+    return cloneElement(node as ReactElement<{ children?: ReactNode }>, {}, ...(Array.isArray(children) ? children : [children]).map((child) => disabledRows(child, open)));
+  }
+  if (props.disabled || open(String(props["data-corner-press"]))) return node;
+  return cloneElement(node, {
+    disabled: true,
+    // The motion fades between faces, so the disabled look comes and goes as gently as a new label does.
+    "data-corner-face": `dim ${String(props["data-corner-face"]).split(" ").slice(1).join(" ")}`,
+    className: `${String(props.className)} pointer-events-none`,
+  });
+}
 
 /**
- * The panel's rows, or the last settled ones through the first SETTLE_HOLD_MS of a pending spell (`pending`: a press on
- * its way, or nothing to decide while another player holds priority). The held rows take no press, by pointer or keyboard
- * (the panel drops their clicks). Read from refs during render so the very commit that starts the spell already draws the
- * settled rows: the panel never commits the brief state.
+ * The panel's rows, or the last settled ones while the game moves on (`pending`: a press on its way, or nothing to decide
+ * while another player holds priority): unchanged for STILL_MS, then disabled, and only after WAITING_AFTER_MS the rows
+ * that say so. One press makes one change, to the next decision. Held rows take no press, by pointer or keyboard (the
+ * panel drops their clicks). Read from refs during render so the very commit that starts the wait already draws the
+ * settled rows: the panel never commits a brief state.
  */
-function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; holding: boolean } {
+function useSettledRows(rows: ReactNode, pending: boolean, open: (press: string) => boolean): { rows: ReactNode; holding: boolean } {
   const settled = useRef<ReactNode>(null);
   const since = useRef<number | null>(null);
   const [, expire] = useState(0);
@@ -111,14 +136,27 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
   } else if (since.current === null) {
     since.current = performance.now();
   }
-  const left = pending && since.current !== null ? SETTLE_HOLD_MS - (performance.now() - since.current) : 0;
-  const holding = settled.current !== null && left > 0;
+  const passed = pending && since.current !== null ? performance.now() - since.current : 0;
+  const holding = pending && settled.current !== null && passed < WAITING_AFTER_MS;
+  const still = holding && passed < STILL_MS;
+  const left = holding ? (still ? STILL_MS : WAITING_AFTER_MS) - passed : 0;
   useEffect(() => {
     if (!holding) return;
     const timer = window.setTimeout(() => expire((n) => n + 1), left);
     return () => window.clearTimeout(timer);
-  }, [holding, left]);
-  return { rows: holding ? settled.current : rows, holding };
+  }, [holding, still, left]);
+  return { rows: holding ? (still ? settled.current : disabledRows(settled.current, open)) : rows, holding };
+}
+
+/** True while `key` stays the same for longer than `ms`. */
+function useOutlasts(key: string | null, ms: number): boolean {
+  const [outlasted, setOutlasted] = useState<string | null>(null);
+  useEffect(() => {
+    if (key === null) return;
+    const timer = window.setTimeout(() => setOutlasted(key), ms);
+    return () => window.clearTimeout(timer);
+  }, [key, ms]);
+  return key !== null && outlasted === key;
 }
 
 /**
@@ -180,7 +218,7 @@ export function ActionButton() {
   useCornerLabelFit(panelRef);
   useCornerMotion(panelRef);
   const pressGuard = useCornerPressGuard();
-  const pace = usePresentationPace();
+  const pressBegan = useRef(0);
   const priorityTooltipId = useId();
   const resolveTooltipId = useId();
   const resolveAllTooltipId = useId();
@@ -255,7 +293,16 @@ export function ActionButton() {
         ? t("advance.toNextTurn")
         : t("advance.passPriority");
 
-  const mode = getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
+  // A window the game passes by itself in a moment asks the player for nothing, so it lights no button; the rule is the
+  // automatic pass's own. One that stays (its passes were refused) becomes the player's.
+  const autoPassRecommended = useGameStore((s) => s.autoPassRecommended);
+  const fullControl = holdsFullControl(useEffectivePriorityPassingMode());
+  const windowKey = useGameStore(passWindowKey);
+  const passesItself = canActForWaitingState && gameState != null && waitingFor != null
+    && shouldAutoPass(gameState, waitingFor, fullControl, autoPassRecommended);
+  const leftToPlayer = useOutlasts(passesItself ? windowKey : null, WAITING_AFTER_MS);
+  const mode = passesItself && !leftToPlayer ? "hidden" : getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
+  const sending = usePassPress((s) => s.sending);
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
 
   // Skip-confirm state for No Attacks / No Blocks
@@ -701,7 +748,7 @@ export function ActionButton() {
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
             <button {...corner("main", showIdle ? "idle" : priorityLabel, showIdle ? "idle" : priorityLabel, primaryBlocked ? "dim" : priorityTone)}
               disabled={primaryBlocked}
-              onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
+              onClick={showIdle ? undefined : () => passOnce(pressBegan.current)}
               aria-describedby={showIdle ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
                 showIdle ? "secondary" : priorityTone,
@@ -734,31 +781,43 @@ export function ActionButton() {
         )}
     </>
   );
-  // A press, then the opponent's moment of priority, often last a few frames before the next decision comes: the
-  // panel keeps showing the settled buttons through that (up to SETTLE_HOLD_MS) and moves once, from them to the
-  // next ones, instead of twice. A pending spell that lasts longer shows as it always did, and with motion off (speed 0,
-  // reduced motion) nothing is held: there is no movement to draw twice.
-  const held = useSettledRows(panelRows, (actionBlocked || showIdle) && controlMotionMs(pace) > 0);
+  // From a press until the next decision is there the panel keeps its buttons, disabled, instead of turning to Waiting and
+  // back. Stopping always works, and End turn as long as the window is still this player's.
+  const pending = actionBlocked || showIdle || sending;
+  const open = (press: string | undefined) => !actionBlocked
+    && (press === "stopPassing" || press === "cancelRun" || (!idle && (press === "endTurn" || press === "passAll")));
+  const held = useSettledRows(panelRows, pending, open);
+  const acts = (target: EventTarget) => open((target as Element).closest<HTMLElement>("button[data-corner-press]")?.dataset.cornerPress);
+  // The pass keys and this button answer the window that is drawn, from the moment it is.
+  const offered = !pending && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
+  useLayoutEffect(() => { showPassWindow(offered); }, [offered]);
+  useEffect(() => () => showPassWindow(undefined), []);
   // While held, a click on a settled button (a pointer, or a focused one's native Enter or Space activation) does nothing: the buttons'
   // actions are on their way or not theirs to take. A pointer press that began on a held row does nothing either,
   // even when it ends after the hold (main's buttons were disabled when it began). Otherwise the press guard decides.
   const pressBeganHeld = useRef(false);
   const onPanelPointerDownCapture = (event: PointerEvent) => {
-    pressBeganHeld.current = held.holding;
+    pressBegan.current = pressTime(event.nativeEvent);
+    pressBeganHeld.current = held.holding && !acts(event.target);
     pressGuard.onPointerDownCapture(event);
   };
   const onPanelClickCapture = (event: MouseEvent) => {
+    if (event.detail === 0) pressBegan.current = pressTime(event.nativeEvent);
     // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
     const beganHeld = event.detail > 0 && pressBeganHeld.current;
     if (event.detail > 0) pressBeganHeld.current = false;
-    if (!held.holding && !beganHeld) return pressGuard.onClickCapture(event);
+    if (!(held.holding && !acts(event.target)) && !beganHeld) return pressGuard.onClickCapture(event);
     event.preventDefault();
     event.stopPropagation();
+  };
+  // A held Enter clicks a focused button again and again: the main button takes one pass per press.
+  const onPanelKeyDownCapture = (event: KeyboardEvent) => {
+    if (event.repeat && event.key === "Enter" && (event.target as Element).closest('[data-corner-slot="main"]')) event.preventDefault();
   };
 
   return (
     <>
-      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} data-corner-held={held.holding ? "" : undefined}>
+      <div ref={panelRef} className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel onPointerDownCapture={onPanelPointerDownCapture} onClickCapture={onPanelClickCapture} onKeyDownCapture={onPanelKeyDownCapture} data-corner-held={held.holding ? "" : undefined}>
         {held.rows}
       </div>
 

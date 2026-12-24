@@ -15,6 +15,10 @@ import {
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),

@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit";
 import { BOLT_SAVE, database as phoneCards } from "./phoneLayoutState";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const envelope = read("../../fixtures/adapter-contract/state_update.json");
@@ -1319,3 +1320,89 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+// One press answers one decision, and changes the button once: to the next decision.
+test.describe("one press, one pass", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const mainButton = (page: Page) => page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
+  /** The viewer's main phase with four triggers of their own on the stack, each held for them under Full Control. */
+  const fourOnStack = () => {
+    const base = state(2, "PreCombatMain", { populated: true, stack: true });
+    return { ...base, stack: Array.from({ length: 4 }, (_, i) => ({
+      ...base.stack[0], id: 400 + i,
+      // Each puts another number of counters, so the engine draws four entries and not one pile of four.
+      kind: { type: "TriggeredAbility", data: { source_id: 101, source_name: STACK_SOURCE, description: `Put ${i + 1} stun counters.`, ability: {
+        ...stackTrigger, effect: { ...stackTrigger.effect, count: { type: "Fixed", value: i + 1 } }, description: `Put ${i + 1} stun counters.`,
+      } } },
+    })) };
+  };
+  const onStack = (page: Page) => page.evaluate(() => new Set(Array.from(document.querySelectorAll("[data-stack-entry]"), (entry) => entry.getAttribute("data-stack-entry"))).size);
+  type Faces = Window & { faces: string[] };
+  /** Every face the main button shows from now on, frame by frame: its words, and whether it takes a press. */
+  const watchFaces = (page: Page) => page.evaluate(() => {
+    const seen = window as unknown as Faces;
+    seen.faces = [];
+    const look = () => {
+      const button = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-action-button-panel] [data-corner-slot="main"]')).find((each) => !each.closest(".corner-action-fading"));
+      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.disabled ? " (off)" : ""}` : "none";
+      if (seen.faces.at(-1) !== face) seen.faces.push(face);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const faces = (page: Page) => page.evaluate(() => (window as unknown as Faces).faces);
+
+  for (const speed of [1, 0]) {
+    test(`holding Space resolves one of four, at speed ${speed}, and the next press the next one`, async ({ page }) => {
+      await load(page, fourOnStack(), "en", true, speed);
+      await expect(mainButton(page)).toBeEnabled();
+      await expect.poll(() => onStack(page)).toBe(4);
+      for (let i = 0; i < 40; i++) { await page.keyboard.down(" "); await page.waitForTimeout(33); }
+      await page.waitForTimeout(2500);
+      expect(await onStack(page)).toBe(3);
+      await page.keyboard.up(" ");
+      await expect(mainButton(page)).toBeEnabled();
+      await page.keyboard.press(" ");
+      await expect.poll(() => onStack(page)).toBe(2);
+    });
+  }
+
+  test("four calm clicks resolve four, and the button only ever says what it does", async ({ page }) => {
+    await load(page, fourOnStack(), "en", true, 1);
+    await expect(mainButton(page)).toBeEnabled();
+    await watchFaces(page);
+    for (let left = 3; left >= 0; left--) {
+      await expect(mainButton(page)).toBeEnabled();
+      await mainButton(page).click();
+      await expect.poll(() => onStack(page)).toBe(left);
+    }
+    await expect(mainButton(page)).toBeEnabled();
+    const seen = await faces(page);
+    // Between two decisions it is its own words, switched off: never other words, and never back and forth.
+    expect(seen.filter((face) => /Waiting|none/.test(face))).toEqual([]);
+    expect(seen.length, seen.join(" > ")).toBeLessThanOrEqual(9);
+  });
+
+  // Online the next window can be on screen before the second half of a double click: this stand-in server answers at once.
+  for (const [name, act, passes] of [
+    ["a double click passes once", (page: Page, x: number, y: number) => page.mouse.dblclick(x, y), 1],
+    ["two clicks 100ms apart pass once", (page: Page, x: number, y: number) => page.mouse.click(x, y).then(() => page.waitForTimeout(100)).then(() => page.mouse.click(x, y)), 1],
+    ["two clicks half a second apart pass twice", (page: Page, x: number, y: number) => page.mouse.click(x, y).then(() => page.waitForTimeout(500)).then(() => page.mouse.click(x, y)), 2],
+  ] as const) {
+    test(`answered at once: ${name}`, async ({ page }) => {
+      const { passes: passed } = await openOnlineFixture(page, state(2, "PreCombatMain", { populated: true, stack: true }), {
+        database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true,
+      });
+      await expect(mainButton(page)).toBeEnabled({ timeout: 30_000 });
+      await page.waitForTimeout(1500);
+      const box = (await mainButton(page).boundingBox())!;
+      await act(page, box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(1500);
+      expect(passed).toHaveLength(passes);
+      // The dropped click is gone, not kept: the next calm one counts.
+      await expect(mainButton(page)).toBeEnabled();
+      await mainButton(page).click();
+      await expect.poll(() => passed.length).toBe(passes + 1);
+    });
+  }
+});

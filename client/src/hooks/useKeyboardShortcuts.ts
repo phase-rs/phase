@@ -11,6 +11,7 @@ import { holdsFullControl } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { isInFocusScope } from "../components/ui/FocusScope";
 import { actionsEqual, dispatchAction, dispatchActionRun, undoLastAction } from "../game/dispatch";
+import { passOnce, pressTime } from "../game/passPress";
 import { dispatchPassTurn } from "../game/passTurnRequest";
 import { isPassWithheld } from "../viewmodel/passAdmission";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
@@ -274,7 +275,8 @@ export function useKeyboardShortcuts({
             // Space stays claimed so it cannot activate a focused button instead.
             e.preventDefault();
             // Same one answer as the pass buttons: nothing is sent while the pass is withheld.
-            if (!isPassWithheld(useGameStore.getState())) dispatchAction({ type: "PassPriority" });
+            // A held key passes once: it counts again after it has been let go.
+            if (!e.repeat && !isPassWithheld(useGameStore.getState())) passOnce(pressTime(e));
           }
           break;
 

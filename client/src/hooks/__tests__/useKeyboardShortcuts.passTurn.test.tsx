@@ -19,6 +19,10 @@ import { envelopeAutoPass, passTurnEnvelopes } from "../../test/factories/passTu
 import type { GameState, InteractionSubmission, PriorityPassingMode, ViewerInteraction } from "../../adapter/types";
 
 import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
+import { forgetPassPresses } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -318,6 +322,8 @@ describe("Space in your own last step", () => {
     ]) {
       vi.mocked(dispatchAction).mockClear();
       vi.mocked(dispatchPassTurnInteraction).mockClear();
+      // Each press is made later than a double press would be.
+      forgetPassPresses();
       press();
       await act(async () => undefined);
       out.push({ sent: sent(), submitted: submitted() });

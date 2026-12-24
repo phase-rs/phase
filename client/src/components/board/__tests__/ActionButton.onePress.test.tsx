@@ -1,0 +1,232 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameState } from "../../../adapter/types";
+import { dispatchAction } from "../../../game/dispatch.ts";
+import { DOUBLE_PRESS_MS } from "../../../game/passPress.ts";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts";
+import { useGameStore } from "../../../stores/gameStore";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, buildPlayers, buildPriorityWaitingFor, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { ActionButton } from "../ActionButton";
+
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(),
+}));
+
+/** Answers the pass on its way. */
+let answer: () => void = () => {};
+const mode = usePreferencesStore.getState().priorityPassingMode;
+let seq = 100;
+
+/** Seat 0 of three on its own turn; `holder` has priority over `stack` spells. */
+function board(holder: number, stack = 0): GameState {
+  const spells = Array.from({ length: stack }, (_, i) => buildGameObject({ id: 900 + i, zone: "Stack" }));
+  return buildGameState({
+    players: buildPlayers([0, 1, 2]), seat_order: [0, 1, 2], active_player: 0, priority_player: holder, phase: "PreCombatMain", turn_decision_controller: 0,
+    objects: Object.fromEntries([buildGameObject({ id: 1 }), ...spells].map((object) => [object.id, object])),
+    stack: spells.map((spell) => buildStackEntry({ id: spell.id, source_id: spell.id, controller: 0 })),
+    waiting_for: buildPriorityWaitingFor({ data: { player: holder } }), auto_pass: {},
+    derived: { pass_destination: holder === 0 ? { type: "Step", data: "BeginCombat" } : null },
+  } as Partial<GameState>);
+}
+/** The game commits a new board. */
+const commit = (state: GameState, recommended = false) => act(() => useGameStore.setState({
+  gameMode: "ai", gameState: state, waitingFor: state.waiting_for, legalActions: [], viewerInteraction: null, autoPassRecommended: recommended, lastCommittedSeq: ++seq,
+}));
+const later = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+const settle = () => act(async () => { answer(); await Promise.resolve(); await Promise.resolve(); });
+const passes = () => vi.mocked(dispatchAction).mock.calls.filter(([action]) => action.type === "PassPriority").length;
+const main = () => document.querySelector<HTMLButtonElement>('[data-corner-slot="main"]')!;
+const down = () => fireEvent.pointerDown(main(), { clientX: 0, clientY: 0 });
+const up = (detail = 1) => fireEvent.click(main(), { detail });
+const press = (detail = 1) => { down(); up(detail); };
+const space = (repeat = false) => fireEvent.keyDown(document.body, { key: " ", code: "Space", repeat });
+
+function Page() {
+  useKeyboardShortcuts();
+  return <ActionButton />;
+}
+/** The three ways to pass, each as one whole press. */
+const ways: [string, () => void][] = [["click or tap", () => press()], ["Space", () => { space(); fireEvent.keyUp(document.body, { key: " ", code: "Space" }); }]];
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  vi.setSystemTime?.(0);
+  vi.mocked(dispatchAction).mockReset().mockImplementation(() => new Promise<void>((resolve) => { answer = resolve; }));
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+  useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, actionPending: false });
+  commit(board(0));
+  render(<Page />);
+  later(1000);
+});
+afterEach(() => {
+  cleanup();
+  forgetPassPresses();
+  vi.useRealTimers();
+  usePreferencesStore.setState({ priorityPassingMode: mode });
+});
+
+describe("one press passes one window", () => {
+  it.each(ways)("the second half of a double press never lands on a window that came at once (%s)", async (_, pass) => {
+    pass();
+    expect(passes()).toBe(1);
+    // The answer and the next window are there before the finger comes down again.
+    commit(board(0, 1));
+    await settle();
+    later(120);
+    pass();
+    expect(passes()).toBe(1);
+    // A separate press counts from here on.
+    later(DOUBLE_PRESS_MS - 120);
+    pass();
+    expect(passes()).toBe(2);
+  });
+
+  it("four calm presses resolve four spells, though the browser counts them as one long click", async () => {
+    commit(board(0, 5));
+    later(1000);
+    for (let n = 1; n <= 4; n++) {
+      press(n);
+      commit(board(0, 5 - n));
+      await settle();
+      later(DOUBLE_PRESS_MS);
+      expect(passes()).toBe(n);
+    }
+  });
+
+  it("a press that began before the window was there does not pass it", async () => {
+    press();
+    later(400);
+    down();
+    commit(board(0, 1));
+    await settle();
+    later(20);
+    up();
+    expect(passes()).toBe(1);
+  });
+
+  it("while a pass is on its way nothing passes, however often it is pressed", () => {
+    press();
+    for (let n = 0; n < 5; n++) { later(200); for (const [, pass] of ways) pass(); }
+    expect(passes()).toBe(1);
+  });
+
+  it("a held Space passes once and counts again after it was let go", async () => {
+    space();
+    for (let n = 0; n < 10; n++) { commit(board(0, n)); await settle(); later(100); space(true); }
+    expect(passes()).toBe(1);
+    fireEvent.keyUp(document.body, { key: " ", code: "Space" });
+    space();
+    expect(passes()).toBe(2);
+  });
+});
+
+describe("a pass and the attack that follows it", () => {
+  /** The same table at this player's attack declaration, with one creature able to attack. */
+  const attack = (): GameState => {
+    const base = board(0);
+    return { ...base, phase: "DeclareAttackers", waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [1], valid_attack_targets: [{ type: "Player", data: 1 }] } } } as unknown as GameState;
+  };
+  const declared = () => vi.mocked(dispatchAction).mock.calls.filter(([action]) => action.type === "DeclareAttackers").length;
+
+  it("quick clicks after a pass neither arm the attack buttons nor stop a later click", async () => {
+    press();
+    commit(attack());
+    await settle();
+    later(120);
+    press(2);
+    later(100);
+    press(3);
+    expect(main()).toHaveTextContent("Attack with None");
+    // The hand comes to rest: from here every click counts as always.
+    later(600);
+    press();
+    expect(main()).toHaveTextContent("Tap Again");
+    later(600);
+    press();
+    expect([passes(), declared()]).toEqual([1, 1]);
+  });
+
+  it("a wait in the middle of a fast run neither confirms, nor takes the confirming click away", () => {
+    commit(attack());
+    later(300);
+    press();
+    expect(main()).toHaveTextContent("Tap Again");
+    // The one click a confirmation drops.
+    press(2);
+    // Online, another command is on its way: the button waits, first as it was, then switched off.
+    act(() => useMultiplayerStore.setState({ actionPending: true }));
+    press(3);
+    later(200);
+    expect(main()).toBeDisabled();
+    press(4);
+    expect(declared()).toBe(0);
+    act(() => useMultiplayerStore.setState({ actionPending: false }));
+    expect(main()).toHaveTextContent("Tap Again");
+    expect(main()).toBeEnabled();
+    press(5);
+    expect(declared()).toBe(1);
+  });
+});
+
+describe("one press makes one visible change", () => {
+  it("keeps the button's words while the others answer, disabled after a moment, and only then says Waiting", async () => {
+    press();
+    commit(board(1));
+    await settle();
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(main()).toBeEnabled();
+    later(160);
+    expect(main()).toHaveTextContent("Go to Combat");
+    expect(main()).toBeDisabled();
+    // The next player's window is no new wait.
+    commit(board(2));
+    later(1500);
+    expect(main()).toHaveTextContent("Go to Combat");
+    later(400);
+    expect(main()).toHaveTextContent("Waiting");
+    commit(board(0, 1));
+    expect(main()).toHaveTextContent("Resolve");
+    expect(main()).toBeEnabled();
+  });
+
+  it("does not light up for a window the game passes by itself, but does at once for Full Control", () => {
+    commit(board(1));
+    later(300);
+    commit(board(0), true);
+    expect(main()).toBeDisabled();
+    space();
+    press();
+    expect(passes()).toBe(0);
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
+    expect(main()).toBeEnabled();
+    later(10);
+    press();
+    expect(passes()).toBe(1);
+  });
+
+  it("gives the player a window the game did not get to pass by itself", () => {
+    commit(board(1));
+    commit(board(0), true);
+    later(2100);
+    expect(main()).toBeEnabled();
+    press();
+    expect(passes()).toBe(1);
+  });
+
+  it("stopping works while the buttons are held", () => {
+    const run = (holder: number, stack: number) => ({ ...board(holder, stack), auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 2 } } }) as unknown as GameState;
+    commit(run(1, 2));
+    // The run passes the player's own window by itself: nothing lights up, and it can still be stopped.
+    commit(run(0, 1), true);
+    const stop = screen.getByRole("button", { name: "Resolving Stack..." });
+    expect(stop).toBeEnabled();
+    fireEvent.pointerDown(stop, { clientX: 0, clientY: 0 });
+    fireEvent.click(stop, { detail: 1 });
+    expect(vi.mocked(dispatchAction).mock.calls.map(([action]) => action.type)).toContain("CancelAutoPass");
+  });
+});

@@ -15,6 +15,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   preferences = {},
   legalActions,
   legalActionsByObject,
+  offersPass = false,
 }: {
   database: Record<string, unknown>;
   playerCount: number;
@@ -26,6 +27,8 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   /** What the server says the viewer may do; by default nothing is offered. */
   legalActions?: GameAction[];
   legalActionsByObject?: Record<string, GameAction[]>;
+  /** The server offers the viewer its pass as a bound submission, a new one after each it takes. `passes` holds those taken. */
+  offersPass?: boolean;
 }) {
   const offered = { ...(legalActions ? { legal_actions: legalActions } : {}), ...(legalActionsByObject ? { legal_actions_by_object: legalActionsByObject } : {}) };
   let state = initialState;
@@ -34,11 +37,20 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   let stateRevision = 1;
   const sockets: WebSocketRoute[] = [];
   const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
+  const passes: string[] = [];
+  const shown = () => (offersPass ? {
+    ...state,
+    derived: {
+      ...(state.derived as Record<string, unknown> | undefined),
+      pass_destination: { type: "Step", data: "BeginCombat" },
+      pass_submission: { interactionId: `pass-${passes.length}`, response: { type: "choose", data: { choiceId: "pass" } } },
+    },
+  } : state);
   const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
     type: "GameStarted",
     data: {
       state_revision: stateRevision,
-      state,
+      state: shown(),
       your_player: yourPlayer,
       player_token: playerToken,
       full_key: fullKey,
@@ -51,7 +63,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
     stateRevision += 1;
     sockets[sockets.length - 1].send(JSON.stringify({
       type: "StateUpdate",
-      data: { state_revision: stateRevision, state, events, log_entries: logEntries, full_key: fullKey, ...offered },
+      data: { state_revision: stateRevision, state: shown(), events, log_entries: logEntries, full_key: fullKey, ...offered },
     }));
   };
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
@@ -67,7 +79,7 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
       },
     }));
     socket.onMessage(async (raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
+      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction; submission?: { interactionId?: string } } };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
         expect(message.data?.game_code).toBe("GAME01");
@@ -83,7 +95,16 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
         stateRevision += 1;
         socket.send(JSON.stringify({
           type: "StateUpdate",
-          data: { state_revision: stateRevision, state, events: [], full_key: fullKey, ...offered },
+          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...offered },
+        }));
+      } else if (message.type === "Interaction" && offersPass) {
+        // Only the pass on offer is taken; the next board carries a new one.
+        if (message.data?.submission?.interactionId !== `pass-${passes.length}`) return;
+        passes.push(message.data.submission.interactionId);
+        stateRevision += 1;
+        socket.send(JSON.stringify({
+          type: "StateUpdate",
+          data: { state_revision: stateRevision, state: shown(), events: [], full_key: fullKey, ...offered },
         }));
       } else if (message.type === "Reconnect") {
         expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
@@ -117,5 +138,5 @@ export async function openOnlineFixture(page: Page, initialState: Record<string,
   await page.goto(
     `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
-  return { sockets, actions, deliver };
+  return { sockets, actions, passes, deliver };
 }

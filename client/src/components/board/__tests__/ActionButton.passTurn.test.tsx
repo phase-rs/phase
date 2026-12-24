@@ -18,6 +18,10 @@ import {
 import { createGameLoopController } from "../../../game/controllers/gameLoopController";
 import { envelopeAutoPass, passTurnEnvelopes, passWindowEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -668,14 +672,17 @@ describe("End turn while its own look is still fading", () => {
     });
   });
 
-  it("holds nothing with motion off", () => {
+  it("changes nothing for a moment and then disables the same buttons, with motion off too", () => {
     withFakeMotion(0, () => {
       seatLocalPlayer(0, priorityState(0));
       render(<ActionButton />);
 
       act(() => useMultiplayerStore.setState({ actionPending: true }));
-      expect(document.querySelector(".corner-action-panel")).not.toHaveAttribute("data-corner-held");
+      expect(document.querySelector(".corner-action-panel")).toHaveAttribute("data-corner-held");
+      expect(screen.getByRole("button", { name: "End turn" })).toBeEnabled();
+      act(() => { vi.advanceTimersByTime(160); });
       expect(screen.getByRole("button", { name: "End turn" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Go to Combat" })).toBeDisabled();
     });
   });
 

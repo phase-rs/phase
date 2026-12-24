@@ -1,0 +1,46 @@
+import { useGameStore, type GameStore } from "../stores/gameStore.ts";
+import { dispatchAction } from "./dispatch.ts";
+import { passPresses, usePassPress } from "./passPressState.ts";
+
+/**
+ * Two presses that begin closer together than this are one double click (or one bouncing key). Its second half never
+ * passes another window, however fast the next one came.
+ */
+export const DOUBLE_PRESS_MS = 250;
+
+/** Names the priority window on screen: the engine's own pass offer, or the committed board it stands on. */
+export function passWindowKey(
+  { gameState, gameSessionGeneration, lastCommittedSeq }: Pick<GameStore, "gameState" | "gameSessionGeneration" | "lastCommittedSeq">,
+): string {
+  return `${gameSessionGeneration}:${gameState?.derived?.pass_submission?.interactionId ?? `seq-${lastCommittedSeq}`}`;
+}
+
+/** The main button reports what it draws: a window's key, `null` for none, `undefined` once it is gone. */
+export function showPassWindow(key: string | null | undefined): void {
+  if (key === null || key === undefined) passPresses.shown = key;
+  else if (passPresses.shown?.key !== key) passPresses.shown = { key, at: performance.now() };
+}
+
+/** When the press behind an event began, on `performance.now()`'s clock. */
+export function pressTime(event: { timeStamp: number }): number {
+  const now = performance.now();
+  // A blocked page hands the event over late: its own time is the honest one.
+  return event.timeStamp > 0 && event.timeStamp <= now && now - event.timeStamp < 1000 ? event.timeStamp : now;
+}
+
+/**
+ * One press, one pass, by click, tap or key. A press counts only if it began after the window it answers was drawn, while
+ * no pass of the player's is on its way, and not as the second half of a double click.
+ */
+export function passOnce(began: number): void {
+  if (usePassPress.getState().sending) return;
+  const store = useGameStore.getState(), { shown, last } = passPresses, game = store.gameSessionGeneration;
+  if (shown === null || (shown !== undefined && (shown.key !== passWindowKey(store) || began < shown.at))) return;
+  if (last.game === game && began - last.at < DOUBLE_PRESS_MS) return;
+  passPresses.last = { at: began, game };
+  const send = ++passPresses.sends;
+  usePassPress.setState({ sending: true });
+  // Every way a dispatch ends settles it: applied, dropped, abandoned with its game, or refused (reported there).
+  const settled = () => { if (send === passPresses.sends) usePassPress.setState({ sending: false }); };
+  void Promise.resolve(dispatchAction({ type: "PassPriority" })).then(settled, settled);
+}

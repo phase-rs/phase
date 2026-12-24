@@ -9,6 +9,10 @@ import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildGameState } from "../../test/factories/gameStateFactory";
+import { forgetPassPresses } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -211,9 +215,9 @@ describe("a held Enter or Space carried from one control to another", () => {
       expect(gameActions()).toBe(0);
       expect(release(key)).toBe(true);
     } else if (destination === "board") {
-      // Only the game's own press goes on repeating over the board, as before.
-      // (Enter arms the turn pass again; Space passes priority again.)
-      expect(gameActions()).toBe(gameTakes(origin, mode) ? 1 : 0);
+      // Only the game's own press goes on repeating over the board. Enter arms the turn pass again; Space has passed once
+      // and passes no more until it is let go.
+      expect(gameActions()).toBe(gameTakes(origin, mode) && key === "Enter" ? 1 : 0);
       expect(repeat.allowed).toBe(false);
       release(key);
     } else {
@@ -227,7 +231,8 @@ describe("a held Enter or Space carried from one control to another", () => {
       expect(gameActions()).toBe(0);
     }
 
-    // The next press is a fresh one.
+    // The next press is a fresh one, made a moment later than a double press would be.
+    forgetPassPresses();
     vi.mocked(dispatchAction).mockClear();
     vi.mocked(dispatchPassTurn).mockClear();
     let sawFresh = false;
@@ -293,16 +298,16 @@ describe("a held Enter or Space carried from one control to another", () => {
     focusBy("keyboard", view.getByRole("button", { name: "Destination button" }));
     focusBy("keyboard", origin);
 
-    // Default prevented: the button is not pressed; the game gets the repeat.
+    // Default prevented: the button is not pressed; the game gets the repeat, and passes no second time for a held Space.
     expect(press(key, true).allowed).toBe(false);
-    expect(gameActions()).toBe(2);
+    expect(gameActions()).toBe(key === "Enter" ? 2 : 1);
   });
 
-  it.each(["Enter", " "])("a game press held on the control it began on keeps repeating (%j)", (key) => {
+  it.each(["Enter", " "])("a game press held on the control it began on stays the game's: Enter repeats, Space passes once (%j)", (key) => {
     const view = render(<Scene origin="button" onPress={() => {}} />);
     focusBy("mouse", view.getByRole("button", { name: "Origin" }));
     press(key, false);
     press(key, true);
-    expect(gameActions()).toBe(2);
+    expect(gameActions()).toBe(key === "Enter" ? 2 : 1);
   });
 });
