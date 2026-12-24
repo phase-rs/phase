@@ -65,6 +65,12 @@ function Tile({ id, top = (seat) => 500 - seat * 200, grouped, turning, tapAngle
       title={box}
     >
       {grouped && <span data-permanent-count="pile">x3</span>}
+      {grouped && (
+        <>
+          <span className="permanent-status-pill">Goaded<span className="permanent-status-count">x1</span></span>
+          <span className="permanent-status-pill">Suspected</span>
+        </>
+      )}
       <img title={box} alt="" src={object.face_down ? "/back.png" : `/${object.name}.png`} />
       {attached !== undefined && <Tile id={attached} top={() => top(object.controller) + 20} />}
     </div>
@@ -253,13 +259,23 @@ describe("ControlCrossLayer", () => {
     expect(glows()).toHaveLength(1);
   });
 
-  it("moves one card into a pile and leaves the pile painted", () => {
+  it("takes one card out of a pile without the pile's counts, onto a pile it leaves painted", () => {
     show(board(card(1, 0)), [{ id: 1, grouped: "1 2 3" }]);
     commit(board(card(1, 1)), [changed(1)]);
 
     expect(flights()).toHaveLength(1);
     expect(flights()[0].textContent).not.toContain("x3");
+    // "Goaded x1" is one of the pile, perhaps not this card; a status without a count is every card's.
+    expect(flights()[0].textContent).not.toContain("Goaded");
+    expect(flights()[0].textContent).toContain("Suspected");
     expect(tile()).not.toHaveAttribute("data-control-crossing");
+  });
+
+  it("keeps the counted statuses when the whole pile crosses", () => {
+    show(board(card(1, 0), card(2, 0)), [{ id: 1, grouped: "1 2" }]);
+    commit(board(card(1, 1), card(2, 1)), [changed(1), changed(2)]);
+
+    expect(flights()[0].textContent).toContain("Goaded");
   });
 
   it("keeps the old picture until the tile on the new side has its own", async () => {

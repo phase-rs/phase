@@ -218,7 +218,11 @@ export function ControlCrossLayer() {
           id,
           incarnation: object.incarnation ?? 0,
           controller: object.controller,
-          from: tile && pose ? { pose, picture: pictureOf(tile), pictured: pictured(tile) } : null,
+          from: tile && pose ? {
+            pose,
+            picture: pictureOf(tile, (member) => changed.has(member) && after.objects[member]?.controller === object.controller),
+            pictured: pictured(tile),
+          } : null,
         }];
       });
     });

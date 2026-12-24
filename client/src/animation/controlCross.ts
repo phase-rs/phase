@@ -43,11 +43,14 @@ export interface CardPicture {
   height: number;
 }
 
-export function pictureOf(tile: HTMLElement): CardPicture {
+export function pictureOf(tile: HTMLElement, crosses: (id: number) => boolean = () => true): CardPicture {
   const element = combatCardCopy(tile);
   const copies = element.querySelectorAll("*");
+  const whole = (tile.dataset.groupedIds?.split(" ") ?? []).every((id) => crosses(Number(id)));
   tile.querySelectorAll("*").forEach((part, index) => {
-    if (part.matches(STAYS)) copies[index].remove();
+    // A pile's counted status counts its members, so it goes along only with the whole pile.
+    const counted = !whole && part.matches(".permanent-status-pill") && part.querySelector(".permanent-status-count");
+    if (part.matches(STAYS) || counted) copies[index].remove();
   });
   const { offsetWidth: width, offsetHeight: height } = tile;
   Object.assign(element.style, {
