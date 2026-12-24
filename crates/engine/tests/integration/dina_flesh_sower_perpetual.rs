@@ -30,6 +30,7 @@ const DIMINISH: &str = "Target creature has base power and toughness 1/1 until e
 const URBORG_LHURGOYF: &str = "Kicker {U} and/or {B} (You may pay an additional {U} and/or {B} as you cast this spell.)\nAs this creature enters, mill three cards for each time it was kicked.\nUrborg Lhurgoyf's power is equal to the number of creature cards in your graveyard and its toughness is equal to that number plus 1.";
 const ANGRY_MOB: &str = "Trample\nDuring your turn, Angry Mob's power and toughness are each equal to 2 plus the number of Swamps your opponents control. During turns other than yours, Angry Mob's power and toughness are each 2.";
 const BLITZ_AUTOMATON: &str = "Prototype {2}{R} — 3/2 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nHaste";
+const SECOND_LITTLE_PIG: &str = "{2}{W/B}{W/B}: This creature perpetually becomes a Boar Spirit with base power and toughness 4/4 and gains flying. Activate only if this creature isn't a Spirit.";
 const HIGH_FAE_PRANKSTER: &str = "Flying, Deathtouch\nWhen this creature enters, choose up to one —\n• Perpetually exchange target creature's base power with another target creature's base power.\n• This creature perpetually has base power and toughness 4/1.";
 
 fn add_dina(scenario: &mut GameScenario, plus_counters: u32) -> ObjectId {
@@ -504,10 +505,10 @@ fn dina_bonus_stays_on_a_prototyped_creature() {
     assert!(has_trample(&runner, automaton));
 }
 
-/// A later perpetual base power and toughness overwrites the earlier bonus, so a
-/// setter must not bring that bonus back.
+/// CR 613.4b + CR 613.4c: a perpetual base power and toughness is still a base, so
+/// the earlier bonus applies on top of it, and on top of a later setter.
 #[test]
-fn a_perpetual_base_power_setter_replaces_dinas_bonus() {
+fn dina_bonus_stays_on_a_perpetual_base_power_setter() {
     let (mut runner, prankster, diminish) = boost_holding(
         |scenario| {
             scenario
@@ -533,11 +534,41 @@ fn a_perpetual_base_power_setter_replaces_dinas_bonus() {
         .expect("choose the second mode");
     runner.pass_both_players();
     assert_settled(&runner);
-    assert_eq!(power_toughness(&runner, prankster), (Some(4), Some(1)));
+    assert_eq!(power_toughness(&runner, prankster), (Some(5), Some(2)));
 
     runner.cast(diminish).target_object(prankster).resolve();
     assert_settled(&runner);
-    assert_eq!(power_toughness(&runner, prankster), (Some(1), Some(1)));
+    assert_eq!(power_toughness(&runner, prankster), (Some(2), Some(2)));
+}
+
+/// CR 613.4b + CR 613.4c: the bonus also applies on top of the base power and
+/// toughness of a perpetual "becomes".
+#[test]
+fn dina_bonus_stays_on_a_perpetual_become() {
+    let (mut runner, pig) = murder_dina_holding(|scenario| {
+        scenario.with_mana_pool(
+            P0,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        scenario
+            .add_creature_to_hand(P0, "Second Little Pig", 2, 3)
+            .with_subtypes(vec!["Boar"])
+            .from_oracle_text(SECOND_LITTLE_PIG)
+            .id()
+    });
+    choose_from_hand(&mut runner, &[pig], pig);
+    runner.cast(pig).resolve();
+    assert_settled(&runner);
+    assert_eq!(power_toughness(&runner, pig), (Some(3), Some(4)));
+
+    runner.activate(pig, 0).resolve();
+    assert_settled(&runner);
+    let object = &runner.state().objects[&pig];
+    assert!(object.has_keyword(&Keyword::Flying), "the ability resolved");
+    assert_eq!(power_toughness(&runner, pig), (Some(5), Some(5)));
+    assert!(has_trample(&runner, pig));
 }
 
 /// The parser drops the "wasn't chosen during your last combat" limit, so the

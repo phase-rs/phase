@@ -2651,9 +2651,7 @@ impl GameObject {
         self.toughness = toughness;
     }
 
-    /// The perpetual +N/+M still in force on this object. A perpetual set of base
-    /// power and toughness overwrites every earlier bonus. Digital-only Alchemy,
-    /// no CR entry.
+    /// The total perpetual +N/+M on this object. Digital-only Alchemy, no CR entry.
     pub(crate) fn perpetual_pt_bonus(&self) -> (i32, i32) {
         use crate::types::ability::{PerpetualModification, QuantityExpr};
         self.perpetual_mods
@@ -2667,10 +2665,10 @@ impl GameObject {
                     saturating_pt_add(bonus.0, *power),
                     saturating_pt_add(bonus.1, *toughness),
                 ),
-                PerpetualModification::SetBasePowerToughness { .. }
-                | PerpetualModification::Become { .. } => (0, 0),
                 // `apply_perpetual_modification` never records a live expression.
                 PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::SetBasePowerToughness { .. }
+                | PerpetualModification::Become { .. }
                 | PerpetualModification::GrantKeywords { .. }
                 | PerpetualModification::ModifyCost { .. }
                 | PerpetualModification::GrantAbility { .. } => bonus,
@@ -3318,6 +3316,17 @@ impl GameObject {
         }
     }
 
+    /// Replace the persistent base power and toughness, keeping the perpetual bonus
+    /// that is baked into it. CR 613.4b + CR 613.4c: a new base does not remove an
+    /// effect that modifies without setting.
+    fn bake_perpetual_base_pt(&mut self, power: i32, toughness: i32) {
+        let (power_bonus, toughness_bonus) = self.perpetual_pt_bonus();
+        self.base_power = Some(saturating_pt_add(power, power_bonus));
+        self.base_toughness = Some(saturating_pt_add(toughness, toughness_bonus));
+        self.layer_base_power = self.base_power;
+        self.layer_base_toughness = self.base_toughness;
+    }
+
     /// Apply an Alchemy "perpetually" modification to this card: record it on the
     /// object (so it persists across zones/serialization and can be re-applied
     /// after a copy rebuilds base characteristics) and edit the corresponding
@@ -3338,10 +3347,7 @@ impl GameObject {
                 // The base_* fields are the persistent baseline the layer pass
                 // copies into live P/T each recalc, so editing them here makes the
                 // change permanent and zone-independent.
-                self.base_power = Some(*power);
-                self.base_toughness = Some(*toughness);
-                self.layer_base_power = Some(*power);
-                self.layer_base_toughness = Some(*toughness);
+                self.bake_perpetual_base_pt(*power, *toughness);
             }
             PerpetualModification::ModifyPowerToughness {
                 power,
@@ -3435,10 +3441,7 @@ impl GameObject {
                         self.base_card_types.subtypes.push(subtype.clone());
                     }
                 }
-                self.base_power = Some(*power);
-                self.base_toughness = Some(*toughness);
-                self.layer_base_power = Some(*power);
-                self.layer_base_toughness = Some(*toughness);
+                self.bake_perpetual_base_pt(*power, *toughness);
                 for keyword in keywords {
                     self.install_perpetual_base_keyword(keyword);
                 }
