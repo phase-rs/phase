@@ -6320,6 +6320,16 @@ fn is_you_controlled_target(target: &TargetFilter) -> bool {
     }
 }
 
+/// CR 702.171c + CR 115.10a: an untargeted choice among the creatures that saddled
+/// the source; it enters the TargetOnly path only when `parse_target` reads the whole phrase.
+fn is_untargeted_saddler_choice(rest_lower: &str) -> bool {
+    if nom_primitives::parse_article(rest_lower).is_err() {
+        return false;
+    }
+    let (target, remainder) = parse_target(rest_lower);
+    super::chooses_among_saddlers(&target) && terminal_punctuation_only(remainder)
+}
+
 pub(super) fn parse_choose_ast(
     text: &str,
     lower: &str,
@@ -6468,7 +6478,7 @@ pub(super) fn parse_choose_ast(
             return Some(ast);
         }
 
-        if super::is_choose_as_targeting(rest_lower) {
+        if super::is_choose_as_targeting(rest_lower) || is_untargeted_saddler_choice(rest_lower) {
             // CR 115.1 + CR 115.9b/c: a choose-target instruction can qualify
             // the stack object by both kind and the objects/players it targets.
             // Consume the complete target phrase before the generic effect
@@ -6558,7 +6568,7 @@ pub(super) fn parse_choose_ast(
                 && ctx.clause_player_scope.is_none()
                 && ctx.clause_subject_chooser.is_none()
                 && !nom_primitives::scan_contains(rest_lower, "target ")
-                && is_you_controlled_target(&target)
+                && (is_you_controlled_target(&target) || super::chooses_among_saddlers(&target))
                 && !target.is_context_ref()
                 && !target.denotes_player_target()
                 // A filter that reads an earlier object ("that shares a creature
