@@ -181,6 +181,9 @@ function stopReturn(gesture: CardGesture) {
   animation?.stop?.();
 }
 
+/** How long a reordered card's height may still take once the card stands over its slot. */
+const RETURN_HEIGHT_MS = 250;
+
 /** How long past an animation's own length a return may take to report that it ended. */
 export const RETURN_SETTLE_FALLBACK_MS = 1500;
 
@@ -348,7 +351,18 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       { x: 0, y: optionsRef.current.restY() },
       motionOff()
         ? { duration: 0 }
-        : { ...CARD_RETURN_TRANSITION, ...(velocityX !== undefined && { x: { ...CARD_RETURN_TRANSITION, velocity: velocityX } }) },
+        : {
+            ...CARD_RETURN_TRANSITION,
+            ...(gesture.reordered && {
+              x: {
+                ...CARD_RETURN_TRANSITION,
+                ...(velocityX !== undefined && { velocity: velocityX }),
+                // The pointer leaving a hovered card replaces the height of its way home, and Motion then never
+                // reports the end. The hand's hover waits for that, so the height gets only a little longer.
+                onComplete: () => settleWhenDone(animation, settle, RETURN_HEIGHT_MS),
+              },
+            }),
+          },
     );
     gesture.returnAnimation = animation as unknown as { stop?: () => void };
     const settle = () => {

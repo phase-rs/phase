@@ -220,6 +220,23 @@ describe("useCardGesture", () => {
     act(() => useUiStore.getState().inspectObject(null));
   });
 
+  it("counts a reordered card as home when the pointer leaving it has replaced the height of its way", async () => {
+    // Motion never settles an animation of which a part was replaced.
+    animation.animate.mockImplementation(() => new Promise(() => {}));
+    const { result } = setup({ insideHand: true });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledOnce());
+    const parts = (animation.animate.mock.calls as unknown[][])[0][2] as { x: { onComplete(): void } };
+    const hovered = vi.fn();
+    expect(afterReorderFlight(hovered)).not.toBeNull();
+    act(() => parts.x.onComplete());
+    expect(result.current.phase).not.toBe("Idle");
+    await vi.waitFor(() => expect(hovered).toHaveBeenCalledOnce(), { timeout: RETURN_SETTLE_FALLBACK_MS / 3 });
+    expect(result.current.phase).toBe("Idle");
+  });
+
   it("lets the hand's hover go on while a reordered card is caught, and holds it back when it flies on", async () => {
     animation.animate.mockImplementation(() => new Promise(() => {}));
     const { result, unmount } = setup({ insideHand: true });
