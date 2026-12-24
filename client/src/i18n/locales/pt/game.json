@@ -204,6 +204,8 @@
     "showMore": "Mostrar mais {{count}}",
     "showLess": "Mostrar menos",
     "fromSource": "(de {{source}})",
+    "fromCloak": "(por ocultação)",
+    "fromDisguise": "(por disfarce)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Dano: {{amount}}",
     "activateCost": "Ativar — {{cost}}",
@@ -365,6 +367,34 @@
       "on": "Sempre ativado",
       "off": "Sempre desativado"
     }
+  },
+  "markers": {
+    "keywords": "Palavras-chave",
+    "statuses": "Estados",
+    "keywordsOf": "{{name}}: palavras-chave",
+    "statusesOf": "{{name}}: estados",
+    "statusesWithAffected": "Estados de {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} de {{total}}",
+    "affectedMembers_many": "{{count}} de {{total}}",
+    "affectedMembers_one": "{{count}} de {{total}}",
+    "affectedMembers_other": "{{count}} de {{total}}",
+    "close": "Fechar",
+    "printed": "Impressa",
+    "granted": "Concedida",
+    "goaded": "Atiçada",
+    "goadedBy": "Atiçada por {{players}}",
+    "playerAtSeat": "{{name}} (Assento {{seat}})",
+    "suspected": "Suspeita",
+    "solved": "Caso resolvido",
+    "unsolved": "Caso não resolvido",
+    "phasedOut": "Fora de fase",
+    "ringBearer": "Portador do Anel",
+    "unblockable": "Não pode ser bloqueada",
+    "paired": "Pareada",
+    "fanMember": "{{name}} n.º {{position}}",
+    "classLevels": "Nível de classe",
+    "classLevel": "Nível de classe {{level}}"
   },
   "permanent": {
     "expandGroup": "Expandir o grupo {{name}}",
@@ -2287,6 +2317,12 @@
       },
       "more": "Pagar mais uma vez ({{total}} no total)",
       "stop": "Parar em {{declared}}"
+    },
+    "bargain": {
+      "question": "Negociar esta mágica?",
+      "pay": "Negociar esta mágica",
+      "description": "Sacrifique um artefato, encantamento ou ficha",
+      "without": "Continuar sem negociar"
     },
     "buyback": {
       "question": "Pagar o custo de recuperar de {{cost}}?",

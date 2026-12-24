@@ -1151,6 +1151,10 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// The number an earlier instruction of this chain had the ability's controller choose, as
+    /// the reference that reads it. `None` when there was no such choice or somebody else made
+    /// it. Set for each chunk by `chain_chosen_number_antecedent`; parse-time only.
+    pub chosen_number_antecedent: Option<QuantityRef>,
     /// CR 101.4b + CR 608.2c: domain of the immediately preceding table-wide choice.
     pub preceding_table_choice: Option<crate::types::ability::ChoiceType>,
     /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
@@ -1803,9 +1807,10 @@ impl ParseContext {
         })
     }
 
-    /// CR 608.2c: carry the caller's player antecedents and the proven singular
-    /// event subject for characteristic comparisons. Do not carry the
-    /// caller's general object anaphors or other mutable clause state.
+    /// CR 608.2c: carry the caller's player antecedents, the number its controller
+    /// chose, and the proven singular event subject for characteristic
+    /// comparisons. Do not carry the caller's general object anaphors or other
+    /// mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             life_gain_player: self.life_gain_player.clone(),
@@ -1816,6 +1821,7 @@ impl ParseContext {
             trigger_condition_scope: self.trigger_condition_scope,
             departure_subject_noun: self.departure_subject_noun(),
             demonstrative_object_ref: self.event_mana_value_pin().map(|pin| Box::new(pin.clone())),
+            chosen_number_antecedent: self.chosen_number_antecedent.clone(),
             ..Self::default()
         }
     }

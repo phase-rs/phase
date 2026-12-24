@@ -16,6 +16,7 @@ import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { controlMotionMs } from "../../animation/controlMotion.ts";
@@ -118,6 +119,58 @@ function useSettledRows(rows: ReactNode, pending: boolean): { rows: ReactNode; h
     return () => window.clearTimeout(timer);
   }, [holding, left]);
   return { rows: holding ? settled.current : rows, holding };
+}
+
+/**
+ * The line over the action rail while a blocker waits for its attacker. The
+ * player can move and scale the rail, so the line is placed from where the rail
+ * is drawn: above it, below it when there is no room above, and pushed sideways
+ * to stay on screen.
+ */
+function BlockPrompt({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Moving or resizing the rail re-renders this, and the line is placed again.
+  usePreferencesStore((s) => s.flexLayout);
+  const place = useCallback(() => {
+    const prompt = ref.current;
+    const rail = prompt?.offsetParent;
+    if (!prompt || !rail || !prompt.offsetWidth) return;
+    Object.assign(prompt.style, { top: "", bottom: "", marginTop: "", maxWidth: "", transform: "" });
+    // Screen pixels: the rail may be drawn scaled.
+    const scale = prompt.getBoundingClientRect().width / prompt.offsetWidth;
+    if (!scale) return;
+    prompt.style.maxWidth = `${(window.innerWidth - 32) / scale}px`;
+    // 12 is the `mb-3` gap to the rail.
+    if (rail.getBoundingClientRect().top < prompt.getBoundingClientRect().height + 12 * scale) {
+      Object.assign(prompt.style, { top: "100%", bottom: "auto", marginTop: "12px" });
+    }
+    const { left, right } = prompt.getBoundingClientRect();
+    const shift = left < 0 ? 8 - left : right > window.innerWidth ? window.innerWidth - 8 - right : 0;
+    if (shift) prompt.style.transform = `translateX(${shift / scale}px)`;
+  }, []);
+  // Every render, and once more a frame later: the rail settles its own offset after its children.
+  useLayoutEffect(() => {
+    place();
+    const frame = requestAnimationFrame(place);
+    return () => cancelAnimationFrame(frame);
+  });
+  useEffect(() => {
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [place]);
+  // DraggableWidget moves the rail by its inline transform while it is dragged, which renders nothing here.
+  useEffect(() => {
+    const widget = ref.current?.closest("[data-flex-zone]");
+    if (!widget) return;
+    const observer = new MutationObserver(place);
+    observer.observe(widget, { attributes: true, attributeFilter: ["style"] });
+    return () => observer.disconnect();
+  }, [place]);
+  return (
+    <div ref={ref} data-block-prompt="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
+      {text}
+    </div>
+  );
 }
 
 export function ActionButton() {
@@ -710,9 +763,7 @@ export function ActionButton() {
       </div>
 
       {mode === "combat-blockers" && pendingBlocker !== null && (
-        <div className="absolute bottom-full right-0 mb-3 whitespace-nowrap rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
-          {t("actionButton.selectAttackerForBlocker")}
-        </div>
+        <BlockPrompt text={t("actionButton.selectAttackerForBlocker")} />
       )}
 
       {showTargetPicker && (

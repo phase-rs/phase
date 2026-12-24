@@ -4,6 +4,7 @@ import { Trans, useTranslation } from "react-i18next";
 import type { InteractionChoiceId, ViewerInteraction } from "../../adapter/generated/interaction";
 import type { AutoMayChoice, ChoicePresentation, ReplacementCandidateSummary } from "../../adapter/types.ts";
 import { dispatchInteraction } from "../../game/dispatch.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
@@ -69,7 +70,7 @@ function ReplacementDecision({ presentation }: { presentation?: ChoicePresentati
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
   const viewer = useGameStore((s) => s.viewerInteraction);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const hoverProps = useInspectHoverProps();
 
   const isReplacementChoice = waitingFor?.type === "ReplacementChoice";

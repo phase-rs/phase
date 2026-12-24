@@ -26707,6 +26707,12 @@ pub enum Effect {
         /// upper bound, never a forced count.
         #[serde(default)]
         count: Option<QuantityExpr>,
+        /// CR 202.3 + CR 707.12a: Optional whole-set constraint on which copies
+        /// may be chosen to cast (e.g. Uldaros Theorix's "spells with total
+        /// mana value 6 or less from among the copies"). Forwarded directly to
+        /// `WaitingFor::ChooseFromZoneChoice.constraint`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     /// CR 707.2 / CR 707.5: Create a token that's a copy of a permanent.
     /// Copies copiable characteristics (name, mana cost, color, types, P/T, abilities, keywords)
@@ -29683,10 +29689,8 @@ pub enum Effect {
     /// (mirrors `Conjure`, but the card comes from a per-card list). `selection`
     /// is how the card is picked: a draft offers a random sample of distinct
     /// entries and the controller chooses one; "a card of your choice" offers the
-    /// whole book; "a random card" picks one with no prompt. The list is not in
-    /// the Oracle text; it is carried on the source object
-    /// (`GameObject::spellbook`, from `CardFace::metadata.spellbook`), so the
-    /// resolver reads it from the source. An empty list resolves as a no-op.
+    /// whole book; "a random card" picks one with no prompt. An empty list
+    /// resolves as a no-op.
     ///
     /// For `SpellbookSelection::Draft`, `destination` is `Hand`, except the
     /// deferred " and put it onto the battlefield[ tapped]" rider, which keeps
@@ -29706,6 +29710,13 @@ pub enum Effect {
             deserialize_with = "deserialize_spellbook_selection_compat"
         )]
         selection: SpellbookSelection,
+        /// The spellbook, which the Oracle text does not list. Reading a face from the
+        /// card data fills it from `CardMetadata::spellbook`, so a copied, granted or
+        /// waiting instruction keeps the list of the card it is printed on. `None` in the
+        /// card data, in an older save and in a hand-built effect: the resolver then uses
+        /// the source object's own spellbook.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        book: Option<Arc<Vec<String>>>,
     },
     /// CR 701.55 + CR 608.2d: Inline "[player] chooses/faces [effect A] or
     /// [effect B]" — the configured chooser scope chooses at resolution which
@@ -45849,7 +45860,8 @@ pub enum ReplacementCondition {
     PlacementByTaggedAbility { tag: AbilityTag },
     /// CR 500.7 + CR 614.10: Replacement applies only when the triggering
     /// event is an *extra* turn (granted by an effect, not a natural turn).
-    /// Used by Stranglehold ("If a player would begin an extra turn...").
+    /// Used by Ugin's Nexus ("If a player would begin an extra turn...") and
+    /// Stranglehold ("If an opponent would begin an extra turn...").
     /// Evaluated by `begin_turn_matcher` against `ProposedEvent::BeginTurn`.
     OnlyExtraTurn,
     /// CR 614.1a + CR 111.1: Gate a `CreateToken` replacement on whether the
@@ -46259,13 +46271,38 @@ impl CoinFlipResult {
     }
 }
 
+/// CR 705.2: Whether the flipper calls the coin or the instruction reads its face.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoinFlipCall {
+    #[default]
+    Called,
+    FaceOnly,
+}
+
+impl CoinFlipCall {
+    pub fn is_called(&self) -> bool {
+        *self == Self::Called
+    }
+}
+
+/// CR 705.1: The side that lands face up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoinFace {
+    Heads,
+    Tails,
+}
+
 /// CR 705.1 + CR 705.2: how many coins one flip instruction flips, and when the run stops.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CoinFlipRun {
     /// CR 705.1: flip exactly `count` coins. "Flip a coin" is `Fixed 1`; "flip five coins" and
     /// "flip X coins" bind their count. CR 608.2h: `count` is resolved once, when the run starts.
-    Exactly { count: QuantityExpr },
+    Exactly {
+        count: QuantityExpr,
+        #[serde(default, skip_serializing_if = "CoinFlipCall::is_called")]
+        call: CoinFlipCall,
+    },
     /// CR 705.2: flip until the flipper loses a flip.
     UntilLoss,
 }
@@ -46275,6 +46312,7 @@ impl CoinFlipRun {
     pub fn single() -> Self {
         CoinFlipRun::Exactly {
             count: QuantityExpr::Fixed { value: 1 },
+            call: CoinFlipCall::Called,
         }
     }
 
@@ -46286,7 +46324,8 @@ impl CoinFlipRun {
         matches!(
             self,
             CoinFlipRun::Exactly {
-                count: QuantityExpr::Fixed { value: 1 }
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
             }
         )
     }
@@ -46294,7 +46333,7 @@ impl CoinFlipRun {
     /// The flip count of an `Exactly` run; `UntilLoss` has no count.
     pub fn count_expr(&self) -> Option<&QuantityExpr> {
         match self {
-            CoinFlipRun::Exactly { count } => Some(count),
+            CoinFlipRun::Exactly { count, .. } => Some(count),
             CoinFlipRun::UntilLoss => None,
         }
     }
@@ -46302,7 +46341,7 @@ impl CoinFlipRun {
     /// Mutable form of [`CoinFlipRun::count_expr`].
     pub fn count_expr_mut(&mut self) -> Option<&mut QuantityExpr> {
         match self {
-            CoinFlipRun::Exactly { count } => Some(count),
+            CoinFlipRun::Exactly { count, .. } => Some(count),
             CoinFlipRun::UntilLoss => None,
         }
     }
@@ -48508,10 +48547,11 @@ pub enum PlaneswalkReplacementScope {
 /// CR 614.1a: Which player(s) a replacement effect applies to, scoped relative
 /// to the replacement source player. For permanents/spells this is the source's
 /// controller; for cards outside the battlefield/stack, CR 109.4 + CR 108.4a
-/// make this the owner. `valid_player: None` keeps the source-player default;
-/// `Some(You)` is the explicit source-player scope,
+/// make this the owner. `Some(You)` is the explicit source-player scope,
 /// `Some(Opponent)` an opponent-scoped replacement (Tainted Remedy), and
-/// `Some(AnyPlayer)` a global all-players replacement (Rain of Gore).
+/// `Some(AnyPlayer)` a global all-players replacement (Rain of Gore). What
+/// `valid_player: None` means depends on the event: the source player for most,
+/// every player for `BeginTurn`.
 ///
 /// Serialized as a bare string (no `#[serde(tag)]`) to match the prior
 /// `Option<ControllerRef>` field encoding — existing persisted / in-flight
@@ -48848,7 +48888,8 @@ pub struct ReplacementDefinition {
     /// CR 614.1a: Restricts which player this replacement applies to.
     /// "an opponent would gain life" → Some(Opponent); "a spell or ability would
     /// cause its controller to gain life" (Rain of Gore) → Some(AnyPlayer).
-    /// None = applies to the replacement source player only.
+    /// None = the event's own default: the replacement source player for most
+    /// events, every player for `BeginTurn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_player: Option<ReplacementPlayerScope>,
     /// Parser/runtime flag: mark `is_consumed` after this replacement successfully
@@ -49725,6 +49766,9 @@ pub struct CopiableValues {
     /// source (and in pre-existing serialized snapshots, via the serde default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepare_face: Option<Arc<BackFaceData>>,
+    /// CR 707.2a + CR 719.3a: the copied "To solve" condition, not the designation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solve_condition: Option<Arc<SolveCondition>>,
     /// CR 707.9b: where `name` came from — a folded copy-effect name
     /// EXCEPTION ("except its name is X") stays the copy's final name: a
     /// later copy of this copy keeps X (CR 707.3), and the Room door gate
@@ -60358,6 +60402,7 @@ mod created_referent_classification_tests {
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
                     count: QuantityExpr::Fixed { value: 2 },
+                    call: CoinFlipCall::Called,
                 },
                 win_effect: Some(boxed()),
                 lose_effect: None,

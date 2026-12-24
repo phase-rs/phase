@@ -20,6 +20,7 @@ use super::super::oracle_nom::condition::{
     parse_spell_target_superlative_suffix, parse_you_put_onto_battlefield_this_way_clause,
     parse_zone_changed_this_way_clause, DamagedThisWayRecipient,
 };
+use super::super::oracle_nom::filter::parse_color_predicate_atom;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target as nom_target;
@@ -1716,14 +1717,16 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     // `AbilityCondition` arm, which remains for any genuine effect-level rider of
     // this shape. MUST precede the positive form to avoid partial prefix matching.
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        // Decompose into prefix + zone: the prefix accepts both the ASCII
-        // (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by Scryfall
-        // printings; the zone is the shared owner-specific/exile alternation.
-        let (input, _) = alt((
-            tag("if you didn't cast it from "),
-            tag("if you didn’t cast it from "),
-        ))
-        .parse(input)?;
+        // Decompose into prefix + pronoun + zone: the prefix accepts both the
+        // ASCII (`didn't`) and curly (`didn’t`, U+2019) apostrophe used by
+        // Scryfall printings; the pronoun covers neuter and gendered legendary
+        // subjects; the zone is the shared owner-specific/exile alternation.
+        let (input, _) = (
+            alt((tag("if you didn't cast "), tag("if you didn’t cast "))),
+            nom_primitives::parse_object_recipient_pronoun,
+            tag(" from "),
+        )
+            .parse(input)?;
         cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
@@ -1734,9 +1737,15 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             rest.to_string(),
         );
     }
-    // CR 603.4 + CR 601.2: Positive form — "if you cast it from your hand/exile/graveyard".
+    // CR 603.4 + CR 601.2: Positive form — "if you cast it/him/her/them from your hand/exile/graveyard".
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        preceded(tag("if you cast it from "), cast_origin_zone).parse(input)
+        let (input, _) = (
+            tag("if you cast "),
+            nom_primitives::parse_object_recipient_pronoun,
+            tag(" from "),
+        )
+            .parse(input)?;
+        cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -10803,49 +10812,10 @@ fn parse_article_type_predicate(rest: &str) -> Option<TypeFilter> {
 /// (`white`/`blue`/`black`/`red`/`green`).
 fn parse_color_property_predicate(input: &str) -> Option<FilterProp> {
     let trimmed = input.trim().trim_end_matches('.').trim();
-    if let Ok((rest, prop)) = alt((
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::GE,
-                count: 2,
-            },
-            tag::<_, _, OracleError<'_>>("multicolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 1,
-            },
-            tag("monocolored"),
-        ),
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 0,
-            },
-            tag("colorless"),
-        ),
-        // CR 105.1 + CR 105.2: "all colors" is all five.
-        value(
-            FilterProp::ColorCount {
-                comparator: Comparator::EQ,
-                count: 5,
-            },
-            tag("all colors"),
-        ),
-    ))
-    .parse(trimmed)
-    {
-        if rest.trim().is_empty() {
-            return Some(prop);
-        }
-    }
-    if let Ok((rest, color)) = nom_primitives::parse_color.parse(trimmed) {
-        if rest.trim().is_empty() {
-            return Some(FilterProp::HasColor { color });
-        }
-    }
-    None
+    let (_, prop) = all_consuming(parse_color_predicate_atom)
+        .parse(trimmed)
+        .ok()?;
+    Some(prop)
 }
 
 fn parse_cost_paid_object_type_filter(text: &str) -> Option<TypeFilter> {
@@ -20023,6 +19993,97 @@ mod tests {
             cast_origin_zone("a graveyard").is_err(),
             "only your hand / your graveyard / exile"
         );
+    }
+
+    /// CR 603.4 + CR 601.2: `strip_cast_from_zone_conditional` delegates pronoun
+    /// recognition to the shared `nom_primitives::parse_object_recipient_pronoun`
+    /// building block, accepting verbatim printed clauses (`Angel of the Dire
+    /// Hour`, `Phage the Untouchable`) and all four object pronouns while
+    /// rejecting word-boundary collisions ("hero", "item", "it's").
+    #[test]
+    fn cast_from_zone_conditional_delegates_to_shared_object_pronoun_combinator() {
+        // Verbatim printed cards from MTGJSON 5.3.0+20261217:
+        // - Angel of the Dire Hour: "When this creature enters, if you cast it from your hand, exile all attacking creatures."
+        // - Phage the Untouchable: "When Phage enters, if you didn't cast it from your hand, you lose the game."
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you cast it from your hand, exile all attacking creatures."
+            ),
+            (
+                Some(AbilityCondition::WasCast {
+                    zone: Some(Zone::Hand)
+                }),
+                "exile all attacking creatures.".to_string()
+            ),
+            "verbatim Angel of the Dire Hour positive 'it' clause"
+        );
+        assert_eq!(
+            strip_cast_from_zone_conditional(
+                "if you didn't cast it from your hand, you lose the game."
+            ),
+            (
+                Some(AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                }),
+                "you lose the game.".to_string()
+            ),
+            "verbatim Phage the Untouchable negated 'it' clause"
+        );
+
+        // Synthetic combinator probes: 0 printed cards in MTGJSON 5.3.0+20261217
+        // combine gendered/plural pronouns ("him"/"her"/"them") with "from your
+        // <zone>". Nearest printed cards: Uldaros Theorix ("if you cast him"),
+        // Ran and Shaw ("if you cast them"), Angel of the Dire Hour ("if you
+        // cast it from your hand"), Phage the Untouchable ("if you didn't cast
+        // it from your hand"). Exercises the shared `parse_object_recipient_pronoun`
+        // building block across all remaining pronoun arms.
+        for pronoun in ["him", "her", "them"] {
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you cast {pronoun} from your hand, exile all attacking creatures."
+                )),
+                (
+                    Some(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                    "exile all attacking creatures.".to_string()
+                ),
+                "synthetic positive pronoun {pronoun}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you didn't cast {pronoun} from your hand, you lose the game."
+                )),
+                (
+                    Some(AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::WasCast {
+                            zone: Some(Zone::Hand)
+                        }),
+                    }),
+                    "you lose the game.".to_string()
+                ),
+                "synthetic negated pronoun {pronoun}"
+            );
+        }
+
+        // Negative word-boundary probes: prefix collisions must not match.
+        for bad in ["hero", "item", "it's"] {
+            let pos_input =
+                format!("if you cast {bad} from your hand, exile all attacking creatures.");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&pos_input),
+                (None, pos_input.clone()),
+                "word-boundary guard must reject positive '{bad}'"
+            );
+            let neg_input = format!("if you didn't cast {bad} from your hand, you lose the game.");
+            assert_eq!(
+                strip_cast_from_zone_conditional(&neg_input),
+                (None, neg_input.clone()),
+                "word-boundary guard must reject negated '{bad}'"
+            );
+        }
     }
 
     /// CR 608.2c: ETB base draw + library-origin instead override chain.

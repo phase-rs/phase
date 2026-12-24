@@ -2270,14 +2270,17 @@ fn a_cast_copy_of_a_per_opponent_spell_targets_only_the_creatures_it_is_aimed_at
             _ => break,
         }
     }
-    let copy = copy_being_cast(&runner);
-    while let WaitingFor::CopyRetarget {
+    let copy = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id,
+        other => panic!("expected TargetSelection for Mass Mutiny copy, got {other:?}"),
+    };
+    while let WaitingFor::TargetSelection {
         target_slots,
-        current_slot,
+        selection,
         ..
     } = runner.state().waiting_for.clone()
     {
-        let target = target_slots[current_slot].legal_alternatives[0].clone();
+        let target = target_slots[selection.current_slot].legal_targets[0].clone();
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(target),

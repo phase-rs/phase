@@ -22,6 +22,7 @@ import {
   opponentHandFanSizingStyle,
   playerHandFanSizingStyle,
   slimHandCardRotation,
+  SLIM_HAND_SPRING,
   slimHandCardTransition,
   slimHandCardY,
   slimHandRestingPose,
@@ -174,9 +175,13 @@ describe("player hand fan presentation", () => {
     expect(slimHandCardY(0, 48, 0, "resting")).toBe(48);
   });
 
-  it("lifts in 0.12s and settles back in 0.33s, ease-out, and stays instant under reduced motion", () => {
-    expect(slimHandCardTransition(true, true, false)).toMatchObject({ duration: 0.12, ease: "easeOut" });
-    expect(slimHandCardTransition(false, true, false)).toMatchObject({ duration: 0.33, ease: "easeOut" });
+  it("lifts and settles on one spring that does not overshoot, and stays instant under reduced motion", () => {
+    const { stiffness, damping } = SLIM_HAND_SPRING;
+    expect(damping).toBeGreaterThanOrEqual(2 * Math.sqrt(stiffness));
+    expect(slimHandCardTransition(true, true, false)).toMatchObject({ type: "spring", stiffness, damping });
+    expect(slimHandCardTransition(false, true, false)).toEqual(slimHandCardTransition(true, true, false));
+    // Twice the time, same shape.
+    expect(slimHandCardTransition(true, true, false, 2)).toMatchObject({ stiffness: stiffness / 4, damping: damping / 2 });
     // A card still dealing in keeps the old stagger timing.
     expect(slimHandCardTransition(false, false, false)).toMatchObject({ duration: 0.25 });
     expect(slimHandCardTransition(true, true, true).duration).toBe(0);

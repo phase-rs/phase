@@ -17,13 +17,20 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::io;
 use std::num::NonZeroUsize;
+
+use rustc_hash::{FxHashMap, FxHasher};
+use smallvec::SmallVec;
 
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_target_entries_in_chain, map_targets_in_chain};
 use crate::game::casting::activated_ability_definitions;
-use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
+use crate::game::combat::{
+    active_attack_target, AttackTarget, BattlefieldGoadSources, TrampleKind,
+};
 use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
@@ -32,8 +39,12 @@ use crate::game::effects::become_copy::definition_retains_activated_this_ability
 use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::effects::token::materialize_catalog_token_payload;
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
+use crate::game::game_object::{
+    AttachTarget, DisplaySource, GameObject, KeywordGrantSource, LiveKeywordOrigin,
+    ObjectIncarnationRefExt,
+};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
+use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
@@ -59,7 +70,8 @@ use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     AutoMayChoice, CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
-    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
+    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TransientContinuousEffect,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::interaction::{InteractionId, InteractionSubmission};
@@ -835,21 +847,29 @@ pub enum KickerFamily {
     },
 }
 
-/// CR 601.2b: fixed one-shot additions announced during casting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FixedCostKeyword {
-    Buyback,
-    Offspring,
+/// CR 601.2b: one-shot additions announced during casting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum OnceKeywordCost {
+    Buyback {
+        cost: ManaCost,
+    },
+    Offspring {
+        cost: ManaCost,
+    },
+    /// CR 702.166a: the canonical sacrifice has no variable operand.
+    Bargain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum KeywordCostFamily {
     Once {
-        keyword: FixedCostKeyword,
+        cost: OnceKeywordCost,
     },
     Repeatable {
         keyword: RepeatableCostKeyword,
+        cost: ManaCost,
         declared: u32,
         next_total: u32,
     },
@@ -869,7 +889,6 @@ pub enum ChoiceQuestion {
     /// CR 601.2b: announce this addition before payment.
     PayKeywordCost {
         family: KeywordCostFamily,
-        cost: ManaCost,
     },
     /// CR 702.33a: the offered addition, before determining the total cost.
     PayKicker {
@@ -1300,16 +1319,13 @@ fn optional_cost_presentation(
         {
             return None;
         }
-        let (family, cost) = match origin {
+        let family = match origin {
             AdditionalCostOrigin::Other => {
                 let price = casting_costs::buyback_declaration(state)?;
                 casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
-                (
-                    KeywordCostFamily::Once {
-                        keyword: FixedCostKeyword::Buyback,
-                    },
-                    price,
-                )
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Buyback { cost: price },
+                }
             }
             AdditionalCostOrigin::Offspring => {
                 let price = casting_costs::offspring_declaration(state)?;
@@ -1320,12 +1336,9 @@ fn optional_cost_presentation(
                 {
                     return None;
                 }
-                (
-                    KeywordCostFamily::Once {
-                        keyword: FixedCostKeyword::Offspring,
-                    },
-                    price,
-                )
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Offspring { cost: price },
+                }
             }
             AdditionalCostOrigin::Squad | AdditionalCostOrigin::Replicate => {
                 if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
@@ -1336,25 +1349,33 @@ fn optional_cost_presentation(
                 }
                 let (keyword, price, declared) =
                     casting_costs::repeatable_declaration(state, *origin, &seen.keywords)?;
-                (
-                    KeywordCostFamily::Repeatable {
-                        keyword,
-                        declared,
-                        next_total: declared.checked_add(1)?,
-                    },
-                    price,
-                )
+                KeywordCostFamily::Repeatable {
+                    keyword,
+                    cost: price,
+                    declared,
+                    next_total: declared.checked_add(1)?,
+                }
+            }
+            AdditionalCostOrigin::Bargain => {
+                if visible.additional_cost_prompt != pending_cast.additional_cost_prompt
+                    || visible.additional_cost_queue != pending_cast.additional_cost_queue
+                {
+                    return None;
+                }
+                casting_costs::bargain_declaration(state, &seen.keywords)?;
+                KeywordCostFamily::Once {
+                    cost: OnceKeywordCost::Bargain,
+                }
             }
             AdditionalCostOrigin::Kicker
             | AdditionalCostOrigin::Casualty
             | AdditionalCostOrigin::Conspire
-            | AdditionalCostOrigin::Bargain
             | AdditionalCostOrigin::Teamwork
             | AdditionalCostOrigin::Gift
             | AdditionalCostOrigin::Printed => return None,
         };
         (
-            ChoiceQuestion::PayKeywordCost { family, cost },
+            ChoiceQuestion::PayKeywordCost { family },
             [
                 outcome(AutoMayChoice::Accept, ChoiceOutcomeLabel::Accept),
                 outcome(AutoMayChoice::Decline, ChoiceOutcomeLabel::Decline),
@@ -1709,6 +1730,50 @@ fn typed_choice(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeywordView {
+    pub keyword: Keyword,
+    pub origin: KeywordOriginView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KeywordOriginView {
+    Printed,
+    Granted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
+    },
+    Cloaked,
+    Disguised,
+    Unknown,
+}
+
+/// A display-only row, in the board's permanent status order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PermanentStatusView {
+    Goaded {
+        players: Vec<PlayerId>,
+    },
+    Suspected,
+    Solved,
+    Case,
+    PhasedOut,
+    RingBearer,
+    CantBeBlocked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
+    },
+    Paired {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        partner_name: Option<String>,
+    },
+    ClassLevel {
+        level: u8,
+    },
+}
+
 /// The viewing player's own applied Un-card touch: the permanent incarnation
 /// they touched and the board revision the engine began applying it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1846,49 +1911,46 @@ pub struct DerivedViews {
     /// the client renders these numbers instead of decoding the cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_draw_cost: Option<UnlessDrawCostView>,
-    /// The live (post-layer) keyword badges each battlefield permanent should
-    /// display. The engine classifies the complete keyword list so the client
-    /// can render the compact strip without reinterpreting keyword timing.
-    /// Keyed by object ID; absent when a permanent has no display-relevant
-    /// keyword.
+    /// Distinct, ordered keyword row lists, in first-use order (battlefield
+    /// order, markers before preview-only). Both keyword maps index this table.
     ///
-    /// CR 708.2 + CR 708.2a: face-down permanents are INCLUDED, unlike
-    /// `copied_permanents` below. A face-down permanent has "no characteristics
-    /// other than those listed by the ability or rules that allowed" it to be
-    /// face down, so every keyword it carries is public: the face-down rules'
-    /// own grant (cloak's ward {2}, CR 701.58a; disguise's, CR 702.168a) or an
-    /// external effect. The hidden card's own text is not here — the authority
-    /// for that is `morph::apply_face_down_creature_characteristics`, which
-    /// blanks `keywords`/`base_keywords` to the profile, plus layer 1's reseed
-    /// on every pass (pinned by `morph::tests::manifest_puts_top_card_face_down_as_2_2`).
+    /// Face-down permanents can have public keyword rows: their face-down
+    /// profile (such as ward {2} from cloak or disguise) and external grants
+    /// are public characteristics, not the hidden card's own text.
+    /// `morph::apply_face_down_creature_characteristics` strips that text, and
+    /// layer 1 reseeds the profile. Do not filter against `base_keywords` here:
+    /// perpetual grants can legitimately be stored there too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyword_lists: Vec<Vec<KeywordView>>,
+    /// Battlefield object ID to its board-marker list index in `keyword_lists`.
+    /// Only keywords that matter to the object as a permanent get a marker.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "crate::types::deterministic_serde::hash_map"
+    )]
+    pub keyword_markers: HashMap<ObjectId, usize>,
+    /// Battlefield object ID to its non-marker list index in `keyword_lists`.
+    /// Includes casting and enters-only keywords; does not index cards off the battlefield.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        serialize_with = "crate::types::deterministic_serde::hash_map"
+    )]
+    pub preview_only_keywords: HashMap<ObjectId, usize>,
+    /// Ordered board statuses, keyed only by permanents with at least one row.
     ///
-    /// That invariant is deliberately NOT asserted in this loop: an externally
-    /// granted keyword legitimately lands in `base_keywords` too
-    /// (`PerpetualModification::GrantKeywords` puts it there on purpose so it
-    /// survives the layer reset, CR 613.1), so no local predicate here can tell
-    /// a leaked printed keyword from a granted one. Issue #7822 is what a real
-    /// leak looks like — a manifested planeswalker kept its loyalty and badged
-    /// it — and it was fixed at the stripping authority, which is where the
-    /// next one belongs too.
+    /// `CantBeBlocked` covers an applicable bare static restriction or a live
+    /// temporary grant: an until-end-of-turn modification that applied in
+    /// layer 6. Only the first such grant can supply a source label. Its
+    /// recorded public name can outlast the source leaving the battlefield;
+    /// a concealed name does not suppress the row.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub battlefield_keyword_badges: HashMap<ObjectId, Vec<Keyword>>,
+    pub battlefield_statuses: HashMap<ObjectId, Vec<PermanentStatusView>>,
     /// CR 400.7 + CR 607.2a: the cards currently exiled with each battlefield permanent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub linked_exile_ids: BTreeMap<ObjectId, Vec<ObjectId>>,
 
-    /// CR 509.1b + CR 611.2c: creatures with a live, temporary
-    /// `CantBeBlocked` grant. The optional value is the granting source only
-    /// while that source remains a public, phased-in battlefield object; `None`
-    /// retains the badge without exposing an unavailable source.
-    ///
-    /// Keyed by recipient ObjectId; absent when no such grant is active.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub temporary_cant_be_blocked: HashMap<ObjectId, Option<ObjectId>>,
-    /// CR 509.1b: battlefield creatures with a currently applicable bare
-    /// `CantBeBlocked` static. This is the semantic display authority; the
-    /// temporary map above remains attribution for tooltip text only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cant_be_blocked: Vec<ObjectId>,
     /// CR 509.1g: public blocker-to-attacker relationships, flattened as
     /// `(blocker, attacker)` pairs for combat-line rendering. This is sorted
     /// deterministically so equivalent combat states have stable wire output.
@@ -2218,8 +2280,7 @@ pub struct DerivedViews {
     /// CR 732.2a / CR 110.1: the battlefield objects forming an accepted
     /// object-growth loop's "∞ pile" — the winning controller's tapped fodder-class
     /// members (projected from `GameState::unbounded_loop_pile`, filtered to objects
-    /// still on the battlefield). A per-object membership channel mirroring
-    /// `battlefield_keyword_badges`: the frontend renders `∞` (not `×N`) on any
+    /// still on the battlefield). The frontend renders `∞` (not `×N`) on any
     /// battlefield group whose members are all in this set. Public board state — no
     /// viewer filtering. Empty (and omitted) when no object-growth loop is active.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2624,6 +2685,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing_classification",
                 "damage_delivery_owner",
                 "revealed_cards_by_player",
+                "copied_face",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
@@ -3189,18 +3251,17 @@ fn object_has_copy_effect(state: &GameState, object_id: ObjectId) -> bool {
     })
 }
 
-/// CR 509.1b + CR 611.2c + CR 613.1f: return the public source for the first
-/// live, until-end-of-turn `CantBeBlocked` modification attributed to this
-/// recipient in the current ability layer. `Some(None)` means the grant is
-/// active but its source is no longer a public, phased-in battlefield object.
+/// CR 509.1b + CR 611.2c + CR 613.1f: return the first live, until-end-of-turn
+/// `CantBeBlocked` modification attributed to this recipient in the ability layer.
 ///
 /// Attribution is the layer engine's authoritative record of modifications
 /// that actually applied. Reading its indexed `EffectRef` avoids re-scanning
 /// raw effect filters, which could disagree with the resolved layer recipient.
-fn temporary_cant_be_blocked_source(
-    state: &GameState,
+fn temporary_cant_be_blocked_effect<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
     object_id: ObjectId,
-) -> Option<Option<ObjectId>> {
+) -> Option<&'a TransientContinuousEffect> {
     let effects = state
         .attribution
         .get(&object_id)?
@@ -3210,10 +3271,7 @@ fn temporary_cant_be_blocked_source(
         let EffectRef::Transient { id, mod_index } = effect_ref else {
             return None;
         };
-        let effect = state
-            .transient_continuous_effects
-            .iter()
-            .find(|effect| effect.id == *id)?;
+        let effect = transient_effect_by_id(state, transient_by_id, *id)?;
         (effect.duration == Duration::UntilEndOfTurn
             && crate::game::layers::transient_effect_is_live(state, effect)
             && {
@@ -3230,13 +3288,7 @@ fn temporary_cant_be_blocked_source(
                             && definition.mode == StaticMode::CantBeBlocked
                 )
             })
-        .then(|| {
-            state
-                .objects
-                .get(&effect.source_id)
-                .filter(|source| source.zone == Zone::Battlefield && source.is_phased_in())
-                .map(|_| effect.source_id)
-        })
+        .then_some(effect)
     })
 }
 
@@ -3461,6 +3513,429 @@ fn activation_preview_text(
     text
 }
 
+fn transient_effect_by_id<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    id: u64,
+) -> Option<&'a TransientContinuousEffect> {
+    transient_by_id
+        .get_or_insert_with(|| {
+            state
+                .transient_continuous_effects
+                .iter()
+                .map(|effect| (effect.id, effect))
+                .collect()
+        })
+        .get(&id)
+        .copied()
+}
+
+/// The viewer filter has already cleared any recorded name whose storage id
+/// would identify a face-down source.
+fn public_transient_grant_source_name<'a>(
+    state: &'a GameState,
+    recipient: &GameObject,
+    effect: &'a TransientContinuousEffect,
+) -> Option<&'a str> {
+    if recipient.is_phased_out() || effect.source_id == recipient.id {
+        return None;
+    }
+    effect.public_source_name.get().as_deref().or_else(|| {
+        // A game saved before the name was recorded: read it from a source everyone
+        // can see, if that permanent has been there since before the effect began
+        // (CR 613.7). A pile with a face-down component may owe the effect to that card.
+        state
+            .objects
+            .get(&effect.source_id)
+            .filter(|source| {
+                source.is_phased_in_permanent()
+                    && !source.face_down
+                    && source.component_face_down != Some(true)
+                    && source.timestamp <= effect.timestamp
+            })
+            .map(|source| source.name.as_str())
+    })
+}
+
+/// Read names only from a viewer projection. Static origins identify the exact
+/// current object; transient origins carry the name recorded at installation.
+fn public_grant_source_name<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    recipient: &GameObject,
+    source: KeywordGrantSource,
+) -> Option<&'a str> {
+    if recipient.is_phased_out() {
+        return None;
+    }
+    match source {
+        KeywordGrantSource::Object(source) => {
+            let object = state.objects.get(&source.object_id)?;
+            (recipient.id != object.id
+                && source.incarnation == object.incarnation
+                && !object.face_down
+                && object.zone.is_public()
+                && !object.is_outside_game())
+            .then_some(object.name.as_str())
+        }
+        KeywordGrantSource::Transient(id) => {
+            let effect = transient_effect_by_id(state, transient_by_id, id)?;
+            public_transient_grant_source_name(state, recipient, effect)
+        }
+        KeywordGrantSource::Unnamed | KeywordGrantSource::Unknown => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BorrowedKeywordOrigin<'a> {
+    Printed,
+    Granted(Option<&'a str>),
+    Cloaked,
+    Disguised,
+    Unknown,
+}
+
+impl<'a> From<&'a KeywordOriginView> for BorrowedKeywordOrigin<'a> {
+    fn from(origin: &'a KeywordOriginView) -> Self {
+        match origin {
+            KeywordOriginView::Printed => Self::Printed,
+            KeywordOriginView::Granted { source_name } => Self::Granted(source_name.as_deref()),
+            KeywordOriginView::Cloaked => Self::Cloaked,
+            KeywordOriginView::Disguised => Self::Disguised,
+            KeywordOriginView::Unknown => Self::Unknown,
+        }
+    }
+}
+
+struct KeywordRow<'a> {
+    keyword: &'a Keyword,
+    origin: BorrowedKeywordOrigin<'a>,
+}
+
+impl KeywordRow<'_> {
+    fn to_view(&self) -> KeywordView {
+        use BorrowedKeywordOrigin::*;
+
+        KeywordView {
+            keyword: self.keyword.clone(),
+            origin: match self.origin {
+                Printed => KeywordOriginView::Printed,
+                Granted(source) => KeywordOriginView::Granted {
+                    source_name: source.map(str::to_owned),
+                },
+                Cloaked => KeywordOriginView::Cloaked,
+                Disguised => KeywordOriginView::Disguised,
+                Unknown => KeywordOriginView::Unknown,
+            },
+        }
+    }
+}
+
+fn keyword_row<'a>(
+    state: &'a GameState,
+    transient_by_id: &mut Option<HashMap<u64, &'a TransientContinuousEffect>>,
+    object: &GameObject,
+    index: usize,
+    keyword: &'a Keyword,
+) -> KeywordRow<'a> {
+    use crate::types::ability::FaceDownCause;
+    use BorrowedKeywordOrigin::*;
+
+    let origin = match object
+        .keyword_origins
+        .get()
+        .origin_at(&object.keywords, index, keyword)
+    {
+        LiveKeywordOrigin::Characteristic => {
+            // The face-down profile is not the hidden card's text.
+            if object.face_down {
+                match object.face_down_cause {
+                    Some(FaceDownCause::Cloak) => Cloaked,
+                    Some(FaceDownCause::Disguise) => Disguised,
+                    Some(
+                        FaceDownCause::Manifest
+                        | FaceDownCause::Morph
+                        | FaceDownCause::TurnedFaceDown,
+                    )
+                    | None => Granted(None),
+                }
+            } else {
+                Printed
+            }
+        }
+        LiveKeywordOrigin::Unknown | LiveKeywordOrigin::Granted(KeywordGrantSource::Unknown) => {
+            Unknown
+        }
+        LiveKeywordOrigin::Granted(KeywordGrantSource::Unnamed) => Granted(None),
+        LiveKeywordOrigin::Granted(source) => Granted(public_grant_source_name(
+            state,
+            transient_by_id,
+            object,
+            source,
+        )),
+    };
+    KeywordRow { keyword, origin }
+}
+
+struct HashWriter<'a>(&'a mut FxHasher);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct KeywordListIndex(FxHashMap<u64, SmallVec<[usize; 1]>>);
+
+impl KeywordListIndex {
+    fn intern(
+        &mut self,
+        rows: &[KeywordRow<'_>],
+        lists: &mut Vec<Vec<KeywordView>>,
+        last: &mut Option<usize>,
+    ) -> usize {
+        let matches_rows = |list: &[KeywordView]| {
+            list.len() == rows.len()
+                && list.iter().zip(rows).all(|(stored, row)| {
+                    &stored.keyword == row.keyword
+                        && BorrowedKeywordOrigin::from(&stored.origin) == row.origin
+                })
+        };
+        // Repeated tokens often hit the most recent list; skip hashing them.
+        if let Some(index) = *last {
+            if matches_rows(&lists[index]) {
+                return index;
+            }
+        }
+        let mut hasher = FxHasher::default();
+        rows.len().hash(&mut hasher);
+        for row in rows {
+            // Keyword has no Hash implementation. Stream its complete wire
+            // value (including the payload) without a string or byte buffer.
+            serde_json::to_writer(HashWriter(&mut hasher), row.keyword)
+                .expect("keyword row must be serializable");
+            row.origin.hash(&mut hasher);
+        }
+        let bucket = self.0.entry(hasher.finish()).or_default();
+        let index = bucket
+            .iter()
+            .copied()
+            .find(|&index| matches_rows(&lists[index]))
+            .unwrap_or_else(|| {
+                let index = lists.len();
+                lists.push(rows.iter().map(KeywordRow::to_view).collect());
+                bucket.push(index);
+                index
+            });
+        *last = Some(index);
+        index
+    }
+}
+
+fn permanent_status_rows(
+    state: &GameState,
+    object: &GameObject,
+    goad_sources: &mut BattlefieldGoadSources<'_>,
+    cant_be_blocked: bool,
+    temporary: Option<&TransientContinuousEffect>,
+) -> Vec<PermanentStatusView> {
+    use PermanentStatusView::*;
+
+    let mut rows = Vec::new();
+    let players = goad_sources.display_players(state, object);
+    if !players.is_empty() {
+        rows.push(Goaded { players });
+    }
+    if object.is_suspected {
+        rows.push(Suspected);
+    }
+
+    // CR 716.2b + CR 719.3b: levels and solved status can outlast the
+    // visible Class or Case. Hidden components use the same gate as redaction.
+    // CR 707.2a: a copy of a Case has the copied condition, not its own.
+    let visible_face = !object.face_down && object.component_face_down != Some(true);
+    if let Some(case) = effective_case_state(object) {
+        if case.is_solved && (visible_face || object.public_case_solved()) {
+            rows.push(Solved);
+        } else if !case.is_solved && visible_face {
+            rows.push(Case);
+        }
+    }
+    if object.is_phased_out() {
+        rows.push(PhasedOut);
+    }
+    if state.ring_bearer.get(&object.controller) == Some(&Some(object.id)) {
+        rows.push(RingBearer);
+    }
+    if cant_be_blocked || temporary.is_some() {
+        rows.push(CantBeBlocked {
+            source_name: temporary
+                .and_then(|effect| public_transient_grant_source_name(state, object, effect))
+                .map(str::to_owned),
+        });
+    }
+    if let Some(partner) = object.paired_with {
+        // CR 708.2 + CR 708.5: neither the face-down permanent nor permission
+        // to look at its card supplies a public partner name.
+        rows.push(Paired {
+            partner_name: state
+                .objects
+                .get(&partner)
+                .filter(|partner| !partner.face_down)
+                .map(|partner| partner.name.clone()),
+        });
+    }
+    if let Some(level) = object
+        .class_level
+        .filter(|_| visible_face || object.public_class_level())
+    {
+        rows.push(ClassLevel { level });
+    }
+    rows
+}
+
+#[cfg(test)]
+mod keyword_origin_tests {
+    use super::*;
+    use crate::types::identifiers::CardId;
+
+    fn object(keywords: Vec<Keyword>) -> GameObject {
+        let mut object = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_owned(),
+            Zone::Battlefield,
+        );
+        object.keywords = keywords;
+        object
+    }
+
+    fn rows(object: &GameObject) -> Vec<KeywordView> {
+        let state = GameState::new_two_player(1);
+        let mut transients = None;
+        object
+            .keywords
+            .iter()
+            .enumerate()
+            .map(|(index, keyword)| {
+                keyword_row(&state, &mut transients, object, index, keyword).to_view()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn equal_keywords_use_the_characteristic_count_then_the_grant_order() {
+        let keyword = Keyword::Toxic(1);
+        let mut object = object(vec![keyword.clone()]);
+        object.push_granted_keyword(keyword.clone(), KeywordGrantSource::Unknown);
+        object.capture_characteristic_keywords();
+        object.grant_layer_keyword(keyword.clone(), KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [
+                KeywordView {
+                    keyword: keyword.clone(),
+                    origin: KeywordOriginView::Printed
+                },
+                KeywordView {
+                    keyword: keyword.clone(),
+                    origin: KeywordOriginView::Unknown
+                },
+                KeywordView {
+                    keyword,
+                    origin: KeywordOriginView::Granted { source_name: None }
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn equal_replacement_crew_drops_the_old_origin() {
+        let crew = Keyword::Crew {
+            power: 5,
+            once_per_turn: None,
+        };
+        let mut object = object(vec![crew.clone()]);
+        object.capture_characteristic_keywords();
+        object.grant_layer_keyword(crew.clone(), KeywordGrantSource::Unknown);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: crew.clone(),
+                origin: KeywordOriginView::Unknown,
+            }]
+        );
+        object.grant_layer_keyword(crew.clone(), KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: crew,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+
+    #[test]
+    fn lost_and_regranted_flying_does_not_restore_printed_origin() {
+        let mut object = object(vec![Keyword::Flying]);
+        object.capture_characteristic_keywords();
+        object.retain_keywords(|keyword| !matches!(keyword, Keyword::Flying));
+        assert!(rows(&object).is_empty());
+        object.grant_layer_keyword(Keyword::Flying, KeywordGrantSource::Unnamed);
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Flying,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+
+    #[test]
+    fn missing_capture_is_unknown_but_an_unrecorded_layer_write_is_unnamed() {
+        let mut object = object(vec![Keyword::Flying]);
+        object.base_keywords = object.keywords.clone();
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Flying,
+                origin: KeywordOriginView::Unknown,
+            }]
+        );
+        object.capture_characteristic_keywords();
+        object.keywords.push(Keyword::Flying);
+        assert_eq!(
+            rows(&object),
+            [
+                KeywordView {
+                    keyword: Keyword::Flying,
+                    origin: KeywordOriginView::Printed
+                },
+                KeywordView {
+                    keyword: Keyword::Flying,
+                    origin: KeywordOriginView::Granted { source_name: None }
+                },
+            ]
+        );
+        object.keywords.push(Keyword::Haste);
+        object.retain_keywords(|keyword| !matches!(keyword, Keyword::Flying));
+        assert_eq!(
+            rows(&object),
+            [KeywordView {
+                keyword: Keyword::Haste,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }]
+        );
+    }
+}
+
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
 /// targets + damage entries) per call; the JIT short-circuit for non-Commander
 /// formats (where `commander_damage_threshold` is `None`) still keeps the
@@ -3598,6 +4073,13 @@ fn derive_views_with_authority(
     // dominant case.
     let block_restrictions =
         crate::game::combat::collect_functioning_block_restriction_statics(state);
+    let mut goad_sources = BattlefieldGoadSources::collect(state);
+    let mut transient_by_id = None;
+    let mut keyword_lists = KeywordListIndex::default();
+    let mut markers = Vec::new();
+    let mut preview = Vec::new();
+    let mut last_markers = None;
+    let mut last_preview = None;
     for &obj_id in &state.battlefield {
         let Some(obj) = state.objects.get(&obj_id) else {
             continue;
@@ -3605,14 +4087,24 @@ fn derive_views_with_authority(
         if obj.zone != Zone::Battlefield {
             continue;
         }
-        let badges: Vec<Keyword> = obj
-            .keywords
-            .iter()
-            .filter(|keyword| keyword.is_battlefield_display_relevant())
-            .cloned()
-            .collect();
-        if !badges.is_empty() {
-            views.battlefield_keyword_badges.insert(obj_id, badges);
+        markers.clear();
+        preview.clear();
+        // allow-raw-authority: This projection lists every keyword row of a battlefield permanent for display; no presence helper expresses that.
+        for (index, keyword) in obj.keywords.iter().enumerate() {
+            let row = keyword_row(state, &mut transient_by_id, obj, index, keyword);
+            if keyword.is_battlefield_display_relevant() {
+                markers.push(row);
+            } else {
+                preview.push(row);
+            }
+        }
+        if !markers.is_empty() {
+            let index = keyword_lists.intern(&markers, &mut views.keyword_lists, &mut last_markers);
+            views.keyword_markers.insert(obj_id, index);
+        }
+        if !preview.is_empty() {
+            let index = keyword_lists.intern(&preview, &mut views.keyword_lists, &mut last_preview);
+            views.preview_only_keywords.insert(obj_id, index);
         }
         let linked: Vec<ObjectId> = crate::game::exile_links::live_links_for_source(state, obj_id)
             .map(|link| link.exiled_id)
@@ -3620,9 +4112,7 @@ fn derive_views_with_authority(
         if !linked.is_empty() {
             views.linked_exile_ids.insert(obj_id, linked);
         }
-        if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
-            views.temporary_cant_be_blocked.insert(obj_id, source_id);
-        }
+        let temporary = temporary_cant_be_blocked_effect(state, &mut transient_by_id, obj_id);
         let text = activation_preview_text(state, obj, authority.card_db.as_ref());
         if !text.is_empty() {
             views.activation_preview_text.insert(obj_id, text);
@@ -3635,14 +4125,16 @@ fn derive_views_with_authority(
                 .room_half_identities
                 .insert(obj_id, crate::game::room::effective_room_halves(obj));
         }
-        if obj.card_types.core_types.contains(&CoreType::Creature)
+        let cant_be_blocked = obj.card_types.core_types.contains(&CoreType::Creature)
             && crate::game::combat::has_cant_be_blocked_static_from_precomputed(
                 state,
                 obj_id,
                 &block_restrictions,
-            )
-        {
-            views.cant_be_blocked.push(obj_id);
+            );
+        let statuses =
+            permanent_status_rows(state, obj, &mut goad_sources, cant_be_blocked, temporary);
+        if !statuses.is_empty() {
+            views.battlefield_statuses.insert(obj_id, statuses);
         }
         // CR 613.2a + CR 707.2 / CR 708.2: see `copied_permanents`. Matched
         // through the same `matches_target_filter` the layer engine uses to
@@ -3665,7 +4157,6 @@ fn derive_views_with_authority(
     // permanents are copies, not on battlefield churn that never changed the
     // answer.
     views.copied_permanents.sort_unstable();
-    views.cant_be_blocked.sort_unstable();
 
     if let crate::types::game_state::WaitingFor::ChooseLegend { candidates, .. } =
         &state.waiting_for
@@ -7500,36 +7991,8 @@ mod tests {
         assert!(derive_views(&state, None).copied_permanents.is_empty());
     }
 
-    /// CR 708.2 + CR 708.2a: a face-down permanent has "no characteristics
-    /// other than those listed by the ability or rules that allowed" it to be
-    /// face down, and the plain default carries "no text" — none of the hidden
-    /// card's own
-    /// abilities — `manifest` strips them into `back_face` and layer 1 reseeds
-    /// the face-down profile on every pass. What such a permanent still carries
-    /// is public either way: the face-down rules' OWN grant (cloak enters with ward {2}, CR 701.58a;
-    /// disguise likewise, CR 702.168a — both via
-    /// `apply_face_down_creature_characteristics`)
-    /// or an external effect (an Aura's menace, a lord's flying). Neither is the
-    /// hidden card's text, which is why the badge strip can be rendered.
-    /// `PermanentCard` relies on exactly this contract; pin it here so the
-    /// client never has to re-derive it.
-    ///
-    /// What this test does NOT prove: it stays green with and without the
-    /// client change it backs (the diff touches no engine runtime), and it
-    /// writes the granted keyword straight onto the object instead of resolving
-    /// an Aura — the layer pass that would grant it is not exercised. The
-    /// stripping half is covered by `morph::tests::manifest_puts_top_card_face_down_as_2_2`,
-    /// CR 701.58a (cloak) + CR 702.168a (disguise): the OTHER half of the same
-    /// contract — such a permanent's ward {2} is part of being face down, not
-    /// the hidden card's text, so it belongs on the strip. Measured because the
-    /// sibling test's vanilla manifest profile carries no keyword at all and
-    /// would let a "face-down permanents never badge anything" reading pass.
-    ///
-    /// The profile is built by the authority that writes it
-    /// (`apply_face_down_creature_characteristics` + `FaceDownProfile::cloaked_2_2`)
-    /// and the expectation is read back out of that same profile, so a change
-    /// to the face-down ward moves the test with it instead of silently
-    /// leaving it green.
+    /// A cloak's ward is a characteristic of the face-down profile, not of
+    /// the hidden card. It belongs on the strip with its own origin.
     #[test]
     fn a_face_down_profile_ward_is_badged_like_any_public_keyword() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
@@ -7541,10 +8004,10 @@ mod tests {
             Zone::Battlefield,
         );
         let profile = crate::types::ability::FaceDownProfile::cloaked_2_2();
-        crate::game::morph::apply_face_down_creature_characteristics(
-            state.objects.get_mut(&cloaked).unwrap(),
-            &profile,
-        );
+        let object = state.objects.get_mut(&cloaked).unwrap();
+        crate::game::morph::apply_face_down_creature_characteristics(object, &profile);
+        object.face_down_cause = Some(crate::types::ability::FaceDownCause::Cloak);
+        object.capture_characteristic_keywords();
 
         let expected = Keyword::Ward(
             profile
@@ -7554,16 +8017,17 @@ mod tests {
         );
         let views = derive_views(&state, None);
         assert_eq!(
-            views.battlefield_keyword_badges.get(&cloaked),
-            Some(&vec![expected]),
+            views.keyword_lists[views.keyword_markers[&cloaked]],
+            [KeywordView {
+                keyword: expected,
+                origin: KeywordOriginView::Cloaked,
+            }],
             "the face-down profile's own ward is public and belongs on the strip",
         );
     }
 
-    /// Like its ward sibling, this test stays green with and without the
-    /// client change it backs — it pins the engine-side contract, not the diff.
     #[test]
-    fn face_down_keyword_badges_carry_only_granted_keywords() {
+    fn face_down_keyword_rows_carry_only_public_keywords() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let player = PlayerId(0);
         let hidden = create_object(
@@ -7595,14 +8059,20 @@ mod tests {
         );
 
         // What layer 6 writes onto the permanent while an Aura grants menace.
-        state.objects.get_mut(&hidden).unwrap().keywords = vec![Keyword::Menace];
+        let object = state.objects.get_mut(&hidden).unwrap();
+        object.capture_characteristic_keywords();
+        object.push_granted_keyword(Keyword::Menace, KeywordGrantSource::Unnamed);
 
         let views = derive_views(&state, None);
         assert_eq!(
-            views.battlefield_keyword_badges.get(&hidden),
-            Some(&vec![Keyword::Menace]),
+            views.keyword_lists[views.keyword_markers[&hidden]],
+            [KeywordView {
+                keyword: Keyword::Menace,
+                origin: KeywordOriginView::Granted { source_name: None },
+            }],
             "the granted keyword is public and belongs on the strip",
         );
+        assert!(!views.preview_only_keywords.contains_key(&hidden));
         assert_eq!(
             state.objects[&hidden]
                 .back_face
@@ -7615,7 +8085,7 @@ mod tests {
     }
 
     #[test]
-    fn derive_views_projects_only_battlefield_relevant_keyword_badges() {
+    fn derive_views_splits_battlefield_markers_from_preview_keywords() {
         let mut state = GameState::new(FormatConfig::standard(), 2, 42);
         let permanent = create_object(
             &mut state,
@@ -7624,12 +8094,15 @@ mod tests {
             "Keyword Test Creature".into(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&permanent).unwrap().keywords = vec![
+        let evoke = Keyword::Evoke(crate::types::keywords::EvokeCost::Mana(ManaCost::NoCost));
+        let object = state.objects.get_mut(&permanent).unwrap();
+        object.keywords = vec![
             Keyword::Flying,
             Keyword::Ravenous,
-            Keyword::Evoke(crate::types::keywords::EvokeCost::Mana(ManaCost::NoCost)),
+            evoke.clone(),
             Keyword::Fading(3),
         ];
+        object.capture_characteristic_keywords();
 
         let hand_card = create_object(
             &mut state,
@@ -7642,15 +8115,22 @@ mod tests {
 
         let views = derive_views(&state, None);
 
+        let printed = |keyword| KeywordView {
+            keyword,
+            origin: KeywordOriginView::Printed,
+        };
         assert_eq!(
-            views.battlefield_keyword_badges.get(&permanent),
-            Some(&vec![Keyword::Flying, Keyword::Fading(3)]),
-            "the strip keeps live battlefield abilities but hides Ravenous and Evoke"
+            views.keyword_lists[views.keyword_markers[&permanent]],
+            [printed(Keyword::Flying), printed(Keyword::Fading(3))],
+            "the strip keeps live battlefield abilities"
         );
-        assert!(
-            !views.battlefield_keyword_badges.contains_key(&hand_card),
-            "only battlefield permanents receive keyword badge entries"
+        assert_eq!(
+            views.keyword_lists[views.preview_only_keywords[&permanent]],
+            [printed(Keyword::Ravenous), printed(evoke)],
+            "casting and enters-only keywords remain available in the preview"
         );
+        assert!(!views.keyword_markers.contains_key(&hand_card));
+        assert!(!views.preview_only_keywords.contains_key(&hand_card));
     }
 
     #[test]

@@ -65,6 +65,7 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
     "alaborn grenadier",
+    "ash barrens",
     "bake into a pie",
     "case of the gateway express",
     "chancellor of the dross",
@@ -90,6 +91,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sakashima of a thousand faces",
     "sanctum lurker",
     "savage offensive",
+    "sojourner's companion",
     "sphinx of foresight",
     "spoils of the vault",
     "voltaic visionary",

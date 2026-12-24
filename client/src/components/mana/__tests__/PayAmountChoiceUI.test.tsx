@@ -10,10 +10,10 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { PayAmountChoiceUI } from "../PayAmountChoiceUI.tsx";
 
-const cancelDispatch = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => cancelDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 function countersWaitingFor(): WaitingFor {
@@ -44,7 +44,7 @@ function renderPrompt(waitingFor: WaitingFor) {
     }),
     waitingFor,
   });
-  return { ...seeded, ...render(<PayAmountChoiceUI />) };
+  return { ...seeded, dispatch, ...render(<PayAmountChoiceUI />) };
 }
 
 function type(value: string) {
@@ -54,7 +54,7 @@ function type(value: string) {
 describe("PayAmountChoiceUI — sanitized amount entry", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
-    cancelDispatch.mockClear();
+    dispatch.mockClear();
   });
 
   afterEach(() => {
@@ -66,8 +66,7 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     // cast this card face down as a 2/2 creature for {3}. Turn it face up any time
     // for its morph cost.) When this creature is turned face up, all creatures get
     // -X/-X until end of turn.” Withdrawing the turn-face-up X announcement returns
-    // to priority without SpellCastCancelled (engine.rs CancelCast arm), so the
-    // prompt cancels through the store's direct dispatch, not the animation pipeline.
+    // to priority without SpellCastCancelled (engine.rs CancelCast arm).
     const { dispatch } = renderPrompt(
       buildPayAmountChoiceWaitingFor({
         data: {
@@ -90,7 +89,6 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     expect(dispatch).toHaveBeenLastCalledWith({ type: "SubmitPayAmount", data: { amount: 0 } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(dispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
-    expect(cancelDispatch).not.toHaveBeenCalled();
   });
 
   it("announces X within the engine's tap count bound", () => {

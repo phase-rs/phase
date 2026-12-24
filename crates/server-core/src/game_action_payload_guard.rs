@@ -839,6 +839,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::SetPriorityYield { .. }
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         // CR 732.2b/c: a typed enum + a single `u32` — nothing unbounded.
         | GameAction::RespondToShortcut { .. }
         // CR 732.2a-c: opaque epoch/route/breakpoint ids and a typed response
