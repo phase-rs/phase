@@ -1488,6 +1488,8 @@ fn separate_instances() {
 }
 #[test]
 fn grant_channels() {
+    // No printed Casualty grant has either injected shape. The nearest printed
+    // grant is Silverquill, the Disputant, exercised in `variable_and_granted`.
     use engine::types::ability::{ContinuousModification, Duration};
     for next in [true, false] {
         for printed in [true, false] {
@@ -1719,6 +1721,8 @@ fn controlled() {
 }
 #[test]
 fn hidden() {
+    // CR 406.3a: Gonti's card should turn face up just before it is announced.
+    // This checks the fallback during the engine's existing reveal delay.
     for i in 0..3 {
         let (mut r, id) = super::kicker::hidden_offer(JOIN);
         let key = legacy(&r, id, 2);
