@@ -10037,10 +10037,13 @@ fn resolve_optional_effect_decision_step(
     // answer, a remembered answer, a payment-branch choice — lands here before
     // optionality lowers and any head component is spent, so an option no
     // probed funding confirms resolves declined, never partially paid.
+    // CR 118.3 + CR 608.2g: a payment offered because its payer could make the
+    // mana by hand resolves declined if the mana still isn't there.
     // CR 608.2d: recheck life loss and linked copies at acceptance.
     if choice == AutoMayChoice::Accept
         && ability.optional
         && (!accepted_conjunction_commits(state, &ability)
+            || optional_payment_is_unaffordable(state, &ability)
             || life::optional_loss_is_infeasible(state, &ability, None)
             || become_copy::linked_copy_is_infeasible(state, &ability, None))
     {
@@ -23628,8 +23631,9 @@ enum ConjunctionVerdict {
     /// The funding search was cut short by its budget
     /// (`EffectManaFundingCandidates::exhausted`), a probed funding paused for
     /// a choice, or a probed funding fell short while the payer has a mana
-    /// ability auto-tap can't activate, so no funding has been shown to leave
-    /// every conjunct performable AND the option has not been shown impossible.
+    /// ability auto-tap can't activate and the conjuncts are performable as
+    /// things stand, so no funding has been shown to leave every conjunct
+    /// performable AND the option has not been shown impossible.
     /// It is offered, but no funding is confirmed to pay it in full, so
     /// accepting it resolves declined unless the payer has made the mana by
     /// then ([`accepted_conjunction_commits`], CR 118.3 + CR 608.2g).
@@ -23651,9 +23655,9 @@ enum ConjunctionVerdict {
 /// performable. The fundings probed are bounded
 /// ([`crate::game::casting::effect_mana_funding_candidates`]): a search the
 /// budget cuts short, or one that finds the cost unpaid while the payer has a
-/// mana ability auto-tap can't activate, is not decided
-/// ([`ConjunctionVerdict::Undecided`]): the option is offered, but only a
-/// confirmed funding commits an acceptance
+/// mana ability auto-tap can't activate and the conjuncts are performable as
+/// things stand, is not decided ([`ConjunctionVerdict::Undecided`]): the option
+/// is offered, but only a confirmed funding commits an acceptance
 /// ([`accepted_conjunction_commits`], CR 118.3). A conjunct whose pool an
 /// earlier step may have added to, or any other unmodeled step, is not judged
 /// and the option is offered under the planner's funding.
@@ -24059,8 +24063,8 @@ fn optional_instruction_is_infeasible(
         // unaffordable optional payment is an impossible option and is never offered.
         // CR 608.2g + CR 118.12: a mana payment is not shown impossible while the
         // payer has a mana ability auto-tap can't activate. It is offered without
-        // being shown payable: accepting it short of mana pays nothing, and "if they
-        // don't" applies.
+        // being shown payable: accepted short of mana, it resolves declined, and "if
+        // they don't" applies.
         Effect::PayCost { cost, payer, .. } => {
             optional_payment_is_unaffordable(state, ability)
                 && !(matches!(cost, AbilityCost::Mana { .. })
