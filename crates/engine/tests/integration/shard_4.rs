@@ -240,6 +240,7 @@ mod kaho_minamo_historian_linked_exile;
 mod kaito_integration;
 mod kamahls_summons_reveal;
 mod kamigawa_flip_cards;
+mod karn_scion_of_urza_silver_counters;
 mod karona_false_god;
 mod karplusan_yeti_fight_back;
 mod kav_landseeker_delayed_sacrifice;

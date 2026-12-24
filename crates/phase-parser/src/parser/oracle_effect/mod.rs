@@ -64305,9 +64305,17 @@ fn try_parse_put_zone_change_parts(
             // on it" clause and stamp it onto `enter_with_counters`. This covers
             // The Darkness Crystal's "with two additional +1/+1 counters on it"
             // and the broader class of put-onto-battlefield-with-counters
-            // activated abilities. The combinator scans the post-destination
-            // remainder so the suffix is consumed only when present.
-            let enter_with_counters = parse_with_counters_suffix(after_put_tp.lower);
+            // activated abilities.
+            // CR 109.2a + CR 122.6: only the post-destination tail is scanned. A
+            // "with a <kind> counter on it" phrase BEFORE the destination
+            // describes which card moves ("put a card you own with a silver
+            // counter on it from exile into your hand" — Karn, Scion of Urza;
+            // "put a card you own in exile with a study counter on it into your
+            // hand" — Imbraham, Dean of Theory). `parse_target_with_ctx` above
+            // already read it as `FilterProp::Counters`; reading it here too
+            // would give the moved card a new counter where it arrives. Same
+            // tail-scoping as `sequence::parse_dig_keep_entry_counters`.
+            let enter_with_counters = parse_with_counters_suffix(after.lower);
             // CR 508.4 + CR 614.1: The post-destination tail may carry inline
             // entry-qualifier clauses ("tapped" / "tapped and attacking
             // [<player_phrase>]") that propagate flags onto the produced

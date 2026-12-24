@@ -13,12 +13,14 @@ use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
-use engine::types::ability::TargetFilter;
+use engine::types::ability::{Effect, FilterProp, TargetChoiceTiming, TargetFilter};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::format::{GameFormat, SelectedFormat};
 use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
 
@@ -965,6 +967,72 @@ fn jaws_relentless_predator_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:trigger_wrong"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Karn, Scion of Urza: "−1: Put a card you own with a silver counter on it from
+/// exile into your hand." The silver counter is a qualifier of the card
+/// (CR 109.2a), chosen as the ability resolves (CR 115.10a), and the put gives
+/// the card nothing (CR 122.2). "An opponent chooses one of them." chooses among
+/// the cards the +1 revealed, which are still in the library (CR 701.20b).
+/// Runtime evidence lives in `karn_scion_of_urza_silver_counters.rs`.
+#[test]
+fn karn_scion_of_urza_census_row_is_retired() {
+    const KEY: &str = "karn, scion of urza";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the census row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Karn, Scion of Urza fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let [_, minus_one, _] = face.abilities.as_slice() else {
+        panic!("expected three abilities, got {:?}", face.abilities);
+    };
+    assert_eq!(
+        minus_one.target_choice_timing,
+        TargetChoiceTiming::Resolution
+    );
+    let Effect::ChangeZone {
+        origin: Some(Zone::Exile),
+        destination: Zone::Hand,
+        target: TargetFilter::Typed(filter),
+        enter_with_counters,
+        ..
+    } = &*minus_one.effect
+    else {
+        panic!("expected the exile-to-hand put, got {:?}", minus_one.effect);
+    };
+    assert!(
+        filter.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Counters {
+                counters: CounterMatch::OfType(CounterType::Generic(name)),
+                ..
+            } if name == "silver"
+        )),
+        "{:?}",
+        filter.properties
+    );
+    assert!(enter_with_counters.is_empty(), "{enter_with_counters:?}");
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongZone);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_zone"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);

@@ -1060,7 +1060,6 @@ face = [
   { key = "kami of false hope", class = "target_wrong", clauses = ["Sacrifice this creature: Prevent all combat damage that would be dealt this turn."] },
   { key = "kami of mourning", class = "target_wrong", clauses = ["Whenever this creature enters, target creature you control or creature card in your graveyard perpetually gains \"Whenever a creature you control with greater mana value than this card dies, return this card from your graveyard to the battlefield tapped.\""] },
   { key = "kari zev, crew of two", class = "missing_effect", clauses = ["Whenever Kari Zev attacks while you don't control a legendary Monkey, conjure a card named Ragavan, Nimble Pilferer onto the battlefield tapped and attacking."] },
-  { key = "karn, scion of urza", class = "wrong_zone", clauses = ["An opponent chooses one of them.", "[−1]: Put a card you own with a silver counter on it from exile into your hand."] },
   { key = "karona, false god", class = "wrong_object", clauses = ["Whenever Karona attacks, creatures of the creature type of your choice get +3/+3 until end of turn."] },
   { key = "karona, false god avatar", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, exchange control of a permanent you control chosen at random and a permanent target opponent controls chosen at random."] },
   { key = "karplusan strider", class = "dropped_qualifier", clauses = ["This creature can't be the target of blue or black spells."] },
