@@ -11980,6 +11980,7 @@ mod tests {
         SharedQuality, SharedQualityRelation,
     };
     use crate::types::counter::{CounterMatch, CounterType};
+    use crate::types::mana::ManaType;
     use crate::types::player::PlayerCounterKind;
 
     /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
@@ -17221,7 +17222,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::SelfObject,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::Red
+                            color: ManaType::Red
                         },
                     },
                 },
@@ -17264,7 +17265,7 @@ mod tests {
                     qty: QuantityRef::ManaSpentToCast {
                         scope: CastManaObjectScope::TriggeringSpell,
                         metric: CastManaSpentMetric::OfColor {
-                            color: ManaColor::White
+                            color: ManaType::White
                         },
                     },
                 },
