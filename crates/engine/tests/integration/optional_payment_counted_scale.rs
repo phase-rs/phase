@@ -24,6 +24,15 @@ const ROGUE_SKYCAPTAIN: &str = "Flying\n\
 At the beginning of your upkeep, put a wage counter on this creature. You may pay {2} for each wage counter on it. If you don't, remove all wage counters from this creature and an opponent gains control of it.";
 const LOTUS_PETAL: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
 const KRARK_CLAN_IRONWORKS: &str = "Sacrifice an artifact: Add {C}{C}.";
+const ELVISH_SPIRIT_GUIDE: &str = "Exile this card from your hand: Add {G}.";
+const BOROS_SIGNET: &str = "{1}, {T}: Add {R}{W}.";
+const BOTTOMLESS_VAULT: &str = "This land enters tapped.\n\
+You may choose not to untap this land during your untap step.\n\
+At the beginning of your upkeep, if this land is tapped, put a storage counter on it.\n\
+{T}, Remove any number of storage counters from this land: Add {B} for each storage counter removed this way.";
+const CRYSTAL_VEIN: &str = "{T}: Add {C}.\n{T}, Sacrifice this land: Add {C}{C}.";
+const HORN_OF_RAMOS: &str = "{T}: Add {G}.\nSacrifice this artifact: Add {G}.";
+const DOUBLING_CUBE: &str = "{3}, {T}: Double the amount of each type of unspent mana you have.";
 const SHATTERSTORM: &str = "Destroy all artifacts. They can't be regenerated.";
 
 /// P0's turn with Overencumbered in hand and a Lotus Petal on P0's side, which
@@ -175,6 +184,22 @@ fn sacrifice_for_mana(
         })
         .expect("sacrifice the artifact");
     assert!(!runner.state().battlefield.contains(&artifact));
+}
+
+/// Activate a mana ability of `source` at an offer, for as much mana as it can add.
+fn make_mana(runner: &mut GameRunner, source: ObjectId, ability_index: usize) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index,
+            payment_mode: Default::default(),
+        })
+        .expect("activate the mana ability at the offer");
+    if let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for {
+        runner
+            .act(GameAction::SubmitPayAmount { amount: max })
+            .expect("choose the largest amount");
+    }
 }
 
 fn pool(runner: &GameRunner, player: PlayerId) -> usize {
@@ -373,6 +398,37 @@ fn overencumbered_payer_makes_the_mana_with_ironworks() {
     assert!(runner.state().objects[&creature].tapped);
 }
 
+/// CR 608.2g + CR 113.6m: two Plains can't pay {3}, but P1 may exile Elvish
+/// Spirit Guide from their hand for the third mana first.
+#[test]
+fn overencumbered_payer_exiles_elvish_spirit_guide() {
+    let Setup {
+        mut scenario,
+        aura,
+        creature,
+        lands,
+    } = overencumbered(2);
+    let guide = scenario
+        .add_creature_to_hand_from_oracle(P1, "Elvish Spirit Guide", 2, 2, ELVISH_SPIRIT_GUIDE)
+        .id();
+    let mut runner = enchant_opponent(scenario, aura);
+    to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
+    to_offer(&mut runner, aura, P1, Phase::BeginCombat);
+
+    make_mana(&mut runner, guide, 0);
+    assert_offer(&runner, aura, P1, Phase::BeginCombat);
+    assert_eq!(runner.state().objects[&guide].zone, Zone::Exile);
+    assert_eq!(pool(&runner, P1), 1);
+
+    answer(&mut runner, true);
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P1)), (2, 0));
+    assert_eq!(legal_attackers(&mut runner), vec![creature]);
+    runner
+        .declare_attackers(&[(creature, AttackTarget::Player(P0))])
+        .expect("the creature attacks");
+    assert!(runner.state().objects[&creature].tapped);
+}
+
 /// CR 118.3 + CR 118.12: P1 accepts without making the mana. The {4} can't be
 /// paid, so P1 pays nothing and creatures can't attack.
 #[test]
@@ -399,15 +455,20 @@ fn overencumbered_accepted_without_the_mana_stops_attacks() {
     assert_eq!(legal_attackers(&mut runner), vec![]);
 }
 
-/// Rogue Skycaptain with one wage counter at the start of P0's turn, and
-/// `lands` lands. Advanced to its upkeep trigger.
-fn rogue_skycaptain_upkeep(lands: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+fn rogue_skycaptain(wage_counters: u32) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Untap);
     let rogue = scenario
         .add_creature_from_oracle(P0, "Rogue Skycaptain", 3, 4, ROGUE_SKYCAPTAIN)
         .id();
-    scenario.with_counter(rogue, wage(), 1);
+    scenario.with_counter(rogue, wage(), wage_counters);
+    (scenario, rogue)
+}
+
+/// Rogue Skycaptain with one wage counter at the start of P0's turn, and
+/// `lands` lands. Advanced to its upkeep trigger.
+fn rogue_skycaptain_upkeep(lands: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let (mut scenario, rogue) = rogue_skycaptain(1);
     let lands = add_plains(&mut scenario, P0, lands);
     let mut runner = scenario.build();
     runner.advance_to_upkeep();
@@ -523,4 +584,88 @@ fn rogue_skycaptain_remembered_accept_asks_when_ironworks_is_needed() {
     assert_eq!((tapped(&runner, &lands), pool(&runner, P0)), (4, 0));
     assert_eq!(wage_counters(&runner, rogue), 3);
     assert_eq!(runner.state().objects[&rogue].controller, P0);
+}
+
+/// CR 608.2g: P0 can't pay {2} for each wage counter with the mana auto-tap
+/// makes, but can by activating mana abilities it could use by hand. P0 is
+/// asked, makes the mana, pays all of it and keeps Rogue Skycaptain.
+fn pays_by_hand(
+    wage_counters: u32,
+    plains: usize,
+    add: impl Fn(&mut GameScenario) -> Vec<(ObjectId, usize)>,
+) {
+    let (mut scenario, rogue) = rogue_skycaptain(wage_counters);
+    let lands = add_plains(&mut scenario, P0, plains);
+    let activations = add(&mut scenario);
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    to_trigger(&mut runner, rogue, P0, Phase::Upkeep);
+    to_offer(&mut runner, rogue, P0, Phase::Upkeep);
+
+    for (source, ability_index) in activations {
+        make_mana(&mut runner, source, ability_index);
+        assert_offer(&runner, rogue, P0, Phase::Upkeep);
+    }
+    answer(&mut runner, true);
+    assert_eq!((tapped(&runner, &lands), pool(&runner, P0)), (plains, 0));
+    assert_eq!(runner.state().objects[&rogue].controller, P0);
+}
+
+/// {4}: the Plains pays for the first Signet, which pays for the second, which
+/// pays for the third.
+#[test]
+fn payment_offer_counts_signets_that_pay_for_each_other() {
+    pays_by_hand(1, 1, |scenario| {
+        (0..3)
+            .map(|_| {
+                let signet = scenario.add_artifact_from_oracle(P0, "Boros Signet", BOROS_SIGNET);
+                (signet.id(), 0)
+            })
+            .collect()
+    });
+}
+
+/// {4}: CR 107.1c: P0 chooses how many storage counters to remove.
+#[test]
+fn payment_offer_counts_a_chosen_number_of_storage_counters() {
+    pays_by_hand(1, 0, |scenario| {
+        let vault = scenario
+            .add_land_from_oracle(P0, "Bottomless Vault", BOTTOMLESS_VAULT)
+            .id();
+        scenario.with_counter(vault, CounterType::Generic("storage".to_string()), 4);
+        vec![(vault, 0)]
+    });
+}
+
+/// {4}: the second ability of Crystal Vein adds {C}{C}.
+#[test]
+fn payment_offer_counts_the_larger_ability_of_a_land() {
+    pays_by_hand(1, 2, |scenario| {
+        let vein = scenario.add_land_from_oracle(P0, "Crystal Vein", CRYSTAL_VEIN);
+        vec![(vein.id(), 1)]
+    });
+}
+
+/// {4}: Horn of Ramos taps for {G} and is then sacrificed for {G}.
+#[test]
+fn payment_offer_counts_both_abilities_of_an_artifact() {
+    pays_by_hand(1, 2, |scenario| {
+        let horn = scenario
+            .add_artifact_from_oracle(P0, "Horn of Ramos", HORN_OF_RAMOS)
+            .id();
+        vec![(horn, 0), (horn, 1)]
+    });
+}
+
+/// {8}: seven Plains make {W} seven times, {3} of it pays for Doubling Cube,
+/// and the other four are doubled.
+#[test]
+fn payment_offer_counts_doubling_cube() {
+    pays_by_hand(3, 0, |scenario| {
+        let lands = add_plains(scenario, P0, 7);
+        let cube = scenario
+            .add_artifact_from_oracle(P0, "Doubling Cube", DOUBLING_CUBE)
+            .id();
+        lands.into_iter().chain([cube]).map(|id| (id, 0)).collect()
+    });
 }

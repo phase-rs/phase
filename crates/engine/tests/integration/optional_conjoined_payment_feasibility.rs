@@ -18,9 +18,9 @@ use engine::game::triggers::process_triggers;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ManaChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -31,6 +31,8 @@ use crate::support::shared_card_db;
 const CONSPIRACY_THEORIST: &str = "Whenever this creature attacks, you may pay {1} and discard a card. If you do, draw a card.\nWhenever you discard one or more nonland cards, you may exile one of them from your graveyard. If you do, you may cast it this turn.";
 
 const KRARK_CLAN_IRONWORKS: &str = "Sacrifice an artifact: Add {C}{C}.";
+
+const JACK_O_LANTERN: &str = "{1}, {T}, Sacrifice this artifact: Exile up to one target card from a graveyard. Draw a card.\n{1}, Exile this card from your graveyard: Add one mana of any color.";
 
 const WOLF_OF_DEVILS_BREACH: &str = "Whenever this creature attacks, you may pay {1}{R} and discard a card. If you do, this creature deals damage to target creature or planeswalker equal to the discarded card's mana value.";
 
@@ -265,7 +267,7 @@ fn assert_theorist_offer(runner: &GameRunner, theorist: ObjectId) {
 }
 
 /// The trigger is gone and P0 has priority in the declare attackers step.
-fn assert_theorist_trigger_finished(runner: &GameRunner) {
+fn assert_attack_trigger_finished(runner: &GameRunner) {
     let state = runner.state();
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(
@@ -301,7 +303,7 @@ fn conspiracy_theorist_head_is_paid_with_ironworks_mana() {
     assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 2);
 
     accept_and_finish(&mut runner);
-    assert_theorist_trigger_finished(&runner);
+    assert_attack_trigger_finished(&runner);
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),
         1,
@@ -326,7 +328,7 @@ fn conspiracy_theorist_accepted_without_the_mana_pays_nothing() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept the offer");
-    assert_theorist_trigger_finished(&runner);
+    assert_attack_trigger_finished(&runner);
     assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
     assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
     assert_eq!(runner.state().players[P0.0 as usize].hand, hand);
@@ -339,7 +341,7 @@ fn conspiracy_theorist_accepted_without_the_mana_pays_nothing() {
 fn conspiracy_theorist_with_ironworks_and_empty_hand_is_not_offered() {
     let (runner, [_, ironworks, library_card]) = ironworks_attack(false);
 
-    assert_theorist_trigger_finished(&runner);
+    assert_attack_trigger_finished(&runner);
     assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&library_card].zone, Zone::Library);
 }
@@ -372,6 +374,59 @@ fn wolf_of_devils_breach_with_empty_hand_is_not_offered() {
         0,
         "the \"If you do\" damage does not happen"
     );
+}
+
+/// CR 608.2g + CR 113.6m: two Plains can't pay {1}{R}, but one of them pays for
+/// the mana ability of Jack-o'-Lantern in the graveyard, which makes the {R}.
+#[test]
+fn wolf_of_devils_breach_is_paid_with_a_mana_ability_in_the_graveyard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let wolf = scenario
+        .add_creature(P0, "Wolf of Devil's Breach", 5, 5)
+        .from_oracle_text(WOLF_OF_DEVILS_BREACH)
+        .id();
+    let lands = [
+        scenario.add_basic_land(P0, ManaColor::White),
+        scenario.add_basic_land(P0, ManaColor::White),
+    ];
+    let lantern = scenario
+        .add_artifact_to_graveyard(P0, "Jack-o'-Lantern")
+        .from_oracle_text(JACK_O_LANTERN)
+        .id();
+    let card = scenario.add_land_to_hand(P0, "Forest").id();
+    let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    attack_with(&mut runner, wolf, Some(bear));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == wolf
+        ),
+        "P0 is offered the option; got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: lantern,
+            ability_index: 1,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Jack-o'-Lantern in the graveyard at the offer");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert_eq!(runner.state().objects[&lantern].zone, Zone::Exile);
+
+    accept_and_finish(&mut runner);
+    assert_attack_trigger_finished(&runner);
+    assert_eq!(untapped_lands(&runner, &lands), 0, "{{1}}{{R}} is paid");
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
 }
 
 /// Kinzu of the Bleak Coven: the dead creature is exiled by another effect

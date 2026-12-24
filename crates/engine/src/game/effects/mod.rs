@@ -23639,10 +23639,10 @@ enum ConjunctionVerdict {
     Impossible,
     /// The funding search was cut short by its budget
     /// (`EffectManaFundingCandidates::exhausted`), a probed funding paused for
-    /// a choice, or a probed funding fell short while the payer has a mana
-    /// ability auto-tap can't activate and the conjuncts are performable as
-    /// things stand, so no funding has been shown to leave every conjunct
-    /// performable AND the option has not been shown impossible.
+    /// a choice, or a probed funding fell short while the payer may make mana by
+    /// hand that auto-tap doesn't and the conjuncts are performable as things
+    /// stand, so no funding has been shown to leave every conjunct performable
+    /// AND the option has not been shown impossible.
     /// It is offered, but no funding is confirmed to pay it in full, so
     /// accepting it resolves declined unless the payer has made the mana by
     /// then ([`accepted_conjunction_commits`], CR 118.3 + CR 608.2g).
@@ -23663,9 +23663,9 @@ enum ConjunctionVerdict {
 /// the option is impossible only when none of them leaves the conjuncts
 /// performable. The fundings probed are bounded
 /// ([`crate::game::casting::effect_mana_funding_candidates`]): a search the
-/// budget cuts short, or one that finds the cost unpaid while the payer has a
-/// mana ability auto-tap can't activate and the conjuncts are performable as
-/// things stand, is not decided ([`ConjunctionVerdict::Undecided`]): the option
+/// budget cuts short, or one that finds the cost unpaid while the payer may make
+/// mana by hand that auto-tap doesn't and the conjuncts are performable as things
+/// stand, is not decided ([`ConjunctionVerdict::Undecided`]): the option
 /// is offered, but only a confirmed funding commits an acceptance
 /// ([`accepted_conjunction_commits`], CR 118.3). A conjunct whose pool an
 /// earlier step may have added to, or any other unmodeled step, is not judged
@@ -23738,8 +23738,8 @@ fn optional_conjunction_verdict(
                     EffectManaFundingProbe::Undecided => any_undecided = true,
                 }
             }
-            // CR 608.2g: the payer may still make the mana with an ability
-            // auto-tap can't activate; the conjuncts are judged as things stand.
+            // CR 608.2g: the payer may still make the mana by hand; the conjuncts
+            // are judged as things stand.
             any_undecided |= any_unpayable
                 && crate::game::casting::has_manual_mana_ability_for_effect_payment(state, payer)
                 && !conjunct_steps_are_infeasible(state, first, prefix);
@@ -24071,7 +24071,7 @@ fn optional_instruction_is_infeasible(
         // CR 118.3 + CR 119.4 + CR 608.2d: a player without the resources can't pay, so an
         // unaffordable optional payment is an impossible option and is never offered.
         // CR 608.2g + CR 118.12: a mana payment is not shown impossible while the
-        // payer has a mana ability auto-tap can't activate. It is offered without
+        // payer may make mana by hand that auto-tap doesn't. It is offered without
         // being shown payable: accepted short of mana, it resolves declined, and "if
         // they don't" applies.
         Effect::PayCost { cost, payer, .. } => {
