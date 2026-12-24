@@ -6516,12 +6516,16 @@ fn detect_duration_this_turn(
     //     the type definitions rather than hand-picked:
     //
     //       $ rg '^    (\w*ThisTurn\w*)\s*[,{(]' crates/engine/src/types/ crates/phase-ast/src/types/
-    //         QuantityRef       20      TriggerCondition   8
-    //         ParsedCondition   18      FilterProp         7
-    //         AbilityCondition   3      StaticCondition    2
+    //         QuantityRef       18      TriggerCondition  10
+    //         ParsedCondition   18      FilterProp        11
+    //         AbilityCondition   4      StaticCondition    3
     //         TriggerConstraint  2
     //
-    //     The deleted substring marker `"ThisTurn"` caught all 60 of these BY ACCIDENT —
+    //     `StaticCondition::SourceExertedThisTurn` is the one deliberate absence:
+    //     `strip_attack_exert_gate` removes its gate text before this scan, so an arm would
+    //     only discharge other "this turn" text on the unit.
+    //
+    //     The deleted substring marker `"ThisTurn"` caught all of these BY ACCIDENT —
     //     it matched any variant name containing the token, in any enum. Hand-picking a
     //     subset (as a first cut of this cutover did) silently reintroduces a
     //     false-positive wave: `QuantityRef::LifeGained` was missed, and Follow
@@ -6555,6 +6559,7 @@ fn detect_duration_this_turn(
                 | QuantityRef::EnteredThisTurn { .. }
                 | QuantityRef::SacrificedThisTurn { .. }
                 | QuantityRef::CrimesCommittedThisTurn
+                | QuantityRef::CrewHistoryCount { .. }
                 | QuantityRef::RingTemptCount
                 | QuantityRef::EnergyPaidOrLostThisTurn
                 | QuantityRef::BendTypesThisTurn
@@ -6646,6 +6651,7 @@ fn detect_duration_this_turn(
             AbilityCondition::SourceEnteredThisTurn
                 | AbilityCondition::SpellCastWithVariantThisTurn { .. }
                 | AbilityCondition::AbilityUseCountThisTurn { .. }
+                | AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
         )
     }) {
         return;
@@ -6687,6 +6693,9 @@ fn detect_duration_this_turn(
                 | FilterProp::FoughtThisTurn
                 | FilterProp::AttackedOrBlockedThisTurn
                 | FilterProp::CountersPutOnThisTurn { .. }
+                | FilterProp::CastThisTurn { .. }
+                // CR 702.122c: the crew relation is read from this turn's crew payments.
+                | FilterProp::CrewedThisTurn { .. }
         )
     }) {
         return;
@@ -14161,6 +14170,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             },
         )
         .unless_pay(UnlessPayModifier {
+            kind: Default::default(),
             cost,
             payer: TargetFilter::Controller,
         })
@@ -20851,6 +20861,7 @@ mod typed_carrier_tests {
             .as_deref_mut()
             .expect("copy consumer");
         consumer.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Mana {
                 cost: ManaCost::generic(1),
             },

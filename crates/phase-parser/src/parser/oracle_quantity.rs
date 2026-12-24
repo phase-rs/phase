@@ -49,10 +49,10 @@ use crate::parser::oracle_util::{merge_or_filters, parse_count_multiplier};
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AggregateFunction, AttackSubject, CardTypeSetSource, CombatHistoryScope, Comparator,
-    ControllerRef, CountScope, DamageChannel, DamageKindFilter, DevotionColors, FilterProp,
-    ObjectProperty, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis,
-    PropertyAggregate, QuantityExpr, QuantityRef, RoundingMode, TargetFilter, ThisWayCause,
-    TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    ControllerRef, CountScope, CrewRelation, DamageChannel, DamageKindFilter, DevotionColors,
+    FilterProp, ObjectProperty, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope,
+    PossessionAxis, PropertyAggregate, QuantityExpr, QuantityRef, RoundingMode, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::event_kinds::PlayerActionKind;
@@ -4302,6 +4302,27 @@ fn parse_for_each_clause_with_they_controller(
     let mut tp_ctx = for_each_anaphor_context(ctx, &antecedents);
     let (filter, remainder) = parse_type_phrase_folding_with_ctx(clause, &mut tp_ctx);
     if !matches!(filter, TargetFilter::Any) && remainder.trim().is_empty() {
+        // CR 702.122c + CR 400.7: "each creature that crewed it this turn" counts the
+        // crew ledger, which keeps crewers that have since left; every other
+        // crew-history shape stays a filter count for the demotion post-pass.
+        if let TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            properties,
+        }) = &filter
+        {
+            if let (
+                [TypeFilter::Creature],
+                [FilterProp::CrewedThisTurn {
+                    relation: CrewRelation::CrewedSource,
+                }],
+            ) = (type_filters.as_slice(), properties.as_slice())
+            {
+                return Some(QuantityRef::CrewHistoryCount {
+                    relation: CrewRelation::CrewedSource,
+                });
+            }
+        }
         return Some(QuantityRef::ObjectCount { filter });
     }
 

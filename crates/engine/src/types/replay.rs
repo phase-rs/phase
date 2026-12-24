@@ -55,9 +55,60 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 13 distinguishes face-only coin flips from called wins and losses
 /// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
 /// Version 14 lets an ability that came from another card use that card's
-/// spellbook and "To solve" condition (CR 707.2a). Older recordings replay with
-/// the lookup they were made with (see `CopiedCardData`).
-pub const REPLAY_FORMAT_VERSION: u32 = 14;
+/// spellbook and "To solve" condition (CR 707.2a), and lets a solve ability do
+/// nothing to a permanent that left and came back (CR 400.7). Older recordings
+/// replay with the rules they were made with (see `CopiedCardData`).
+/// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 730.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+/// Version 16 installs an equip from a token's own text once (CR 111.3, CR
+/// 113.2c). Recordings from format 5 on (v0.127.0, when layer 6 began comparing
+/// only granted abilities) also granted it again through the token's own
+/// static, as a later, granted instance. Formats 2–4 deduplicated against the
+/// whole list, which may have collapsed it; the reader cannot tell, so it
+/// treats them the same. Version 16 also reads "… are Equipment in addition to
+/// their other types and have … equip {N}" grants that older builds dropped or
+/// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
+/// format 2–15 recording at an activation, or a mana ability selection, on a
+/// token, or on an object under a copy or merge effect (CR 707.2, CR 702.140e),
+/// whose copiable abilities include an equip: at or after its first equip
+/// ability, except at that equip when no ability follows it, and at every
+/// index once its own abilities were removed. It also rejects one at or after
+/// an object's first granted equip while an "are Equipment … and equip" grant is
+/// in play, or when that equip may have been gained with another permanent's
+/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
+/// replay as before.
+/// Version 17 flips every coin of one instruction before a player keeps any
+/// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
+/// flips before choosing which to ignore"), so one action answers for all of them;
+/// publishes those results together, ahead of the branches; finishes the run after a
+/// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
+/// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
+/// the same time"). Earlier formats did all four one flip at a time. `ReplayPlayer` rejects
+/// such a recording at the first step with a keep choice over several flips, a paused
+/// branch above flips or rewards still owed, a run of several flips that followed a
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
+/// a concession that leaves the game going while a run is parked, or an action that made
+/// several flips, or finished a parked run, and also passed into a new turn. Version 17
+/// also finishes a surviving player's draws when another player leaves the game at a choice inside
+/// a substitute for one of them (Notion Thief, then Abundance; CR 800.4a), where earlier
+/// formats dropped them; an older recording is rejected at such a departure unless it ends
+/// the game. Every other recording replays: within a turn, a single flip, several flips
+/// with no branch to follow, and any other flip-until-you-lose run are unchanged.
+pub const REPLAY_FORMAT_VERSION: u32 = SIMULTANEOUS_FLIP_FORMAT_VERSION;
+
+/// First format version whose multi-coin instructions flip every coin at once.
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
+
+/// First format version whose equip abilities are numbered as this engine
+/// numbers them: a token's equip from its own text is one ability instance,
+/// and an "are Equipment … and have … equip {N}" grant installs each equip once
+/// (CR 111.3, CR 113.2c, CR 702.6a).
+pub const EQUIP_NUMBERING_FORMAT_VERSION: u32 = 16;
+
+/// First format version in which a returned permanent is a new object to a level ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 15;
 
 /// First format version in which a copied or granted ability brings its card's
 /// spellbook and "To solve" condition.

@@ -545,20 +545,46 @@ fn animated_additive_span_pt_and_keywords(
 
 /// CR 205.1 / CR 205.3a: Extract additive-type modifications from a predicate
 /// like `"are Food artifacts in addition to their other types"` or its
-/// compound/granted-ability variants. Used both as the body of
-/// `parse_subject_additive_type_static` (pure additive predicates) and as a
-/// fallback inside `parse_continuous_modifications` (compound predicates
-/// whose leading `have …` clause is already consumed upstream).
+/// compound/granted-ability variants: the type words, then every conjunct of
+/// the tail after the "in addition to … types" phrase. Used as the body of
+/// `parse_subject_additive_type_static` (pure additive predicates) and by the
+/// other callers that hold only the predicate and have no reader of their own
+/// for its tail.
 ///
 /// Returns `None` when:
 /// * the clause does not contain an additive-type phrase,
 /// * the type-word region is a placeholder handled by another specialized
 ///   extractor (`every basic land type`, `the chosen type`), or
-/// * no valid type or subtype was recognized (unknown words are dropped —
-///   the curated `SUBTYPES` list is authoritative).
+/// * no valid type or subtype was recognized and the tail grants nothing
+///   (unknown words are dropped — the curated `SUBTYPES` list is authoritative).
 pub(crate) fn parse_additive_type_clause_modifications(
     text: &str,
 ) -> Option<Vec<ContinuousModification>> {
+    let (mut modifications, tail) = parse_additive_type_clause(text)?;
+    // CR 613.1f: route the trailing "and has <X>" conjunct through the shared
+    // `parse_continuous_modifications` authority — the same one the sibling
+    // `parse_enchanted_is_type` uses for its own trailing clause — rather than the
+    // quoted-ability-only `parse_quoted_ability_modifications`. It subsumes the
+    // quoted-ability parse and adds bare keyword handling, so a bare "and has
+    // <keyword>" (Aurification's "…other creature types and has defender") composes
+    // an `AddKeyword` instead of being silently dropped. Safe from the mutual
+    // recursion with this function: the trailing clause carries no
+    // "in addition to … types" phrase, so the additive reader inside it declines.
+    modifications.extend(parse_continuous_modifications(&tail));
+    (!modifications.is_empty()).then_some(modifications)
+}
+
+/// CR 205.1b + CR 613.1d: the type words of an additive-type clause, and the
+/// unread tail after its "in addition to … types" phrase. Callers that already
+/// read the whole predicate (`parse_continuous_modifications_for`) take only
+/// the type words, so each grant conjunct in the tail is read once.
+///
+/// Returns `None` when the clause does not contain an additive-type phrase or
+/// the type-word region is a placeholder handled by another specialized
+/// extractor (`every basic land type`, `the chosen type`).
+pub(crate) fn parse_additive_type_clause(
+    text: &str,
+) -> Option<(Vec<ContinuousModification>, String)> {
     type VE<'a> = OracleError<'a>;
 
     let lower = text.to_lowercase();
@@ -621,20 +647,10 @@ pub(crate) fn parse_additive_type_clause_modifications(
     // is already combinator-extracted above; gate it against the fixed CR
     // phrase here (mirrors the adjacent placeholder `matches!`).
     if normalized_type_words == "every land type" {
-        return Some(vec![ContinuousModification::AddAllLandTypes]);
+        return Some((vec![ContinuousModification::AddAllLandTypes], String::new()));
     }
-    // CR 613.1f: route the trailing "and has <X>" conjunct through the shared
-    // `parse_continuous_modifications` authority — the same one the sibling
-    // `parse_enchanted_is_type` uses for its own trailing clause — rather than the
-    // quoted-ability-only `parse_quoted_ability_modifications`. It subsumes the
-    // quoted-ability parse and adds bare keyword handling, so a bare "and has
-    // <keyword>" (Aurification's "…other creature types and has defender") composes
-    // an `AddKeyword` instead of being silently dropped. Safe from the mutual
-    // recursion with this function: the trailing clause carries no
-    // "in addition to … types" phrase, so the additive fallback inside it declines.
     let after_suffix_original =
         &clause_original[clause_original.len() - after_suffix_lower.len()..];
-    let granted_modifications = parse_continuous_modifications(after_suffix_original);
 
     // The word-split is the BASE and stays authoritative for every type token in
     // the span — it is the only reader that sees a compound span ("… creatures
@@ -660,8 +676,7 @@ pub(crate) fn parse_additive_type_clause_modifications(
         }
     }
 
-    modifications.extend(granted_modifications);
-    (!modifications.is_empty()).then_some(modifications)
+    Some((modifications, after_suffix_original.to_string()))
 }
 
 /// CR 205.1: Map a bare type word (singular or plural) to its `CoreType`.
@@ -1355,6 +1370,16 @@ pub(crate) fn parse_enchanted_is_type(
             }
         }
 
+        // CR 113.10 + CR 613.1f: "N/N ... creature with ..." grants the whole
+        // keyword list to the enchanted permanent. Decline an incomplete list.
+        let mut inline_grants = Vec::new();
+        if inline_pt.is_some() && granted_core_types.contains(&CoreType::Creature) {
+            if let Ok((tail, _)) = tag::<_, _, VE>("with ").parse(extra) {
+                inline_grants =
+                    super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)?;
+            }
+        }
+
         if let Some(retained) = retained_core_type {
             if !granted_core_types.contains(&retained) {
                 granted_core_types.push(retained);
@@ -1442,6 +1467,7 @@ pub(crate) fn parse_enchanted_is_type(
                 .iter()
                 .any(|m| matches!(m, LossMember::CardTypes));
         }
+        clause_mods.extend(inline_grants);
 
         // CR 205.1a + CR 613.1d (Layer 4): Two independent conditions each require
         // SetCardTypes (replacing) rather than AddType (additive):
@@ -2416,9 +2442,10 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
+/// leg). The owned-card phrase has its own encoding,
+/// `shared::owned_off_battlefield_card_properties`, which includes the stack: a
+/// spell you own is a card that isn't on the battlefield (CR 112.1), whoever
+/// controls it.
 fn off_battlefield_card_zones() -> Vec<Zone> {
     vec![
         Zone::Library,

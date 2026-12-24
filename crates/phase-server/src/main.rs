@@ -56187,8 +56187,12 @@ mod issue_4548_deadlock_tests {
         assert!(!json.contains("P1 private card"));
         assert!(final_view["derived"]["unique_authorized_submitter"].is_number());
         assert_eq!(
-            final_view["derived"]["battlefield_keyword_badges"]["5"],
-            serde_json::json!(["Flying"])
+            final_view["derived"]["keyword_markers"]["5"],
+            serde_json::json!(0)
+        );
+        assert_eq!(
+            final_view["derived"]["keyword_lists"][0],
+            serde_json::json!([{ "keyword": "Flying", "origin": { "kind": "unknown" } }])
         );
         let opponent_view = recipient_terminal_final_view_json(&state, PlayerId(1)).unwrap();
         assert!(opponent_view.contains("P1 private card"));
@@ -60597,7 +60601,7 @@ mod auto_pass_refusal_wire_tests {
                     if let Some((keyword, price, ..)) = fixed {
                         assert_eq!(
                             expected["question"],
-                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","keyword":keyword},"cost":engine::types::mana::parse_mtgjson_mana_cost(price)})
+                            serde_json::json!({"type":"PayKeywordCost","family":{"type":"Once","cost":{"type":keyword,"cost":engine::types::mana::parse_mtgjson_mana_cost(price)}}})
                         );
                         assert_eq!(expected["outcomes"][0]["label"]["type"], "Accept");
                         assert_eq!(expected["outcomes"][1]["label"]["type"], "Decline");

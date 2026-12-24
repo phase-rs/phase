@@ -6093,6 +6093,7 @@ mod tests {
             }),
         });
         def.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {
@@ -6304,6 +6305,7 @@ mod tests {
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger.execute = Some(Box::new(conjure_ability("trigger", Zone::Hand)));
         trigger.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {

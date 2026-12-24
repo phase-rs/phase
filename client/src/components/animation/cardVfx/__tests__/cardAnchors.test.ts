@@ -385,6 +385,18 @@ describe("zone-scoped anchors", () => {
     const anchors = drawAnchors({ from: "Library", to: "Hand", ownerId: 0 }, 50, pose!);
     expect(anchors.layer).toBe("board");
     expect(anchors.to.y).toBeCloseTo(CONTAINER_TOP + PADDING + 48 + CARD_H / 2, 2);
+
+    // The hand's row is on its way from 0 to -208px and has come as far as -50px.
+    const gliding = document.createElement("div");
+    gliding.setAttribute("data-flex-zone", "playerHandRow");
+    gliding.style.left = "-50px";
+    gliding.getAnimations = () => [{
+      transitionProperty: "left",
+      effect: { getKeyframes: () => [{ left: "0px" }, { left: "-208px" }] },
+    } as unknown as Animation];
+    container.replaceWith(gliding);
+    gliding.append(container);
+    expect(measureDrawHand(0).get(50)!.x).toBeCloseTo(pose!.x - 158, 2);
   });
 
   it("predicts an opponent's next hand slot in the fan, one pose per card and the new card last", () => {
