@@ -16235,6 +16235,10 @@ fn perpetual_base_pt_verb(input: &str) -> OracleResult<'_, ContinuousEffectOnset
 /// "that [type] perpetually gets +N/+M" → [`Effect::ApplyPerpetual`] with
 /// [`PerpetualModification::ModifyPowerToughness`].
 ///
+/// The compound with a keyword grant is read in either order: "gets +N/+M and
+/// gains [keywords]" ([`parse_mixed_perpetual_keyword_rider`]) and "gains
+/// [keywords] and gets +N/+M" ([`try_parse_perpetual_gain_then_modify_pt`]).
+///
 /// Self-subjects resolve to the source; the anaphoric "that …" form binds to
 /// [`TargetFilter::ParentTarget`] (the trigger/event object, e.g. Tiana's
 /// crewed Vehicle). The clause tail must be fully consumed so compound riders
@@ -16244,7 +16248,7 @@ fn try_parse_perpetual_modify_pt(tp: TextPair, ctx: &ParseContext) -> Option<Eff
 }
 
 /// Mixed perpetual rider: " and gains/gain <keyword list>" (Jaheira, Stirring
-/// Harper's boon; By Elspeth's Command mode 1). The leading "perpetually"
+/// Harper's boon; By Elspeth's Command mode 2). The leading "perpetually"
 /// scopes over the compound verb phrase, so the keywords join the SAME
 /// modification (cf. `Become`'s combined P/T + keywords payload) rather than
 /// a temporary grant. Reuses the standalone perpetual keyword-list grammar
@@ -16472,6 +16476,30 @@ fn validated_that_subject_rest(head_lower: &str) -> Option<&str> {
     Some(rest)
 }
 
+/// Binds the "±P/±T" of a perpetual P/T clause. `x` is the parsed where-X value.
+/// Fails closed when an X axis has no definition, a definition has no X axis, or
+/// an axis is `-X`.
+///
+/// CR 107.1b: a negative X in a "gets +X/+X" delta is 0
+/// ([`WhereXSlot::PtAdjustment`]).
+fn bind_perpetual_pt_delta(
+    delta_text: &str,
+    x: Option<QuantityExpr>,
+) -> Option<(QuantityExpr, QuantityExpr)> {
+    let (power, toughness) = lower::parse_pt_modifier(delta_text.trim_end_matches('.').trim())?;
+    let is_x = |value: &PtValue| matches!(value, PtValue::Variable(alias) if alias.eq_ignore_ascii_case("X"));
+    if x.is_some() && !is_x(&power) && !is_x(&toughness) {
+        return None;
+    }
+    let x = x.map(|x| WhereXSlot::PtAdjustment.bind(x));
+    let bind = |value: PtValue| match value {
+        PtValue::Fixed(value) => Some(QuantityExpr::Fixed { value }),
+        PtValue::Variable(alias) if alias.eq_ignore_ascii_case("X") => x.clone(),
+        PtValue::Variable(_) | PtValue::Quantity(_) => None,
+    };
+    Some((bind(power)?, bind(toughness)?))
+}
+
 /// Digital-only Alchemy (no CR entry): parse the dynamic "perpetually gets
 /// +X/+X / +X/+0, where X is …" form (Rothga, Bonded Engulfer; Dragonborn
 /// Immolator; Mephit's Enthusiasm) into [`Effect::ApplyPerpetual`] with
@@ -16485,6 +16513,9 @@ fn validated_that_subject_rest(head_lower: &str) -> Option<&str> {
 /// where-X tail parsed by the shared [`lower::parse_where_x_quantity_expression`];
 /// a missing tail, an unparseable tail, a `-X` axis, or a non-X variable
 /// fails closed.
+///
+/// CR 107.1b: X is clamped at zero by [`bind_perpetual_pt_delta`], so a
+/// negative-power referent grants +0/+0 rather than a penalty.
 ///
 /// CR 608.2k: in an "it"/"that" clause the tail pronoun ("its power")
 /// names the triggering object, so the tail parses owner-threaded
@@ -16570,14 +16601,6 @@ fn try_parse_perpetual_modify_pt_dynamic(tp: TextPair) -> Option<Effect> {
             (rest, TargetFilter::Any, DynamicSubject::Source)
         };
 
-    let (power_value, toughness_value) =
-        lower::parse_pt_modifier(delta_text.trim_end_matches('.').trim())?;
-    let is_x = |value: &PtValue| matches!(value, PtValue::Variable(alias) if alias.eq_ignore_ascii_case("X"));
-    if !is_x(&power_value) && !is_x(&toughness_value) {
-        // Both axes fixed: the fixed arm owns this shape (its `tail_done`
-        // rejects the where-X tail, so it stays an honest gap there).
-        return None;
-    }
     let x = if subject == DynamicSubject::TriggerAnaphor {
         // The anaphoric pronoun ("its power", "2 plus its power") names the
         // triggering object — bind it STRUCTURALLY via the owner-threaded
@@ -16593,21 +16616,82 @@ fn try_parse_perpetual_modify_pt_dynamic(tp: TextPair) -> Option<Effect> {
     } else {
         lower::parse_where_x_quantity_expression(&where_x)?
     };
-    let bind = |value: PtValue| -> Option<QuantityExpr> {
-        match value {
-            PtValue::Fixed(n) => Some(QuantityExpr::Fixed { value: n }),
-            PtValue::Variable(alias) if alias.eq_ignore_ascii_case("X") => Some(x.clone()),
-            _ => None,
-        }
-    };
+    // Two fixed axes with a where-X tail bind nothing: the clause stays an honest
+    // gap, since the fixed arm's `tail_done` rejects the tail too.
+    let (power, toughness) = bind_perpetual_pt_delta(delta_text, Some(x))?;
     Some(Effect::ApplyPerpetual {
         target,
-        modification: crate::types::ability::PerpetualModification::ModifyPowerToughness {
-            power: bind(power_value)?,
-            toughness: bind(toughness_value)?,
-            // No printed dynamic inner carries a keyword rider; the mixed
-            // shape stays fixed-form-only and fails closed here.
+        modification: PerpetualModification::ModifyPowerToughness {
+            power,
+            toughness,
+            // The gets-first order carries no keyword rider here; the gains-first
+            // order is `try_parse_perpetual_gain_then_modify_pt`.
             keywords: Vec::new(),
+        },
+    })
+}
+
+/// Digital-only Alchemy (no CR entry): "[subject] perpetually gains [keywords]
+/// and gets ±P/±T[, where X is …]" (Dina, Flesh Sower), the gains-first order of
+/// the compound [`parse_mixed_perpetual_keyword_rider`] reads. "Perpetually"
+/// scopes over both verbs, so both halves join one modification.
+///
+/// CR 608.2c: the subject binds through [`parse_perpetual_self_subject`], so an
+/// "it" with no antecedent fails closed. A where-X tail that itself depends on a
+/// pronoun ("its power") also fails closed: no printed card in this order has
+/// one, and the trigger-object reading the gets-first arm uses would be wrong
+/// after a "choose a card" instruction.
+fn try_parse_perpetual_gain_then_modify_pt(tp: TextPair, ctx: &ParseContext) -> Option<Effect> {
+    // Text after the definition would be discarded, so a definition must end the
+    // clause (see `strip_terminal_where_x`).
+    let (head, where_x) = match lower::strip_trailing_where_x(tp).1 {
+        Some(_) => {
+            let (head, definition) = lower::strip_terminal_where_x(tp)?;
+            (head, Some(definition))
+        }
+        None => (tp, None),
+    };
+    // A compound "that artifact and this creature" is not one object.
+    if tag::<_, _, OracleError<'_>>("that ")
+        .parse(head.lower)
+        .is_ok()
+    {
+        let after_subject = validated_that_subject_rest(head.lower)?;
+        tag::<_, _, OracleError<'_>>("perpetually ")
+            .parse(after_subject.trim_start())
+            .ok()?;
+    }
+    let (rest, target) = parse_perpetual_self_subject(head.lower, ctx)?;
+    let (keywords, rest) = sequence::parse_keyword_grant_list(rest)?;
+    let (delta_text, _) = alt((
+        tag::<_, _, OracleError<'_>>(" and gets "),
+        tag::<_, _, OracleError<'_>>(" and get "),
+    ))
+    .parse(rest)
+    .ok()?;
+    let x = match where_x {
+        Some(where_x) => {
+            let x = lower::parse_where_x_quantity_expression(&where_x)?;
+            let mut event_bound = lower::parse_where_x_quantity_expression_with_owner(
+                &where_x,
+                ObjectScope::EventSource,
+            )?;
+            rebind_anaphoric_object_scope(&mut event_bound, ObjectScope::EventSource);
+            // Different readings mean the tail holds a pronoun.
+            if x != event_bound {
+                return None;
+            }
+            Some(x)
+        }
+        None => None,
+    };
+    let (power, toughness) = bind_perpetual_pt_delta(delta_text, x)?;
+    Some(Effect::ApplyPerpetual {
+        target,
+        modification: PerpetualModification::ModifyPowerToughness {
+            power,
+            toughness,
+            keywords,
         },
     })
 }
@@ -16624,6 +16708,12 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
     // Enthusiasm). Tried before the fixed arms: disjoint (fixed deltas
     // reject X), so existing cards are untouched.
     if let Some(effect) = try_parse_perpetual_modify_pt_dynamic(tp) {
+        return Some(effect);
+    }
+
+    // Gains-first compound (Dina, Flesh Sower). Disjoint from every other arm
+    // here, which all require "gets" right after "perpetually".
+    if let Some(effect) = try_parse_perpetual_gain_then_modify_pt(tp, ctx) {
         return Some(effect);
     }
 
@@ -16648,8 +16738,9 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
             .ok()?;
             let (rest, (power_delta, toughness_delta)) =
                 nom_primitives::parse_pt_modifier(rest).ok()?;
-            // Mixed "… and gains [keywords]" rider (By Elspeth's Command mode
-            // 1): the explicit target is always bound, so no context gate.
+            // Mixed "… and gains [keywords]" rider: the explicit target is always
+            // bound, so no context gate. By Elspeth's Command mode 1 is not read
+            // here: its "Up to one target Soldier" subject is still a gap.
             let (rest, keywords) = parse_mixed_perpetual_keyword_rider(rest)
                 .map(|(keywords, rest)| (rest, keywords))
                 .unwrap_or((rest, Vec::new()));
@@ -16705,19 +16796,19 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
         .ok()?;
         let (rest, (power_delta, toughness_delta)) =
             nom_primitives::parse_pt_modifier(rest).ok()?;
-        // Mixed "… and gains [keywords]" rider (Jaheira's boon inner): a bare
-        // "it" is only bound when the enclosing trigger body pinned an
-        // object-pronoun antecedent. Standalone ("It perpetually gets +1/+1
-        // and gains vigilance", By Elspeth's Command mode 2 / #6965) has no
-        // antecedent, so the rider stays declined and the clause keeps
-        // failing closed exactly as before.
-        let (rest, keywords) = if ctx.object_pronoun_ref.is_some() {
-            parse_mixed_perpetual_keyword_rider(rest)
-                .map(|(keywords, rest)| (rest, keywords))
-                .unwrap_or((rest, Vec::new()))
-        } else {
-            (rest, Vec::new())
-        };
+        // Mixed "… and gains [keywords]" rider. CR 608.2c: "it" is bound by the
+        // enclosing trigger condition (Jaheira's boon inner) or by an immediately
+        // preceding card choice (By Elspeth's Command mode 2: "Choose a Soldier
+        // card in your hand. It perpetually gets +1/+1 and gains vigilance.").
+        // With neither (#6965), the rider is declined and the clause fails closed.
+        let (rest, keywords) =
+            if ctx.object_pronoun_ref.is_some() || ctx.chosen_tracked_set_pending() {
+                parse_mixed_perpetual_keyword_rider(rest)
+                    .map(|(keywords, rest)| (rest, keywords))
+                    .unwrap_or((rest, Vec::new()))
+            } else {
+                (rest, Vec::new())
+            };
         return tail_done(rest).then_some(Effect::ApplyPerpetual {
             target: TargetFilter::ParentTarget,
             modification: crate::types::ability::PerpetualModification::ModifyPowerToughness {
@@ -16763,7 +16854,9 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
             toughness: QuantityExpr::Fixed {
                 value: toughness_delta,
             },
-            // No printed self-subject inner carries a keyword rider.
+            // Wyll of the Fey Pact prints a rider here ("Wyll perpetually gets
+            // +3/+3 and gains trample"). It is not modelled, so `tail_done` rejects
+            // it and the clause stays a gap.
             keywords: Vec::new(),
         },
     })
@@ -16771,7 +16864,8 @@ fn try_parse_perpetual_modify_pt_single(tp: TextPair, ctx: &ParseContext) -> Opt
 
 /// Shared self-subject prefix for the perpetual self-grant arms
 /// (`try_parse_perpetual_grant_keywords`, `try_parse_perpetual_modify_cost`,
-/// `try_parse_perpetual_grant_ability`).
+/// `try_parse_perpetual_grant_ability`) and the gains-first compound
+/// (`try_parse_perpetual_gain_then_modify_pt`).
 ///
 /// Strips `<subject> perpetually gain(s) ` and reports which target the grant
 /// resolves against:
