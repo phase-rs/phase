@@ -6,10 +6,11 @@
 //!
 //! Driven through the real activation pipeline with verbatim Oracle text.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
@@ -89,12 +90,15 @@ fn sharpshooter_ping_at_creature_with_ojer_stays_one() {
         .target_object(victim)
         .resolve();
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&victim].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 /// Announce Goblin Sharpshooter's `{T}` ping and leave it on the stack without
-/// resolving, so a spell can be cast in response (CR 602.2b: the ability is on
-/// the stack at the post-announcement priority window).
+/// resolving, so a spell can be cast in response (CR 602.2a + CR 117.3c: the
+/// ability is on the stack at the post-announcement priority window).
 fn arm_ping(runner: &mut GameRunner, sharpshooter: ObjectId, ability_index: usize) {
     runner
         .act(GameAction::ActivateAbility {
@@ -103,20 +107,44 @@ fn arm_ping(runner: &mut GameRunner, sharpshooter: ObjectId, ability_index: usiz
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Sharpshooter {T} activation announces");
-    for _ in 0..16 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Player(P1)),
-                    })
-                    .expect("ChooseTarget names the ping's recipient");
-            }
-            WaitingFor::Priority { .. } => return,
-            other => panic!("unexpected waiting_for while arming the ping: {other:?}"),
-        }
-    }
-    panic!("the ping never reached a priority window on the stack");
+    // CR 602.2b + CR 601.2c: P0 announces the ping's target from the legal set.
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the ping must prompt for its target: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(
+        matches!(target_slots.as_slice(), [slot] if slot.legal_targets.contains(&TargetRef::Player(P1))),
+        "one target slot offering P1: {target_slots:?}"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("ChooseTarget names the ping's recipient");
+    // CR 602.2a + CR 117.3c: P0 receives priority with the ping, aimed at P1, on the stack.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 holds priority after activating: {:?}",
+        runner.state().waiting_for
+    );
+    let stack = &runner.state().stack;
+    assert!(
+        stack.len() == 1
+            && matches!(
+                &stack[0].kind,
+                StackEntryKind::ActivatedAbility { source_id, ability }
+                    if *source_id == sharpshooter && ability.targets == [TargetRef::Player(P1)]
+            ),
+        "only the ping, targeting P1, is on the stack: {stack:?}"
+    );
 }
 
 /// CR 614.1a with the "when the damage would be dealt" ruling: Ojer Axonil's
@@ -150,4 +178,10 @@ fn sharpshooter_ping_reads_live_ojer_power() {
     runner.cast(growth).target_object(ojer).resolve();
     runner.advance_until_stack_empty();
     assert_eq!(before - runner.state().players[1].life, 7);
+    assert!(
+        runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution completes: {:?}",
+        runner.state().waiting_for
+    );
 }
