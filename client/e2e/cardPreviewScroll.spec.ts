@@ -300,3 +300,24 @@ test("a preview over a wide chooser leaves its cards clickable", async ({ page }
   await page.mouse.click(point.x, point.y);
   await expect.poll(() => actions.map(({ action }) => action)).toContainEqual({ type: "ChooseLegend", data: { keep: LAST_LEGEND } });
 });
+
+test.describe("by touch", () => {
+  test.use({ hasTouch: true });
+
+  test("a preview from a dialog has no scroll area or key hint to take a row", async ({ page }) => {
+    const { preview, info, hint } = await openBoard(page, "follow", "legend");
+    const card = page.getByRole("dialog").getByRole("button", { name: /^Keep/ }).first();
+    // Wait until the card holds still, so the hold isn't cancelled.
+    await card.tap({ trial: true });
+    const box = (await card.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + 60 }] });
+    await expect(info).toBeVisible();
+    // More rows than the window holds. They run past its edge instead of scrolling.
+    await expect.poll(() => info.evaluate((el) => el.getBoundingClientRect().bottom - innerHeight)).toBeGreaterThan(0);
+    expect(await info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+    await expect(hint).toBeHidden();
+    await expect(preview.getByText("Alt", { exact: true })).toBeHidden();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  });
+});

@@ -851,8 +851,9 @@ function CardPreviewInner({
           top: dockTop,
         };
 
-  // A finger has no keys, and a dialog's preview needs every row it can show.
-  const keyHints = !(fromDialog && touchInspection);
+  // The dialog keeps the pointer, so a finger can't scroll this preview. Give it
+  // no scroll area and no Alt hint. Either could take the room of a detail row.
+  const touchFromDialog = fromDialog && touchInspection;
   const docksAtTop = dockSide && dockPosition !== "middle-right" && !position
     && !usesOverlay && !handOrigin && !touchHoldCard;
   useLayoutEffect(() => {
@@ -1418,10 +1419,7 @@ function CardPreviewInner({
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
             fromDialog={fromDialog}
-            keyHints={keyHints}
-            // A dialog keeps the pointer, so its preview can't be scrolled by touch.
-            // Let it use the bottom margin too.
-            maxPreviewHeight={`calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
+            maxPreviewHeight={touchFromDialog ? undefined : `calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview && !touchHoldCard}
             fittedWidth={touchHoldCard ? previewWidth : handWidth}
@@ -1434,12 +1432,12 @@ function CardPreviewInner({
             art={activeArt}
             underlaySrc={showOtherFace ? undefined : handArtSrc}
             flip180={flip180}
-            backFaceHint={!keyHints ? null : primaryImage.isFlip
+            backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
               : !suppressArtLookup && backFaceName != null && !showOtherFace
                 ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
-            altAvailable={keyHints && Boolean(frontParseDetails || engineFrontFace)}
+            altAvailable={!touchFromDialog && Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
         )}
@@ -1713,7 +1711,6 @@ function CardImagePreview({
   classLevel,
   showInfoPanel,
   fromDialog,
-  keyHints = true,
   maxPreviewHeight,
   showFooter,
   compactDesktop,
@@ -1735,8 +1732,7 @@ function CardImagePreview({
   classLevel?: number | null;
   showInfoPanel?: boolean;
   fromDialog?: boolean;
-  keyHints?: boolean;
-  maxPreviewHeight: string;
+  maxPreviewHeight?: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
   fittedWidth?: number | null;
@@ -1776,7 +1772,7 @@ function CardImagePreview({
   // both dimensions together so the image can't be cropped by object-cover.
   const infoFrameStyle: React.CSSProperties | undefined = renderInfoPanel ? {
     width: "100%",
-    maxWidth: `calc(min(80vh, ${maxPreviewHeight} - 5rem) * ${isRotated ? "680 / 488" : "488 / 680"})`,
+    maxWidth: `calc(${maxPreviewHeight ? `min(80vh, ${maxPreviewHeight} - 5rem)` : "80vh"} * ${isRotated ? "680 / 488" : "488 / 680"})`,
     aspectRatio: isRotated ? "680 / 488" : "488 / 680",
     containerType: "size",
   } : undefined;
@@ -1931,7 +1927,7 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog} keyHints={keyHints}>
+        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog}>
           <CardInfoPanel
             obj={obj}
             altAvailable={altAvailable}
@@ -2167,11 +2163,10 @@ function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspecte
 }
 
 /** The pointer often has to stay on the permanent to keep its preview open. */
-function PreviewInfoScroll({ objectId, passPointer, keyHints, children }: {
+function PreviewInfoScroll({ objectId, passPointer, children }: {
   objectId: number;
   /** Leave clicks and the wheel to what lies under the preview. */
   passPointer?: boolean;
-  keyHints: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation("game");
@@ -2257,7 +2252,7 @@ function PreviewInfoScroll({ objectId, passPointer, keyHints, children }: {
       >
         {children}
       </div>
-      {overflow && showKeys && keyHints && (
+      {overflow && showKeys && (
         <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
           {t("preview.pageKeys")}
         </kbd>
