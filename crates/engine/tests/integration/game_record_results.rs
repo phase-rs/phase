@@ -212,7 +212,7 @@ fn an_archenemy_hero_who_left_earlier_still_wins() {
     assert_eq!(departed(&result.departures[1]), [(P0, Some(4), false)]);
 }
 
-/// CR 104.2c: a losing side shares its place too, whenever its members left.
+/// CR 104.3g: a losing side shares its place too, whenever its members left.
 #[test]
 fn heroes_beaten_one_by_one_share_a_place() {
     let mut runner = main_phase_game(FormatConfig::archenemy(), 4);
@@ -274,7 +274,7 @@ fn a_draw_shares_the_best_place() {
     );
 }
 
-/// CR 104.2c: a side draws together, also with a hero who left earlier.
+/// CR 104.4d: a side draws together, also with a hero who left earlier.
 #[test]
 fn a_drawn_archenemy_game_ranks_the_heroes_together() {
     let mut runner = main_phase_game(FormatConfig::archenemy(), 4);

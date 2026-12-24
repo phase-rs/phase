@@ -3172,6 +3172,19 @@ mod tests {
             1,
             "the accepted controller choice replays once after departure"
         );
+        let record = state.game_record.get().as_ref();
+        let left: Vec<_> = record
+            .expect("the concession is recorded")
+            .departures
+            .iter()
+            .flat_map(|departure| &departure.players)
+            .map(|departed| departed.player)
+            .collect();
+        assert_eq!(
+            left,
+            [PlayerId(1)],
+            "the replayed departure is recorded once"
+        );
     }
 
     #[test]

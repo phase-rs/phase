@@ -16,7 +16,8 @@ use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 
 /// CR 104.3 + CR 800.4a: record the players in `leaving`, who leave in one event. `losses`
-/// names the players who lost themselves; the rest leave with a teammate (CR 810.8a).
+/// gives the reasons of the players who lost themselves; anyone without one there leaves with a
+/// teammate (CR 810.8a).
 ///
 /// Called before the departure is applied. A concession in the sideboarding window takes the
 /// same route as one in a game, but the game it would be recorded in is over (CR 104.1).
@@ -53,7 +54,7 @@ pub(super) fn record_departure(
         .map(|(player, reasons)| DepartedPlayer {
             player: *player,
             reasons: reasons.clone(),
-            with_teammate: !losses.contains_key(player),
+            with_teammate: losses.get(player).is_none_or(BTreeSet::is_empty),
             place: (!can_still_win(player)).then_some(place),
             life: recorded_life(state, *player),
         })
@@ -238,8 +239,9 @@ fn standings(
             .iter()
             .any(|seat| seat.id == *player && !seat.is_eliminated)
     };
-    // CR 104.2c: a side stands or falls together, so a member who left earlier did as well as
-    // the rest of their side, whether it won, drew or lost. It is out with its last member.
+    // CR 104.2c + CR 104.3g + CR 104.4d: a side stands or falls together, so a member who left
+    // earlier did as well as the rest of their side, whether it won, drew or lost. It is out
+    // with its last member.
     let finish_of = |player: PlayerId| {
         let side = topology::winning_side(state, player);
         let last_out = side
@@ -352,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn a_departure_before_the_first_turn_has_no_turn() {
+    fn a_departure_before_the_starting_player_is_known_has_no_turn() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
         state.turn_number = 0;
         let _ = concede(&mut state, P1, &mut Vec::new());

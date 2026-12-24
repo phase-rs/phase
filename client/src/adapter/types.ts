@@ -5119,7 +5119,8 @@ export type StackRunPause = "FullControl";
 
 /** Who left at the same moment. */
 export interface GameDeparture {
-  /** `turn_number` when it happened; `null` before the first turn. */
+  /** `turn_number` when it happened: 1 during the mulligans, `null` until the starting player
+   *  is known. */
   turn: number | null;
   players: DepartedPlayer[];
 }
@@ -5151,7 +5152,7 @@ export interface FinishedGame {
   game_number: number;
   /** The whole winning side; empty is a draw. */
   winners: PlayerId[];
-  /** `turn_number` when the game ended; `null` before the first turn. */
+  /** `turn_number` when the game ended, as in `GameDeparture`. */
   turn: number | null;
   departures: GameDeparture[];
   /** In display order. */

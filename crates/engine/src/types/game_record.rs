@@ -24,7 +24,7 @@ pub struct GameRecord {
 /// CR 104.3 + CR 800.4a: the players who left the game at the same moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameDeparture {
-    /// The turn it happened on; `None` before the first turn.
+    /// The turn it happened on: 1 during the mulligans, `None` until the starting player is known.
     pub turn: Option<u32>,
     pub players: Vec<DepartedPlayer>,
 }
@@ -53,7 +53,7 @@ pub struct FinishedGame {
     pub game_number: u8,
     /// CR 104.2c: the whole winning side, including members who left earlier. Empty is a draw.
     pub winners: Vec<PlayerId>,
-    /// The turn the game ended on; `None` before the first turn.
+    /// The turn the game ended on, numbered like [`GameDeparture::turn`].
     pub turn: Option<u32>,
     pub departures: Vec<GameDeparture>,
     /// Best place first, then seat order.
