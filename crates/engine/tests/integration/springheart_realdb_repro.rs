@@ -10,7 +10,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCondition, ContinuousModification, Effect, EffectOutcomeSignal, ResolvedAbility,
-    TargetFilter,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::{CoreType, Supertype};
@@ -2715,7 +2715,8 @@ fn assert_departed_copy_refused(save: Value) {
     }
 }
 
-/// Passes until the stack is empty, accepting every optional effect.
+/// Passes until the stack is empty, accepting every optional effect and
+/// choosing the first offered cards.
 fn settle_accepting(runner: &mut GameRunner) {
     for _ in 0..32 {
         let state = runner.state();
@@ -2725,6 +2726,9 @@ fn settle_accepting(runner: &mut GameRunner) {
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: true }
             }
+            WaitingFor::ChooseFromZoneChoice { cards, count, .. } => GameAction::SelectCards {
+                cards: cards.iter().take(*count).copied().collect(),
+            },
             other => panic!("unexpected prompt: {other:?}"),
         };
         runner.act(action).expect("legal action");
@@ -3019,4 +3023,234 @@ fn flood_of_mars_v0149_save_after_its_token_is_destroyed_still_copies_it() {
             expected
         );
     }
+}
+
+/// P0 and P1 hold the named cards on the battlefield and in hand, in argument
+/// order, over libraries of three Islands each.
+fn real_board(
+    p0: &[&str],
+    p0_hand: &[&str],
+    p1: &[&str],
+    p1_hand: &[&str],
+) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut ids = Vec::new();
+    for (player, zone, names) in [
+        (P0, Zone::Battlefield, p0),
+        (P0, Zone::Hand, p0_hand),
+        (P1, Zone::Battlefield, p1),
+        (P1, Zone::Hand, p1_hand),
+    ] {
+        for name in names {
+            ids.push(scenario.add_real_card(player, name, zone, db));
+        }
+    }
+    for _ in 0..3 {
+        for player in [P0, P1] {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    (runner, ids)
+}
+
+/// Activates `source`'s first ability, choosing `target` if it asks for one,
+/// and returns once it is on the stack.
+fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: Option<ObjectId>) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activation accepted");
+    for _ in 0..4 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: target.map(TargetRef::Object),
+                    })
+                    .expect("target accepted");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected activation prompt {other:?}"),
+        }
+    }
+    panic!("the activation did not reach the stack");
+}
+
+/// The save, and the save with `donor`'s departure observation empty (v0.149.0)
+/// or absent (v0.140), each load and settle to one token with `expected` faces.
+fn assert_every_projection_copies(
+    save: Value,
+    donor: ObjectIncarnationRef,
+    expected: (&str, Option<&str>),
+) {
+    let expected = (expected.0.to_owned(), expected.1.map(str::to_owned));
+    assert_eq!(token_faces(&restore_and_settle(save.clone())), expected);
+    for observation in [Some(serde_json::json!({})), None] {
+        let mut projected = save.clone();
+        set_departure_observation(&mut projected["state"], donor, observation);
+        assert_eq!(token_faces(&restore_and_settle(projected)), expected);
+    }
+}
+
+fn is_inferred_copy_of_parent(ability: &ResolvedAbility) -> bool {
+    matches!(
+        ability.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) && ability.targets.is_empty()
+}
+
+#[test]
+fn yenna_v0149_save_after_ephemerate_copies_glorious_anthem() {
+    let (mut runner, ids) = real_board(
+        &["Yenna, Redtooth Regent", "Glorious Anthem"],
+        &["Ephemerate"],
+        &[],
+        &[],
+    );
+    let (yenna, anthem, ephemerate) = (ids[0], ids[1], ids[2]);
+    let departed = current_ref(&runner, yenna);
+    fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Colorless]);
+    activate_onto_stack(&mut runner, yenna, Some(anthem));
+    fund(&mut runner, P0, &[ManaType::White]);
+    runner.cast(ephemerate).target_object(yenna).commit();
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P1);
+    let state = runner.state();
+    assert_eq!(state.objects[&yenna].zone, Zone::Battlefield);
+    assert_ne!(state.objects[&yenna].incarnation, departed.incarnation);
+    assert_eq!(state.stack.len(), 1);
+    let root = state.stack[0].ability().expect("Yenna's ability");
+    assert_eq!(root.targets, vec![TargetRef::Object(anthem)]);
+    assert!(root
+        .sub_ability
+        .as_deref()
+        .is_some_and(is_inferred_copy_of_parent));
+    let save = capture_save(&mut runner);
+    // CR 113.7a: the ability copies its target although Yenna left.
+    assert_every_projection_copies(save, departed, ("Glorious Anthem", None));
+}
+
+#[test]
+fn orvar_v0149_save_copies_the_spells_target_after_orvar_left() {
+    let (mut runner, ids) = real_board(
+        &["Orvar, the All-Form", "Grizzly Bears"],
+        &["Giant Growth"],
+        &["Scavenging Ooze"],
+        &["Murder"],
+    );
+    let (orvar, bears, growth, ooze, murder) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let departed = current_ref(&runner, orvar);
+    fund(&mut runner, P0, &[ManaType::Green]);
+    runner.cast(growth).target_object(bears).commit();
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(orvar).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Green]);
+    activate_onto_stack(&mut runner, ooze, Some(orvar));
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    assert_eq!(runner.state().objects[&orvar].zone, Zone::Exile);
+    assert_eq!(runner.state().stack.len(), 2);
+    let save = capture_save(&mut runner);
+    // CR 113.7a: the trigger copies its spell's target although Orvar left.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
+}
+
+/// P1 destroys Grizzly Bears and Mimic Vat exiles it; P0 activates the Vat,
+/// which P1 destroys and Scavenging Ooze exiles while the ability waits.
+fn mimic_vat_ability_waiting_after_the_vat_left() -> (GameRunner, ObjectIncarnationRef, ObjectId) {
+    let (mut runner, ids) = real_board(
+        &["Mimic Vat", "Grizzly Bears"],
+        &[],
+        &["Scavenging Ooze"],
+        &["Murder", "Shatter"],
+    );
+    let (vat, bears, ooze, murder, shatter) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    let departed = current_ref(&runner, vat);
+    pass_from(&mut runner, P0);
+    fund(
+        &mut runner,
+        P1,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    runner.cast(murder).target_object(bears).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    settle_accepting(&mut runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    fund(
+        &mut runner,
+        P0,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ],
+    );
+    activate_onto_stack(&mut runner, vat, None);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Colorless, ManaType::Red]);
+    runner.cast(shatter).target_object(vat).commit();
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P0);
+    fund(&mut runner, P1, &[ManaType::Green]);
+    activate_onto_stack(&mut runner, ooze, Some(vat));
+    pass_from(&mut runner, P1);
+    pass_from(&mut runner, P0);
+    assert_eq!(runner.state().objects[&vat].zone, Zone::Exile);
+    (runner, departed, bears)
+}
+
+#[test]
+fn mimic_vat_v0149_save_copies_the_chosen_card_after_the_vat_left() {
+    let (mut runner, departed, _) = mimic_vat_ability_waiting_after_the_vat_left();
+    let state = runner.state();
+    assert_eq!(state.stack.len(), 1);
+    let root = state.stack[0].ability().expect("Mimic Vat's ability");
+    assert!(matches!(root.effect, Effect::ChooseFromZone { .. }));
+    assert!(root
+        .sub_ability
+        .as_deref()
+        .is_some_and(is_inferred_copy_of_parent));
+    let save = capture_save(&mut runner);
+    // CR 608.2c: "it" is the card chosen as the ability resolves, not Mimic Vat.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
+}
+
+#[test]
+fn mimic_vat_v0149_save_at_its_choice_copies_the_chosen_card() {
+    let (mut runner, departed, bears) = mimic_vat_ability_waiting_after_the_vat_left();
+    pass_from(&mut runner, P0);
+    pass_from(&mut runner, P1);
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        &state.waiting_for,
+        WaitingFor::ChooseFromZoneChoice { cards, .. } if *cards == [bears]
+    ));
+    let continuation = state
+        .active_ability_continuation()
+        .expect("the parked copy");
+    assert!(is_inferred_copy_of_parent(&continuation.chain));
+    let save = capture_save(&mut runner);
+    // CR 608.2d: the card chosen at this prompt is what the copy names.
+    assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
 }

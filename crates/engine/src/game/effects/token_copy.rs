@@ -22,7 +22,7 @@ use crate::types::card_type::CardType;
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext, ChainStep,
     CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
     PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
     PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
@@ -40,6 +40,7 @@ use crate::types::resolved_commands::{
     ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -152,37 +153,15 @@ pub(crate) fn resolve_copy_token_specs(
     // otherwise see the owner player as a non-empty `ability.targets` and
     // fail to fall back to the source object. Resolve against an
     // object-only view so the two axes never cross-contaminate.
-    let object_only_ability;
-    let resolution_ability = if ability
-        .targets
-        .iter()
-        .any(|t| matches!(t, TargetRef::Player(_)))
-    {
-        let mut narrowed = ability.clone();
-        // An occurrence projection: object occurrences keep their pins.
-        let objects: Vec<usize> = narrowed
-            .targets
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
-            .map(|(position, _)| position)
-            .collect();
-        narrowed.project_target_occurrences(&objects);
-        object_only_ability = narrowed;
-        &object_only_ability
-    } else {
-        ability
-    };
+    let resolution_ability = object_only_view(ability);
+    let resolution_ability = resolution_ability.as_ref();
 
-    // CR 608.2h + CR 707.2: "a copy of this creature" (`SelfRef`) reads its own
-    // source through `copy_source`, which supplies the source's last-known
-    // copiable values once it has left the zone the ability identified it in.
-    // An inferred own-source "copy of it" (`ParentTarget` / `None` with no
-    // propagated targets) reads the source the same way, so a departed source
-    // still supplies its last-known copiable values (Nacatl War-Pride ruling).
-    let reads_own_source = copies_own_source(&ability.effect)
-        || (source_filter.is_none()
-            && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let reads_own_source = reads_own_copy_source(
+        state,
+        ability,
+        state.current_trigger_event.as_ref(),
+        &state.current_trigger_events,
+    );
     let attached_sources = if copies_attachment_host(&ability.effect) {
         // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
         match targeting::source_attachment_host_provenance(state, ability) {
@@ -771,14 +750,17 @@ fn unobserved_departure_faces(
 }
 
 /// CR 608.2h + CR 707.8a: a pending token copy of a permanent that left the battlefield
-/// needs both of its faces, which an older save may not have recorded.
+/// needs both of its faces, which an older save may not have recorded. `bound`
+/// is as in [`reads_unobserved_double_face`].
 pub(crate) fn lacks_departed_copy_observation(
     state: &GameState,
     ability: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
     event: Option<&GameEvent>,
+    batch: &[GameEvent],
 ) -> bool {
     lacks_attachment_host_observation(state, ability)
-        || reads_unobserved_double_face(state, ability, event)
+        || reads_unobserved_double_face(state, ability, bound, event, batch)
 }
 
 /// `CopySource::departed_attachment_host` supplements a printed front and
@@ -817,13 +799,22 @@ fn creates_copy_token(effect: &Effect) -> bool {
 /// `CopySource::last_known` reads a departed own-source or event-named donor
 /// without supplementing it, so only a verified single face is complete
 /// without an observed source.
+/// `bound` is `node` holding the targets it resolves with, `None` where an
+/// earlier instruction produces them during the resolution; the own-source
+/// donor is what the resolver binds for it.
 fn reads_unobserved_double_face(
     state: &GameState,
     node: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
     event: Option<&GameEvent>,
+    batch: &[GameEvent],
 ) -> bool {
     let own = (creates_copy_token(&node.effect)
-        && (copies_own_source(&node.effect) || may_infer_own_copy_source(&node.effect)))
+        && match bound {
+            Some(bound) => reads_own_copy_source(state, bound, event, batch),
+            // CR 608.2c: "it" names what the earlier instruction produces, not the ability's source.
+            None => copies_own_source(&node.effect),
+        })
     .then(|| captured_own_source(node))
     .flatten();
     let named = match (&node.effect, event) {
@@ -859,10 +850,17 @@ fn reads_unobserved_double_face(
                             )
                     })
             });
+    let parent = bound.unwrap_or(node);
     unobserved
-        || node
-            .child_links()
-            .any(|(_, child)| reads_unobserved_double_face(state, child, event))
+        || node.child_links().any(|(step, child)| {
+            let handed = match step {
+                ChainStep::SubAbility => super::stack_reach::handed_child(parent, child),
+                ChainStep::ElseAbility | ChainStep::CoinFlipBranch { .. } => {
+                    Some(Cow::Borrowed(child))
+                }
+            };
+            reads_unobserved_double_face(state, child, handed.as_deref(), event, batch)
+        })
 }
 
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
@@ -1162,6 +1160,46 @@ fn scratch_face_object() -> GameObject {
         String::new(),
         Zone::Battlefield,
     )
+}
+
+/// CR 109.4 + CR 115.1: `ability` without its player targets, the view the copy
+/// source axis reads.
+fn object_only_view(ability: &ResolvedAbility) -> Cow<'_, ResolvedAbility> {
+    if !ability
+        .targets
+        .iter()
+        .any(|t| matches!(t, TargetRef::Player(_)))
+    {
+        return Cow::Borrowed(ability);
+    }
+    let mut narrowed = ability.clone();
+    // An occurrence projection: object occurrences keep their pins.
+    let objects: Vec<usize> = narrowed
+        .targets
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
+        .map(|(position, _)| position)
+        .collect();
+    narrowed.project_target_occurrences(&objects);
+    Cow::Owned(narrowed)
+}
+
+/// CR 608.2h + CR 707.2: whether the copy instruction `ability`, holding the
+/// targets it resolves with under trigger `event` and `batch`, reads its
+/// ability's own source (Nacatl War-Pride ruling).
+fn reads_own_copy_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    copies_own_source(&ability.effect)
+        || matches!(
+            &ability.effect,
+            Effect::CopyTokenOf { target, source_filter: None, .. }
+                if targeting::infers_own_source(state, &object_only_view(ability), target, event, batch)
+        )
 }
 
 /// CR 707.2: whether `effect` copies its ability's own source: "a copy of

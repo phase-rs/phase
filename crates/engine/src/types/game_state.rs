@@ -43805,20 +43805,30 @@ fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedR
 
     const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
 
-    let incomplete = |ability: &ResolvedAbility, event: Option<&GameEvent>| {
-        lacks_departed_copy_observation(state, ability, event)
+    let incomplete = |ability: &ResolvedAbility,
+                      bound: Option<&ResolvedAbility>,
+                      event: Option<&GameEvent>,
+                      batch: &[GameEvent]| {
+        lacks_departed_copy_observation(state, ability, bound, event, batch)
     };
     let stack = state.stack.iter().filter_map(|entry| {
         let event = match &entry.kind {
             StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
             _ => None,
         };
-        entry.ability().map(|ability| (ability, event))
+        let batch = state
+            .stack_trigger_event_batches
+            .get(&entry.id)
+            .map_or(&[][..], Vec::as_slice);
+        entry.ability().map(|ability| (ability, event, batch))
     });
-    let pending = state
-        .pending_trigger
-        .iter()
-        .map(|trigger| (trigger.ability.as_ref(), trigger.trigger_event.as_ref()));
+    let pending = state.pending_trigger.iter().map(|trigger| {
+        (
+            trigger.ability.as_ref(),
+            trigger.trigger_event.as_ref(),
+            state.pending_trigger_event_batch.as_slice(),
+        )
+    });
     let queued = state
         .deferred_triggers
         .iter()
@@ -43833,12 +43843,13 @@ fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedR
             (
                 trigger.pending.ability.as_ref(),
                 trigger.pending.trigger_event.as_ref(),
+                trigger.trigger_events.as_slice(),
             )
         });
     if stack
         .chain(pending)
         .chain(queued)
-        .any(|(ability, event)| incomplete(ability, event))
+        .any(|(ability, event, batch)| incomplete(ability, Some(ability), event, batch))
     {
         return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
     }
@@ -43846,16 +43857,32 @@ fn refuse_incomplete_departed_copies(state: &GameState) -> Result<(), PersistedR
     // The resolving entry is the origin. A suspended instruction owns the
     // remaining work. A parked CopyTokenSpec already contains the donor data.
     let current_event = state.current_trigger_event.as_ref();
+    let current_events = state.current_trigger_events.as_slice();
+    // CR 608.2d: the zone choice made while applying the effect becomes the active
+    // continuation's targets, so that chain holds none of its own yet.
+    let awaiting_targets = match &state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            reciprocal_role: None,
+            ..
+        } => state
+            .active_ability_continuation()
+            .map(|continuation| continuation.chain.as_ref()),
+        _ => None,
+    };
     visit_suspended_chains(state, &mut |instruction, event| {
-        let event = match event {
-            SuspendedChainEvent::Ambient | SuspendedChainEvent::AmbientEventOnly => current_event,
-            SuspendedChainEvent::Bound(event)
-            | SuspendedChainEvent::Captured(event, _)
-            | SuspendedChainEvent::Unplaced(event, _) => event,
-            SuspendedChainEvent::Context(context) => context.event.as_ref(),
-            SuspendedChainEvent::Announcement => None,
+        let (event, batch) = match event {
+            SuspendedChainEvent::Ambient => (current_event, current_events),
+            SuspendedChainEvent::AmbientEventOnly => (current_event, &[][..]),
+            SuspendedChainEvent::Bound(event) => (event, &[][..]),
+            SuspendedChainEvent::Captured(event, events)
+            | SuspendedChainEvent::Unplaced(event, events) => (event, events),
+            SuspendedChainEvent::Context(context) => (context.event.as_ref(), &context.events[..]),
+            SuspendedChainEvent::Announcement => (None, &[][..]),
         };
-        if incomplete(instruction.ability(), event) {
+        let ability = instruction.ability();
+        let bound = (!awaiting_targets.is_some_and(|chain| std::ptr::eq(chain, ability)))
+            .then_some(ability);
+        if incomplete(ability, bound, event, batch) {
             return Err(REASON.to_owned());
         }
         Ok(())
