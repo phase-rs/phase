@@ -266,7 +266,9 @@ function MultiplayerPageContent({
 
   const joinDraft = useMultiplayerDraftStore((s) => s.joinDraft);
 
-  const [activeDeckName, setActiveDeckName] = useState<string | null>(null);
+  const [activeDeckName, setActiveDeckName] = useState<string | null>(() =>
+    typeof localStorage === "undefined" ? null : localStorage.getItem(ACTIVE_DECK_KEY),
+  );
   const [showSettings, setShowSettings] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   // Host settings from a Discord host link, applied to HostSetup at mount.
@@ -333,10 +335,6 @@ function MultiplayerPageContent({
   // (no deck, no format, or not on host-setup). Evaluation runs through
   // the engine — the frontend never decides legality itself.
   const [liveCheck, setLiveCheck] = useState<LiveCheck>({ status: "idle" });
-
-  useEffect(() => {
-    setActiveDeckName(localStorage.getItem(ACTIVE_DECK_KEY));
-  }, []);
 
   useEffect(() => {
     const state = location.state as {
@@ -877,7 +875,7 @@ function MultiplayerPageContent({
       setDeckSelectReturn("lobby");
       setView("deck-select");
     },
-    [activeDeckName, executeAction],
+    [activeDeckName, executeAction, setView],
   );
 
   // Host side of a queue match: the older queued player auto-hosts a normal
