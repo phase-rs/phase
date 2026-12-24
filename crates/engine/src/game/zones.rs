@@ -8,7 +8,7 @@ use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
-    BattlefieldEntryRecord, ClosedInstruction, DepartureAttachmentSnapshot,
+    BattlefieldEntryRecord, CardIdentityRules, ClosedInstruction, DepartureAttachmentSnapshot,
     DepartureCombatSnapshot, DepartureCopyObservation, FaceState, GameState, InstructionLead,
     InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
     ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus, ZoneChangeRecord,
@@ -632,6 +632,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
     // Immortal / Skullbriar keep their counters on a move to any zone outside
     // their `excluded_zones`; every other object follows the CR 122.2 default.
     let preserve_counters = counters_persist_on_move(state, object_id, to);
+    let rules = state.card_identity_rules;
 
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
@@ -690,10 +691,13 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // face-down spell leaving the stack for a zone other than the battlefield,
         // is revealed to all players. Restore its stored identity so public zones
         // show the real card instead of a face-down 2/2 shell.
-        if obj_mut.face_down
-            && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield))
+        let face_down_component =
+            rules == CardIdentityRules::Kept && obj_mut.is_face_down_component();
+        if (from == Zone::Battlefield && (obj_mut.face_down || face_down_component))
+            || (from == Zone::Stack && to != Zone::Battlefield && obj_mut.face_down)
         {
             obj_mut.face_down = false;
+            obj_mut.forget_face_down_marks();
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
             }
@@ -4893,7 +4897,8 @@ pub fn apply_resolved_zone_record_edit(
 
 /// CR 707.10 + CR 707.12 + CR 722.3c: records-then-applies the birth of `body`,
 /// a copy its writer built on the stack or in exile with a freshly drawn id.
-pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, body: GameObject) {
+pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, mut body: GameObject) {
+    body.reset_copied_keyword_origins();
     let command = ResolvedCopyCreationCommand {
         resulting_next_object_id: body.id.0 + 1,
         body: Box::new(body),

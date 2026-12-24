@@ -1,7 +1,9 @@
-import { act, cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KeywordStrip } from "../KeywordStrip";
+import { PermanentCard } from "../PermanentCard.tsx";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { carryPictures, touchOrigin } from "../seatActivation.ts";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
@@ -11,7 +13,8 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction";
 import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
-import type { Phase } from "../../../adapter/types.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
+import type { Keyword, Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -22,7 +25,9 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
  * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
  * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
  */
-function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string }) {
+function Seat({ strayLand, enabled = true, mounted = true, surface = "0", children, landChildren }: {
+  strayLand: boolean; enabled?: boolean; mounted?: boolean; surface?: string; children?: ReactNode; landChildren?: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, enabled, "1,2");
   // A seat with no game yet renders nothing under the hook.
@@ -31,10 +36,12 @@ function Seat({ strayLand, enabled = true, mounted = true, surface = "0" }: { st
     <div data-play-surface={surface} data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
-          <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
+          <div data-permanent-card="1" data-rect="0,0,50,50">
+            {children ?? <button type="button">Grizzly Bears</button>}
+          </div>
         </div>
         <div data-battlefield-row="lands" data-rect="0,100,200,100">
-          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"} />
+          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"}>{landChildren}</div>
         </div>
       </div>
     </div>
@@ -239,6 +246,64 @@ describe("useFitSeatZoom", () => {
     } finally {
       usePreferencesStore.setState({ collapseLands });
       useGameStore.setState(original, true);
+    }
+  });
+
+  it("keeps the paint of a counted card and its markers without copying lookup attributes", async () => {
+    function CountedCardSeat() {
+      const ref = useRef<HTMLDivElement>(null);
+      useFitSeatZoom(ref, true, "1,2");
+      return (
+        <div data-rect="0,0,200,200">
+          <div ref={ref}>
+            <div data-battlefield-row="creatures" data-rect="0,0,200,100">
+              <PermanentCard objectId={1} countBadge={{ kind: "pile", value: 5 }} />
+            </div>
+            <div data-battlefield-row="lands" data-rect="0,100,200,100">
+              <div data-permanent-card="2" data-rect="180,100,50,50" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const { gameState: previousGameState } = useGameStore.getState();
+    const { battlefieldCardDisplay, showKeywordStrip } = usePreferencesStore.getState();
+    const keywords: Keyword[] = ["Flying", "FirstStrike", "Vigilance", "Trample"];
+    const creature = gameObjectFactory.creature().named("Serra Angel").onBattlefield().ownedBy(1).withId(1).build();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", showKeywordStrip: true });
+    useGameStore.setState({ gameState: {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(creature).priority(0).build(),
+      derived: {
+        ...buildKeywordViews({ 1: keywords.map((keyword) => ({
+          keyword, origin: keyword === "Flying" || keyword === "Vigilance"
+            ? { kind: "printed" } : { kind: "granted", source_name: "Akroma's Memorial" },
+        })) }),
+        battlefield_statuses: { 1: [{ kind: "ring_bearer" }] },
+      },
+    } });
+    const { container, unmount } = render(<CountedCardSeat />);
+    try {
+      await pass(5000);
+      // Simulate the result of the live Ring-bearer fit measurement; this DOM has no text layout.
+      container.querySelector(".permanent-status-ring")!.setAttribute("data-status-fit", "mark");
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+
+      const copy = container.querySelector("[data-seat-hold]")!;
+      const face = copy.querySelector(".permanent-count-slot > .permanent-card-face.permanent-card-counted")!;
+      expect(face.querySelector(".permanent-pt-anchor")).not.toBeNull();
+      const strip = face.querySelector(".counted-keyword-strip > .permanent-keyword-trigger")!;
+      expect(strip.querySelector('[data-keyword-min-cells="3"]')).toHaveAttribute("aria-label", "First Strike");
+      for (const cap of [1, 2, 3]) expect(strip.querySelector(`.permanent-keyword-overflow-${cap}`)).toHaveTextContent(`+${5 - cap}`);
+      expect(face.querySelector('.permanent-status-lane[data-status-display="art_crop"] .permanent-status-ring[data-status-fit="mark"]')).toHaveTextContent("Ring-bearer");
+      expect(face.nextElementSibling).toHaveClass("permanent-count-badge", "permanent-count-pile");
+      expect(face.nextElementSibling).toHaveTextContent("×5");
+      expect(copy.querySelector("[data-permanent-card], [data-permanent-count-anchor], [data-permanent-count], [data-permanent-pt], [data-keyword-badge], [data-keyword-overflow], [data-status-badge], [data-permanent-status]")).toBeNull();
+    } finally {
+      unmount();
+      usePreferencesStore.setState({ battlefieldCardDisplay, showKeywordStrip });
+      useGameStore.setState({ gameState: previousGameState });
     }
   });
 
@@ -521,6 +586,90 @@ describe("useFitSeatZoom", () => {
     expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
+
+  it.each([
+    { target: "the same marker", selector: '[data-battlefield-row="creatures"] button', staysOpen: true },
+    { target: "the same marker with the list opened after the copy", selector: '[data-battlefield-row="creatures"] button', staysOpen: true, openAfterCopy: true },
+    { target: "another card's marker with the same name", selector: '[data-battlefield-row="lands"] button' },
+    { target: "outside the marker", selector: '[data-battlefield-row="lands"]' },
+    { target: "outside the marker with replay refused", selector: '[data-battlefield-row="lands"]', refused: true },
+  ])("dismisses the pinned list at the right time for a still-copy press on $target", async ({ selector, staysOpen, refused, openAfterCopy }) => {
+    const name = "Keywords of Feasting Hobbit";
+    const marker = <KeywordStrip cardName="Feasting Hobbit" badgeSize="16px" keywords={[
+      { keyword: { Devour: { n: 3, quality: { Subtype: "Food" } } }, origin: { kind: "printed" } },
+    ]} />;
+    const { container, getByTestId } = render(
+      <Seat strayLand landChildren={marker}>{marker}</Seat>,
+    );
+    await pass(5000);
+    const content = getByTestId("content");
+    const trigger = content.querySelector("button")!;
+    if (!openAfterCopy) fireEvent.click(trigger);
+    content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    if (openAfterCopy) fireEvent.click(trigger);
+    const list = screen.getByRole("dialog", { name });
+    expect(list).toBeVisible();
+
+    const picture = hold.querySelector(selector)!;
+    const live = refused ? trigger : content.querySelector(selector)!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : picture));
+    const replayed = vi.fn();
+    content.addEventListener("pointerdown", replayed, { capture: true });
+
+    const pointer = { pointerId: 61, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+    fireEvent.pointerDown(picture, pointer);
+    if (staysOpen) expect(list).toBeVisible();
+    else expect(list).not.toBeInTheDocument();
+    fireEvent.pointerUp(picture, pointer);
+    fireEvent.click(picture, { detail: 1, clientX: 5, clientY: 5 });
+    await pass(60);
+
+    expect(replayed).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(list).not.toBeInTheDocument();
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
+  it.each([
+    { initial: "closed", pointerType: "touch" },
+    { initial: "mouse-hovered", pointerType: "touch" },
+    { initial: "keyboard-focused", pointerType: "touch" },
+    { initial: "pinned", pointerType: "touch" },
+    { initial: "closed", pointerType: "pen" },
+  ])(
+    "preserves a $initial marker list when a still-copy $pointerType press is cancelled",
+    async ({ initial, pointerType }) => {
+      const { container } = render(
+        <Seat strayLand>
+          <KeywordStrip cardName="Serra Angel" badgeSize="16px" keywords={[
+            { keyword: "Flying", origin: { kind: "printed" } },
+          ]} />
+        </Seat>,
+      );
+      await pass(5000);
+      const live = screen.getByRole("button", { name: "Keywords of Serra Angel" });
+      if (initial === "mouse-hovered") fireEvent.pointerEnter(live, { pointerType: "mouse" });
+      if (initial === "keyboard-focused") act(() => live.focus());
+      if (initial === "pinned") fireEvent.click(live);
+      const expanded = initial === "closed" ? "false" : "true";
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const picture = container.querySelector("[data-seat-hold] button")!;
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(live);
+      const cancelled = vi.fn();
+      live.addEventListener("pointercancel", cancelled);
+      const pointer = { pointerId: 62, pointerType, isPrimary: true, button: 0, clientX: 5, clientY: 5 };
+      fireEvent.pointerDown(picture, pointer);
+      await pass(60);
+      expect(live).toHaveFocus();
+      fireEvent.pointerCancel(picture, pointer);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(live).toHaveAttribute("aria-expanded", expanded);
+    },
+  );
 
   it.each(["normal", "refused"] as const)(
     "gives an inner element of a replayed picture press one down and one end on a %s lift",

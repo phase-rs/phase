@@ -3038,6 +3038,7 @@ impl FiringGroup {
             object_id,
             counter_type,
             instruction_lead,
+            zone,
             ..
         }) = group.events.first().cloned()
         {
@@ -3046,6 +3047,7 @@ impl FiringGroup {
                 counter_type,
                 count: total,
                 instruction_lead,
+                zone,
                 battlefield_incarnation: DisplayOnly::new(agreed),
             }];
         }
@@ -6303,12 +6305,14 @@ impl DepartureWindowObserver {
                     counter_type,
                     count,
                     instruction_lead: Some(lead),
+                    zone,
                     battlefield_incarnation,
                 } => GameEvent::CounterRemoved {
                     object_id: *object_id,
                     counter_type: counter_type.clone(),
                     count: *count,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                     battlefield_incarnation: *battlefield_incarnation,
                 },
                 GameEvent::CounterAdded {
@@ -6317,6 +6321,7 @@ impl DepartureWindowObserver {
                     count,
                     actor,
                     instruction_lead: Some(lead),
+                    zone,
                     battlefield_incarnation,
                 } => GameEvent::CounterAdded {
                     object_id: *object_id,
@@ -6324,6 +6329,7 @@ impl DepartureWindowObserver {
                     count: *count,
                     actor: *actor,
                     instruction_lead: rebased(new_idx, *orig_idx, *lead),
+                    zone: *zone,
                     battlefield_incarnation: *battlefield_incarnation,
                 },
                 other => (*other).clone(),
@@ -29161,6 +29167,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
             GameEvent::ZoneChanged {
@@ -29237,6 +29244,7 @@ pub mod tests {
             count: 1,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         }
     }
@@ -48092,6 +48100,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
             GameEvent::CounterAdded {
@@ -48100,6 +48109,7 @@ pub mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             },
         ];
@@ -62263,6 +62273,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Jhoira".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         };
         state.transient_continuous_effects.push_back(grant.clone());
@@ -63365,6 +63376,7 @@ pub mod tests {
             granting_object: None,
             duration_event_source: None,
             source_name: "Keyword Granter".to_string(),
+            public_source_name: Default::default(),
             bound_actor: None,
         }
     }
@@ -63488,6 +63500,7 @@ pub mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: "Grant source".to_string(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
 
@@ -63637,6 +63650,7 @@ pub mod tests {
                     granting_object: None,
                     duration_event_source: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 },
             );

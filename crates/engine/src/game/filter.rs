@@ -5308,8 +5308,9 @@ pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
 /// the type reading alone cannot exclude a card in another zone, since a
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
-/// replacements) and `trigger_matchers::match_becomes_target` (Horobi,
-/// Death's Wail's "Whenever a creature becomes the target...").
+/// replacements), `trigger_matchers::counter_event_subject_matches` (counter
+/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }
@@ -11140,6 +11141,9 @@ fn spell_object_matches_filter_inner_unchecked(
                 }
             }
 
+            // CR 400.1 as modified by a shared-zone format: the card is judged where it's cast
+            // from. A spell from outside the game fails the zone property that would license it.
+            let licensed = resident_zone(properties, zone, ControllerLookup::LiveOnly);
             // CR 205.1: type-filter conjunction. An EMPTY list is an empty conjunction
             // — "no type-line constraint", not "matches nothing" — and the
             // `controller` / `properties` checks carry the restriction instead. See
@@ -11148,7 +11152,14 @@ fn spell_object_matches_filter_inner_unchecked(
             type_filters.iter().all(|type_filter| {
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties.iter().all(|prop| {
-                spell_object_matches_property(record, zone, prop, all_creature_types, context)
+                spell_object_matches_property(
+                    record,
+                    zone,
+                    licensed,
+                    prop,
+                    all_creature_types,
+                    context,
+                )
             })
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
@@ -11427,9 +11438,12 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
     }
 }
 
+/// `licensed` answers a top-level `Owned` as in [`zone_axis_admits`]; a nested property gets
+/// `None`, so it keeps a single comparison.
 fn spell_object_matches_property(
     record: &SpellCastRecord,
     zone: Zone,
+    licensed: Option<Zone>,
     prop: &FilterProp,
     all_creature_types: &[String],
     context: Option<SpellFilterContext<'_>>,
@@ -11490,10 +11504,10 @@ fn spell_object_matches_property(
         // CR 601.2a + CR 400.11: Recurse through this cast-origin evaluator so
         // `Not(InZone(Hand))` also admits casts from outside the game.
         FilterProp::Not { prop: inner } => {
-            !spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            !spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
         }
         FilterProp::AnyOf { props } => props.iter().any(|inner| {
-            spell_object_matches_property(record, zone, inner, all_creature_types, context)
+            spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
         }),
         FilterProp::Cmc { comparator, value } => {
             let threshold = match value {
@@ -11650,8 +11664,17 @@ fn spell_object_matches_property(
                             source_context_from_spell_filter(ctx)
                         }
                     };
-                    owned_axis_admits(ctx.state, &source, controller, spell.owner)
+                    zone_axis_admits(ctx.state, licensed, spell.owner, |owner| {
+                        owned_axis_admits(ctx.state, &source, controller, owner)
+                    })
                 })
+        }),
+        // CR 108.2 + CR 707.12: a cast copy of a card is a spell but not a card. The record keeps
+        // no copy bit, so read the live object; history records still fail closed.
+        FilterProp::RepresentedByCard => context.is_some_and(|ctx| {
+            ctx.spell_object_id
+                .and_then(|id| ctx.state.objects.get(&id))
+                .is_some_and(|spell| spell.is_represented_by_a_card())
         }),
         _ => spell_record_matches_property(record, prop),
     }
@@ -27485,6 +27508,51 @@ mod tests {
         }
     }
 
+    /// CR 108.2 + CR 707.12: only a live spell can tell a card from a cast copy of one.
+    #[test]
+    fn spell_object_filter_reads_card_representation_only_with_context() {
+        let mut state = setup();
+        let you = PlayerId(0);
+        let source = add_creature(&mut state, you, "Teferi, Mage of Zhalfir");
+        let id = create_object(
+            &mut state,
+            CardId(306),
+            you,
+            "Grizzly Bears".to_owned(),
+            Zone::Exile,
+        );
+        let spell = state.objects.get_mut(&id).unwrap();
+        spell.card_types.core_types.push(CoreType::Creature);
+        let filter = TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::RepresentedByCard]),
+        );
+        for (is_copy, expected) in [(false, true), (true, false)] {
+            state.objects.get_mut(&id).unwrap().is_copy = is_copy;
+            let spell = &state.objects[&id];
+            assert_eq!(
+                spell_object_matches_filter_from_state(
+                    &state,
+                    spell,
+                    Zone::Exile,
+                    you,
+                    &filter,
+                    source,
+                    &[],
+                ),
+                expected,
+                "is_copy: {is_copy}"
+            );
+            assert!(!spell_object_matches_filter_from(
+                spell,
+                Zone::Exile,
+                you,
+                &filter,
+                you,
+                &[],
+            ));
+        }
+    }
+
     fn add_battlefield_creature_with_cmc(
         state: &mut GameState,
         owner: PlayerId,
@@ -33051,6 +33119,64 @@ mod dandan_axis_collapse_tests {
                 }],
             );
             assert_eq!(admitted(&state, id, &any_zone), BOTH);
+        }
+    }
+
+    /// The spell matcher reads the pile a card is cast from as the object matcher does.
+    #[test]
+    fn a_spell_filter_naming_the_shared_zone_admits_every_seat() {
+        let mut state = dandan();
+        let sources = [P0, P1].map(|seat| {
+            create_object(
+                &mut state,
+                CardId(2),
+                seat,
+                "Teferi".into(),
+                Zone::Battlefield,
+            )
+        });
+        for zone in [Zone::Graveyard, Zone::Library] {
+            let id = creature(&mut state, zone);
+            // Which seat's source admits P0's card, cast from `zone` by P1.
+            let admitted = |state: &GameState, properties: Vec<FilterProp>| {
+                let filter = typed(None, properties);
+                sources.map(|source| {
+                    let spell = &state.objects[&id];
+                    spell_object_matches_filter_from_state(
+                        state,
+                        spell,
+                        zone,
+                        P1,
+                        &filter,
+                        source,
+                        &[],
+                    )
+                })
+            };
+            let named = vec![owned(ControllerRef::You), in_zone(zone)];
+            assert_eq!(admitted(&state, named.clone()), BOTH);
+            assert_eq!(
+                admitted(&state, vec![owned(ControllerRef::You)]),
+                OWNER_ONLY,
+                "the zone alone is no licence"
+            );
+            let nested = vec![
+                in_zone(zone),
+                FilterProp::Not {
+                    prop: Box::new(owned(ControllerRef::You)),
+                },
+            ];
+            assert_eq!(
+                admitted(&state, nested),
+                OPPONENT_ONLY,
+                "a nested Owned stays a single comparison"
+            );
+            state.objects.get_mut(&id).unwrap().created_outside_game = true;
+            assert_eq!(
+                admitted(&state, named),
+                [false, false],
+                "a spell from outside the game has no origin zone"
+            );
         }
     }
 

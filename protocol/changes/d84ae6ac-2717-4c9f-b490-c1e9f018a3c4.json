@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews replaces battlefield_keyword_badges, temporary_cant_be_blocked and cant_be_blocked with keyword_lists, keyword_markers, preview_only_keywords and battlefield_statuses. Saved games gain public_source_name on lasting effects and perpetual_keyword_origins on objects; saves without them load."
+}
