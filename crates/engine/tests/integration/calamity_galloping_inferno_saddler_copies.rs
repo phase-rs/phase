@@ -19,7 +19,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -271,12 +271,6 @@ fn pass_until_stack_empty(r: &mut GameRunner) -> Vec<GameEvent> {
     panic!("the stack did not empty");
 }
 
-fn saddled_by_creature(events: &[GameEvent], creature: ObjectId) -> bool {
-    events
-        .iter()
-        .any(|e| matches!(e, GameEvent::Saddled { creatures, .. } if creatures.contains(&creature)))
-}
-
 /// Each repetition copies the saddler chosen in it; the second choice need not
 /// repeat the first.
 #[test]
@@ -367,13 +361,15 @@ fn calamity_offers_the_payer_of_a_countered_saddle_activation() {
         .events()
         .to_vec();
     events.extend(pass_until_stack_empty(&mut r));
+    assert!(
+        events.iter().any(|e| matches!(e,
+            GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Countered }
+                if *object_id == entry)),
+        "the activation was countered"
+    );
     assert!(r.state().objects[&elves].tapped);
     assert!(r.state().stack.is_empty());
     assert!(r.state().objects[&calamity].is_saddled);
-    assert!(
-        !saddled_by_creature(&events, elves),
-        "the activation was countered"
-    );
 
     let (log, at_combat_end) = run_turn(&mut r, calamity, Picks::saddlers(vec![elves, bears]));
     assert_eq!(

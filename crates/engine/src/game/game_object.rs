@@ -5526,16 +5526,23 @@ fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
 }
 
-/// CR 400.7: a pre-incarnation save stored bare payer ids, which cannot name the payer's
-/// incarnation, so they load as no payers.
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+
+/// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
+/// is refused.
 pub(crate) fn deserialize_saddle_riders<'de, D>(
     deserializer: D,
 ) -> Result<Vec<ObjectIncarnationRef>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let mut riders = Vec::<ObjectIncarnationRef>::deserialize(deserializer)?;
-    riders.retain(|rider| rider.incarnation != crate::types::identifiers::LEGACY_INCARNATION);
+    let riders = Vec::<ObjectIncarnationRef>::deserialize(deserializer)?;
+    if riders
+        .iter()
+        .any(|rider| rider.incarnation == crate::types::identifiers::LEGACY_INCARNATION)
+    {
+        return Err(serde::de::Error::custom(LEGACY_SADDLER_ERROR));
+    }
     Ok(riders)
 }
 

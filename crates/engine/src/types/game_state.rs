@@ -27532,6 +27532,7 @@ impl GameState {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
             "pending Crew, Saddle or Station is missing its source incarnation";
+        const UNRECORDED_SADDLERS: &str = "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
 
         if self.has_unbound_legacy_turn_face_up_target() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
@@ -27560,6 +27561,26 @@ impl GameState {
                             continue;
                         }
                         "pending Equip is missing the Equipment or target creature incarnation"
+                    }
+                    KeywordAction::Saddle {
+                        source,
+                        paid_creature_ids,
+                    } if source.incarnation != LEGACY_INCARNATION => {
+                        // CR 702.171c: payers are recorded on the Mount as they are tapped, so a
+                        // pending Saddle whose same-incarnation Mount lacks one predates that record.
+                        let unrecorded = self.objects.get(&source.object_id).is_some_and(|mount| {
+                            ObjectIncarnationRef::from_object(mount) == *source
+                                && paid_creature_ids.iter().any(|payer| {
+                                    !mount
+                                        .saddled_by
+                                        .iter()
+                                        .any(|rider| rider.object_id == *payer)
+                                })
+                        });
+                        if !unrecorded {
+                            continue;
+                        }
+                        UNRECORDED_SADDLERS
                     }
                     KeywordAction::Crew { source, .. }
                     | KeywordAction::Saddle { source, .. }
@@ -75064,19 +75085,23 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         rewritten
     }
 
-    /// CR 702.171c + CR 400.7: a save written before saddle riders carried an
-    /// incarnation loads with no riders, and loop normalization runs on it.
+    /// CR 702.171c + CR 400.7: a bare saddler id is refused on both carriers.
     #[test]
-    fn a_pre_incarnation_saddle_record_loads_empty() {
+    fn a_pre_incarnation_saddler_is_refused() {
+        let refused = |error: serde_json::Error| {
+            assert!(
+                error
+                    .to_string()
+                    .contains(crate::game::game_object::LEGACY_SADDLER_ERROR),
+                "unexpected error: {error}"
+            );
+        };
+
         let state = carrier_naming(CarrierKind::SaddledBy, 5, 5);
         let mut json = serde_json::to_value(&state).expect("state serializes");
+        serde_json::from_value::<GameState>(json.clone()).expect("current save loads");
         assert_eq!(to_bare_saddle_ids(&mut json), 1);
-        let loaded: GameState = serde_json::from_value(json).expect("old save loads");
-        let _ = loaded.normalize_for_loop();
-        assert!(loaded
-            .objects
-            .values()
-            .all(|object| object.saddled_by.is_empty()));
+        refused(serde_json::from_value::<GameState>(json).expect_err("bare saddler refused"));
 
         let (state, x) = records_naming(5, &[]);
         let mut context = zone_change_record_naming(&state, x, 5)
@@ -75084,9 +75109,12 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .expect("a zone-change snapshot carries the trigger context");
         context.saddled_by = vec![ObjectIncarnationRef::of(x, 5)];
         let mut json = serde_json::to_value(&context).expect("context serializes");
+        serde_json::from_value::<TriggerSourceContext>(json.clone())
+            .expect("current context loads");
         assert_eq!(to_bare_saddle_ids(&mut json), 1);
-        let loaded: TriggerSourceContext = serde_json::from_value(json).expect("old context loads");
-        assert!(loaded.saddled_by.is_empty());
+        refused(
+            serde_json::from_value::<TriggerSourceContext>(json).expect_err("bare saddler refused"),
+        );
     }
 
     /// Row 14 — a sampled frame may be normalized again by a compare, so normalization must

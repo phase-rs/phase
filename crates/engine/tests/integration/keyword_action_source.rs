@@ -257,6 +257,7 @@ impl Activation {
             original,
         } = self.activate(name, "Grizzly Bears", response);
         let applied = matches!(response, Response::None | Response::TakeControl);
+        let paying = live_ref(&r, bears);
         if matches!(response, Response::None | Response::Flicker) {
             let raw = serde_json::to_value(r.state()).unwrap();
             let captured =
@@ -272,6 +273,25 @@ impl Activation {
                     original,
                     applied,
                 );
+
+                if matches!(self, Self::Saddle) {
+                    let mut old = wire.clone();
+                    let objects = if old.get("state").is_some() {
+                        &mut old["state"]["objects"]
+                    } else {
+                        &mut old["objects"]
+                    };
+                    let removed = objects[source.0.to_string()]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("saddled_by");
+                    if response == Response::None {
+                        assert_eq!(removed, Some(json!([paying])));
+                        assert_eq!(restore(old).unwrap_err(), UNRECORDED_SADDLERS);
+                    } else {
+                        assert_eq!(removed, None);
+                    }
+                }
 
                 let state = if wire.get("state").is_some() {
                     &mut wire["state"]
@@ -1296,8 +1316,9 @@ fn beaver_targets_payers_of_a_countered_activation_but_not_a_blinked_payer() {
     }
     assert!(r.state().stack.is_empty());
     assert!(r.state().objects[&giant].tapped);
-    assert!(!events.iter().any(|e| matches!(e,
-        GameEvent::Saddled { creatures, .. } if creatures.contains(&giant))));
+    assert!(events.iter().any(|e| matches!(e,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Countered }
+            if *object_id == second)));
 
     let bears_before = r.state().objects[&bears].incarnation;
     r.cast(ephemerate).target_object(bears).commit();
@@ -1338,8 +1359,48 @@ fn beaver_targets_payers_of_a_countered_activation_but_not_a_blinked_payer() {
     assert_eq!(plus_ones(elves), None);
 }
 
+// CR 702.171c + CR 400.7: a payer that left after paying stays recorded at its paying incarnation.
+#[test]
+fn saddle_saved_after_its_payer_blinked_restores_with_the_payer_recorded() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let beaver = s.add_real_card(P0, "Giant Beaver", Zone::Battlefield, db);
+    let giant = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let ephemerate = s.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+    s.add_basic_land(P0, ManaColor::White);
+    let mut r = s.build();
+    r.act(Activation::Saddle.action(beaver, None)).unwrap();
+    r.act(Activation::Saddle.action(beaver, Some(giant)))
+        .unwrap();
+    let entry = r.state().stack[0].id;
+    let giant_before = r.state().objects[&giant].incarnation;
+    r.cast(ephemerate).target_object(giant).commit();
+    resolve(&mut r, ephemerate, [P0, P1]);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, entry);
+    assert_eq!(r.state().objects[&giant].zone, Zone::Battlefield);
+    assert_ne!(r.state().objects[&giant].incarnation, giant_before);
+
+    let raw = serde_json::to_value(r.state()).unwrap();
+    let captured = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    for wire in [raw, captured] {
+        let mut restored = GameRunner::from_state(restore(wire).expect("current save"));
+        resolve(&mut restored, entry, [P0, P1]);
+        let mount = &restored.state().objects[&beaver];
+        assert!(mount.is_saddled);
+        assert_eq!(
+            mount.saddled_by,
+            [ObjectIncarnationRef::of(giant, giant_before)]
+        );
+    }
+}
+
 const MISSING_SOURCE: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
     "pending Crew, Saddle or Station is missing its source incarnation",
+);
+const UNRECORDED_SADDLERS: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
+    "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it",
 );
 
 fn restore(wire: Value) -> Result<engine::types::game_state::GameState, PersistedRestoreError> {
