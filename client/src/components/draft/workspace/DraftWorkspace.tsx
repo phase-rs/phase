@@ -37,6 +37,7 @@ import type { InspectedCardInfo } from "./CardInspector";
 import { CardPoolBoard, type BoardMoveProps, type CrossZoneMove } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
+import { DraftPicksSummary } from "./DraftPicksSummary";
 import { LiftedDragCard } from "./LiftedDragCard";
 import { PoolFilterChips, PoolFilters, PoolSearchInput } from "./PoolFilters";
 import {
@@ -80,7 +81,6 @@ import {
   subscribeDraftBuilderLayoutChoices,
 } from "./workspacePreferences";
 
-const DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE = 0.8;
 /** The Boards layout's Pool shows smaller cards than the full-width Deck above it. */
 const BOARDS_POOL_COLUMN_MAX_WIDTH_PX = 132;
 /** The Columns layout's Pool row shows each card at this width. */
@@ -336,7 +336,9 @@ export function DraftWorkspace({
   const [moveAnnouncement, setMoveAnnouncement] = useLiveAnnouncement();
   const [pendingMove, setPendingMove] = useState<CrossZoneMove | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
-  const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
+  // The compact list opens on the zone being filled: the Pool while drafting,
+  // the submitted Deck between games.
+  const [filter, setFilter] = useState<DraftWorkspaceFilter>(responsiveContext === "draft" ? "sideboard" : "deck");
   // Pool filters are session state: they narrow what shows and never move a card.
   // The Pool-first builder filters its Pool; the draft workspace and the
   // between-games editor filter both zones.
@@ -417,6 +419,11 @@ export function DraftWorkspace({
     ? COLUMNS_POOL_CARD_WIDTH_PX
     : stacksLayout ? STACKS_POOL_CARD_WIDTH_PX : undefined;
   const desktopDeckRail = editableBuilder && desktopWorkspace && builderLayout === "rail";
+  // Picks rest in the Pool, so the desktop draft shows the Pool as its main
+  // board, as the builder's Deck rail layout does, with the Deck beside it.
+  const desktopDraft = responsiveContext === "draft" && desktopWorkspace;
+  // Beside the Pool the Deck is a narrow scrollport as tall as the row.
+  const deckInRail = desktopDeckRail || desktopDraft;
   // The phone builder's own choice: its Pool and Deck tabs, or a Pool card grid
   // under the builder's Deck drawer.
   const phoneDrawer = responsiveContext === "builder"
@@ -467,8 +474,8 @@ export function DraftWorkspace({
     (totals, placement) => ({ ...totals, [placement.zone]: totals[placement.zone] + 1 }),
     { deck: 0, sideboard: 0 },
   );
-  // Drafting has no card-database analysis. Only that context uses the
-  // legacy preview while picks arrive. Builders display the engine snapshot.
+  // Builders display the engine snapshot of their Deck. The drafting caller
+  // passes none, so its Deck header reads the drafted copies' type lines.
   const statistics = deckAnalysis?.statistics;
   const deckTypeCounts = responsiveContext === "builder" ? {
     creatures: statistics?.type_rows.find((row) => row.core_type === "Creature")?.count,
@@ -526,9 +533,6 @@ export function DraftWorkspace({
     && responsiveLayout !== "desktop"
     && renderedView === "board";
   const showDeckContents = shouldShowDraftWorkspaceDeck(deckCollapsed, builderCompact);
-  const collapsedSideboardCardWidth = responsiveContext === "draft" && responsiveLayout === "desktop"
-    ? `clamp(${208 * DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE}px, 16vw, ${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX * DESKTOP_DRAFT_COLLAPSED_SIDEBOARD_SCALE}px)`
-    : `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`;
   const collapsedCompositionClass = phoneDraftTextLayout
     ? "flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     : builderCompact
@@ -686,7 +690,8 @@ export function DraftWorkspace({
   }, []);
 
   const portraitBuilder = editableBuilder && tabletPortraitLayout;
-  const collapsedComposition = sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout;
+  const collapsedComposition = !desktopDraft
+    && (sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout);
   // A zone can be re-sorted only from ordering controls on screen, and a
   // request lives only while the control that launched it does. A hidden phone
   // draft overlay shows none; the phone builder's list shows its active tab's.
@@ -895,7 +900,7 @@ export function DraftWorkspace({
   // rail sits beside it.
   const crossZoneDirection = columnsLayout
     ? "vertical-pool-above"
-    : editableBuilder && (builderLayout === "rail" || deckAsText) && (desktopWorkspace || landscapeBuilder)
+    : desktopDraft || (editableBuilder && (builderLayout === "rail" || deckAsText) && (desktopWorkspace || landscapeBuilder))
     ? "horizontal"
     : "vertical";
   const publishEditableBoardChange = (next: DraftWorkspaceState) => {
@@ -1023,9 +1028,9 @@ export function DraftWorkspace({
     <section
       aria-label={t("workspace.zone.deck")}
       data-zone="deck"
-      ref={desktopDeckRail ? dragController?.registerBoard("deck") : undefined}
+      ref={deckInRail ? dragController?.registerBoard("deck") : undefined}
       data-builder-deck-scroll={desktopDeckRail ? "" : undefined}
-      className={desktopDeckRail
+      className={deckInRail
         ? "min-h-40 min-w-0 flex-1 overflow-auto overscroll-contain [contain:size]"
         : boardsLayout
         ? "flex min-h-0 min-w-0 flex-[3] flex-col"
@@ -1079,16 +1084,16 @@ export function DraftWorkspace({
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
-          registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("deck")}
+          registerBoard={deckInRail ? undefined : dragController?.registerBoard("deck")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("deck")}
-          visualColumnCap={desktopDeckRail ? 3 : stacksLayout ? undefined : visualColumnCap}
+          visualColumnCap={deckInRail ? 3 : stacksLayout ? undefined : visualColumnCap}
           forceShowHeaders={phoneLayout}
           phoneToolbar={phoneLayout || tabletLayout}
           phoneLayoutDialog={phoneLayout || tabletLayout}
           // The narrow desktop rail keeps its layout controls behind one button,
           // so the empty Deck's card area stays on screen beneath them.
-          layoutControls={desktopDeckRail || stacksLayout ? "popover" : "inline"}
+          layoutControls={deckInRail || stacksLayout ? "popover" : "inline"}
           // In Stacks the board's own grouping controls are its Sort, apart
           // from the builder's Layout choice.
           layoutControlsLabel={stacksLayout ? t("workspace.layout.sort") : undefined}
@@ -1112,7 +1117,7 @@ export function DraftWorkspace({
           }}
           touchDragEnabled={touchDragEnabled}
           touchScrollEnabled={builderPhoneLayout || tabletLayout}
-          desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail && !stacksLayout}
+          desktopCardAreaMinHeight={desktopWorkspace && !deckInRail && !stacksLayout}
           cardAreaScroll={deckOwnsHeader}
           liftedSource={liftedSource}
           dropPlaceholder={zoneDropPlaceholder("deck")}
@@ -1204,9 +1209,10 @@ export function DraftWorkspace({
       )}
     </section>
   );
-  // In the rail layout the Pool fills the shared row without sizing it from the
+  // In the builder's rail layout the Pool fills the shared row without sizing it from the
   // full card list; in the Boards layout it shares the height below the Deck;
-  // in the Columns layout it is one row of cards as tall as a card.
+  // in the Columns layout it is one row of cards as tall as a card. While
+  // drafting it is as tall as its cards, and the Deck beside it scrolls.
   const poolSection = (
     <section
       aria-label={t("workspace.zone.sideboard")}
@@ -1243,7 +1249,8 @@ export function DraftWorkspace({
           {!inspectorLayout && filterControl("board:sideboard")}
           {poolTrayToggle}
         </>}
-        toolbarPanel={poolFiltersPanel}
+        // Outside the editable builder the filters narrow both zones and show above them.
+        toolbarPanel={editableBuilder ? poolFiltersPanel : undefined}
         zone="sideboard"
         pool={pool}
         poolGroups={poolGroups}
@@ -1268,7 +1275,8 @@ export function DraftWorkspace({
         maxColumnWidthPx={boardsLayout ? BOARDS_POOL_COLUMN_MAX_WIDTH_PX : undefined}
         cardAreaScroll={boardsLayout || deckAsText}
         stripCardWidthPx={poolStripCardWidth}
-        layoutControls={stacksLayout ? "popover" : "inline"}
+        // The drafting Pool shares the screen with the pack, so its toolbar keeps to one line.
+        layoutControls={stacksLayout || desktopDraft ? "popover" : "inline"}
         layoutControlsLabel={stacksLayout ? t("workspace.layout.sort") : undefined}
         density={stacksLayout ? "dense" : "comfortable"}
         hideColumnHeaders={stacksLayout}
@@ -1612,11 +1620,22 @@ export function DraftWorkspace({
       </div>
       <fieldset disabled={interactionLocked} className="contents">
         {editableBuilder ? (phoneLayout ? editablePhone : editableBoards)
-          : collapsedComposition ? (
+          : desktopDraft ? (
+          <div
+            data-workspace-composition="pool-first"
+            className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3"
+          >
+            {poolSection}
+            <div data-draft-deck-rail className="flex min-w-0 flex-col gap-2">
+              <DraftPicksSummary pool={pool} colorCounts={poolGroups.color_counts} />
+              {deck}
+            </div>
+          </div>
+        ) : collapsedComposition ? (
           <div
             data-workspace-composition="collapsed"
             style={{
-              "--collapsed-sideboard-card-width": collapsedSideboardCardWidth,
+              "--collapsed-sideboard-card-width": `${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX}px`,
             } as CSSProperties}
             className={collapsedCompositionClass}
           >
