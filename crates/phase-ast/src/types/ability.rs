@@ -6288,9 +6288,9 @@ impl ManaSpendPermission {
 /// are granted distinct permissions tied to different players:
 /// - `ObjectOwner` — Suspend Aggression: "its owner may play it". Each object
 ///   in the tracked set is granted to its own owner (CR 108.3).
-/// - `ParentTargetController` — Expedited Inheritance: "its controller may
-///   exile [N] ... They may play those cards". The grant is tied to the
-///   parent effect's player target rather than the triggered-ability controller.
+/// - `ParentTargetController` — "they may play those cards". The grant is
+///   tied to the parent effect's player target rather than the
+///   triggered-ability controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PermissionGrantee {
@@ -28610,7 +28610,7 @@ pub enum Effect {
         /// resolution. Defaults to `AbilityController` for every pre-existing
         /// parse site. `ObjectOwner` powers per-object iteration grants
         /// (Suspend Aggression). `ParentTargetController` binds to the parent
-        /// effect's player target (Expedited Inheritance).
+        /// effect's player target.
         #[serde(default, skip_serializing_if = "is_default_grantee")]
         grantee: PermissionGrantee,
     },
