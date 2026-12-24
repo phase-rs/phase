@@ -238,6 +238,11 @@ export function keywordIcon(keyword: Keyword): KeywordIconSpec {
     : KEYWORD_ICONS.Unknown;
 }
 
+/** Table lookup that ignores inherited keys such as "constructor". */
+function own<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
 const QUALITY_COLOR: Record<string, KeywordQuality> = {
   white: "White",
   blue: "Blue",
@@ -287,10 +292,10 @@ const NON_CREATURE_TYPE_WORDS: Readonly<Record<string, true>> = {
 };
 
 function cardTypeWord(word: string): KeywordQuality | undefined {
-  const direct = QUALITY_CARD_TYPE[word];
+  const direct = own(QUALITY_CARD_TYPE, word);
   if (direct) return direct;
-  if (word.endsWith(" spells")) return QUALITY_CARD_TYPE[word.slice(0, -7)];
-  if (word.endsWith(" spell")) return QUALITY_CARD_TYPE[word.slice(0, -6)];
+  if (word.endsWith(" spells")) return own(QUALITY_CARD_TYPE, word.slice(0, -7));
+  if (word.endsWith(" spell")) return own(QUALITY_CARD_TYPE, word.slice(0, -6));
   return undefined;
 }
 
@@ -302,7 +307,7 @@ function cardTypeQuality(value: unknown): KeywordQuality | undefined {
   if (single) return single;
   const parts = quality.split(/\s*,\s*(?:and\s+)?|\s+and\s+/).map((part) => part.trim()).filter(Boolean);
   if (parts.length >= 2 && parts.every((part) => cardTypeWord(part) !== undefined)) return "Several";
-  if (/^[\p{L}]+$/u.test(quality) && !NON_CREATURE_TYPE_WORDS[quality]) return "CreatureType";
+  if (/^[\p{L}]+$/u.test(quality) && !own(NON_CREATURE_TYPE_WORDS, quality)) return "CreatureType";
   return undefined;
 }
 
@@ -325,17 +330,17 @@ function isSnowOnlyFilter(filter: unknown): boolean {
 }
 
 function protectionQuality(value: unknown): KeywordQuality | undefined {
-  if (typeof value === "string") return QUALITY_NAMED[value.trim().toLowerCase()];
+  if (typeof value === "string") return own(QUALITY_NAMED, value.trim().toLowerCase());
   if (!value || typeof value !== "object") return undefined;
   const payload = value as Record<string, unknown>;
-  if ("Color" in payload) return typeof payload.Color === "string" ? QUALITY_COLOR[payload.Color.trim().toLowerCase()] : undefined;
+  if ("Color" in payload) return typeof payload.Color === "string" ? own(QUALITY_COLOR, payload.Color.trim().toLowerCase()) : undefined;
   if ("CardType" in payload) return cardTypeQuality(payload.CardType);
-  if ("Quality" in payload) return typeof payload.Quality === "string" ? QUALITY_WORD[payload.Quality.trim().toLowerCase()] : undefined;
+  if ("Quality" in payload) return typeof payload.Quality === "string" ? own(QUALITY_WORD, payload.Quality.trim().toLowerCase()) : undefined;
   if ("Filter" in payload) return isSnowOnlyFilter(payload.Filter) ? "Snow" : undefined;
   if ("FromPlayer" in payload) return "FromPlayer";
   if ("EachColor" in payload) return "EachColor";
   const keys = Object.keys(payload);
-  return keys.length === 1 ? QUALITY_NAMED[keys[0].toLowerCase()] : undefined;
+  return keys.length === 1 ? own(QUALITY_NAMED, keys[0].toLowerCase()) : undefined;
 }
 
 function hexproofQuality(value: unknown): KeywordQuality | undefined {
@@ -344,11 +349,11 @@ function hexproofQuality(value: unknown): KeywordQuality | undefined {
   if (typeof filter.type !== "string") return undefined;
   switch (filter.type) {
     case "Color":
-      return typeof filter.data === "string" ? QUALITY_COLOR[filter.data.trim().toLowerCase()] : undefined;
+      return typeof filter.data === "string" ? own(QUALITY_COLOR, filter.data.trim().toLowerCase()) : undefined;
     case "CardType":
       return cardTypeQuality(filter.data);
     case "Quality":
-      return typeof filter.data === "string" ? QUALITY_WORD[filter.data.trim().toLowerCase()] : undefined;
+      return typeof filter.data === "string" ? own(QUALITY_WORD, filter.data.trim().toLowerCase()) : undefined;
     case "ChosenColor":
       return "ChosenColor";
     default:

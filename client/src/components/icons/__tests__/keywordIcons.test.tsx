@@ -129,6 +129,12 @@ const qualityCases: QualityCase[] = [
   { wording: '"ChosenCardName"', keyword: { Protection: "ChosenCardName" }, key: undefined },
   { wording: '{"Landwalk":"Island"}', keyword: { Landwalk: "Island" }, key: undefined },
   { wording: '"Flying"', keyword: "Flying", key: undefined },
+  // Names that every plain object inherits are not table entries.
+  { wording: '"constructor"', keyword: { Protection: "constructor" } as unknown as Keyword, key: undefined },
+  { wording: '{"Color":"constructor"}', keyword: { Protection: { Color: "constructor" } } as unknown as Keyword, key: undefined },
+  { wording: '{"Quality":"constructor"}', keyword: { Protection: { Quality: "constructor" } }, key: undefined },
+  { wording: 'HexproofFrom {"type":"Color","data":"constructor"}', keyword: { HexproofFrom: { type: "Color", data: "constructor" } } as unknown as Keyword, key: undefined },
+  { wording: '{"CardType":"constructor"}', keyword: { Protection: { CardType: "constructor" } }, key: "CreatureType" },
 ];
 
 describe("keyword quality art", () => {
