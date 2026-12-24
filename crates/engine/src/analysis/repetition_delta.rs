@@ -4292,9 +4292,11 @@ impl AdvanceOperands for PendingForwardedZoneResult {
             producer_effect: _,
             selected,
             group,
+            source_set,
         } = self;
         producer.operands(f);
         selected.operands(f);
+        source_set.operands(f);
         if let Some(group) = group {
             f(Operand::Id(Allocator::LogicalZoneChangeGroup, &mut group.0));
         }

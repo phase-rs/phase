@@ -6661,7 +6661,14 @@ impl ResolutionStack {
 /// staged still load.
 /// Version 29 preserves the call of a paused coin flip in the keep prompt.
 /// A v28 reader would drop it and resume a face-only flip with win/loss semantics.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
+/// Version 30 moves every member when an untargeted move names the resolution's own
+/// tracked set; an earlier writer's save paused at that move's one-card pick is
+/// refused (`refuse_legacy_tracked_set_pick`). A forwarded-result marker may carry
+/// `source_set`, omitted when absent.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 30;
+
+/// The last writer that asked for one card when an untargeted move named the resolution's own tracked set.
+const LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
 
 /// The last writer that delivered some multi-member battlefield batches one
 /// member at a time, deciding each member's entry replacements after the previous
@@ -8180,6 +8187,7 @@ impl ResolutionStateWire {
             | 26
             | LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
             | 28
+            | LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8661,6 +8669,9 @@ impl ResolutionStateWire {
                 {
                     refuse_legacy_unstaged_battlefield_batches(&wire.state)?;
                 }
+                if version <= LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    refuse_legacy_tracked_set_pick(&wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8684,6 +8695,29 @@ impl ResolutionStateWire {
 }
 
 const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
+
+const LEGACY_TRACKED_SET_PICK_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TRACKED_SET_PICK: This saved game was paused while choosing one card for an effect that moves all of those cards together, and it was made by an earlier version of the game that asked for only one of them. It cannot be continued as the card requires. Load a save from before that spell or ability resolved or start a new game.";
+
+/// CR 608.2c + CR 400.7j: an older writer's one-card pick over the resolution's own tracked set cannot resume as the move of every member the card requires.
+fn refuse_legacy_tracked_set_pick(state: &GameState) -> Result<(), String> {
+    let crate::types::game_state::WaitingFor::EffectZoneChoice {
+        effect_kind: EffectKind::ChangeZone,
+        is_cost_payment: false,
+        cards,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    let picks_from_chain_set = state
+        .chain_tracked_set_id
+        .and_then(|set| state.tracked_object_sets.get(&set))
+        .is_some_and(|members| cards.iter().all(|card| members.contains(card)));
+    if picks_from_chain_set {
+        return Err(LEGACY_TRACKED_SET_PICK_RESTORE_ERROR.to_string());
+    }
+    Ok(())
+}
 
 const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused while several cards were entering the battlefield at the same time, and an earlier version decided their entries one card at a time. The board and life totals those entries must be decided against cannot be recovered from this save.";
 
@@ -15516,7 +15550,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 29);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 30);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15535,6 +15569,7 @@ mod tests {
             26,
             LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION,
             28,
+            LEGACY_TRACKED_SET_PICK_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);

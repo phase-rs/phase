@@ -5,11 +5,13 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameRng, WaitingFor};
+use engine::types::game_state::{GameRng, PersistedGameState, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
+use engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION;
 use engine::types::zones::Zone;
+use flate2::read::GzDecoder;
 
 /// Verbatim Oracle text, including the printed em-dash result rows.
 const LAEZELS_ACROBATICS: &str = "Exile all nontoken creatures you control, then roll a d20.\n1\u{2014}9 | Return those cards to the battlefield under their owner's control at the beginning of the next end step.\n10\u{2014}20 | Return those cards to the battlefield under their owner's control, then exile them again. Return those cards to the battlefield under their owner's control at the beginning of the next end step.";
@@ -588,4 +590,279 @@ fn high_result_returns_and_reexiles_both_cards() {
         assert_eq!(object.controller, object.owner);
     }
     assert_eq!(state.objects[&cast.members[1]].owner, P1);
+}
+
+/// Lae'zel's Acrobatics rolls 16 while P1's Containment Priest is on the battlefield.
+struct PriestCast {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    creatures: Vec<ObjectId>,
+    priest: ObjectId,
+    bolt: ObjectId,
+    /// Candidate names of each `ReplacementChoice` P0 answered with Containment Priest.
+    priest_choices: Vec<Vec<String>>,
+}
+
+fn priest_replaced_high_roll(creatures: &[&str], others: &[&str]) -> PriestCast {
+    let db = crate::support::shared_card_db().expect("integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ids: Vec<ObjectId> = creatures
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
+    for name in others {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let priest = scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Lae'zel's Acrobatics", Zone::Hand, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    let mutavaults: Vec<ObjectId> = creatures
+        .iter()
+        .zip(&ids)
+        .filter(|(name, _)| **name == "Mutavault")
+        .map(|(_, id)| *id)
+        .collect();
+    for _ in 0..4 + mutavaults.len() {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+    for mutavault in mutavaults {
+        runner.activate(mutavault, 1).resolve();
+    }
+    let mut committed = runner.cast(spell).commit();
+    let state = committed.state_mut();
+    state.rng_seed = 15;
+    state.rng = GameRng::seed_from_u64(15);
+    let mut events = Vec::new();
+    let mut priest_choices = Vec::new();
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } => {
+                assert_eq!(player, P0);
+                let index = candidates
+                    .iter()
+                    .position(|candidate| candidate.source_id == priest)
+                    .expect("Containment Priest is a candidate");
+                priest_choices.push(candidates.into_iter().map(|c| c.source_name).collect());
+                events.extend(
+                    runner
+                        .act(GameAction::ChooseReplacement { index })
+                        .unwrap()
+                        .events,
+                );
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                events.extend(runner.pass_holding_team().unwrap());
+            }
+            _ => break,
+        }
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GameEvent::DieRolled {
+            sides: 20,
+            result: Some(16),
+            ..
+        }
+    )));
+    PriestCast {
+        runner,
+        events,
+        creatures: ids,
+        priest,
+        bolt,
+        priest_choices,
+    }
+}
+
+fn moves(events: &[GameEvent], id: ObjectId) -> Vec<(Zone, Zone)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(from),
+                to,
+                ..
+            } if *object_id == id => Some((*from, *to)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bolts Containment Priest, then resolves the end-step return; `stays` must
+/// remain the same exiled objects throughout.
+fn kill_priest_and_fire(cast: &mut PriestCast, stays: &[ObjectId]) {
+    cast.runner
+        .cast(cast.bolt)
+        .target_object(cast.priest)
+        .resolve();
+    assert_eq!(
+        cast.runner.state().objects[&cast.priest].zone,
+        Zone::Graveyard
+    );
+    let after_bolt: Vec<_> = stays
+        .iter()
+        .map(|id| {
+            let object = &cast.runner.state().objects[id];
+            assert_eq!(object.zone, Zone::Exile);
+            object.incarnation
+        })
+        .collect();
+    fire(&mut cast.runner);
+    for (id, incarnation) in stays.iter().zip(after_bolt) {
+        let object = &cast.runner.state().objects[id];
+        assert_eq!(object.zone, Zone::Exile);
+        assert_eq!(object.incarnation, incarnation);
+    }
+}
+
+const REPLACED_RETURN: [(Zone, Zone); 2] =
+    [(Zone::Battlefield, Zone::Exile), (Zone::Exile, Zone::Exile)];
+
+#[test]
+fn containment_priest_keeps_both_replaced_returns_out_of_the_reexile_and_the_end_step_return() {
+    let mut cast = priest_replaced_high_roll(&["Grizzly Bears", "Grizzly Bears"], &[]);
+    assert!(cast.priest_choices.is_empty());
+    for bear in &cast.creatures {
+        assert_eq!(moves(&cast.events, *bear), REPLACED_RETURN);
+    }
+    let bears = cast.creatures.clone();
+    kill_priest_and_fire(&mut cast, &bears);
+}
+
+#[test]
+fn containment_priest_keeps_a_lone_replaced_return_out_of_the_reexile_and_the_end_step_return() {
+    let mut cast = priest_replaced_high_roll(&["Grizzly Bears"], &[]);
+    assert!(cast.priest_choices.is_empty());
+    let bear = cast.creatures[0];
+    assert_eq!(moves(&cast.events, bear), REPLACED_RETURN);
+    kill_priest_and_fire(&mut cast, &[bear]);
+}
+
+#[test]
+fn a_card_whose_return_was_not_replaced_is_still_reexiled_and_returned_beside_one_that_was() {
+    let mut cast = priest_replaced_high_roll(&["Grizzly Bears", "Mutavault"], &[]);
+    let [bear, mutavault] = cast.creatures[..] else {
+        unreachable!()
+    };
+    assert_eq!(moves(&cast.events, bear), REPLACED_RETURN);
+    // Containment Priest: "If a nontoken creature would enter"; the exiled Mutavault is a new object (CR 400.7), so it enters as a land.
+    assert_eq!(
+        moves(&cast.events, mutavault),
+        [
+            (Zone::Battlefield, Zone::Exile),
+            (Zone::Exile, Zone::Battlefield),
+            (Zone::Battlefield, Zone::Exile)
+        ]
+    );
+    kill_priest_and_fire(&mut cast, &[bear]);
+    assert_eq!(
+        cast.runner.state().objects[&mutavault].zone,
+        Zone::Battlefield
+    );
+}
+
+fn assert_priest_ordered_against_triskelion(cast: &PriestCast) {
+    assert!(!cast.priest_choices.is_empty());
+    for names in &cast.priest_choices {
+        assert!(names.iter().any(|name| name == "Triskelion"), "{names:?}");
+        assert!(
+            names.iter().any(|name| name == "Containment Priest"),
+            "{names:?}"
+        );
+    }
+}
+
+#[test]
+fn a_replaced_return_chosen_over_an_entry_replacement_stays_exiled_beside_a_replaced_bear() {
+    let mut cast = priest_replaced_high_roll(
+        &["Grizzly Bears", "Triskelion"],
+        &["Hardened Scales", "Branching Evolution"],
+    );
+    assert_priest_ordered_against_triskelion(&cast);
+    for creature in &cast.creatures {
+        assert_eq!(moves(&cast.events, *creature), REPLACED_RETURN);
+    }
+    let creatures = cast.creatures.clone();
+    kill_priest_and_fire(&mut cast, &creatures);
+}
+
+#[test]
+fn a_lone_replaced_return_chosen_over_an_entry_replacement_stays_exiled() {
+    let mut cast =
+        priest_replaced_high_roll(&["Triskelion"], &["Hardened Scales", "Branching Evolution"]);
+    assert_priest_ordered_against_triskelion(&cast);
+    let triskelion = cast.creatures[0];
+    assert_eq!(moves(&cast.events, triskelion), REPLACED_RETURN);
+    kill_priest_and_fire(&mut cast, &[triskelion]);
+}
+
+fn restore_error(wire: serde_json::Value) -> String {
+    match serde_json::from_value::<PersistedGameState>(wire) {
+        Err(err) => err.to_string(),
+        Ok(persisted) => persisted
+            .into_game_state()
+            .map(|_| ())
+            .expect_err("the save is refused")
+            .to_string(),
+    }
+}
+
+fn restore(wire: serde_json::Value) -> engine::types::game_state::GameState {
+    serde_json::from_value::<PersistedGameState>(wire)
+        .unwrap()
+        .into_game_state()
+        .unwrap()
+}
+
+#[test]
+fn a_v29_save_paused_at_the_one_card_tracked_set_pick_is_refused() {
+    use std::io::Read;
+    // Frozen predecessor save; see its `.provenance` sibling before touching it.
+    let mut json = String::new();
+    GzDecoder::new(&include_bytes!("../fixtures/laezel_tracked_set_pick_v29.json.gz")[..])
+        .read_to_string(&mut json)
+        .unwrap();
+    let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(wire["state"]["resolution_state_version"], 29);
+    let prompt = &wire["state"]["waiting_for"];
+    assert_eq!(prompt["type"], "EffectZoneChoice");
+    assert_eq!(prompt["data"]["count"], 1);
+    assert_eq!(prompt["data"]["cards"], serde_json::json!([1, 2]));
+
+    let err = restore_error(wire.clone());
+    assert!(
+        err.contains("RESTORE_INCOMPATIBLE_TRACKED_SET_PICK"),
+        "expected the tracked-set pick refusal, got: {err}"
+    );
+
+    let mut current = wire;
+    current["state"]["resolution_state_version"] = RESOLUTION_STATE_WIRE_VERSION.into();
+    let WaitingFor::EffectZoneChoice { cards, count, .. } = restore(current).waiting_for else {
+        panic!("the re-stamped save keeps its prompt")
+    };
+    assert_eq!((cards, count), (vec![ObjectId(1), ObjectId(2)], 1));
+}
+
+#[test]
+fn a_v29_save_away_from_the_tracked_set_pick_still_loads() {
+    let cast = priest_replaced_high_roll(&["Grizzly Bears", "Grizzly Bears"], &[]);
+    let mut state = cast.runner.state().clone();
+    state.capture_rng_word_pos();
+    let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+    wire["state"]["resolution_state_version"] = 29.into();
+    assert!(matches!(
+        restore(wire).waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

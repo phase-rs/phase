@@ -1214,7 +1214,7 @@ pub(crate) fn settle_forwarded_zone_result(
                 .map(|occurrence| &occurrence.event),
         )
     };
-    bind_completed_forwarded_zone_result(state, result);
+    bind_completed_forwarded_zone_result(state, result, &moved);
 }
 
 fn reads_arrival_controller(ability: &ResolvedAbility) -> bool {
@@ -1333,7 +1333,52 @@ fn pending_forwarded_zone_result(
         .then_some(EffectKind::ChangeZoneAll),
         selected,
         group,
+        source_set: zone_move_source_set(state, ability),
     }
+}
+
+/// The tracked set a bare "those cards" zone move moves as a whole.
+fn zone_move_source_set(state: &GameState, ability: &ResolvedAbility) -> Option<TrackedSetId> {
+    let id = ability.effect.zone_move_tracked_set_id()?;
+    match crate::game::targeting::resolve_tracked_set_sentinel(
+        state,
+        TargetFilter::TrackedSet { id },
+    ) {
+        TargetFilter::TrackedSet { id } if id != TrackedSetId(0) => Some(id),
+        _ => None,
+    }
+}
+
+/// CR 614.6 + CR 400.7: a member whose return was replaced never returned and is a new object, so a later "those cards" cannot find it.
+fn forget_unreturned_members(
+    state: &mut GameState,
+    set: Option<TrackedSetId>,
+    producer_events: &[GameEvent],
+    arrived: &[ObjectId],
+) {
+    let Some(set) = set else {
+        return;
+    };
+    let unreturned: HashSet<ObjectId> = producer_events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, .. } if !arrived.contains(object_id) => {
+                Some(*object_id)
+            }
+            _ => None,
+        })
+        .collect();
+    crate::game::ledger::rewrite_tracked_set(state, set, |row| {
+        if let Some(members) = row.members.as_mut() {
+            members.retain(|member| !unreturned.contains(member));
+        }
+        if let Some(causes) = row.causes.as_mut() {
+            causes.retain(|(member, _)| !unreturned.contains(member));
+        }
+        if let Some(origins) = row.origins.as_mut() {
+            origins.retain(|(member, _)| !unreturned.contains(member));
+        }
+    });
 }
 
 fn forwarded_zone_result_from_events<'a>(
@@ -1714,14 +1759,24 @@ fn bind_active_continuation_to_moved_objects(
     }
 }
 
-fn bind_completed_forwarded_zone_result(state: &mut GameState, result: ForwardedResultContext) {
-    let Some(producer) = state
+fn bind_completed_forwarded_zone_result(
+    state: &mut GameState,
+    result: ForwardedResultContext,
+    producer_events: &[GameEvent],
+) {
+    let Some((producer, source_set)) = state
         .active_ability_continuation()
         .and_then(|pending| pending.chain.context.pending_forwarded_zone_result.as_ref())
-        .map(|marker| marker.producer)
+        .map(|marker| (marker.producer, marker.source_set))
     else {
         return;
     };
+    let arrived: Vec<ObjectId> = result
+        .object_incarnations
+        .iter()
+        .map(|pin| pin.object_id)
+        .collect();
+    forget_unreturned_members(state, source_set, producer_events, &arrived);
     bind_active_continuation_to_moved_objects(state, producer, &[], result);
 }
 
@@ -2015,7 +2070,7 @@ pub(crate) fn settle_replaced_forwarded_zone_delivery(
         } else {
             forwarded_zone_result_from_events(state, Some(&[member]), delivery_events.iter())
         };
-        bind_completed_forwarded_zone_result(state, result);
+        bind_completed_forwarded_zone_result(state, result, delivery_events);
     }
 }
 
@@ -36426,7 +36481,14 @@ fn resolve_chain_body(
     // Extract moved objects for result forwarding when forward_result is set.
     // Used for "put onto the battlefield attached to [source]" patterns where the
     // moved card becomes the sub-ability's source and the original source becomes a target.
-    let forwarded_objects: Vec<ObjectId> = if ability.forward_result {
+    let forwarded_objects: Vec<ObjectId> = if forwards_battlefield_move(ability) {
+        // CR 614.6 + CR 400.7j: a member whose entry was replaced never entered, so the next instruction cannot find it.
+        forwarded_zone_result_from_events(state, None, events[events_before..].iter())
+            .object_incarnations
+            .iter()
+            .map(|pin| pin.object_id)
+            .collect()
+    } else if ability.forward_result {
         let moved: Vec<_> = events[events_before..]
             .iter()
             .filter_map(|e| match e {
@@ -36449,6 +36511,15 @@ fn resolve_chain_body(
     } else {
         vec![]
     };
+    if forwards_battlefield_move(ability) {
+        let source_set = zone_move_source_set(state, ability);
+        forget_unreturned_members(
+            state,
+            source_set,
+            &events[events_before..],
+            &forwarded_objects,
+        );
+    }
     let effect_events = &events[events_before..];
     // CR 608.2c: collect the phase population only when the immediate rider
     // actually consumes it. The owned vector ends the borrow of `events` before

@@ -2005,6 +2005,9 @@ pub struct PendingForwardedZoneResult {
     pub producer_effect: Option<EffectKind>,
     pub selected: Option<Vec<ObjectIncarnationRef>>,
     pub group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+    /// Present for a bare tracked-set move, so settlement can drop members whose return was replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_set: Option<crate::types::identifiers::TrackedSetId>,
 }
 
 /// CR 608.2f + CR 700.1: what a printed damage guard read when its simultaneous batch
