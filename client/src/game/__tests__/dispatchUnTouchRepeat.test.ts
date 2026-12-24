@@ -25,7 +25,7 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../test/factories/gameStateFactory";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, dispatchActionForGameSession } from "../dispatch";
 import {
   retainTouchTracking,
   UN_TOUCH_ATTRIBUTE,
@@ -128,6 +128,32 @@ describe("dispatching Un-card touches", () => {
     // Pass was submitted, but the queued touch for incarnation 0 was dropped because incarnation 1 is current
     expect(adapter.submitAction).toHaveBeenCalledTimes(1);
     expect(vi.mocked(adapter.submitAction).mock.calls[0][0]).toEqual(pass);
+  });
+});
+
+describe("dispatching loop-recording key edges", () => {
+  beforeEach(() => {
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("submits a press, release and press made at one prompt while the first is in flight", async () => {
+    const adapter = seed(vi.fn(async (): Promise<SubmitResult> => ({ events: [], log_entries: [] })));
+    const held: GameAction = { type: "SetLoopRecordingKey", data: { key: { Held: { scope: "AllTurns" } } } };
+    const released: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+    const { gameSessionGeneration } = useGameStore.getState();
+
+    const sends = [held, released, held].map((action) =>
+      dispatchActionForGameSession(action, adapter, gameSessionGeneration));
+    await vi.runAllTimersAsync();
+    await Promise.all(sends);
+
+    expect(vi.mocked(adapter.submitAction).mock.calls.map(([action]) => action)).toEqual([held, released, held]);
   });
 });
 

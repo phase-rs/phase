@@ -298,7 +298,7 @@ test.describe("another player's turn", () => {
     test(`${seats} seats: the main button says Pass Priority, and passes it`, async ({ page }) => {
       await load(page, state(seats, "PreCombatMain", { populated: true, active: 1 }), "en", true);
       const panel = page.locator("[data-action-button-panel]");
-      await expect(panel.getByRole("button", { name: "End turn", exact: true })).toBeEnabled();
+      await expect(panel.getByRole("button", { name: "Pass All", exact: true })).toBeEnabled();
       await expect(panel.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
       await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
       await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
@@ -564,6 +564,25 @@ test.describe("the change between button sets", () => {
     await page.mouse.click(x, y);
     await releaseChange(page);
     await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"))).toBe(true);
+  });
+
+  test("a double click on Attack with None only arms it, and the next click of the same run declares no attackers", async ({ page }) => {
+    await observeEngine(page);
+    await load(page, attackerPrompt(), "en", false, 1);
+    const panel = page.locator("[data-action-button-panel]");
+    const none = panel.getByRole("button", { name: "Attack with None", exact: true });
+    await expect(none).toBeEnabled();
+    await page.waitForTimeout(1500);
+    const declared = () => page.evaluate(() => (window as unknown as Observation).passCompleted.includes("DeclareAttackers"));
+    const box = (await none.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    // The confirmation's words show in the second half of the 160 ms crossfade; it stays armed for 1,200 ms.
+    await page.waitForTimeout(250);
+    await expect(panel.getByRole("button", { name: "Tap Again: Attack with None", exact: true })).toBeVisible({ timeout: 500 });
+    expect(await declared()).toBe(false);
+    await page.mouse.down({ clickCount: 3 });
+    await page.mouse.up({ clickCount: 3 });
+    await expect.poll(declared).toBe(true);
   });
 
   const watchLabels = (page: Page) => page.evaluate(() => {
@@ -969,10 +988,10 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
         await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
         const panel = page.locator("[data-action-button-panel]");
         await expect(panel.getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
-        await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
+        await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
         await expect(panel.getByRole("button", { name: actionButton.resolveAll, exact: true })).toBeEnabled();
         const mainLabels = [advance.passPriority, advance.toNextTurn, actionButton.resolve, ...Object.values<string>(advance.goTo)];
-        const problems = await panel.evaluate(async (panelRoot, { mainLabels, stopPassing }) => {
+        const problems = await panel.evaluate(async (panelRoot, { mainLabels, stopPassing, endTurn }) => {
           const root = panelRoot as HTMLElement;
           // Swapped outside React, a label is fitted a frame later (the fit's ResizeObserver); in the app React refits it in the same commit.
           const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -1006,7 +1025,7 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           };
           const secondary = root.querySelector<HTMLElement>(".corner-action-secondary")!;
           const heights = () => [main, left, right, secondary, root].map((el) => Math.round(el.getBoundingClientRect().height));
-          const rest = heights();
+          let rest = heights();
           const problems: string[] = [];
           const measure = (name: string, checkArrow: boolean) => {
             for (const [part, button] of [["main", main], ["left", left], ["right", right]] as const) {
@@ -1035,12 +1054,12 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
             }
             const lastWord = wordRects[wordRects.length - 1];
             if (!svg || !lastWord) {
-              problems.push(`${name}: End turn arrow or last word missing`);
+              problems.push(`${name}: pass-turn arrow or last word missing`);
             } else {
               const arrow = svg.getBoundingClientRect();
               const lineHeight = parseFloat(getComputedStyle(turnLabel).lineHeight);
-              if (Math.abs(arrow.top - lastWord.top) > lineHeight / 2) problems.push(`${name}: End turn arrow is not on the last word's line`);
-              if (!inside(left, svg)) problems.push(`${name}: End turn arrow is outside its button`);
+              if (Math.abs(arrow.top - lastWord.top) > lineHeight / 2) problems.push(`${name}: pass-turn arrow is not on the last word's line`);
+              if (!inside(left, svg)) problems.push(`${name}: pass-turn arrow is outside its button`);
             }
           };
           await frames();
@@ -1058,16 +1077,26 @@ for (const [width, height, touch] of [[1024, 768, false], [820, 1180, true]] as 
           const walker = document.createTreeWalker(leftLabel, NodeFilter.SHOW_TEXT);
           for (let n = walker.nextNode(); n; n = walker.nextNode()) textNodes.push(n as Text);
           if (textNodes.length === 0) {
-            problems.push("the End turn label has no text to swap");
+            problems.push("the pass-turn label has no text to swap");
           } else {
-            // Keep the End turn markup (the nowrap span and arrow); swap only its plain text nodes.
+            // Keep the pass-turn markup (the nowrap span and arrow); swap only its plain text nodes.
             textNodes[0].data = stopPassing;
             for (const node of textNodes.slice(1)) node.data = "";
             await frames();
             measure(`left "${stopPassing}"`, false);
           }
+          // End turn in its own markup: the last word shares the nowrap span with the arrow, the words before it stand in front.
+          const turnWords = endTurn.split(" ");
+          const lastPart = leftLabel.querySelector("span")!;
+          Array.from(lastPart.childNodes).find((node) => node.nodeType === Node.TEXT_NODE)!.nodeValue = turnWords.pop()!;
+          while (lastPart.previousSibling) lastPart.previousSibling.remove();
+          if (turnWords.length > 0) lastPart.before(`${turnWords.join(" ")} `);
+          await frames();
+          // A long End turn may stack the row, on your own turn as here: its own heights count.
+          rest = heights();
+          measure(`left "${endTurn}"`, true);
           return problems;
-        }, { mainLabels, stopPassing: actionButton.stopPassing });
+        }, { mainLabels, stopPassing: actionButton.stopPassing, endTurn: actionButton.endTurn });
         expect(problems).toEqual([]);
       });
     }
@@ -1080,16 +1109,103 @@ test.describe("another player's turn, 768px", () => {
   test.use({ viewport: { width: 768, height: 1024 } });
 
   for (const language of ["de", "pl"]) {
-    test(`${language}: Pass Priority, End turn and Resolve all fit over a stack`, async ({ page }) => {
+    test(`${language}: Pass Priority, Pass All and Resolve all fit over a stack`, async ({ page }) => {
       const { advance, actionButton } = game(language);
       await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), language, true);
       await expect(page.locator("[data-action-button-panel]").getByRole("button", { name: advance.passPriority, exact: true })).toBeEnabled();
       const measured = await measureCornerPanel(page);
-      expect(measured.rows.flatMap((row) => row.buttons.map((button) => button.text))).toEqual([advance.passPriority, actionButton.endTurn, actionButton.resolveAll]);
+      expect(measured.rows.flatMap((row) => row.buttons.map((button) => button.text))).toEqual([advance.passPriority, actionButton.passAll, actionButton.resolveAll]);
       expectCleanPanel(measured, { touch: false, handRow: false });
     });
   }
 });
+
+// Text does not scale evenly with its size, so a label shrunk to the size that should fit can still be a hair too wide and wrap out of its
+// 28px button. Which width shows that depends on the font, so the panel is taken through 60 of them.
+test("a label drawn smaller to fit stays on one line at every panel width", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await load(page, state(4, "PreCombatMain", { populated: true, active: 1, stack: true }), "pl", true);
+  const panel = page.locator("[data-action-button-panel]");
+  await expect(panel.getByRole("button", { name: game("pl").actionButton.passAll, exact: true })).toBeEnabled();
+  const { shrunk, widths, problems } = await panel.evaluate(async (element) => {
+    const root = element as HTMLElement;
+    const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const problems: string[] = [];
+    const widths = new Set<number>();
+    let shrunk = 0;
+    const widest = root.clientWidth + 20;
+    for (let width = widest; width > widest - 60; width--) {
+      // The fit runs a frame after the resize is seen, so each reading waits past it.
+      root.style.width = `${width}px`;
+      await frames();
+      await frames();
+      for (const button of Array.from(root.querySelectorAll<HTMLElement>("button[data-corner-fit-px]:not([data-corner-fit-wrap])"))) {
+        const range = document.createRange();
+        range.selectNodeContents(button.querySelector("[data-corner-label]")!);
+        const tops = Array.from(range.getClientRects()).filter((rect) => rect.width > 0).map((rect) => rect.top);
+        if (tops.length > 0) shrunk++;
+        if (Math.max(...tops) - Math.min(...tops) > 5) problems.push(`${button.textContent} wraps at ${width}px, ${button.style.fontSize}`);
+      }
+      // A label may only wrap when it does not fit on one line at the smallest size either.
+      for (const button of Array.from(root.querySelectorAll<HTMLElement>("button[data-corner-fit-wrap]"))) {
+        const label = button.querySelector<HTMLElement>("[data-corner-label]")!;
+        const style = getComputedStyle(button);
+        const saved = label.style.cssText;
+        label.style.cssText += ";white-space:nowrap;width:max-content;min-width:max-content";
+        const need = label.offsetWidth;
+        label.style.cssText = saved;
+        const room = button.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+        if (need < room - 1) problems.push(`${button.textContent} wraps at ${width}px though ${need}px fit in ${room}px`);
+      }
+      widths.add(root.clientWidth);
+    }
+    return { shrunk, widths: widths.size, problems };
+  });
+  expect(shrunk, "some labels were drawn smaller on one line").toBeGreaterThan(5);
+  expect(widths, "the panel really took different widths").toBeGreaterThan(30);
+  expect(problems).toEqual([]);
+});
+
+// On a 320px phone and a mouse desktop, in Spanish (the widest End turn): the viewer passes their last step, and as the turn goes to
+// the other player End turn becomes Pass All. Read in every frame of that change, with motion on.
+for (const [width, height, touch] of [[320, 568, true], [1024, 768, false]] as const) {
+  test.describe(`the turn changes hands, ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+
+    test("es: End turn becomes Pass All without moving or changing size, inside the panel", async ({ page }) => {
+      const { actionButton, advance } = game("es");
+      await load(page, state(2, "End", { populated: true }), "es", true, 1);
+      const panel = page.locator("[data-action-button-panel]");
+      await expect(panel.getByRole("button", { name: actionButton.endTurn, exact: true })).toBeEnabled();
+      await page.evaluate(() => {
+        const seen: { text: string; box: number[]; spill: number }[] = [];
+        Object.assign(window, { __turnButton: seen });
+        const look = () => {
+          const button = document.querySelector<HTMLElement>("[data-action-button-panel] .corner-action-turn");
+          if (button) {
+            const box = button.getBoundingClientRect(), around = button.closest("[data-action-button-panel]")!.getBoundingClientRect();
+            seen.push({
+              text: button.querySelector("[data-corner-label]")!.textContent!.trim(),
+              box: [box.x, box.y, box.width, box.height],
+              spill: Math.max(around.left - box.left, box.right - around.right, around.top - box.top, box.bottom - around.bottom),
+            });
+          }
+          requestAnimationFrame(look);
+        };
+        look();
+      });
+      await panel.getByRole("button", { name: advance.toNextTurn, exact: true }).click();
+      await expect(panel.getByRole("button", { name: actionButton.passAll, exact: true })).toBeEnabled();
+      // Until the crossfade has ended.
+      await expect(page.locator(".corner-action-fading")).toHaveCount(0);
+      const seen = await page.evaluate(() => (window as unknown as { __turnButton: { text: string; box: number[]; spill: number }[] }).__turnButton);
+      expect([...new Set(seen.map(({ text }) => text))]).toEqual([actionButton.endTurn, actionButton.passAll]);
+      const moved = seen.filter(({ box }) => box.some((value, side) => Math.abs(value - seen[0].box[side]) > 0.5));
+      expect(moved).toEqual([]);
+      expect(Math.max(...seen.map(({ spill }) => spill))).toBeLessThanOrEqual(0.5);
+    });
+  });
+}
 
 for (const viewport of VIEWPORTS) {
   test.describe(`${viewport.width}px`, () => {

@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "pioneer",
   "version": 1,
-  "updated": "2026-12-21T00:00:00Z",
+  "updated": "2026-12-24T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/pioneer",
   "decks": [
     {
@@ -16,7 +16,7 @@
         "R"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -163,16 +163,16 @@
         "G"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
           "count": 4,
-          "name": "Blooming Marsh"
+          "name": "Salt Vampire"
         },
         {
-          "count": 2,
-          "name": "Bitter Triumph"
+          "count": 4,
+          "name": "Blooming Marsh"
         },
         {
           "count": 4,
@@ -180,19 +180,19 @@
         },
         {
           "count": 1,
-          "name": "Boseiju, Who Endures"
+          "name": "Castle Locthwain"
         },
         {
-          "count": 1,
-          "name": "Castle Locthwain"
+          "count": 4,
+          "name": "Fatal Push"
         },
         {
           "count": 2,
           "name": "Swamp"
         },
         {
-          "count": 4,
-          "name": "Fatal Push"
+          "count": 1,
+          "name": "Boseiju, Who Endures"
         },
         {
           "count": 1,
@@ -200,7 +200,15 @@
         },
         {
           "count": 4,
-          "name": "Graveyard Trespasser"
+          "name": "Overgrown Tomb"
+        },
+        {
+          "count": 3,
+          "name": "Professor Dellian Fel"
+        },
+        {
+          "count": 3,
+          "name": "Sheoldred, the Apocalypse"
         },
         {
           "count": 2,
@@ -208,19 +216,23 @@
         },
         {
           "count": 4,
-          "name": "Professor Dellian Fel"
+          "name": "Graveyard Trespasser"
+        },
+        {
+          "count": 1,
+          "name": "Takenuma, Abandoned Mire"
+        },
+        {
+          "count": 1,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 2,
+          "name": "Bitter Triumph"
         },
         {
           "count": 4,
           "name": "Abrupt Decay"
-        },
-        {
-          "count": 3,
-          "name": "Sheoldred, the Apocalypse"
-        },
-        {
-          "count": 4,
-          "name": "Salt Vampire"
         },
         {
           "count": 4,
@@ -228,19 +240,7 @@
         },
         {
           "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 1,
-          "name": "Takenuma, Abandoned Mire"
-        },
-        {
-          "count": 4,
           "name": "Mutavault"
-        },
-        {
-          "count": 2,
-          "name": "Culling Ritual"
         },
         {
           "count": 4,
@@ -249,32 +249,40 @@
         {
           "count": 1,
           "name": "Urborg, Tomb of Yawgmoth"
+        },
+        {
+          "count": 2,
+          "name": "Duress"
         }
       ],
       "sideboard": [
         {
-          "count": 4,
-          "name": "Ashiok, Dream Render"
-        },
-        {
-          "count": 4,
-          "name": "Duress"
-        },
-        {
-          "count": 1,
-          "name": "Culling Ritual"
+          "count": 3,
+          "name": "Go Blank"
         },
         {
           "count": 2,
-          "name": "Extinction Event"
+          "name": "Duress"
         },
         {
-          "count": 3,
+          "count": 2,
+          "name": "Invoke Despair"
+        },
+        {
+          "count": 2,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 4,
           "name": "Strategic Betrayal"
         },
         {
           "count": 1,
-          "name": "Tear Asunder"
+          "name": "Professor Dellian Fel"
+        },
+        {
+          "count": 1,
+          "name": "Ray of Enfeeblement"
         }
       ]
     },
@@ -287,7 +295,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -435,13 +443,279 @@
       ]
     },
     {
+      "name": "Mono-White Humans",
+      "author": "MTGGoldfish",
+      "colors": [
+        "W"
+      ],
+      "tags": [
+        "pioneer"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Adeline, Resplendent Cathar"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 2,
+          "name": "Basri, Tomorrow's Champion"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 2,
+          "name": "Brutal Cathar"
+        },
+        {
+          "count": 4,
+          "name": "Mutavault"
+        },
+        {
+          "count": 4,
+          "name": "Coppercoat Vanguard"
+        },
+        {
+          "count": 3,
+          "name": "Dauntless Bodyguard"
+        },
+        {
+          "count": 2,
+          "name": "Eiganjo, Seat of the Empire"
+        },
+        {
+          "count": 2,
+          "name": "Erode"
+        },
+        {
+          "count": 3,
+          "name": "Kytheon, Hero of Akros"
+        },
+        {
+          "count": 4,
+          "name": "Mox Amber"
+        },
+        {
+          "count": 3,
+          "name": "Cavern of Souls"
+        },
+        {
+          "count": 2,
+          "name": "Brave the Elements"
+        },
+        {
+          "count": 1,
+          "name": "Recruitment Officer"
+        },
+        {
+          "count": 1,
+          "name": "Shefet Dunes"
+        },
+        {
+          "count": 4,
+          "name": "Thalia's Lieutenant"
+        },
+        {
+          "count": 2,
+          "name": "Arachne, Psionic Weaver"
+        },
+        {
+          "count": 1,
+          "name": "The Queen of Dale"
+        },
+        {
+          "count": 3,
+          "name": "Zack Fair"
+        },
+        {
+          "count": 2,
+          "name": "Plains"
+        },
+        {
+          "count": 1,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Thalia, Guardian of Thraben"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Aven Interrupter"
+        },
+        {
+          "count": 3,
+          "name": "Rest in Peace"
+        },
+        {
+          "count": 1,
+          "name": "Get Lost"
+        },
+        {
+          "count": 2,
+          "name": "Loran of the Third Path"
+        },
+        {
+          "count": 1,
+          "name": "Brave the Elements"
+        },
+        {
+          "count": 3,
+          "name": "Seam Rip"
+        },
+        {
+          "count": 3,
+          "name": "Wedding Announcement"
+        }
+      ]
+    },
+    {
+      "name": "Jund Sacrifice",
+      "author": "MTGGoldfish",
+      "colors": [
+        "R",
+        "G",
+        "B"
+      ],
+      "tags": [
+        "pioneer"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Biotech Specialist"
+        },
+        {
+          "count": 4,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 4,
+          "name": "Mayhem Devil"
+        },
+        {
+          "count": 4,
+          "name": "Cauldron Familiar"
+        },
+        {
+          "count": 4,
+          "name": "Deadly Dispute"
+        },
+        {
+          "count": 4,
+          "name": "Greedy Freebooter"
+        },
+        {
+          "count": 2,
+          "name": "Lively Dirge"
+        },
+        {
+          "count": 2,
+          "name": "Stomping Ground"
+        },
+        {
+          "count": 2,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 3,
+          "name": "Shambling Ghast"
+        },
+        {
+          "count": 4,
+          "name": "Starting Town"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "The Sackville-Bagginses"
+        },
+        {
+          "count": 1,
+          "name": "Umbral Collar Zealot"
+        },
+        {
+          "count": 4,
+          "name": "Witch's Oven"
+        },
+        {
+          "count": 4,
+          "name": "Blackcleave Cliffs"
+        },
+        {
+          "count": 2,
+          "name": "Blazemire Verge"
+        },
+        {
+          "count": 4,
+          "name": "Overgrown Tomb"
+        },
+        {
+          "count": 2,
+          "name": "Obsessive Pursuit"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Fable of the Mirror-Breaker"
+        },
+        {
+          "count": 1,
+          "name": "Obsessive Pursuit"
+        },
+        {
+          "count": 4,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 1,
+          "name": "Ygra, Eater of All"
+        },
+        {
+          "count": 2,
+          "name": "Witherbloom Charm"
+        },
+        {
+          "count": 2,
+          "name": "Tormod's Crypt"
+        },
+        {
+          "count": 1,
+          "name": "Tormod's Crypt"
+        },
+        {
+          "count": 2,
+          "name": "Thoughtseize"
+        }
+      ]
+    },
+    {
       "name": "Bant Scapeshift",
       "author": "MTGGoldfish",
       "colors": [
         "G"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -593,276 +867,14 @@
       ]
     },
     {
-      "name": "Mono-White Humans",
-      "author": "MTGGoldfish",
-      "colors": [
-        "W"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Adeline, Resplendent Cathar"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Basri, Tomorrow's Champion"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Brutal Cathar"
-        },
-        {
-          "count": 4,
-          "name": "Mutavault"
-        },
-        {
-          "count": 4,
-          "name": "Coppercoat Vanguard"
-        },
-        {
-          "count": 3,
-          "name": "Dauntless Bodyguard"
-        },
-        {
-          "count": 2,
-          "name": "Eiganjo, Seat of the Empire"
-        },
-        {
-          "count": 2,
-          "name": "Erode"
-        },
-        {
-          "count": 3,
-          "name": "Kytheon, Hero of Akros"
-        },
-        {
-          "count": 4,
-          "name": "Mox Amber"
-        },
-        {
-          "count": 3,
-          "name": "Cavern of Souls"
-        },
-        {
-          "count": 2,
-          "name": "Brave the Elements"
-        },
-        {
-          "count": 1,
-          "name": "Recruitment Officer"
-        },
-        {
-          "count": 1,
-          "name": "Shefet Dunes"
-        },
-        {
-          "count": 4,
-          "name": "Thalia's Lieutenant"
-        },
-        {
-          "count": 2,
-          "name": "Arachne, Psionic Weaver"
-        },
-        {
-          "count": 1,
-          "name": "The Queen of Dale"
-        },
-        {
-          "count": 3,
-          "name": "Zack Fair"
-        },
-        {
-          "count": 2,
-          "name": "Plains"
-        },
-        {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 4,
-          "name": "Plains"
-        },
-        {
-          "count": 4,
-          "name": "Thalia, Guardian of Thraben"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Aven Interrupter"
-        },
-        {
-          "count": 3,
-          "name": "Rest in Peace"
-        },
-        {
-          "count": 1,
-          "name": "Get Lost"
-        },
-        {
-          "count": 2,
-          "name": "Loran of the Third Path"
-        },
-        {
-          "count": 1,
-          "name": "Brave the Elements"
-        },
-        {
-          "count": 3,
-          "name": "Seam Rip"
-        },
-        {
-          "count": 3,
-          "name": "Wedding Announcement"
-        }
-      ]
-    },
-    {
-      "name": "Jund Sacrifice",
-      "author": "MTGGoldfish",
-      "colors": [
-        "R",
-        "G",
-        "B"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Biotech Specialist"
-        },
-        {
-          "count": 1,
-          "name": "Lively Dirge"
-        },
-        {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 3,
-          "name": "Mayhem Devil"
-        },
-        {
-          "count": 4,
-          "name": "Cauldron Familiar"
-        },
-        {
-          "count": 4,
-          "name": "Deadly Dispute"
-        },
-        {
-          "count": 4,
-          "name": "Greedy Freebooter"
-        },
-        {
-          "count": 3,
-          "name": "Lively Dirge"
-        },
-        {
-          "count": 2,
-          "name": "Stomping Ground"
-        },
-        {
-          "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 4,
-          "name": "Shambling Ghast"
-        },
-        {
-          "count": 4,
-          "name": "Starting Town"
-        },
-        {
-          "count": 2,
-          "name": "Swamp"
-        },
-        {
-          "count": 4,
-          "name": "The Sackville-Bagginses"
-        },
-        {
-          "count": 1,
-          "name": "Umbral Collar Zealot"
-        },
-        {
-          "count": 4,
-          "name": "Witch's Oven"
-        },
-        {
-          "count": 4,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 2,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 4,
-          "name": "Blackcleave Cliffs"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Dark Betrayal"
-        },
-        {
-          "count": 1,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 2,
-          "name": "Tormod's Crypt"
-        },
-        {
-          "count": 3,
-          "name": "Ygra, Eater of All"
-        },
-        {
-          "count": 3,
-          "name": "Witherbloom Charm"
-        },
-        {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 1,
-          "name": "Go for the Throat"
-        },
-        {
-          "count": 1,
-          "name": "Tormod's Crypt"
-        }
-      ]
-    },
-    {
       "name": "Grixis Indomitable Creativity",
       "author": "MTGGoldfish",
       "colors": [
-        "U",
-        "R"
+        "R",
+        "U"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -870,12 +882,8 @@
           "name": "Atraxa, Grand Unifier"
         },
         {
-          "count": 4,
+          "count": 2,
           "name": "Deduce"
-        },
-        {
-          "count": 4,
-          "name": "Fable of the Mirror-Breaker"
         },
         {
           "count": 4,
@@ -883,19 +891,19 @@
         },
         {
           "count": 1,
-          "name": "Fountainport"
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Island"
+        },
+        {
+          "count": 3,
+          "name": "The Theorist, Jace Beleren"
         },
         {
           "count": 2,
           "name": "Great Hall of the Biblioplex"
-        },
-        {
-          "count": 4,
-          "name": "Indomitable Creativity"
-        },
-        {
-          "count": 2,
-          "name": "Steam Vents"
         },
         {
           "count": 2,
@@ -907,15 +915,15 @@
         },
         {
           "count": 1,
-          "name": "Steam Vents"
+          "name": "Fountainport"
         },
         {
           "count": 2,
-          "name": "Spirebluff Canal"
+          "name": "Negate"
         },
         {
           "count": 1,
-          "name": "Otawara, Soaring City"
+          "name": "Fountainport"
         },
         {
           "count": 3,
@@ -938,53 +946,53 @@
           "name": "Spell Snare"
         },
         {
-          "count": 2,
+          "count": 1,
           "name": "Spirebluff Canal"
         },
         {
           "count": 2,
-          "name": "Negate"
+          "name": "Deduce"
         },
         {
-          "count": 3,
-          "name": "Mountain"
-        },
-        {
-          "count": 1,
-          "name": "Island"
+          "count": 2,
+          "name": "Stormcarved Coast"
         },
         {
           "count": 1,
-          "name": "Fountainport"
+          "name": "Valgavoth, Terror Eater"
         },
         {
           "count": 3,
           "name": "Volcanic Spite"
         },
         {
-          "count": 1,
-          "name": "Steam Vents"
+          "count": 2,
+          "name": "Mountain"
         },
         {
           "count": 1,
-          "name": "Stormcarved Coast"
-        },
-        {
-          "count": 1,
-          "name": "Stormcarved Coast"
+          "name": "Otawara, Soaring City"
         },
         {
           "count": 3,
-          "name": "The Theorist, Jace Beleren"
+          "name": "Spirebluff Canal"
         },
         {
-          "count": 1,
-          "name": "Valgavoth, Terror Eater"
+          "count": 4,
+          "name": "Steam Vents"
+        },
+        {
+          "count": 4,
+          "name": "Fable of the Mirror-Breaker"
+        },
+        {
+          "count": 4,
+          "name": "Indomitable Creativity"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
+          "count": 2,
           "name": "Anger of the Gods"
         },
         {
@@ -1018,10 +1026,6 @@
         {
           "count": 1,
           "name": "Torch the Tower"
-        },
-        {
-          "count": 1,
-          "name": "Anger of the Gods"
         }
       ]
     },
@@ -1032,7 +1036,7 @@
         "G"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -1180,6 +1184,112 @@
       ]
     },
     {
+      "name": "Mono-Red Prowess",
+      "author": "MTGGoldfish",
+      "colors": [
+        "R"
+      ],
+      "tags": [
+        "pioneer"
+      ],
+      "main": [
+        {
+          "count": 14,
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Castle Embereth"
+        },
+        {
+          "count": 2,
+          "name": "Den of the Bugbear"
+        },
+        {
+          "count": 4,
+          "name": "Emberheart Challenger"
+        },
+        {
+          "count": 4,
+          "name": "Kumano Faces Kakkazan"
+        },
+        {
+          "count": 4,
+          "name": "Monastery Swiftspear"
+        },
+        {
+          "count": 2,
+          "name": "Lightning Strike"
+        },
+        {
+          "count": 4,
+          "name": "Burst Lightning"
+        },
+        {
+          "count": 2,
+          "name": "Ramunap Ruins"
+        },
+        {
+          "count": 4,
+          "name": "Reckless Rage"
+        },
+        {
+          "count": 2,
+          "name": "Rockface Village"
+        },
+        {
+          "count": 4,
+          "name": "Screaming Nemesis"
+        },
+        {
+          "count": 1,
+          "name": "Sokenzan, Crucible of Defiance"
+        },
+        {
+          "count": 4,
+          "name": "Soul-Scar Mage"
+        },
+        {
+          "count": 2,
+          "name": "Sunspine Lynx"
+        },
+        {
+          "count": 2,
+          "name": "The Legend of Roku"
+        },
+        {
+          "count": 4,
+          "name": "Titan's Strength"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 3,
+          "name": "Magebane Lizard"
+        },
+        {
+          "count": 3,
+          "name": "Soul-Guide Lantern"
+        },
+        {
+          "count": 2,
+          "name": "Redcap Melee"
+        },
+        {
+          "count": 2,
+          "name": "Scorching Shot"
+        },
+        {
+          "count": 3,
+          "name": "Pyroclasm"
+        },
+        {
+          "count": 2,
+          "name": "Sunspine Lynx"
+        }
+      ]
+    },
+    {
       "name": "Dimir Aggro",
       "author": "MTGGoldfish",
       "colors": [
@@ -1187,7 +1297,7 @@
         "B"
       ],
       "tags": [
-        "metagame"
+        "pioneer"
       ],
       "main": [
         {
@@ -1323,157 +1433,6 @@
         {
           "count": 2,
           "name": "Change the Equation"
-        }
-      ]
-    },
-    {
-      "name": "Azorius Control",
-      "author": "MTGGoldfish",
-      "colors": [
-        "W",
-        "U"
-      ],
-      "tags": [
-        "metagame"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "No More Lies"
-        },
-        {
-          "count": 1,
-          "name": "Eiganjo, Seat of the Empire"
-        },
-        {
-          "count": 3,
-          "name": "The Wandering Emperor"
-        },
-        {
-          "count": 1,
-          "name": "Hall of Storm Giants"
-        },
-        {
-          "count": 3,
-          "name": "Supreme Verdict"
-        },
-        {
-          "count": 4,
-          "name": "March of Otherworldly Light"
-        },
-        {
-          "count": 1,
-          "name": "Fountainport"
-        },
-        {
-          "count": 1,
-          "name": "Otawara, Soaring City"
-        },
-        {
-          "count": 2,
-          "name": "Petrified Hamlet"
-        },
-        {
-          "count": 2,
-          "name": "Restless Anchorage"
-        },
-        {
-          "count": 2,
-          "name": "Teferi, Hero of Dominaria"
-        },
-        {
-          "count": 1,
-          "name": "Three Steps Ahead"
-        },
-        {
-          "count": 4,
-          "name": "Floodfarm Verge"
-        },
-        {
-          "count": 4,
-          "name": "Deserted Beach"
-        },
-        {
-          "count": 4,
-          "name": "Hallowed Fountain"
-        },
-        {
-          "count": 3,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Kutzil's Flanker"
-        },
-        {
-          "count": 4,
-          "name": "Get Lost"
-        },
-        {
-          "count": 4,
-          "name": "Consult the Star Charts"
-        },
-        {
-          "count": 2,
-          "name": "Dovin's Veto"
-        },
-        {
-          "count": 2,
-          "name": "Temporary Lockdown"
-        },
-        {
-          "count": 3,
-          "name": "Island"
-        },
-        {
-          "count": 1,
-          "name": "The Theorist, Jace Beleren"
-        },
-        {
-          "count": 2,
-          "name": "Narset, Parter of Veils"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Kaheera, the Orphanguard"
-        },
-        {
-          "count": 2,
-          "name": "Rest in Peace"
-        },
-        {
-          "count": 1,
-          "name": "Test of Talents"
-        },
-        {
-          "count": 1,
-          "name": "Farewell"
-        },
-        {
-          "count": 2,
-          "name": "High Noon"
-        },
-        {
-          "count": 2,
-          "name": "Mystical Dispute"
-        },
-        {
-          "count": 1,
-          "name": "Kutzil's Flanker"
-        },
-        {
-          "count": 1,
-          "name": "Dovin's Veto"
-        },
-        {
-          "count": 2,
-          "name": "Change the Equation"
-        },
-        {
-          "count": 2,
-          "name": "Beza, the Bounding Spring"
         }
       ]
     }

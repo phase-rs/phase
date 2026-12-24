@@ -1302,6 +1302,7 @@ pub(super) fn restore_alternative_spell_face_before_zone_delivery(
         object_id,
         Vec::new(),
         super::zones::ExitLkiScope::Latest,
+        None,
     );
     restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }
@@ -13810,6 +13811,8 @@ mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
+                battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);
             let generic = counter_added(CounterType::Generic("loyalty".to_string()));
@@ -14576,6 +14579,7 @@ mod tests {
                 source_id: ObjectId(1),
                 controller: PlayerId(0),
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
             };
             // Bare spec passes.
             assert!(super::super::effects::token::spec_emits_only_etb_pair(

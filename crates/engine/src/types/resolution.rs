@@ -1601,6 +1601,21 @@ impl ResolutionPosition {
     }
 }
 
+/// The unresolved ability a frame parks, if it parks one whole. `$as` is `as_ref` or `as_mut`.
+macro_rules! paused_ability {
+    ($frame:expr, $as:ident) => {
+        match $frame {
+            ResolutionFrame::AbilityContinuation(frame) => Some(frame.pending.chain.$as()),
+            ResolutionFrame::RepeatFor(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::RepeatUntil(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerPlayerZoneChoice(frame) => Some(frame.ability.$as()),
+            ResolutionFrame::PerCategoryZoneChoice(frame) => Some(frame.pending.ability.$as()),
+            ResolutionFrame::OptionalEffect(frame) => Some(frame.ability.$as()),
+            _ => None,
+        }
+    };
+}
+
 impl ResolutionStack {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
@@ -3144,10 +3159,9 @@ impl ResolutionStack {
         &mut self,
         pending: PendingBatchDeliveries,
         boundary: ChildStackDepth,
-    ) -> Result<(), ResolutionStackError> {
+    ) -> Result<RetainedBatchOwner, ResolutionStackError> {
         let depth = self.capture_child_boundary();
         self.park_checked_batch_owner(pending, None, (depth > boundary).then_some(boundary))
-            .map(|_| ())
     }
 
     /// Park a batch under the whole typed child stack a member raised, or at
@@ -5581,6 +5595,18 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    pub(crate) fn paused_abilities(&self) -> impl Iterator<Item = &ResolvedAbility> {
+        self.frames
+            .iter()
+            .filter_map(|frame| paused_ability!(frame, as_ref))
+    }
+
+    pub(crate) fn paused_abilities_mut(&mut self) -> impl Iterator<Item = &mut ResolvedAbility> {
+        self.frames
+            .iter_mut()
+            .filter_map(|frame| paused_ability!(frame, as_mut))
+    }
+
     /// CR 104.4b + CR 400.7: preserve pending choice membership when
     /// canonicalizing the object incarnations of a suspended resolution.
     pub(crate) fn for_each_choice_result_pin_mut(
@@ -6626,7 +6652,21 @@ impl ResolutionStack {
 /// (`CopyEntryPendingCounters.delivered_counters`), omitted when absent;
 /// earlier versions decode it as absent. An older reader would drop those
 /// counters, so it must refuse this wire.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
+/// Version 28 extends staged approval to the multi-member battlefield batches
+/// that earlier writers still delivered one member at a time (a Dig, for
+/// example), and records the life totals from before the batch's first choice.
+/// An earlier writer's paused unstaged batch whose remaining entrants that
+/// order could decide wrongly is refused
+/// (`refuse_legacy_unstaged_battlefield_batches`); batches it had already
+/// staged still load.
+/// Version 29 preserves the call of a paused coin flip in the keep prompt.
+/// A v28 reader would drop it and resume a face-only flip with win/loss semantics.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 29;
+
+/// The last writer that delivered some multi-member battlefield batches one
+/// member at a time, deciding each member's entry replacements after the previous
+/// member had entered.
+const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION: u64 = 27;
 
 /// The last writer without per-reader coordinated reveal bindings.
 const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
@@ -8138,6 +8178,8 @@ impl ResolutionStateWire {
             | 24
             | 25
             | 26
+            | LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
+            | 28
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8614,6 +8656,11 @@ impl ResolutionStateWire {
                 if version <= LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     migrate_legacy_coordinated_reveal(&mut wire.state)?;
                 }
+                if version <= LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION
+                    && !terminal
+                {
+                    refuse_legacy_unstaged_battlefield_batches(&wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8637,6 +8684,166 @@ impl ResolutionStateWire {
 }
 
 const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
+
+const LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_BATTLEFIELD_BATCH: This saved game paused while several cards were entering the battlefield at the same time, and an earlier version decided their entries one card at a time. The board and life totals those entries must be decided against cannot be recovered from this save.";
+
+/// CR 614.12 + CR 614.12a + CR 110.1: refuse an older writer's paused
+/// unstaged battlefield batch whose remaining entries cannot be decided
+/// correctly from the save.
+///
+/// Writers up to `LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION`
+/// delivered such a batch one member at a time: each later member's entry
+/// replacements were checked after the earlier members had entered, after
+/// their life payments (Breeding Pool) and after their post-entry effects
+/// (Land Equilibrium's sacrifice). The save records neither the board nor the
+/// life totals from before the cards entered together. A remaining member
+/// would be decided wrongly by a replacement that
+/// [`may_misdecide_legacy_entry`] names, and a member that needs the pre-entry
+/// board (Devour, counts of other permanents, Clone) cannot get it when the
+/// save captured none. Such a save is refused at load.
+///
+/// Every other pause resumes unchanged: a lone entrant, a batch whose
+/// entrants have all been delivered, or remaining entrants that no such
+/// replacement reaches and whose pre-entry board the save already carries (a
+/// Devour cohort). Staged batches decide every member before delivery and are
+/// not refused; one from an older writer carries no pre-choice life totals, so
+/// its remaining conditions read current life, as that writer did.
+fn refuse_legacy_unstaged_battlefield_batches(state: &GameState) -> Result<(), String> {
+    for frame in state.resolution_stack.frames.iter() {
+        let ResolutionFrame::BatchDelivery(batch) = frame else {
+            continue;
+        };
+        if batch.staged.is_some() {
+            continue;
+        }
+        let mut entered: HashSet<ObjectId> = batch
+            .logical_zone_change_group
+            .all_origin_occurrences
+            .iter()
+            .map(|occurrence| &occurrence.event)
+            .chain(
+                batch
+                    .paused_current
+                    .iter()
+                    .flat_map(|paused| paused.delivery_events.iter()),
+            )
+            .filter_map(|event| match *event {
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from,
+                    to: Zone::Battlefield,
+                    ..
+                } if from != Some(Zone::Battlefield) => Some(object_id),
+                _ => None,
+            })
+            .collect();
+        let paused_entrant = batch
+            .paused_current
+            .as_ref()
+            .filter(|paused| {
+                paused.terminal_completion.is_none()
+                    && matches!(
+                        paused.expected_event,
+                        ProposedEvent::ZoneChange {
+                            to: Zone::Battlefield,
+                            ..
+                        }
+                    )
+            })
+            .map(|paused| paused.member.object_id);
+        if let Some(paused) = paused_entrant {
+            entered.remove(&paused);
+        }
+        let suffix_entrants: Vec<ObjectId> = if batch.requests.is_empty() {
+            if batch.destination == Zone::Battlefield {
+                batch.remaining.clone()
+            } else {
+                Vec::new()
+            }
+        } else {
+            batch
+                .requests
+                .iter()
+                .filter(|request| request.destination == Zone::Battlefield)
+                .map(|request| request.object_id)
+                .collect()
+        };
+        let undelivered: Vec<ObjectId> =
+            paused_entrant.into_iter().chain(suffix_entrants).collect();
+        if undelivered.is_empty() || entered.len() + undelivered.len() < 2 {
+            continue;
+        }
+        let co_entrants: HashSet<ObjectId> = entered.iter().chain(&undelivered).copied().collect();
+        let co_entrant_decides = co_entrants
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.replacement_definitions.iter_all())
+            .any(|def| may_misdecide_legacy_entry(def, LegacyEntrySource::CoEntrant));
+        // Every store the replacement lookup reads an entry replacement from:
+        // functioning object definitions (battlefield permanents, emblems) and
+        // the floating ones a spell or ability installed.
+        let resident_decides = crate::game::functioning_abilities::active_replacements(state)
+            .filter(|(_, source, def)| {
+                crate::game::functioning_abilities::replacement_functions_in_zone(source, def)
+            })
+            .map(|(_, _, def)| def)
+            .chain(crate::game::replacement::live_floating_replacements(state).map(|(_, def)| def))
+            .any(|def| may_misdecide_legacy_entry(def, LegacyEntrySource::Resident));
+        // CR 614.12 + CR 614.13a: a remaining member that reads the pre-entry
+        // board, from a save that never captured it.
+        let missing_pre_entry_board = batch.pre_entry_battlefield.is_none()
+            && undelivered.iter().any(|id| {
+                crate::game::engine_replacement::object_needs_pre_entry_battlefield(state, *id)
+            });
+        if co_entrant_decides || resident_decides || missing_pre_entry_board {
+            return Err(LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESTORE_ERROR.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Where a replacement that could modify a legacy batch's entry comes from.
+#[derive(Clone, Copy)]
+enum LegacyEntrySource {
+    /// A card entering in the batch itself.
+    CoEntrant,
+    /// A permanent, emblem or floating effect that already existed.
+    Resident,
+}
+
+/// CR 614.12: whether delivering a legacy batch one member at a time could let
+/// `def` decide a remaining member's entry differently from deciding all of
+/// them together.
+///
+/// A co-entrant's replacement for other objects must not reach them at all, and
+/// its own condition would see the members delivered before it. An existing
+/// source's replacement reaches the members either way, so it matters only when
+/// it reads the game state (a condition, or a counter count: Land Equilibrium,
+/// Gev, Scaled Scorch). Its self-replacement reaches no member.
+fn may_misdecide_legacy_entry(
+    def: &crate::types::ability::ReplacementDefinition,
+    source: LegacyEntrySource,
+) -> bool {
+    use crate::types::replacements::ReplacementEvent;
+    if !matches!(
+        def.event,
+        ReplacementEvent::Moved | ReplacementEvent::ChangeZone
+    ) || def
+        .destination_zone
+        .is_some_and(|zone| zone != Zone::Battlefield)
+    {
+        return false;
+    }
+    let self_only = def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef);
+    match source {
+        LegacyEntrySource::CoEntrant => !self_only || def.condition.is_some(),
+        LegacyEntrySource::Resident => {
+            !self_only
+                && (def.condition.is_some()
+                    || crate::game::engine_replacement::replacement_puts_dynamic_counters(def))
+        }
+    }
+}
 
 fn legacy_reveal_readers(
     stack: &mut ResolutionStack,
@@ -12310,6 +12517,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             })
             .expect("coin-flip frame owns its coin-flip prompt");
         assert_eq!(
@@ -12380,6 +12588,7 @@ mod tests {
                 player: PlayerId(0),
                 results: vec![true, false],
                 keep_count: 1,
+                call: None,
             }),
             Err(ResolutionStackError::MultipleDirectChoiceOwners)
         );
@@ -12693,6 +12902,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let pending = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -12821,6 +13031,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let expected = PendingCoinFlip {
             source_id: ObjectId(5),
@@ -13250,6 +13461,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         let mut coin = restore_current_coin_flip_fixture(
             coin,
@@ -15304,7 +15516,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 27);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 29);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -15321,6 +15533,8 @@ mod tests {
             24,
             25,
             26,
+            LEGACY_UNSTAGED_BATTLEFIELD_BATCH_RESOLUTION_STATE_WIRE_VERSION,
+            28,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15808,7 +16022,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26] {
+        for version in [17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15826,6 +16040,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(25, 24).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(26, 25).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(27, 26).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(28, 27).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(29, 28).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
@@ -16290,6 +16506,7 @@ mod tests {
             player: PlayerId(0),
             results: vec![true, false],
             keep_count: 1,
+            call: None,
         };
         state.push_coin_flip_frame(PendingCoinFlip {
             source_id: ObjectId(7),

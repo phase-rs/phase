@@ -3532,12 +3532,17 @@ fn run_damage_batch_phases(
     open_batch_prevention_tally(state, &prevention_tally);
     // CR 614.6 + CR 615.5 + CR 616.1: while the batch settles its original replacement choices,
     // a replacement's action or rider is held in the batch's ledger, not run between them.
-    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+    let hits = portions.iter().filter_map(|portion| {
+        let (BatchPortion::Gated { ctx, .. } | BatchPortion::Ungated { ctx, .. }) = portion;
+        let hit = portion.raw()?;
+        Some((hit.source, ctx.source_incarnation, hit.target))
+    });
+    if redirect.is_none() && replacement::damage_batch_needs_consult(state, hits) {
         redirect = Some(Box::default());
     }
     open_damage_replacements(
         state,
-        ability.context.direct_damage_result,
+        ability.context.direct_damage_result.clone(),
         held,
         redirect.as_ref().map(|_| DamageIntercept::Collect),
     );
@@ -5997,6 +6002,7 @@ fn empty_legacy_damage_result_reader(
                 excess: None,
                 recipient: AwaitedDamageRecipient::None,
                 fight_fought_creature: None,
+                exact_recipients: _,
             })
         ))
     .then_some(pending.chain.as_ref())
@@ -6160,7 +6166,7 @@ pub(crate) fn hold_riders_for_awaited_portion(
     replacement::with_damage_batch(state, &ability, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             parked.held,
             redirect.as_ref().map(|_| DamageIntercept::Collect),
         );
@@ -6441,7 +6447,7 @@ fn inspect_damage_decision<T>(
     replacement::with_damage_batch(state, &ability, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             Vec::new(),
             Some(DamageIntercept::Collect),
         );
@@ -6860,6 +6866,7 @@ fn stashed_tail(
             state,
             ability,
             owned_prefix.as_deref().unwrap_or(dealt_before_pause),
+            super::exact_recipient_accumulator(&tail),
         );
         tail.set_direct_damage_result(Some(awaiting), owner);
     }
@@ -10821,6 +10828,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                     amount: 0,
                     excess: None,
                     recipient: AwaitedDamageRecipient::None,
+                    exact_recipients: None,
                     fight_fought_creature: None,
                 }),
                 batch_owner,

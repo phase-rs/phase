@@ -105,6 +105,7 @@ fn factor_coin_flip_replacement(factor: i32) -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Multiply {
                         factor,
                         inner: Box::new(QuantityExpr::Ref {
@@ -129,6 +130,7 @@ fn offset_coin_flip_replacement() -> ReplacementDefinition {
             AbilityKind::Spell,
             Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly {
+                    call: Default::default(),
                     count: QuantityExpr::Offset {
                         inner: Box::new(QuantityExpr::Ref {
                             qty: QuantityRef::EventContextAmount,
@@ -207,6 +209,7 @@ fn pause_at_keep(runner: &mut GameRunner) -> (Vec<bool>, Vec<GameEvent>) {
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
@@ -262,6 +265,7 @@ fn drive_coin_flips(
                 player,
                 results,
                 keep_count,
+                ..
             } => {
                 assert_eq!(player, P0, "the flipper keeps the result (CR 705.2)");
                 assert_eq!(keep_count, 1, "Krark's Thumb ignores all but one flip");
@@ -309,7 +313,7 @@ fn coin_flips_by(events: &[GameEvent], player: PlayerId) -> Vec<bool> {
     events
         .iter()
         .filter_map(|event| match event {
-            GameEvent::CoinFlipped { player_id, won } if *player_id == player => Some(*won),
+            GameEvent::CoinFlipped { player_id, won, .. } if *player_id == player => Some(*won),
             _ => None,
         })
         .collect()

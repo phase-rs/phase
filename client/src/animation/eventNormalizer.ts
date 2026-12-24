@@ -43,6 +43,12 @@ const NON_VISUAL_EVENTS = new Set([
   "GameStarted",
   "ExtraTurnCreated",
   "ManaAdded",
+  // CR 106.4 / CR 605.1a: the trigger events behind `ManaAdded` — a mana ability
+  // produced mana, a permanent was tapped for mana. Nothing draws or sounds them;
+  // left out of this set, each held every mana tap for an empty 200 ms step
+  // before the card turned.
+  "ManaAbilityProduced",
+  "TappedForMana",
   "DamageCleared",
   "CardsDrawn",
   "PermanentTapped",
@@ -85,6 +91,9 @@ const NON_VISUAL_EVENTS = new Set([
   "PhaseChanged",
   "PhaseChangedFor",
 ]);
+
+/** Skipped events that nevertheless keep what follows out of the beats before them. */
+const BEAT_ENDING_SILENT_EVENTS = new Set(["PhaseChanged", "PhaseChangedFor", "ManaAbilityProduced", "TappedForMana"]);
 
 /** Whether an event produces no visual output. CR 605.3b: a mana ability's
  *  activation is presented like the mana it adds (`ManaAdded` is non-visual),
@@ -1269,7 +1278,9 @@ export function normalizeEvents(
     }
     const isAnnouncement = event.type === "StackPushed" && announcements.has(event.data.object_id);
     if (isNonVisualEvent(event) && !isAnnouncement) {
-      if (event.type === "PhaseChanged" || event.type === "PhaseChangedFor") boundary = steps.length;
+      // A skipped event that ended a beat still ends it: without its step, the
+      // next source's life payment would merge into this one's.
+      if (BEAT_ENDING_SILENT_EVENTS.has(event.type)) boundary = steps.length;
       continue;
     }
 
