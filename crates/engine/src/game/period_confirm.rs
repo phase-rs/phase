@@ -9940,7 +9940,7 @@ mod tests {
         assert!(crossing_explains(&[five], &[six]));
     }
 
-    /// CR 702.122c: each crew payment adds to this turn's crew ledger, so its count is a tally.
+    /// CR 702.122c: crew payments record crewed-by pairs in this turn's crew ledger, so its count changes within a turn.
     #[test]
     fn in_class_reads_crew_history_count_on_both_sides() {
         use crate::types::ability::{CrewRelation, QuantityRef};
