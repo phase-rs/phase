@@ -4168,6 +4168,15 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             {
                 sibling_tail_deferred.sub_ability = None;
             }
+            if matches!(sibling_tail_deferred.effect, Effect::CopySpell { .. }) {
+                // CR 608.2c + CR 614.1a: the copy's condition was judged once, for the
+                // copy event every parked copy belongs to.
+                sibling_tail_deferred.condition = None;
+                // CR 608.2c: only the last copy is followed by the instruction after the copy.
+                if iteration + 1 < total_iterations {
+                    sibling_tail_deferred.sub_ability = None;
+                }
+            }
             let iter_effective = &sibling_tail_deferred;
             let progress = match within_counted_repeat_iteration(state, |state| {
                 with_iteration_return_result_occurrence(state, iter_effective, |state| {
@@ -18869,6 +18878,17 @@ pub(crate) fn awaits_resolution_object_choice(ability: &ResolvedAbility) -> bool
     ability.target_choice_timing == TargetChoiceTiming::Resolution
         && needs_resolution_object_choice
         && ability.distribution.is_none()
+}
+
+/// CR 608.2c + CR 608.2d: a later repetition re-asks the resolution-time object
+/// choice made before its counted loop; a node that would not ask again keeps its
+/// targets.
+fn forget_pre_loop_object_choice(ability: &mut ResolvedAbility) {
+    let mut fresh = ability.clone();
+    fresh.clear_targets();
+    if awaits_resolution_object_choice(&fresh) {
+        *ability = fresh;
+    }
 }
 
 /// CR 115.10 + CR 115.10a + CR 608.2d: the battlefield objects a resolution-time object
@@ -35735,6 +35755,10 @@ fn resolve_chain_body(
                 if repeated_full_chain {
                     let mut full_chain_iteration = iter_effective.clone();
                     full_chain_iteration.repeat_for = None;
+                    // A member binding already replaced the pre-loop pick.
+                    if iteration > 0 && member.is_none() {
+                        forget_pre_loop_object_choice(&mut full_chain_iteration);
+                    }
                     if member_driven {
                         strip_sibling_tail_before_last_member(
                             &mut full_chain_iteration,
@@ -35972,6 +35996,7 @@ fn resolve_chain_body(
                         // owns iteration accounting via `next_iteration`.
                         let mut resume_ability = effective.clone();
                         resume_ability.repeat_for = None;
+                        forget_pre_loop_object_choice(&mut resume_ability);
                         // CR 614.5: the copy-count replacement bonus is already
                         // folded into `total_iterations`; mark the resume so the
                         // CopySpell count hook does not re-add it per resumed copy
@@ -36004,6 +36029,12 @@ fn resolve_chain_body(
                     // following instruction; the generic sub tail must not
                     // park it after this repetition.
                     if publishes_created_union {
+                        return Ok(progress);
+                    }
+                    // CR 608.2c + CR 614.1a: the parked copies own the instruction after the copy.
+                    if next_iteration < iterations
+                        && matches!(effective.effect, Effect::CopySpell { .. })
+                    {
                         return Ok(progress);
                     }
                     if per_object {
