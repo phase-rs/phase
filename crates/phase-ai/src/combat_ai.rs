@@ -5,15 +5,20 @@ use std::sync::Arc;
 use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
 use engine::game::combat::{
     can_block_pair, can_block_pair_with_precomputed, collect_block_restriction_statics,
-    collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
+    collect_blocker_allowed_statics, collect_blocker_restriction_statics,
+    min_blockers_required_from_precomputed, validate_block_declaration_for_apply, AttackTarget,
     BlockRestrictions, CombatTaxPosture,
 };
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::effects::deal_damage::CombatDamageForecast;
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::active_trigger_definitions;
 use engine::game::game_object::GameObject;
 use engine::game::players;
+use engine::game::triggers::trigger_definition_functions_in_zone;
 use engine::types::ability::{
-    is_loyalty_ability_cost, AbilityCost, StaticDefinition, TargetFilter, TargetRef,
+    filter_contains_filter_prop, is_loyalty_ability_cost, AbilityCost, FilterProp,
+    StaticDefinition, TargetFilter, TargetRef, TriggerConstraint, TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -22,6 +27,7 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -2179,7 +2185,212 @@ pub(crate) fn choose_blocker_declaration(
 ) -> GameAction {
     let action =
         choose_blocker_declaration_ungated(state, player, profile, valid_block_targets, features);
-    gate_blocker_declaration(state, player, action)
+    let action = gate_blocker_declaration(state, player, action);
+    drop_idle_gang_blockers(state, player, action)
+}
+
+/// Drop the bodies that a gang on an indestructible attacker does not need. Damage never
+/// destroys the attacker (CR 702.12b), so the gang is only a chump block, and without
+/// trample the fewest legal blockers already stop all its damage (CR 510.1c). The cheapest
+/// ones fill that number, and of the rest the idle ones leave. When the engine refuses a
+/// smaller declaration, because a blocker must block or its partner can't block alone
+/// (CR 509.1b-c), the rest of that gang stays as planned.
+///
+/// Only indestructible in the attacker's `base_keywords` counts. A lord that lends it can
+/// die in this same combat, and then the gang's damage does destroy the attacker. The gang
+/// also stays when a trigger watches the attacker become blocked, because it could give it
+/// trample, and when a delayed trigger is waiting, because it could wait for a body's
+/// damage or death (CR 603.7). A player with a teammate keeps every gang, because the
+/// engine may accept a declaration that the teammate then has to complete (CR 805.10d).
+fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameAction) -> GameAction {
+    let GameAction::DeclareBlockers { mut assignments } = action else {
+        return action;
+    };
+    let mut attackers: Vec<ObjectId> = assignments.iter().map(|&(_, attacker)| attacker).collect();
+    attackers.sort_unstable();
+    attackers.dedup();
+    attackers.retain(|id| {
+        state.objects.get(id).is_some_and(|attacker| {
+            attacker.has_keyword(&Keyword::Indestructible)
+                && attacker.base_keywords.contains(&Keyword::Indestructible)
+                && !attacker.has_keyword(&Keyword::Trample)
+        }) && !functioning_triggers(state).any(|(source, trigger)| {
+            matches!(
+                trigger.mode,
+                TriggerMode::BecomesBlocked | TriggerMode::BlocksOrBecomesBlocked
+            ) && trigger_watches(state, source, trigger, *id)
+        })
+    });
+    if attackers.is_empty()
+        || !state.delayed_triggers.is_empty()
+        || !players::teammates(state, player).is_empty()
+    {
+        return GameAction::DeclareBlockers { assignments };
+    }
+    let restrictions = BlockRestrictions::from_statics(state);
+    let mut damage = CombatDamageForecast::new(state);
+    for attacker in attackers {
+        let mut gang: Vec<(ObjectId, f64)> = assignments
+            .iter()
+            .filter(|&&(_, target)| target == attacker)
+            .map(|&(blocker, _)| (blocker, evaluate_creature(state, blocker)))
+            .collect();
+        gang.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let floor = min_blockers_required_from_precomputed(state, attacker, &restrictions);
+        let excess = gang.len().saturating_sub(floor as usize);
+        let idle: Vec<ObjectId> = gang
+            .into_iter()
+            .take(excess)
+            .map(|(blocker, _)| blocker)
+            .filter(|&id| blocker_is_idle(state, &mut damage, &assignments, id, attacker))
+            .collect();
+        for blocker in idle {
+            let mut smaller = assignments.clone();
+            smaller.retain(|&pair| pair != (blocker, attacker));
+            if validate_block_declaration_for_apply(state, player, &smaller).is_err() {
+                break;
+            }
+            assignments = smaller;
+        }
+    }
+    GameAction::DeclareBlockers { assignments }
+}
+
+/// Whether `blocker` is known to add nothing to a gang on an indestructible attacker. It
+/// adds something if its damage is dealt as -1/-1 counters (CR 120.3d), if it has lifelink
+/// (CR 702.15b), or if it or a permanent attached to it replaces damage. It may also add
+/// something if the attacker puts -1/-1 counters on it, because a trigger could look for them.
+///
+/// So does any trigger of its own, unless its mode is one listed below as harmless. Another
+/// object's trigger counts if it is about dealing or being dealt damage, getting or losing
+/// counters, or leaving the battlefield, and the object is one of the declared blockers, or
+/// watches this creature or a permanent attached to it. If this creature's controller controls
+/// that object, these count too:
+///
+/// - A trigger that watches the attacker for the same.
+/// - Any trigger on blocking, because it could count the blockers.
+/// - Any trigger at the beginning of a phase or step, because it could count the creatures
+///   that died.
+/// - Any trigger of a card in exile that could haunt this creature (CR 702.55c).
+///
+/// A trigger that works only on that player's own turn never counts.
+fn blocker_is_idle(
+    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
+    assignments: &[(ObjectId, ObjectId)],
+    blocker: ObjectId,
+    attacker: ObjectId,
+) -> bool {
+    let Some(object) = state.objects.get(&blocker) else {
+        return false;
+    };
+    let attached = object
+        .attachments
+        .iter()
+        .filter_map(|id| state.objects.get(id));
+    let replaces_damage = std::iter::once(object).chain(attached).any(|source| {
+        source
+            .replacement_definitions
+            .iter_unchecked()
+            .any(|replacement| replacement.event == ReplacementEvent::DamageDone)
+    });
+    if replaces_damage
+        || object.has_keyword(&Keyword::Lifelink)
+        || damage.results_in_counters(blocker, &TargetRef::Object(attacker), None) != Some(false)
+        || damage.results_in_counters(attacker, &TargetRef::Object(blocker), None) != Some(false)
+    {
+        return false;
+    }
+    let watched = |source: &GameObject, trigger: &TriggerDefinition| {
+        std::iter::once(blocker)
+            .chain(object.attachments.iter().copied())
+            .any(|id| trigger_watches(state, source, trigger, id))
+    };
+    !functioning_triggers(state).any(|(source, trigger)| {
+        let same_controller = source.controller == object.controller;
+        if same_controller && trigger.constraint == Some(TriggerConstraint::OnlyDuringYourTurn) {
+            return false;
+        }
+        match trigger.mode {
+            // A block can't set these off.
+            TriggerMode::Attacks | TriggerMode::SpellCast => false,
+            TriggerMode::ChangesZone | TriggerMode::ChangesZoneAll
+                if trigger.destination == Some(Zone::Battlefield) =>
+            {
+                false
+            }
+            TriggerMode::DamageDone
+                if trigger
+                    .valid_target
+                    .as_ref()
+                    .is_some_and(TargetFilter::is_player_scope) =>
+            {
+                false
+            }
+            TriggerMode::Blocks
+            | TriggerMode::AttacksOrBlocks
+            | TriggerMode::BlocksOrBecomesBlocked
+            | TriggerMode::Phase
+            | TriggerMode::HauntedCreatureDies
+                if same_controller =>
+            {
+                true
+            }
+            TriggerMode::DamageDone
+            | TriggerMode::DamageReceived
+            | TriggerMode::CounterAdded
+            | TriggerMode::CounterRemoved
+            | TriggerMode::ChangesZone
+            | TriggerMode::ChangesZoneAll
+            | TriggerMode::LeavesBattlefield
+            | TriggerMode::Exiled => {
+                assignments.iter().any(|&(body, _)| body == source.id)
+                    || watched(source, trigger)
+                    || same_controller && trigger_watches(state, source, trigger, attacker)
+            }
+            _ => source.id == blocker,
+        }
+    })
+}
+
+/// Every trigger of the permanents on the battlefield, and every one that functions from
+/// the zone its source is in, such as an emblem's (CR 114.4). A permanent's own "dies"
+/// trigger lists the graveyard as its zone.
+fn functioning_triggers(
+    state: &GameState,
+) -> impl Iterator<Item = (&GameObject, &TriggerDefinition)> {
+    state.objects.values().flat_map(move |source| {
+        active_trigger_definitions(state, source)
+            .map(|active| active.definition)
+            .filter(|trigger| {
+                source.zone == Zone::Battlefield
+                    || trigger_definition_functions_in_zone(trigger, source.zone)
+            })
+            .map(move |trigger| (source, trigger))
+    })
+}
+
+/// Whether one of the filters of `trigger` on its event's subject matches `object`. A filter
+/// that asks for a blocking creature counts as a match, because no block exists yet.
+fn trigger_watches(
+    state: &GameState,
+    source: &GameObject,
+    trigger: &TriggerDefinition,
+    object: ObjectId,
+) -> bool {
+    let context = FilterContext::from_source(state, source.id);
+    let clauses = trigger
+        .zone_change_clauses
+        .iter()
+        .map(|clause| &clause.valid_card);
+    [&trigger.valid_card, &trigger.valid_source]
+        .into_iter()
+        .chain(clauses)
+        .flatten()
+        .any(|filter| {
+            filter_contains_filter_prop(filter, &|prop| matches!(prop, FilterProp::Blocking))
+                || matches_target_filter(state, object, filter, &context)
+        })
 }
 
 /// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
