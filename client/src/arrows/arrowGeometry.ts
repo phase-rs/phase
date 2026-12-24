@@ -87,15 +87,9 @@ export function reachToward(box: Box, point: Point): number {
 }
 
 /** The outline of a label as an SVG path. */
-export function outlinePath({ x, y, width, height, turn }: Box): string {
-  const cos = Math.cos(turn);
-  const sin = Math.sin(turn);
-  const corner = (u: number, v: number) => {
-    const dx = u * width / 2;
-    const dy = v * height / 2;
-    return `${(x + dx * cos - dy * sin).toFixed(1)} ${(y + dx * sin + dy * cos).toFixed(1)}`;
-  };
-  return `M${corner(-1, -1)}L${corner(1, -1)}L${corner(1, 1)}L${corner(-1, 1)}Z`;
+export function outlinePath(box: Box): string {
+  const [first, ...rest] = cornersOf(box).map(({ x, y }) => `${x.toFixed(1)} ${y.toFixed(1)}`);
+  return `M${first}${rest.map((corner) => `L${corner}`).join("")}Z`;
 }
 
 /** How far apart `count` neighbours stand: `spacing`, or closer so all fit in `room`. */
@@ -117,24 +111,76 @@ export function tailPoint(from: Box, { slot, count }: Place, scale: number): Poi
   return { x: from.x + spread(slot, count, TAIL_SPACING * scale, from.width), y: from.y };
 }
 
-/** The largest part of `card` that `cover` leaves in view, or all of it where that is too
- *  little to point at. */
+/** The corners of a box as it lies, clockwise from its own top left. */
+function cornersOf({ x, y, width, height, turn }: Box): Point[] {
+  const cos = Math.cos(turn);
+  const sin = Math.sin(turn);
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => {
+    const dx = u * width / 2;
+    const dy = v * height / 2;
+    return { x: x + dx * cos - dy * sin, y: y + dx * sin + dy * cos };
+  });
+}
+
+/** The part of a convex `shape` on one side of a straight line along the screen. */
+function cut(shape: readonly Point[], axis: "x" | "y", limit: number, keep: "below" | "above"): Point[] {
+  const inside = (point: Point) => (keep === "below" ? point[axis] <= limit : point[axis] >= limit);
+  return shape.flatMap((from, i) => {
+    const to = shape[(i + 1) % shape.length];
+    const kept = inside(from) ? [from] : [];
+    if (inside(from) === inside(to)) return kept;
+    const share = (limit - from[axis]) / (to[axis] - from[axis]);
+    return [...kept, { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }];
+  });
+}
+
+/** An upright box inside a convex `shape`, around its middle of mass and in the proportions of
+ *  its bounds, so that a tip placed in it lands on the shape; the shape itself where it is an
+ *  upright rectangle. Null where the shape's bounds are too narrow to point at. */
+function roomIn(shape: readonly Point[]): { box: Box; area: number } | null {
+  const xs = shape.map(({ x }) => x);
+  const ys = shape.map(({ y }) => y);
+  const [width, height] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  if (!(Math.min(width, height) >= SMALLEST_PART)) return null;
+  const [midX, midY] = [Math.min(...xs) + width / 2, Math.min(...ys) + height / 2];
+  let [twice, sumX, sumY] = [0, 0, 0];
+  shape.forEach((from, i) => {
+    const to = shape[(i + 1) % shape.length];
+    const cross = (from.x - midX) * (to.y - midY) - (to.x - midX) * (from.y - midY);
+    twice += cross;
+    sumX += (from.x + to.x - 2 * midX) * cross;
+    sumY += (from.y + to.y - 2 * midY) * cross;
+  });
+  if (twice === 0) return null;
+  const centre = { x: midX + sumX / (3 * twice), y: midY + sumY / (3 * twice) };
+  // The largest share of those bounds that, put on the middle of mass, stays behind every edge.
+  const share = shape.reduce((least, from, i) => {
+    const to = shape[(i + 1) % shape.length];
+    const normal = { x: to.y - from.y, y: from.x - to.x };
+    const reach = Math.abs(normal.x) * width / 2 + Math.abs(normal.y) * height / 2;
+    const room = Math.abs(normal.x * (from.x - centre.x) + normal.y * (from.y - centre.y));
+    return reach > 0 ? Math.min(least, room / reach) : least;
+  }, 1);
+  const whole = share > 1 - 1e-9 ? 1 : share;
+  return { box: { ...centre, width: width * whole, height: height * whole, turn: 0 }, area: Math.abs(twice) / 2 };
+}
+
+/** Room in the largest part of `card`, as painted, that `cover` leaves in view, or all of the
+ *  card where that is too little to point at. */
 export function uncovered(card: Box, cover: LiveRect): Box {
-  // The room the card takes up as it lies there, tapped or not.
-  const [cos, sin] = [Math.abs(Math.cos(card.turn)), Math.abs(Math.sin(card.turn))];
-  const [width, height] = [card.width * cos + card.height * sin, card.width * sin + card.height * cos];
-  const [left, top] = [card.x - width / 2, card.y - height / 2];
-  const [right, bottom] = [left + width, top + height];
+  const shape = cornersOf(card);
+  const xs = shape.map(({ x }) => x);
+  const ys = shape.map(({ y }) => y);
   const [coverRight, coverBottom] = [cover.left + cover.width, cover.top + cover.height];
-  if (cover.left >= right || coverRight <= left || cover.top >= bottom || coverBottom <= top) return card;
+  if (cover.left >= Math.max(...xs) || coverRight <= Math.min(...xs)
+    || cover.top >= Math.max(...ys) || coverBottom <= Math.min(...ys)) return card;
   const parts = [
-    [left, top, Math.min(right, cover.left), bottom],
-    [Math.max(left, coverRight), top, right, bottom],
-    [left, top, right, Math.min(bottom, cover.top)],
-    [left, Math.max(top, coverBottom), right, bottom],
-  ].map(([x0, y0, x1, y1]) => ({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0), turn: 0 }))
-    .filter(({ width, height }) => Math.min(width, height) >= SMALLEST_PART);
-  return parts.reduce((best, next) => (next.width * next.height > best.width * best.height ? next : best), parts[0] ?? card);
+    cut(shape, "x", cover.left, "below"),
+    cut(shape, "x", coverRight, "above"),
+    cut(shape, "y", cover.top, "below"),
+    cut(shape, "y", coverBottom, "above"),
+  ].flatMap((part) => roomIn(part) ?? []);
+  return parts.reduce((best, next) => (next.area > best.area ? next : best), parts[0])?.box ?? card;
 }
 
 export function covers({ left, top, width, height }: LiveRect, { x, y }: Point): boolean {

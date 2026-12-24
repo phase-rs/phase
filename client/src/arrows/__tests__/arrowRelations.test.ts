@@ -109,8 +109,8 @@ describe("targetRelations", () => {
     { ...buildGameObject({ name: "Hill Giant", id: 43, controller: 0, owner: 0 }), zone: "Graveyard" },
   );
   /** The arrows of `spell`, on the stack above another entry. */
-  const relations = (spell: string, targets: StackTargetDisplay[], shown: Partial<Parameters<typeof targetRelations>[1]> = {}) =>
-    targetRelations([buildStackEntry({ id: OTHER, source_id: OTHER }), buildStackEntry({ id: SPELL, source_id: SPELL })], {
+  const relations = (spell: string, targets: StackTargetDisplay[], shown: Partial<Parameters<typeof targetRelations>[1]> = {}, below = [OTHER]) =>
+    targetRelations([...below, SPELL].map((id) => buildStackEntry({ id, source_id: id })), {
       details: { [SPELL]: { source_name: spell, kind_label: "Spell", targets } },
       objects,
       activeEntryId: SPELL,
@@ -138,7 +138,9 @@ describe("targetRelations", () => {
   });
 
   it("points at the card drawn for a targeted spell, and starts on a held cast's copy", () => {
-    const [arrow] = relations("Counterspell", [{ target: { Object: 12 }, label: "Shock" }], { representatives: new Map([[12, 10]]), held: new Set([SPELL]) });
+    // Two Shocks on the stack share the row of the first.
+    const rows = new Map([[10, 10], [12, 10]]);
+    const [arrow] = relations("Counterspell", [{ target: { Object: 12 }, label: "Shock" }], { representatives: rows, held: new Set([SPELL]) }, [10, 12]);
     expect(arrow.to).toEqual(['[data-stack-entry="10"]']);
     expect(arrow.from).toEqual(['[data-pending-cast-hold="7"]']);
   });

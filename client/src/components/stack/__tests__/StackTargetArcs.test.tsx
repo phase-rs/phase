@@ -247,6 +247,7 @@ describe("StackTargetArcs", () => {
     let release: (() => void) | undefined;
     try {
       act(() => { release = holdFlightVeil(42); });
+      settle();
       expect(drawn()).toEqual(resting);
     } finally {
       act(() => release?.());
@@ -646,6 +647,28 @@ describe("StackTargetArcs", () => {
     settle();
     expect(maskPath(1), "only the name in view").toBe("M100.0 300.0L200.0 300.0L200.0 320.0L100.0 320.0Z");
     expect(maskPath(2), "the panel's own box").toBe("M480.0 90.0L680.0 90.0L680.0 390.0L480.0 390.0Z");
+  });
+
+  it("lands on a tilted card itself where the panel leaves only an edge of it", () => {
+    anchor("data-stack-entry", "7", 500);
+    // A 100 by 140 card around (200, 300), tapped by 12 degrees: its bounds are wider than it is.
+    const turn = 12 * Math.PI / 180;
+    const [width, height] = [100 * Math.cos(turn) + 140 * Math.sin(turn), 100 * Math.sin(turn) + 140 * Math.cos(turn)];
+    const tapped = anchor("data-object-id", "42", 0);
+    tapped.style.transform = "rotate(12deg)";
+    Object.defineProperty(tapped, "offsetWidth", { value: 100 });
+    Object.defineProperty(tapped, "offsetHeight", { value: 140 });
+    tapped.getBoundingClientRect = () => new DOMRect(200 - width / 2, 300 - height / 2, width, height);
+    // The panel covers all but the leftmost 15px of those bounds.
+    const edge = 200 - width / 2 + 15;
+    anchor("data-stack-panel", "", 0).getBoundingClientRect = () => new DOMRect(edge, 0, 600, 700);
+    render(arcs(false));
+    settle();
+    const { tip } = drawn()!;
+    expect(tip.x, "outside the panel").toBeLessThan(edge);
+    const [dx, dy] = [tip.x - 200, tip.y - 300];
+    expect(Math.abs(dx * Math.cos(turn) + dy * Math.sin(turn)), "across the card").toBeLessThanOrEqual(50);
+    expect(Math.abs(dy * Math.cos(turn) - dx * Math.sin(turn)), "along the card").toBeLessThanOrEqual(70);
   });
 
   it("shows its head on the only strip of the target in view, though the name is there", () => {

@@ -68,6 +68,32 @@ describe("uncovered", () => {
     expect(covers({ left: 100, top: 210, width: 300, height: 400 }, part)).toBe(false);
   });
 
+  it.each([12, -12, 33])("finds room on the painted outline of a card tilted %s degrees", (degrees) => {
+    const tilted = card(400, 200, degrees);
+    // All but a strip of the card's bounds is covered, from each side in turn.
+    const reach = (160 * Math.abs(Math.cos(tilted.turn)) + 120 * Math.abs(Math.sin(tilted.turn))) / 2;
+    for (const cover of [
+      { left: 400 - reach + 20, top: -400, width: 900, height: 1200 },
+      { left: -600, top: -400, width: 1000 + reach - 20, height: 1200 },
+    ]) {
+      const part = uncovered(tilted, cover);
+      expect(contains(tilted, part), "on the card").toBe(true);
+      expect(covers(cover, part), "beside the cover").toBe(false);
+      // The room around that point, where shared tips stand, is on the card too.
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        expect(contains(tilted, { x: part.x + u * part.width * 0.499, y: part.y + v * part.height * 0.499 })).toBe(true);
+      }
+    }
+  });
+
+  it("moves its point without a jump while the card taps", () => {
+    const cover = { left: 380, top: -400, width: 900, height: 1200 };
+    const points = Array.from({ length: 181 }, (_, step) => uncovered(card(400, 200, step / 2), cover));
+    for (let i = 1; i < points.length; i++) {
+      expect(Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)).toBeLessThan(3);
+    }
+  });
+
   it("is the whole card where nothing covers it, or nearly all of it is covered", () => {
     expect(uncovered(card(400, 200), { left: 600, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
     expect(uncovered(card(400, 200), { left: 325, top: 0, width: 300, height: 900 })).toEqual(card(400, 200));
