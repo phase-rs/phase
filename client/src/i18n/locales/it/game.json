@@ -1356,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Solo per magie {{spellType}} o abilità di {{spellType}}.",
       "onlyForTypeSpellsOrAbilitiesAny": "Solo per magie o abilità {{spellType}}.",
       "onlyForActivation": "Solo per attivare abilità.",
+      "onlyForActivationOfTypeSources": "Solo per attivare abilità di fonti {{spellType}}.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Solo per attivare abilità {{tag}}.",
       "onlyForXCosts": "Solo per costi che contengono X.",
       "onlyForSpellWithKeywordKind": "Solo per magie con {{keyword}}.",

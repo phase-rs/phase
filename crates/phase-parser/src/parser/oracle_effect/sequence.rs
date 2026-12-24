@@ -12786,60 +12786,34 @@ pub(super) fn does_the_same_unimplemented_name(subject: DoesTheSameSubject) -> S
 /// draw a card) is performed by each such player for themselves — no new engine
 /// variant, resolver, or scope is required.
 ///
-/// CR 508.6 defines a player as "attacking [a player]" iff it controls a
-/// creature attacking that player. When the rider carries the "attacking that
-/// player" combat qualifier, the affected set is therefore NARROWER than plain
-/// `Opponent` (all opponents): it is only those opponents who control a creature
-/// attacking the enchanted player when the effect is applied (CR 102.2).
-/// The qualifier is folded into a dedicated `OpponentAttackingEnchantedPlayer`
-/// scope so a non-attacking opponent — and, crucially, the enchanted defending
-/// player in a two-player game — never receives the copied effect. A plain
-/// "each opponent does the same" (no qualifier) keeps the raw `Opponent` scope.
+/// The combat qualifier "attacking that player" (CR 508.6) belongs to the
+/// subject, so `strip_each_player_subject` reads it and returns the narrowed
+/// `OpponentAttackingEnchantedPlayer` scope; a plain "each opponent does the
+/// same" (no qualifier) keeps the raw `Opponent` scope.
 /// Combinators only; the clause must be fully consumed (modulo a trailing
 /// period) or the rider stays an honest `Unimplemented` residual.
 pub(super) fn try_parse_scoped_does_the_same(text: &str) -> Option<PlayerFilter> {
     // Single-authority scope recognition: reuse the canonical "each <scope>"
-    // subject stripper. It returns the residual predicate with only its leading
-    // verb deconjugated ("attacking" is unaffected), so the combat qualifier and
-    // replication verb below parse against the untouched tail.
+    // subject stripper. It consumes the whole subject, including the "attacking
+    // that player" qualifier, and returns the predicate with its leading verb
+    // deconjugated.
     // No chain context here (pure-text rider recognition); the target-anchored
     // "each of your other opponents" arm stays gated off. Curse riders never
     // carry that partitive, so behavior is unchanged.
     let (scope, rest) = super::lower::strip_each_player_subject(text, false);
     let scope = scope?;
     let rest_lower = rest.to_lowercase();
-    let (has_attacking_qualifier, remainder) = nom_on_lower(&rest, &rest_lower, |i| {
-        // CR 508.6: optional combat-relation qualifier "attacking that
-        // player / that opponent / you". Its PRESENCE narrows the scope below.
-        let (i, qualifier) = opt((
-            tag("attacking "),
-            alt((tag("that player"), tag("that opponent"), tag("you"))),
-            multispace1,
-        ))
-        .parse(i)?;
+    let ((), remainder) = nom_on_lower(&rest, &rest_lower, |i| {
         // Prefix nesting (sum, not product): "do" + optional "es" +
         // (" the same" | " so") covers does/do × the-same/so.
         let (i, _) = tag("do").parse(i)?;
         let (i, _) = opt(tag("es")).parse(i)?;
-        let (i, _) = alt((tag(" the same"), tag(" so"))).parse(i)?;
-        Ok((i, qualifier.is_some()))
+        value((), alt((tag(" the same"), tag(" so")))).parse(i)
     })?;
     if !remainder.trim().trim_end_matches('.').trim().is_empty() {
         return None;
     }
-    if has_attacking_qualifier {
-        // CR 508.6 + CR 102.2: "each opponent attacking that player"
-        // = opponents of the controller who control a creature attacking the
-        // enchanted player when the effect is applied. Only composes with the opponent subject; any other
-        // subject + combat qualifier stays an honest residual (no matching CR
-        // scope, and no card exercises it).
-        match scope {
-            PlayerFilter::Opponent => Some(PlayerFilter::OpponentAttackingEnchantedPlayer),
-            _ => None,
-        }
-    } else {
-        Some(scope)
-    }
+    Some(scope)
 }
 
 #[cfg(test)]
@@ -13653,6 +13627,11 @@ mod tests {
             "target opponent does the same",
             "each opponent attacking that player does the same for enchantment cards",
             "each opponent draws a card",
+            // Synthetic. The nearest printed rider is Curse of Vitality's "Each
+            // opponent attacking that player does the same.": the qualifier
+            // narrows only "each opponent", and "you" is not the enchanted player.
+            "each player attacking that player does the same",
+            "each opponent attacking you does the same",
         ] {
             assert_eq!(
                 try_parse_scoped_does_the_same(phrasing),

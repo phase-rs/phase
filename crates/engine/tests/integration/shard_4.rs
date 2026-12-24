@@ -190,6 +190,7 @@ mod issue_8771_gisela_command_zone_combat_doubling;
 mod issue_8773_class_copy_enters_at_level_one;
 mod issue_8807_void_mirror_colored_mana;
 mod issue_9051_tidus_cheer_after_counter_move;
+mod issue_9126_ojer_axonil_sharpshooter;
 mod issue_9143_mad_wizards_lair_pipeline;
 mod issue_9180_force_block_named_attacker_not_attacking;
 mod issue_924_offspring;

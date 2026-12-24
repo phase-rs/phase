@@ -1356,6 +1356,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Uniquement pour les sorts de type {{spellType}} ou les capacités de {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Uniquement pour les sorts ou capacités de type {{spellType}}.",
       "onlyForActivation": "Uniquement pour activer des capacités.",
+      "onlyForActivationOfTypeSources": "Uniquement pour activer des capacités de sources de type {{spellType}}.",
+      "forMana": "{{mana}} : {{restrictions}}",
       "onlyForTaggedActivation": "Uniquement pour activer des capacités {{tag}}.",
       "onlyForXCosts": "Uniquement pour les coûts contenant X.",
       "onlyForSpellWithKeywordKind": "Uniquement pour les sorts avec {{keyword}}.",
