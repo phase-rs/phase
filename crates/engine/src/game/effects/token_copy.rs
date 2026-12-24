@@ -158,7 +158,7 @@ pub(crate) fn resolve_copy_token_specs(
 
     let reads_own_source = reads_own_copy_source(
         state,
-        ability,
+        resolution_ability,
         state.current_trigger_event.as_ref(),
         &state.current_trigger_events,
     );
@@ -1162,8 +1162,8 @@ fn scratch_face_object() -> GameObject {
     )
 }
 
-/// CR 109.4 + CR 115.1: `ability` without its player targets, the view the copy
-/// source axis reads.
+/// CR 115.1 + CR 707.2: `ability` without its player targets, the view the copy
+/// source axis reads. The original ability keeps them for the token's recipient.
 fn object_only_view(ability: &ResolvedAbility) -> Cow<'_, ResolvedAbility> {
     if !ability
         .targets

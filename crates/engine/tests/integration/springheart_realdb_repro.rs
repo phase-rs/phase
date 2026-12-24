@@ -3231,7 +3231,7 @@ fn mimic_vat_v0149_save_copies_the_chosen_card_after_the_vat_left() {
         .as_deref()
         .is_some_and(is_inferred_copy_of_parent));
     let save = capture_save(&mut runner);
-    // CR 608.2c: "it" is the card chosen as the ability resolves, not Mimic Vat.
+    // CR 608.2d: "a card exiled with this artifact" is chosen as the ability resolves.
     assert_every_projection_copies(save, departed, ("Grizzly Bears", None));
 }
 
