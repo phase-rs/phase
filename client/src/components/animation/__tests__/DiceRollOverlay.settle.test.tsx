@@ -268,6 +268,7 @@ describe("DiceRollOverlay yields to a decision prompt opened by its roll (#11411
     const overlay = screen.getByRole("status");
     // Reach guard: before the prompt the roll covers the screen and is skippable.
     expect(screen.getByRole("button")).toBeInTheDocument();
+    expect(screen.getByText(/(tap|click) to skip/i)).toBeInTheDocument();
     const dice = renderers.mounted.size;
 
     await waitOn("SearchChoice", 0);
@@ -276,7 +277,7 @@ describe("DiceRollOverlay yields to a decision prompt opened by its roll (#11411
     expect(screen.queryByRole("button")).toBeNull();
     expect(overlay).toHaveClass("pointer-events-none");
     expect(overlay.querySelector(".pointer-events-auto")).toBeNull();
-    expect(screen.queryByText(/tap to skip/i)).toBeNull();
+    expect(screen.queryByText(/(tap|click) to skip/i)).toBeNull();
     expect(pressEscape().defaultPrevented).toBe(false);
     expect(useUiStore.getState().diceRoll).toBe(roll);
     expect(renderers.mounted.size).toBe(dice);

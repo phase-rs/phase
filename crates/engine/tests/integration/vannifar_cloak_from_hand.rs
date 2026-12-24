@@ -24,6 +24,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{AbilityKind, Effect, TargetFilter};
@@ -126,8 +127,8 @@ fn vannifar_cloaks_chosen_hand_card_leaving_library_top_untouched() {
         "A must be cloaked onto the battlefield"
     );
     assert!(a.face_down, "A must be face down");
-    assert_eq!(a.power, Some(2), "cloaked A is a 2/2");
-    assert_eq!(a.toughness, Some(2), "cloaked A is a 2/2");
+    assert_eq!(a.power(Reader::Outside), Some(2), "cloaked A is a 2/2");
+    assert_eq!(a.toughness(Reader::Outside), Some(2), "cloaked A is a 2/2");
     // allow-raw-authority: asserts the exact Ward {2} the cloak profile grants.
     assert!(
         a.keywords.iter().any(|keyword| matches!(

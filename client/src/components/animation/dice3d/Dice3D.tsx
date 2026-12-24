@@ -9,7 +9,7 @@
 // `result` face toward the camera (RESULT_FACING) so the number reads head-on.
 // `onSettle` fires exactly once when it comes to rest.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   AmbientLight,
   BoxGeometry,
@@ -122,6 +122,12 @@ export function Dice3D({
   const onSettleRef = useRef(onSettle);
   onSettleRef.current = onSettle;
   const failFrame = useFrameFailure();
+  // The throw starts at the size the die has then. A later size change (the
+  // overlay narrowing the row) only resizes the canvas: it must not restart
+  // the throw or its settle.
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const resizeRef = useRef<((edge: number) => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -140,7 +146,7 @@ export function Dice3D({
     camera.lookAt(0, 0, 0);
 
     const renderer = new WebGLRenderer({ alpha: true, antialias: true });
-    renderer.setSize(size, size);
+    renderer.setSize(sizeRef.current, sizeRef.current);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.appendChild(renderer.domElement);
 
@@ -247,6 +253,13 @@ export function Dice3D({
 
     scene.add(mesh);
 
+    // Resizing clears the canvas, so draw the current pose again: a settled die
+    // has no frame loop left to do it.
+    resizeRef.current = (edge) => {
+      renderer.setSize(edge, edge);
+      renderer.render(scene, camera);
+    };
+
     // ─── Orientation targets ───
     // `orientationFor` turns the result face to the geometry's canonical up
     // (CAMERA_UP, +Y). Compose a view-facing rotation that carries +Y onto the
@@ -329,6 +342,7 @@ export function Dice3D({
 
     return () => {
       disposed = true;
+      resizeRef.current = null;
       cancelAnimationFrame(rafId);
       geometry.dispose();
       for (const m of materials) m.dispose();
@@ -339,7 +353,16 @@ export function Dice3D({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [sides, result, speedMultiplier, size, failFrame]);
+  }, [sides, result, speedMultiplier, failFrame]);
+
+  // Layout timing keeps the canvas from overflowing its newly smaller box for a
+  // frame; the mount's own size is already applied.
+  const paintedSizeRef = useRef(size);
+  useLayoutEffect(() => {
+    if (paintedSizeRef.current === size) return;
+    paintedSizeRef.current = size;
+    resizeRef.current?.(size);
+  }, [size]);
 
   return (
     <div

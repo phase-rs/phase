@@ -11,6 +11,7 @@
 
 use engine::game::effects::deal_damage;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     Effect, FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
@@ -65,10 +66,10 @@ fn panther_habit_prevents_only_equipped_creature_damage_and_adds_counters() {
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec!["Equipment".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
         obj.attached_to = Some(AttachTarget::Object(equipped));
     }
 
@@ -90,7 +91,7 @@ fn panther_habit_prevents_only_equipped_creature_damage_and_adds_counters() {
     )
     .expect("damage to unrelated creature resolves");
     assert_eq!(
-        runner.state().objects[&unrelated].damage_marked as i32,
+        runner.state().objects[&unrelated].damage_marked(Reader::Outside) as i32,
         DAMAGE,
         "damage to an unrelated creature must NOT be prevented (shield is per-equipped-creature)"
     );
@@ -102,7 +103,7 @@ fn panther_habit_prevents_only_equipped_creature_damage_and_adds_counters() {
     );
     assert_eq!(
         runner.state().objects[&unrelated]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         None,
@@ -120,11 +121,15 @@ fn panther_habit_prevents_only_equipped_creature_damage_and_adds_counters() {
     .expect("damage to equipped creature resolves");
     let equipped_obj = &runner.state().objects[&equipped];
     assert_eq!(
-        equipped_obj.damage_marked, 0,
+        equipped_obj.damage_marked(Reader::Outside),
+        0,
         "damage to the equipped creature must be prevented"
     );
     assert_eq!(
-        equipped_obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        equipped_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(DAMAGE as u32),
         "equipped creature must gain +1/+1 counters equal to the prevented amount"
     );

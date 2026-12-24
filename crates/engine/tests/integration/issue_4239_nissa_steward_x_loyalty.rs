@@ -1,5 +1,6 @@
 //! Issue #4239 — Nissa, Steward of Elements enters with the announced X loyalty.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::card::PrintedLoyalty;
@@ -46,7 +47,10 @@ fn nissa_steward_enters_with_announced_x_loyalty() {
     let nissa = &outcome.state().objects[&nissa];
     assert_eq!(nissa.printed_loyalty, Some(PrintedLoyalty::X));
     assert_eq!(
-        nissa.counters.get(&CounterType::Loyalty).copied(),
+        nissa
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty)
+            .copied(),
         Some(3),
         "CR 306.5b + CR 107.3m: Nissa must enter with loyalty counters equal to her announced X"
     );

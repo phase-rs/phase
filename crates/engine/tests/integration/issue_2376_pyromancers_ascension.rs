@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/2376
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::triggers::{process_triggers, trigger_matcher, trigger_source_context_for_latch};
 use engine::game::zones::create_object;
@@ -63,7 +64,7 @@ fn install_ascension(state: &mut GameState, quest_counters: u32) -> ObjectId {
     let obj = state.objects.get_mut(&ascension).unwrap();
     obj.card_types.core_types.push(CoreType::Enchantment);
     if quest_counters > 0 {
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("quest".to_string()), quest_counters);
     }
     obj.trigger_definitions = triggers.into();
@@ -191,7 +192,7 @@ fn pyromancers_ascension_copy_trigger_requires_two_quest_counters() {
         .objects
         .get_mut(&ascension)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("quest".to_string()), 2);
 
     process_triggers(&mut state, &[spell_cast_event(spell_id)]);

@@ -215,4 +215,29 @@ describe("DialogShell", () => {
       expect(overlay).not.toHaveClass("items-center");
     });
   });
+
+  // Tablets with a coarse pointer get a 44px touch target. It is an invisible
+  // hit area (a pseudo-element) so the control and the content around it look the
+  // same as on a mouse. `touch-tablet` requires a coarse primary pointer and a
+  // viewport at least 700px wide and 700px tall.
+  describe("touch targets", () => {
+    it("extends the close button's hit area to 44px on a coarse tablet without resizing it", () => {
+      render(
+        <DialogShell title="t" onClose={vi.fn()}>
+          <div />
+        </DialogShell>,
+      );
+      const close = screen.getByRole("button", { name: "Close" });
+      // The visible button stays 32px (h-8 w-8); only the pseudo-element grows the target.
+      expect(close).toHaveClass("h-8", "w-8");
+      expect(close).not.toHaveClass("touch-tablet:h-11", "touch-tablet:w-11");
+      expect(close).toHaveClass(
+        "touch-tablet:before:absolute",
+        "touch-tablet:before:-top-2",
+        "touch-tablet:before:-right-2",
+        "touch-tablet:before:-bottom-1",
+        "touch-tablet:before:-left-1",
+      );
+    });
+  });
 });

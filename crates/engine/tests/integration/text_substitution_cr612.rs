@@ -1,5 +1,6 @@
 //! CR 612: word-substitution text changes driven through the real cast pipeline with the cards' verbatim Oracle text from the shared card database.
 
+use engine::game::object_reads::Reader;
 use engine::types::game_state::CastPaymentMode;
 use std::collections::BTreeSet;
 
@@ -67,7 +68,7 @@ fn offered_mana(runner: &GameRunner, source: ObjectId) -> BTreeSet<ManaType> {
         .into_iter()
         .flatten()
         .filter_map(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => Some(selection.mana_type),
             _ => None,
         })
@@ -506,7 +507,10 @@ fn changed_static_ability_applies_in_the_same_layer_pass() {
 
     let pt = |runner: &GameRunner, id: ObjectId| {
         let o = &runner.state().objects[&id];
-        (o.power.unwrap(), o.toughness.unwrap())
+        (
+            o.power(Reader::Outside).unwrap(),
+            o.toughness(Reader::Outside).unwrap(),
+        )
     };
     assert_eq!(
         pt(&runner, black),
@@ -804,7 +808,10 @@ fn crystal_spray_prompts_both_domains_then_draws() {
     let mut runner = build(scenario, db);
     let pt = |runner: &GameRunner, id: ObjectId| {
         let o = &runner.state().objects[&id];
-        (o.power.unwrap(), o.toughness.unwrap())
+        (
+            o.power(Reader::Outside).unwrap(),
+            o.toughness(Reader::Outside).unwrap(),
+        )
     };
     let hand_size = |runner: &GameRunner| runner.state().players[P0.0 as usize].hand.len();
     assert_eq!(
@@ -1331,7 +1338,7 @@ fn color_cycle_on_a_static_orders_by_the_recipients_current_text() {
         cast_steps(&mut runner, &spells, &steps, moon);
         creatures
             .iter()
-            .map(|id| runner.state().objects[id].power.unwrap())
+            .map(|id| runner.state().objects[id].power(Reader::Outside).unwrap())
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -1582,7 +1589,10 @@ fn entwined_spectral_shift_latches_each_modes_own_answer() {
     );
     let pt = |id: ObjectId| {
         let o = &runner.state().objects[&id];
-        (o.power.unwrap(), o.toughness.unwrap())
+        (
+            o.power(Reader::Outside).unwrap(),
+            o.toughness(Reader::Outside).unwrap(),
+        )
     };
     assert_eq!(
         pt(white),

@@ -103,26 +103,18 @@ fn discard_option_casts_mangler_without_creatures_or_enough_life() {
         })
         .expect("announcing Dusk Mangler must reach its payable alternative");
 
-    let WaitingFor::PayCost { kind, choices, .. } = &runner.state().waiting_for else {
-        panic!(
-            "selecting the discard branch must prompt for the card to discard, got {:?}",
-            runner.state().waiting_for
-        );
-    };
+    // CR 701.9b + CR 400.2 (#11684): the fodder is the whole discardable hand
+    // (the spell being cast is on the stack), so it is discarded without a prompt.
     assert!(
-        matches!(kind, PayCostKind::Discard),
-        "the discard branch must ask for a discard, got {kind:?}"
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
     );
-    assert!(
-        choices.contains(&fodder),
-        "the discard fodder must be selectable, got {choices:?}"
+    assert_eq!(
+        runner.state().objects[&fodder].zone,
+        Zone::Graveyard,
+        "the discard branch discards the fodder"
     );
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![fodder],
-        })
-        .expect("paying the discard cost must complete the declaration");
 
     assert_eq!(
         runner.state().players[0].life,

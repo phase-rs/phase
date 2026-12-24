@@ -15,6 +15,12 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { OpponentSeatHeader } from "../OpponentSeatHeader.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function targetSelectionWaitingFor(legalPlayers: number[]): WaitingFor {
   const targets: TargetRef[] = legalPlayers.map((player) => ({ Player: player }));
   return buildTargetSelectionWaitingFor({
@@ -69,6 +75,7 @@ function createHordeGameState(waitingFor: WaitingFor) {
 
 describe("OpponentSeatHeader", () => {
   beforeEach(() => {
+    dispatchActionMock.mockClear();
     // `useCanActForWaitingState` short-circuits on EITHER `gameMode === "spectate"`
     // OR `isSpectator`, and the two live in different module-singleton stores that
     // persist across tests in this file. Both are reset here, not only in
@@ -83,10 +90,8 @@ describe("OpponentSeatHeader", () => {
   });
 
   it("targets the opponent when the whole legal target plate is clicked", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useGameStore.setState({
-      dispatch,
       gameState: createGameState(waitingFor),
       waitingFor,
     });
@@ -95,17 +100,15 @@ describe("OpponentSeatHeader", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
 
-    expect(dispatch).toHaveBeenCalledWith({
+    expect(dispatchActionMock).toHaveBeenCalledWith({
       type: "ChooseTarget",
       data: { target: { Player: 1 } },
     });
   });
 
   it("does not target when the opponent player is not legal", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([2]);
     useGameStore.setState({
-      dispatch,
       gameState: createGameState(waitingFor),
       waitingFor,
     });
@@ -115,7 +118,7 @@ describe("OpponentSeatHeader", () => {
     fireEvent.click(screen.getByTestId("opponent-seat-header-1"));
 
     expect(screen.queryByRole("button", { name: "Target Opp 2" })).not.toBeInTheDocument();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
   it("surfaces player-attached Auras (curses) for parity with the legacy HUD", () => {
@@ -152,6 +155,31 @@ describe("OpponentSeatHeader", () => {
     render(<OpponentSeatHeader playerId={1} />);
 
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
+  });
+
+  it("fills the name plate with the seat colour only on that seat's turn", () => {
+    const waitingFor = targetSelectionWaitingFor([]);
+    const state = createGameState(waitingFor);
+    state.active_player = 1;
+    state.derived = { ...state.derived, turn: { owner: { type: "Individual", data: 1 } } };
+    useGameStore.setState({ gameState: state, waitingFor });
+
+    const { container, rerender } = render(<OpponentSeatHeader playerId={1} />);
+    const header = screen.getByTestId("opponent-seat-header-1");
+    expect(header).toHaveAttribute("data-turn-active", "true");
+    // The root and the name plate inside it both carry the mark; the plate's
+    // text is forced light so a seat colour never hides the life total.
+    const marked = container.querySelectorAll<HTMLElement>("[data-turn-active]");
+    expect(marked).toHaveLength(2);
+    expect(marked[1].style.color).not.toBe("");
+
+    useGameStore.setState({
+      gameState: { ...state, active_player: 0, derived: { ...state.derived, turn: { owner: { type: "Individual", data: 0 } } } },
+      waitingFor,
+    });
+    rerender(<OpponentSeatHeader playerId={1} />);
+    expect(screen.getByTestId("opponent-seat-header-1")).not.toHaveAttribute("data-turn-active");
+    expect(container.querySelectorAll("[data-turn-active]")).toHaveLength(0);
   });
 
   it("shows the Horde rules badge on the Horde seat and lists the deck's engine rules", () => {
@@ -197,10 +225,8 @@ describe("OpponentSeatHeader", () => {
   });
 
   it("keeps the seat clickable while the clock stays inert during a legal target prompt", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useGameStore.setState({
-      dispatch,
       gameState: createHordeGameState(waitingFor),
       waitingFor,
     });
@@ -210,7 +236,7 @@ describe("OpponentSeatHeader", () => {
     // The clock must not intercept the click the full-area target button owns.
     expect(screen.getByTestId("horde-clock-1").parentElement).toHaveClass("pointer-events-none");
     fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
-    expect(dispatch).toHaveBeenCalledWith({
+    expect(dispatchActionMock).toHaveBeenCalledWith({
       type: "ChooseTarget",
       data: { target: { Player: 1 } },
     });
@@ -223,11 +249,9 @@ describe("OpponentSeatHeader", () => {
   // at all is a false live-looking affordance. The two seated targeting tests
   // above are this row's reach guards.
   it("offers no target control to a spectating client", () => {
-    const dispatch = vi.fn();
     const waitingFor = targetSelectionWaitingFor([1]);
     useMultiplayerStore.setState({ isSpectator: true });
     useGameStore.setState({
-      dispatch,
       gameMode: "spectate",
       gameState: createGameState(waitingFor),
       waitingFor,
@@ -238,7 +262,7 @@ describe("OpponentSeatHeader", () => {
     fireEvent.click(screen.getByTestId("opponent-seat-header-1"));
 
     expect(screen.queryByRole("button", { name: "Target Opp 2" })).not.toBeInTheDocument();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
   // V12 row (c) — CR 723.1 turn control; CR 723.3: only control of the player
@@ -259,10 +283,8 @@ describe("OpponentSeatHeader", () => {
     }
 
     it("offers the real seat that the perspective seat sees as an opponent", () => {
-      const dispatch = vi.fn();
       const waitingFor = targetSelectionWaitingFor([0]);
       useGameStore.setState({
-        dispatch,
         gameState: turnControlState(waitingFor),
         waitingFor,
       });
@@ -271,7 +293,7 @@ describe("OpponentSeatHeader", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Target Opp 1" }));
 
-      expect(dispatch).toHaveBeenCalledWith({
+      expect(dispatchActionMock).toHaveBeenCalledWith({
         type: "ChooseTarget",
         data: { target: { Player: 0 } },
       });
@@ -281,10 +303,8 @@ describe("OpponentSeatHeader", () => {
     // this header does not render. Without it, the row above could pass because
     // every header became clickable under turn control.
     it("stays inert when the engine names a seat this header does not render", () => {
-      const dispatch = vi.fn();
       const waitingFor = targetSelectionWaitingFor([1]);
       useGameStore.setState({
-        dispatch,
         gameState: turnControlState(waitingFor),
         waitingFor,
       });
@@ -294,7 +314,7 @@ describe("OpponentSeatHeader", () => {
       fireEvent.click(screen.getByTestId("opponent-seat-header-0"));
 
       expect(screen.queryByRole("button", { name: "Target Opp 1" })).not.toBeInTheDocument();
-      expect(dispatch).not.toHaveBeenCalled();
+      expect(dispatchActionMock).not.toHaveBeenCalled();
     });
   });
 
@@ -386,7 +406,11 @@ describe("OpponentSeatHeader", () => {
     it("prefers the turn accent over teammate chrome on the teammate's turn", () => {
       const waitingFor = targetSelectionWaitingFor([]);
       useGameStore.setState({
-        gameState: { ...teamGameState(waitingFor), active_player: 1 },
+        gameState: {
+          ...teamGameState(waitingFor),
+          active_player: 1,
+          derived: { ...teamGameState(waitingFor).derived, turn: { owner: { type: "Individual", data: 1 } } },
+        },
         waitingFor,
       });
 
@@ -394,7 +418,9 @@ describe("OpponentSeatHeader", () => {
 
       const root = screen.getByTestId("opponent-seat-header-1").className;
       expect(root).toContain("border-rose-300/70");
-      expect(root).toContain("bg-rose-950/58");
+      // The turn mark is the rose border plus the seat-colour name plate; the
+      // old rose fill and bar are gone.
+      expect(root).not.toContain("bg-rose-950/58");
       expect(root).not.toContain("border-emerald-400/40");
       expect(root).not.toContain("bg-emerald-950/25");
     });
@@ -407,7 +433,9 @@ describe("OpponentSeatHeader", () => {
 
       const root = screen.getByTestId("opponent-seat-header-1").className;
       expect(root).toContain("ring-1");
-      expect(root).toContain("ring-cyan-300/55");
+      // A legal target wears the dashed lime mark the board and zones use.
+      expect(root).toContain("ring-lime-300/60");
+      expect(root).toContain("border-dashed");
       expect(root).not.toContain("border-emerald-400/40");
       expect(root).not.toContain("bg-emerald-950/25");
     });

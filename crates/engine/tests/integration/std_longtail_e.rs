@@ -40,6 +40,7 @@
 //! condition — heavy primality predicate; the token+counter parse is fixed, the
 //! card stays honestly condition-unsupported via a SwallowedClause warning).
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -515,6 +516,7 @@ fn vraska_returned_creature_becomes_treasure_artifact_not_vraska() {
     runner.state_mut().current_trigger_event = Some(GameEvent::CreatureDestroyed {
         object_id: dead,
         source_id: None,
+        incarnation: None,
     });
 
     let ability = build_resolved_from_def(&return_def, vraska, P0);
@@ -701,7 +703,7 @@ fn brilliance_otherwise_animates_returned_artifact_as_robot() {
     let obj = &runner.state().objects[&art];
     assert_eq!(obj.zone, Zone::Battlefield, "returned to the battlefield");
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(3),
         "the inert-return hollow win is power == None; the animation makes it 3"
     );
@@ -874,7 +876,7 @@ fn moonlit_accept_creates_copies_of_enchanted_host() {
     assert_eq!(copies.len(), 1, "accept → exactly one host-copy token");
     let copy = copies[0];
     assert_eq!(
-        (copy.power, copy.toughness),
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
         (Some(5), Some(4)),
         "the copy has the host's P/T (5/4), not the 1/1 Soldier spec"
     );
@@ -1345,7 +1347,7 @@ fn moonlit_with_doubling_season_yields_two_host_copies_no_recursion() {
     );
     for c in &copies {
         assert_eq!(
-            (c.power, c.toughness),
+            (c.power(Reader::Outside), c.toughness(Reader::Outside)),
             (Some(5), Some(4)),
             "each is a host-copy (5/4 Ox), not a copy-of-copy or a 1/1 Soldier"
         );
@@ -2195,6 +2197,7 @@ fn sba_commander_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {
@@ -2378,7 +2381,10 @@ fn sba_merged_commander_prompt_does_not_duplicate_logical_zone_observers() {
         engine::game::merge::MergeSide::Top,
         &mut merge_events,
     );
-    assert_eq!(runner.state().objects[&commander].toughness, Some(0));
+    assert_eq!(
+        runner.state().objects[&commander].toughness(Reader::Outside),
+        Some(0)
+    );
     assert!(runner.state().objects[&commander]
         .merged_components
         .contains(&rider));
@@ -2453,6 +2459,7 @@ fn sba_legend_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {
@@ -2530,13 +2537,15 @@ fn sba_battle_protector_choice_defers_ordinary_and_delayed_dies_triggers() {
         battle_object.card_types.core_types = vec![CoreType::Battle];
         battle_object.card_types.subtypes = vec!["Siege".to_string()];
         battle_object.base_card_types = battle_object.card_types.clone();
-        battle_object.power = None;
-        battle_object.toughness = None;
-        battle_object.base_power = None;
-        battle_object.base_toughness = None;
-        battle_object.defense = Some(3);
+        battle_object.set_power(None);
+        battle_object.set_toughness(None);
+        battle_object.set_copiable_base_power(None);
+        battle_object.set_copiable_base_toughness(None);
+        battle_object.set_defense(Some(3));
         battle_object.base_defense = Some(3);
-        battle_object.counters.insert(CounterType::Defense, 3);
+        battle_object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 3);
         battle_object
             .chosen_attributes
             .push(ChosenAttribute::Player(P0));
@@ -2547,6 +2556,7 @@ fn sba_battle_protector_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {

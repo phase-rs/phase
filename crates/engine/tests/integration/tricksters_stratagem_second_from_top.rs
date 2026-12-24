@@ -8,6 +8,7 @@
 //! owner (not the caster) makes the choice. These tests drive the real cast ->
 //! resolve -> `TopOrBottomChoice` -> `ChooseTopOrBottom` path.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::types::ability::{Effect, LibraryPosition};
@@ -277,7 +278,7 @@ fn illegal_tuck_target_does_not_stop_the_other_creature_conniving() {
     assert_eq!(state.objects[&conniver].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&conniver]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

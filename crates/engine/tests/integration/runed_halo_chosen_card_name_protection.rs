@@ -18,6 +18,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::effects::deal_damage;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -343,7 +344,10 @@ fn runed_halo_prevents_nontargeted_damage_all_from_named_source() {
         19,
         "Pyrohemia must have resolved, dealing 1 to the unprotected player"
     );
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
     // CR 702.16e: damage from the chosen-name source to the Halo controller is prevented.
     assert_eq!(
         runner.state().players[0].life,
@@ -1560,7 +1564,7 @@ fn tel_jilad_chosen_blocks_departed_clone_rig_via_exit_types() {
         "Tel-Jilad Chosen survives the artifact source's 4 damage"
     );
     assert_eq!(
-        runner.state().objects[&chosen].damage_marked,
+        runner.state().objects[&chosen].damage_marked(Reader::Outside),
         0,
         "protection from artifacts prevents all 4 damage"
     );
@@ -1694,7 +1698,7 @@ fn mistmeadow_skulk_blocks_ceased_token_rig_via_exit_mana_value() {
         "Mistmeadow Skulk survives the MV-4 source's damage"
     );
     assert_eq!(
-        runner.state().objects[&skulk].damage_marked,
+        runner.state().objects[&skulk].damage_marked(Reader::Outside),
         0,
         "protection from MV 3+ prevents all 4 damage"
     );

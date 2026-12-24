@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import type * as Motion from "framer-motion";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import type { CardPrinting, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { CardPrinting, GameEvent, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
+import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -17,6 +20,7 @@ import {
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -66,13 +70,18 @@ beforeAll(async () => {
     frame_effects: [], full_art: false, faces: [{ normal: `/${id}.jpg` }],
   })) };
   catalog[OTHER_ORACLE] = [{ ...catalog[ORACLE][0], id: B, faces: [{ normal: `/${B}.jpg` }] }];
-  const gate = new Promise<Response>((resolve) => {
-    admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
+  const gate = new Promise<void>((resolve) => {
+    admitCatalog = () => resolve();
   });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? gate : new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
-        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }))));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const printings = printingsFixtureResponse(catalog, String(input));
+    if (printings) {
+      await gate;
+      return printings;
+    }
+    return new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
+      [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }));
+  }));
   for (const id of [A, B, V]) {
     for (const rung of ["small", "normal"] as const) {
       installed.set(encodeCandidateKey("english_printing", [id, 0, "full_card", rung]), [{
@@ -221,6 +230,145 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 
+  it("reports the stack-slide wait once for a countered spell leaving in two beats", () => {
+    const remand = 30;
+    const victim = 21;
+    const counter = 22;
+    const card = (id: number, name: string, zone: "Stack" | "Graveyard") => buildGameObject({
+      id, owner: 0, controller: 0, name, zone, display_visible_to_viewer: true,
+    });
+    const pre = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Stack"),
+        card(counter, "Counterspell", "Stack"),
+      ),
+      stack: [remand, victim, counter].map((id) => buildStackEntry({ id, source_id: id, controller: 0 })),
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Graveyard"),
+        card(counter, "Counterspell", "Graveyard"),
+      ),
+      stack: [buildStackEntry({ id: remand, source_id: remand, controller: 0 })],
+    });
+    // The engine's order for a Counterspell: the victim leaves before the
+    // counter's resolution, and the counter itself leaves after it.
+    const events: GameEvent[] = [
+      { type: "SpellCountered", data: { object_id: victim, countered_by: counter } },
+      { type: "ZoneChanged", data: { object_id: victim, from: "Stack", to: "Graveyard" } },
+      { type: "EffectResolved", data: { kind: "Counter", source_id: counter } },
+      { type: "ZoneChanged", data: { object_id: counter, from: "Stack", to: "Graveyard" } },
+    ];
+    const steps = normalizeEvents(events);
+    expect(steps.map((step) => step.effects.map(({ event }) => event.type))).toEqual([
+      ["SpellCountered", "ZoneChanged"],
+      ["EffectResolved", "ZoneChanged"],
+    ]);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(post);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step0 = useAnimationStore.getState().activeStep!;
+      const step1 = useAnimationStore.getState().queue[0]!;
+      expect(stackSlideWaitMs(step0)).toBe(400);
+      // Let the reservation land, then let the first beat end.
+      act(() => { vi.advanceTimersByTime(220); });
+      act(() => { useAnimationStore.getState().advanceStep(); });
+      const second = useAnimationStore.getState().activeStep!;
+      expect(second).not.toBe(step0);
+      expect(second.effects.map(({ event }) => event.type)).toEqual(step1.effects.map(({ event }) => event.type));
+      expect(stackSlideWaitMs(second)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+      vi.useRealTimers();
+    }
+  });
+
+  it("records no stack-slide wait for a cancelled cast return with another entry remaining", () => {
+    const state = seed({ printings: [printingA, printingB], grouped: false, holdCatalog: true });
+    const next = buildGameState({ ...state, stack: [state.stack[1]!] });
+    const cancelled: GameEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: 10, returned_to: "Hand" },
+    };
+    const steps = normalizeEvents([cancelled]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.effects).toHaveLength(1);
+    expect(steps[0]?.effects[0]).toMatchObject({ event: cancelled, duration: 0, boardFlightPacing: 1 });
+    expect(steps[0]?.duration).toBe(0);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(step.effects).toEqual(steps[0]!.effects);
+      expect(stackSlideWaitMs(step)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
+  it("reports the stack-slide wait only while its slide is shown", () => {
+    const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
+    const next = buildGameState({
+      ...state,
+      stack: [...state.stack, buildStackEntry({ id: 99, source_id: 1099, controller: 0 })],
+    });
+    const cast = { type: "SpellCast", data: { card_id: 99, controller: 0, object_id: 99 } } as const;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps([{ effects: [{ event: cast, duration: 0, boardFlightPacing: 1 }], duration: 0 }], 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(340);
+      unmount();
+      expect(stackSlideWaitMs(step)).toBeUndefined();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
   it("splits one Forest printing by delivered provenance", () => {
     const owner = { set_code: "m21", collector_number: "272" };
     const automatic = { ...owner, automatic_art_catalog_version: 1 };
@@ -248,7 +396,13 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(renderedIds()).toEqual([10, 11, 12]);
     expect(screen.queryByText("×3")).toBeNull();
     expect(screen.getByText("Stack").parentElement).toHaveTextContent("3");
-    await waitFor(() => expect(container.querySelectorAll(`img[src="/${V}.jpg"]`)).toHaveLength(3));
+    // Each row shows art at once: the viewer's while the printings are held, or, once a printing is admitted (this file's gate
+    // opens once for all its tests), that printing's own image without waiting on the visual-pack repository.
+    await waitFor(() => {
+      const shown = Array.from(container.querySelectorAll("img[src]"), (img) => img.getAttribute("src"));
+      expect(shown).toHaveLength(3);
+      for (const src of shown) expect(src).toMatch(new RegExp(`^/${V}\\.jpg$|${A}|${B}`));
+    });
     admitCatalog();
     await waitFor(() => {
       expect(row(10).querySelector("img")).toHaveAttribute("src", `/${A}.jpg`);
@@ -288,6 +442,176 @@ describe("StackDisplay real grouped surfaces", () => {
       expect(row(12).querySelector("img")).toHaveAttribute("src", `/${B}.jpg`);
     });
     expect(useGameStore.getState().gameState).toBe(state);
+  });
+
+  // Sol, 2026-12-06: a bubble shut on a member of a split group stays shut while owner
+  // printings fold that member into its group and unfold it again: it never left the stack.
+  it("keeps a split member's shut bubble shut through hiding and showing owner printings", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    // Reach guard: the default bubble belongs to a member that is not the group's representative.
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    expect(expanded()).toEqual([]);
+
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(false));
+    expect(renderedIds()).toEqual([10]);
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(true));
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([]);
+    // Asked for again, it opens.
+    act(() => row(shut).focus());
+    expect(expanded()).toEqual([shut]);
+  });
+
+  // Review round 5: a stack entry owns the stack's preview only when the store took its request. A
+  // focus dropped while a refusal holds previews back must not let that entry's Escape or blur close
+  // another entry's long-pressed request.
+  it("keeps one entry's long-pressed request when another entry's suppressed focus is closed", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+
+      act(() => row(12).focus());
+      // Reach guard: the second entry's bubble is open, so Escape has something to close.
+      expect(expanded()).toContain(12);
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => row(12).blur());
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reopen a long-pressed request after the entry that owns it closes it", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(1012);
+
+      act(() => row(12).focus());
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  // Review, 2026-12-06: a group card drawn for several stack entries is shut when any of them is,
+  // and shutting it shuts all of them, so folding or unfolding owner printings opens nothing unasked.
+  it.each(["shut a member, then fold", "shut the folded group, then unfold"] as const)(
+    "opens no bubble unasked when owner printings %s", (order) => {
+      seed({ sourceKind: "emblem" });
+      render(
+        <>
+          <button type="button">Elsewhere</button>
+          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        </>,
+      );
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      const shutDefault = () => {
+        const [open] = expanded();
+        // Reach guard: a default bubble is open before it is shut.
+        expect(open).toBeDefined();
+        act(() => row(open).focus());
+        fireEvent.keyDown(row(open), { key: "Escape" });
+        act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+        expect(expanded()).toEqual([]);
+        return open;
+      };
+      const fold = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+      if (order === "shut a member, then fold") {
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(shutDefault()).not.toBe(10);
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(expanded()).toEqual([]);
+        fold(true);
+        expect(expanded()).toEqual([]);
+      } else {
+        fold(false);
+        expect(renderedIds()).toEqual([10]);
+        expect(shutDefault()).toBe(10);
+        fold(true);
+        expect(renderedIds()).toEqual([10, 11, 12]);
+        expect(expanded()).toEqual([]);
+        // Asked for again, a member opens.
+        act(() => row(12).focus());
+        expect(expanded()).toEqual([12]);
+      }
+    });
+
+  // Review, 2026-12-07 (F5): asking for a folded group's card asks for every member, so it opens
+  // even when the shut member is not the one drawn, and stays open once printings unfold.
+  it("reopens a shut folded group when asked for, and keeps it open through unfolding", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    const elsewhere = () => act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    const showOwnerPrintings = (on: boolean) => act(() => usePreferencesStore.getState().setShowOwnerPrintings(on));
+
+    // Shut the default bubble while printings are shown: a member other than the group's card.
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    elsewhere();
+
+    showOwnerPrintings(false);
+    expect(renderedIds()).toEqual([10]);
+    expect(expanded()).toEqual([]);
+    // Asked for while still folded, the group's card opens.
+    act(() => row(10).focus());
+    expect(expanded()).toEqual([10]);
+    elsewhere();
+    expect(expanded()).toEqual([10]);
+
+    showOwnerPrintings(true);
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([shut]);
   });
 
   it.each([
@@ -472,6 +796,8 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       for (const enabled of [true, false, true]) {
@@ -483,6 +809,7 @@ describe("StackDisplay real grouped surfaces", () => {
         expect(targetArc).toHaveAttribute("d", expect.stringMatching(enabled ? / 440 160$/ : / 140 160$/));
         for (const id of renderedIds()) {
           fireEvent.mouseEnter(row(id));
+          act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
           const rectX = id === 10 ? 140 : id === 11 ? 440 : 840;
@@ -495,6 +822,7 @@ describe("StackDisplay real grouped surfaces", () => {
         }
       }
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
   });
@@ -557,6 +885,9 @@ describe("StackDisplay real grouped surfaces", () => {
       expect(active).toHaveLength(1);
       expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
     };
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rest = () => act(() => vi.advanceTimersByTime(200));
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       expectActive(12);
@@ -565,6 +896,7 @@ describe("StackDisplay real grouped surfaces", () => {
       fireEvent.click(row(10));
       expectActive(pointerType === "mouse" ? 12 : 10);
       fireEvent.mouseEnter(row(11));
+      rest();
       expectActive(11);
       fireEvent.mouseLeave(row(11));
       expectActive(pointerType === "mouse" ? 12 : 10);
@@ -577,11 +909,53 @@ describe("StackDisplay real grouped surfaces", () => {
       expectActive(12);
       // No mouseleave accompanies removal of the hovered top entry.
       fireEvent.mouseEnter(row(12));
+      rest();
       act(() => useGameStore.setState({ gameState: { ...state, stack: [state.stack[1]] } }));
       expectActive(11);
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
+  });
+
+  it("keeps the bolt-opened bubble's entry when a press lands on the moving bubble", () => {
+    const ability = (id: number, name: string) => buildStackEntry({
+      id,
+      source_id: id,
+      controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+    });
+    const state = buildGameState({
+      objects: {},
+      stack: [ability(10, "Eternal Witness"), ability(11, "Primeval Titan")],
+    });
+    act(() => useGameStore.setState({ gameMode: "local", gameState: state, waitingFor: state.waiting_for }));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    expect(renderedIds()).toEqual([10, 11]);
+
+    // Claim the covered entry through its bolt: its bubble, not the top entry's, shows.
+    fireEvent.click(within(row(10)).getByTestId("stack-callout-toggle"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    expect(bubble).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    const pressOn = (target: Element) => act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: "mouse",
+      }));
+    });
+
+    pressOn(screen.getByTestId("stack-callout-content"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    pressOn(document.body);
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Primeval Titan"));
   });
 });
 

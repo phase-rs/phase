@@ -1742,6 +1742,17 @@ pub struct PairingView {
     /// client composes this server-provided fact with its own credential map;
     /// it re-derives no rule.
     pub report_gate: crate::tournament::ReportGate,
+    /// The code of the live server-hosted game serving this pairing, or `None`
+    /// when no game hosts it. Carries no secret: both seats share the code,
+    /// and a code names a room without granting entry. Entry is a seat
+    /// credential delivered only by a point reply to the seated entrant's own
+    /// authenticated `ClaimHostedSeat`, never by this broadcast view.
+    ///
+    /// The tournament core is `game_code`-free by design, so
+    /// [`TournamentView::from`] always projects `None`. A Full server owns the
+    /// pairing-to-game binding and fills this field on every view it sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_code: Option<String>,
 }
 
 /// One row of the tournament list — enough to render a lobby listing without
@@ -1877,6 +1888,7 @@ impl From<&crate::tournament::TournamentMeta> for TournamentView {
                     players: pairing.players.iter().map(player_summary).collect(),
                     outcome: pairing.outcome.clone(),
                     report_gate: meta.report_gate(pairing),
+                    game_code: None,
                 })
                 .collect(),
             standings: meta.standings(),
@@ -2050,6 +2062,26 @@ pub enum LobbyClientMessage {
     GetTournament {
         code: String,
     },
+    /// Player-gated: ask for the seat credential of the presenting entrant's
+    /// live server-hosted game. The broker authenticates `player_token` and
+    /// resolves it to the entrant. It never takes the entrant's identity from
+    /// the payload, so no one can claim another entrant's seat. A Full server
+    /// answers with a point reply carrying the credential. A claim that was
+    /// dispatched and not granted is answered with
+    /// [`LobbyServerMessage::HostedSeatRefused`]; one whose fields fail their
+    /// bounds is answered before dispatch with
+    /// [`LobbyServerMessage::TournamentActionRejected`]. Both echo `request_id`.
+    /// The credential is a secret, so it never rides a broadcast.
+    ClaimHostedSeat {
+        code: String,
+        player_token: String,
+        /// This caller's [`TournamentRequestId`], echoed on the grant and on
+        /// every refusal, so two claims in flight on one socket, or a retry
+        /// after an abandoned claim, each settle on their own answer.
+        /// Required, unlike the gated actions' optional correlator: the
+        /// claim was introduced correlated, so no uncorrelated caller exists.
+        request_id: TournamentRequestId,
+    },
     /// Organizer-gated: pair the next round.
     StartTournamentRound {
         code: String,
@@ -2166,6 +2198,9 @@ impl LobbyClientMessage {
             | Self::SubmitTournamentDeck { request_id, .. }
             | Self::DropFromTournament { request_id, .. }
             | Self::EndTournament { request_id, .. } => *request_id,
+            // A seat claim is always correlated, so a refusal before dispatch
+            // (the bounds guard) settles that claim and no other.
+            Self::ClaimHostedSeat { request_id, .. } => Some(*request_id),
             Self::ClientHello { .. }
             | Self::SubscribeLobby
             | Self::UnsubscribeLobby
@@ -2365,6 +2400,20 @@ pub enum LobbyServerMessage {
         /// because the new expiry is measured from now rather than echoed.
         expires_at_ms: u64,
     },
+
+    // --- Hosted seat delivery (hosted-matches 2c) -------------------------
+    /// Point reply refusing a `ClaimHostedSeat`: the credential was not
+    /// accepted, the entrant has no live hosted game, or this server does not
+    /// host tournament games. Carries no token. The grant counterpart,
+    /// `HostedSeatGranted`, is a full-game `ServerMessage`, because its seat
+    /// credential is bound to a Full session identity that this crate does not
+    /// model.
+    HostedSeatRefused {
+        /// The refused claim's own [`TournamentRequestId`].
+        request_id: TournamentRequestId,
+        code: String,
+        reason: String,
+    },
 }
 
 impl LobbyServerMessage {
@@ -2426,11 +2475,11 @@ pub enum ParsedFrame {
     /// failed validation. Unlike [`Self::Malformed`] — a bare `Error` the
     /// correlated client authority ignores — this carries the request id so the
     /// shell answers with a correlated `TournamentActionRejected`, settling the
-    /// client's pending submission instead of leaving it to time out. Only a
-    /// frame that adopts the optional correlation contract AND is routinely
-    /// trippable by a non-hostile client (today: `SubmitTournamentDeck`, whose
-    /// `DeckData` can legitimately approach the per-list caps) takes this path; an
-    /// uncorrelated (`None`) one keeps [`Self::Malformed`]. This mirrors the
+    /// client's pending request instead of leaving it to time out. Two frames
+    /// take this path: a correlated `SubmitTournamentDeck`, whose `DeckData` can
+    /// legitimately approach the per-list caps (an uncorrelated `None` one keeps
+    /// [`Self::Malformed`]), and `ClaimHostedSeat`, which is always correlated
+    /// and settles on nothing else. This mirrors the
     /// native boundary's split in `server_core::wire_rejection_message`.
     RejectedTournamentAction {
         request_id: TournamentRequestId,
@@ -2467,6 +2516,7 @@ fn is_known_lobby_tag(tag: &str) -> bool {
             | "CreateTournament"
             | "JoinTournament"
             | "GetTournament"
+            | "ClaimHostedSeat"
             | "StartTournamentRound"
             | "ReportMatchResult"
             | "SubmitTournamentDeck"
@@ -2521,9 +2571,9 @@ pub fn parse_lobby_client_message(text: &str) -> ParsedFrame {
 }
 
 /// Route a validation refusal on a fully-deserialized frame to a correlated
-/// [`ParsedFrame::RejectedTournamentAction`] when the frame is a routinely-
-/// trippable tournament action that adopted the correlation contract, and to a
-/// bare [`ParsedFrame::Malformed`] otherwise. The native boundary makes the same
+/// [`ParsedFrame::RejectedTournamentAction`] when the frame is a correlated
+/// deck submission or a seat claim, and to a bare
+/// [`ParsedFrame::Malformed`] otherwise. The native boundary makes the same
 /// split in `server_core::wire_rejection_message`; keeping both in step is what
 /// lets a correlated `SubmitTournamentDeck` settle identically on either
 /// transport.
@@ -2532,10 +2582,16 @@ fn correlated_tournament_rejection(msg: &LobbyClientMessage, reason: String) -> 
         LobbyClientMessage::SubmitTournamentDeck {
             request_id: Some(request_id),
             ..
-        } => ParsedFrame::RejectedTournamentAction {
-            request_id: *request_id,
-            reason,
-        },
+        }
+        // A seat claim is always correlated, and its claimant waits on that
+        // correlator alone, so a bounds refusal must answer it rather than
+        // leave it to time out on a bare `Error`.
+        | LobbyClientMessage::ClaimHostedSeat { request_id, .. } => {
+            ParsedFrame::RejectedTournamentAction {
+                request_id: *request_id,
+                reason,
+            }
+        }
         _ => ParsedFrame::Malformed(reason),
     }
 }
@@ -2799,6 +2855,26 @@ mod tests {
         ));
     }
 
+    /// A seat claim whose fields fail their bounds is refused to that claim:
+    /// the Worker answers its correlator, not a bare `Error` the claimant
+    /// ignores.
+    #[test]
+    fn oversized_seat_claim_preserves_request_id_through_refusal() {
+        let request_id = TournamentRequestId(8);
+        let claim = LobbyClientMessage::ClaimHostedSeat {
+            code: "TOUR01".to_string(),
+            player_token: "t".repeat(crate::validation::MAX_TOKEN_LEN + 1),
+            request_id,
+        };
+        let frame = serde_json::to_string(&claim).expect("serialize");
+        match parse_lobby_client_message(&frame) {
+            ParsedFrame::RejectedTournamentAction {
+                request_id: got, ..
+            } => assert_eq!(got, request_id),
+            other => panic!("expected RejectedTournamentAction, got {other:?}"),
+        }
+    }
+
     // --- Tournament wire surface (lobby protocol 4) -----------------------
 
     use crate::tournament::{
@@ -2941,6 +3017,10 @@ mod tests {
                 r#"{"type":"GetTournament","data":{"code":"TOUR01"}}"#,
             ),
             (
+                "ClaimHostedSeat",
+                r#"{"type":"ClaimHostedSeat","data":{"code":"TOUR01","player_token":"tok","request_id":46}}"#,
+            ),
+            (
                 "StartTournamentRound",
                 r#"{"type":"StartTournamentRound","data":{"code":"TOUR01","organizer_token":"tok"}}"#,
             ),
@@ -3053,6 +3133,11 @@ mod tests {
             },
             LobbyClientMessage::GetTournament {
                 code: "TOUR01".to_string(),
+            },
+            LobbyClientMessage::ClaimHostedSeat {
+                code: "TOUR01".to_string(),
+                player_token: "tok".to_string(),
+                request_id: TournamentRequestId(46),
             },
             LobbyClientMessage::StartTournamentRound {
                 code: "TOUR01".to_string(),
@@ -3306,6 +3391,16 @@ mod tests {
                 "{msg:?} lost its correlator"
             );
         }
+        // A seat claim always carries its correlator.
+        assert_eq!(
+            LobbyClientMessage::ClaimHostedSeat {
+                code: "TOUR01".to_string(),
+                player_token: "tok".to_string(),
+                request_id: TournamentRequestId(6),
+            }
+            .tournament_request_id(),
+            Some(TournamentRequestId(6))
+        );
 
         // Non-gated variants have no correlator to carry.
         for msg in [
@@ -3597,6 +3692,50 @@ mod tests {
                 "{json} leaked a submitted deck"
             );
         }
+    }
+
+    /// `PairingView::game_code` is the shared, non-secret discovery fact for a
+    /// hosted pairing. The core projects `None`, which stays off the wire, so
+    /// a view from a server that hosts nothing is byte-identical to the one
+    /// before the field existed. A server-filled code round-trips, and the
+    /// enriched broadcast still carries no secret.
+    #[test]
+    fn pairing_game_code_is_absent_by_default_and_round_trips_when_hosted() {
+        let meta = meta_fixture();
+        let mut view = TournamentView::from(&meta);
+        assert!(view.pairings.iter().all(|p| p.game_code.is_none()));
+        let json = serde_json::to_string(&view).expect("serializes");
+        assert!(!json.contains("game_code"), "None must be omitted: {json}");
+
+        view.pairings[0].game_code = Some("GAME42".to_string());
+        let msg = LobbyServerMessage::TournamentUpdate {
+            code: meta.code.clone(),
+            view: view.clone(),
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        for secret in [ORGANIZER_SECRET, PLAYER_A_SECRET, PLAYER_B_SECRET] {
+            assert!(!json.contains(secret), "{json} leaked {secret}");
+        }
+        let back: LobbyServerMessage = serde_json::from_str(&json).expect("deserializes");
+        assert_eq!(back, msg);
+    }
+
+    /// A refused seat claim is a point reply, and it still names no secret: it
+    /// tells the claimant why, never whose seat it was or what credential
+    /// would have worked.
+    #[test]
+    fn hosted_seat_refusal_round_trips_and_carries_no_token() {
+        let msg = LobbyServerMessage::HostedSeatRefused {
+            request_id: TournamentRequestId(9),
+            code: "TOUR01".to_string(),
+            reason: "No hosted game is live for you in tournament TOUR01".to_string(),
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        for secret in [ORGANIZER_SECRET, PLAYER_A_SECRET, PLAYER_B_SECRET] {
+            assert!(!json.contains(secret), "{json} leaked {secret}");
+        }
+        let back: LobbyServerMessage = serde_json::from_str(&json).expect("deserializes");
+        assert_eq!(back, msg);
     }
 
     /// `player_count` on a list row counts ACTIVE entrants, and the detail

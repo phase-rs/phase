@@ -3,9 +3,10 @@
 
 use engine::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_views;
+use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, PhaseOutCause};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, ManaProduction,
@@ -125,7 +126,7 @@ fn a_batched_attack_trigger_targets_none_of_the_attackers_it_holds() {
     give_keyword(&mut runner, attacker, Keyword::Shroud);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&attacker].power,
+        runner.state().objects[&attacker].power(Reader::Outside),
         Some(1),
         "CR 115.10a + CR 702.18a: shroud does not stop an ability that does not target"
     );
@@ -320,7 +321,7 @@ fn opponent_attack_destination_resolves_each_firing_against_its_own_creatures() 
                 let object = &runner.state().objects[&id];
                 if name == "Gahiji, Honored One" {
                     assert_eq!(
-                        object.power,
+                        object.power(Reader::Outside),
                         Some(if granted.contains(&id) { 4 } else { 2 })
                     );
                 } else {
@@ -384,6 +385,47 @@ fn warmonger_grants_menace_only_to_surviving_incarnations_from_its_firing() {
                 "CR 400.7: the returned creature is a new object"
             );
         }
+
+        let views = derive_views(runner.state(), Some(P0));
+        let slots = &views.stack_entry_details[&trigger].targets;
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0)))
+            .expect("client snapshot serializes");
+        let derived = &wire["derived"];
+        let wire_slots = derived["stack_entry_details"][trigger.0.to_string()]["targets"]
+            .as_array()
+            .expect("Warmonger has displayed referents");
+        assert_eq!(slots.len(), held.len());
+        assert_eq!(wire_slots.len(), held.len());
+        for ((target, slot), wire_slot) in held.iter().zip(slots).zip(wire_slots) {
+            let TargetRef::Object(id) = target else {
+                panic!("expected an attacker, got {target:?}");
+            };
+            assert_eq!(&slot.target, target);
+            assert_eq!(wire_slot["target"], serde_json::json!(target));
+            let current = !blinked.contains(id);
+            let wire_current = (!current).then_some(serde_json::Value::Bool(false));
+            // Reverting to the all-current fallback makes the wire omit `current`
+            // for the blinked attackers, where this assertion requires false.
+            assert_eq!(
+                wire_slot.get("current"),
+                wire_current.as_ref(),
+                "wire currency for attacker {id:?} (blink_both={blink_both})"
+            );
+            assert_eq!(
+                slot.current, current,
+                "derived currency for attacker {id:?} (blink_both={blink_both})"
+            );
+        }
+        let [group] = views.stack_display_groups.as_slice() else {
+            panic!("expected one stack display group");
+        };
+        assert_eq!(group.representative, trigger);
+        assert_eq!(group.member_ids, [trigger]);
+        assert_eq!(group.count, 1);
+        assert_eq!(
+            derived["stack_display_groups"],
+            serde_json::json!([{ "representative": trigger, "count": 1, "member_ids": [trigger] }])
+        );
 
         // Seed an unrelated population independently of Flicker's result.
         let state = runner.state_mut();
@@ -1286,7 +1328,7 @@ fn assert_earthbend_finished(runner: &GameRunner, land: ObjectId) {
         .contains(&engine::types::card_type::CoreType::Creature));
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -2228,14 +2270,17 @@ fn a_cast_copy_of_a_per_opponent_spell_targets_only_the_creatures_it_is_aimed_at
             _ => break,
         }
     }
-    let copy = copy_being_cast(&runner);
-    while let WaitingFor::CopyRetarget {
+    let copy = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id,
+        other => panic!("expected TargetSelection for Mass Mutiny copy, got {other:?}"),
+    };
+    while let WaitingFor::TargetSelection {
         target_slots,
-        current_slot,
+        selection,
         ..
     } = runner.state().waiting_for.clone()
     {
-        let target = target_slots[current_slot].legal_alternatives[0].clone();
+        let target = target_slots[selection.current_slot].legal_targets[0].clone();
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(target),
@@ -2873,7 +2918,10 @@ fn a_landfall_trigger_whose_only_legal_target_is_its_source_targets_its_source()
     runner.advance_until_stack_empty();
     let imago = &runner.state().objects[&imago];
     assert_eq!(
-        (imago.power, imago.toughness),
+        (
+            imago.power(Reader::Outside),
+            imago.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "CR 115.1"
     );
@@ -3193,7 +3241,7 @@ fn hindering_light_counters_a_spell_restored_from_a_save_without_target_records(
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(runner.state().objects[&shock].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "CR 701.6a: the Shock was countered"
     );
@@ -4040,8 +4088,8 @@ fn bolt_bend_moves_the_target_of_a_spell_whose_target_sits_below_its_gift() {
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(
         (
-            runner.state().objects[&first].damage_marked,
-            runner.state().objects[&second].damage_marked
+            runner.state().objects[&first].damage_marked(Reader::Outside),
+            runner.state().objects[&second].damage_marked(Reader::Outside)
         ),
         (0, 2),
         "CR 115.9a + CR 115.7"

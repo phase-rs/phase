@@ -48,6 +48,7 @@
 //! `apply()` pipeline.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, Effect};
@@ -82,6 +83,9 @@ fn drive_siege_choice(
 ) {
     let source = crate::support::exact_named_choice_source(runner.state(), siege);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: P0,
@@ -235,9 +239,13 @@ fn temur_mode_grants_plus_one_zero_trample_haste_to_creatures_you_control() {
         evaluate_layers(s);
     }
     let bear_obj = &runner.state().objects[&bear];
-    assert_eq!(bear_obj.power, Some(2), "baseline Grizzly Bears power is 2");
     assert_eq!(
-        bear_obj.toughness,
+        bear_obj.power(Reader::Outside),
+        Some(2),
+        "baseline Grizzly Bears power is 2"
+    );
+    assert_eq!(
+        bear_obj.toughness(Reader::Outside),
         Some(2),
         "baseline Grizzly Bears toughness is 2"
     );
@@ -272,14 +280,14 @@ fn temur_mode_grants_plus_one_zero_trample_haste_to_creatures_you_control() {
     let bear_obj = &runner.state().objects[&bear];
     // CR 613.4c (layer 7c): `AddPower(+1)` from the Temur static.
     assert_eq!(
-        bear_obj.power,
+        bear_obj.power(Reader::Outside),
         Some(3),
         "Temur mode: Grizzly Bears must gain +1/+0 → power 3"
     );
     // `AddToughness(+0)` is a no-op contribution (the static lists +1/+0;
     // toughness contribution is zero by design — verify toughness is unchanged).
     assert_eq!(
-        bear_obj.toughness,
+        bear_obj.toughness(Reader::Outside),
         Some(2),
         "Temur mode: +1/+0 leaves toughness at 2 (the +0 contribution is a no-op)"
     );
@@ -357,7 +365,7 @@ fn no_choice_persisted_means_neither_linked_ability_functions() {
 
     let bear_obj = &runner.state().objects[&bear];
     assert_eq!(
-        bear_obj.power,
+        bear_obj.power(Reader::Outside),
         Some(2),
         "no-choice: Temur anthem must NOT apply — power stays at 2"
     );
@@ -418,7 +426,7 @@ fn jeskai_mode_does_not_grant_temur_anthem() {
 
     let bear_obj = &runner.state().objects[&bear];
     assert_eq!(
-        bear_obj.power,
+        bear_obj.power(Reader::Outside),
         Some(2),
         "Jeskai mode: Temur anthem must NOT apply — power stays at 2"
     );

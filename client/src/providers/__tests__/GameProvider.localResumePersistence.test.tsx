@@ -1,3 +1,7 @@
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import germanGame from "../../i18n/locales/de/game.json";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -232,7 +236,6 @@ describe("local GameProvider resume with usable installed state", () => {
     useGameStore.getState().reset();
     useAppNotificationStore.getState().clearNotification();
     usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
-    useUiStore.setState({ fullControl: false });
   });
 
   afterEach(() => {
@@ -285,8 +288,7 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(backend.resumeLocalGame).not.toHaveBeenCalled();
     const phaseStops: PhaseStop[] = [{ phase: "End", scope: "OpponentsTurns" }];
     await act(async () => {
-      usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows", phaseStops });
-      useUiStore.setState({ fullControl: branch === "ordinary" });
+      usePreferencesStore.setState({ priorityPassingMode: branch === "ordinary" ? "FullControl" : "SkipLowUseWindows", phaseStops });
       releaseCardDb();
     });
     await waitFor(() => expect(io.controllerStart).toHaveBeenCalledOnce());
@@ -354,6 +356,32 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.records.get(savedKey)).toMatchObject({ state: { turn_number: successor ? 6 : 4 } });
     expect(currentEngineClaim()).toBe(startupClaim + (successor ? 1 : 0));
     expect(resetGame).not.toHaveBeenCalled();
+  });
+
+  it("leaves the save and history intact when both ring reads fail", async () => {
+    const gameId = "unreadable-ring";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    const backend = { resumeLocalGame: vi.fn().mockResolvedValue(outcome(6, "valid")) };
+    installBackend(backend);
+    const onNoDeck = vi.fn();
+    const onResumeReset = vi.fn();
+    io.get.mockImplementation(async (key: string) => {
+      if (key === checkpointsKey) throw new Error("history unavailable");
+      return io.records.get(key);
+    });
+    const locale = createInstance();
+    await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
+    render(<I18nextProvider i18n={locale}>
+      <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>
+    </I18nextProvider>);
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
+    expect(onNoDeck).toHaveBeenCalledWith("Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.");
+    expect(io.get.mock.calls.filter(([key]) => key === checkpointsKey)).toHaveLength(2);
+    expect(backend.resumeLocalGame).not.toHaveBeenCalled();
+    expect(onResumeReset).not.toHaveBeenCalled();
+    expect(io.del).not.toHaveBeenCalled();
+    expect(io.records.get(savedKey)).toEqual(saved);
+    expect(io.records.get(checkpointsKey)).toEqual(checkpoints);
   });
 
   it("does not clean up the engine after a synchronous resume post failure", async () => {
@@ -610,9 +638,10 @@ describe("local GameProvider resume with usable installed state", () => {
     }
   });
 
-  it.each(["same", "distinct"] as const)("preserves the successor with a %s game ID while the canceled resume waits on its write", async (route) => {
+  it.each(["same", "distinct", "contended"] as const)("preserves the successor with a %s game ID while the canceled resume waits on its write", async (route) => {
     const gameId = "first-save";
-    const successorId = route === "same" ? gameId : "second-save";
+    if (route === "contended") vi.stubGlobal("navigator", { locks: new FifoWebLocks() });
+    const successorId = route === "distinct" ? "second-save" : gameId;
     const savedKey = GAME_KEY_PREFIX + gameId;
     const original = { state: buildGameState({ turn_number: 4 }) };
     io.records.set(savedKey, original);
@@ -636,8 +665,16 @@ describe("local GameProvider resume with usable installed state", () => {
     });
     const app = render(<GameProvider gameId={gameId} mode="local"><div /></GameProvider>);
     await waitFor(() => expect(tombstoneRead).toHaveBeenCalledOnce());
+    // A save in another tab queues behind the old resume's shared lock. The
+    // successor cannot get its shared read until that exclusive request runs.
+    const otherSave = vi.fn(async () => {});
+    const writing = route === "contended" ? navigator.locks.request(savedKey, { mode: "exclusive" }, otherSave) : undefined;
     app.rerender(<GameProvider gameId={successorId} mode="local" difficulty="Hard"><div /></GameProvider>);
     await waitFor(() => expect(backend.resumeLocalGame).toHaveBeenCalledTimes(2));
+    if (route === "contended") {
+      expect(otherSave).toHaveBeenCalledOnce();
+      await writing;
+    }
     if (route === "same") expect(io.controllerStart).not.toHaveBeenCalled();
     releaseWrite();
 

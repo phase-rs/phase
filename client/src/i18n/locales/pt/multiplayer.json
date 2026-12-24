@@ -328,7 +328,7 @@
     "anonymous": "Anônimo",
     "joining": "Entrando",
     "joinNeedsServer": "Escolha um servidor antes de entrar em um jogo.",
-    "serverDraftJoinUnsupported": "Não é possível entrar pelo lobby em pods de draft hospedados no servidor.",
+    "serverDraftHostUnavailable": "No momento, nenhum servidor dedicado pode hospedar um pod de draft.",
     "p2pDraftSpectateUnsupported": "Não é possível assistir a pods de draft hospedados por jogadores.",
     "alreadyInDraftPod": "Você já está em um pod de draft. Saia dele antes de entrar em outro.",
     "invalidGameLink": "Este link de partida é inválido ou está incompleto.",
@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
   "p2pHordeNoAiRun_many": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
   "p2pHordeNoAiRun_other": "Não foi possível iniciar a partida de Horda: não há uma sequência de {{count}} assentos de IA contíguos para a Horda — a Horda não pode ocupar um assento humano. Mude {{count}} assentos para IA ou crie a partida novamente com assentos extras reservados para a IA.",
+  "p2pPlayerLeftDuringStart": "Um jogador saiu enquanto a partida estava começando",
   "terminalRecovery": {
     "finalViewsUnpublished": "A concessão atingiu um estado final Full, mas não foi possível publicar as visualizações finais nativas.",
     "concedeUnreconciled": "Não foi possível reconciliar o resultado da concessão; o assento permanece bloqueado.",

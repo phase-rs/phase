@@ -893,6 +893,33 @@ fn questing_beast() {
 }
 
 #[test]
+fn surgical_extraction_ir_and_lowered() {
+    let (ir, lowered) = parse_two_layer(
+        "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+        "Surgical Extraction",
+        &["Instant"],
+        &[],
+    );
+    assert!(ir
+        .items
+        .iter()
+        .any(|item| matches!(&item.node, OracleNodeIr::Spell(_))));
+    let [spell] = lowered.abilities.as_slice() else {
+        panic!("expected a single lowered spell: {:?}", lowered.abilities);
+    };
+    assert!(matches!(spell.effect.as_ref(), Effect::TargetOnly { .. }));
+    assert!(!ability_has_unimplemented(spell));
+    assert!(ir.diagnostics.is_empty(), "{:?}", ir.diagnostics);
+    assert!(
+        lowered.parse_warnings.is_empty(),
+        "{:?}",
+        lowered.parse_warnings
+    );
+    insta::assert_json_snapshot!("surgical_extraction_ir", &ir);
+    insta::assert_json_snapshot!("surgical_extraction_lowered", &lowered);
+}
+
+#[test]
 fn call_forth_the_tempest() {
     let (ir, lowered) = parse_two_layer_with_keywords(
         "Cascade, cascade (When you cast this spell, exile cards from the top of your library until you exile a nonland card that costs less. You may cast it without paying its mana cost. Put the exiled cards on the bottom of your library in a random order. Then do it again.)\nCall Forth the Tempest deals damage to each creature your opponents control equal to the total mana value of other spells you've cast this turn.",
@@ -1806,6 +1833,22 @@ fn kroxa_titan_of_deaths_hunger() {
     );
     insta::assert_json_snapshot!("kroxa_titan_ir", &ir);
     insta::assert_json_snapshot!("kroxa_titan_lowered", &lowered);
+}
+
+/// Verbatim MTGJSON Oracle text of Garruk, Veiled Butcher (`\u{2212}` is the
+/// U+2212 MINUS SIGN of the printed loyalty costs).
+const GARRUK_ORACLE: &str = "If a creature an opponent controls would die, exile it instead.\n[+2]: Up to one target creature gets -4/-1 until your next turn.\n[\u{2212}2]: Each player sacrifices a creature of their choice. If you sacrificed a creature this way, create a 4/4 green Beast creature token with trample.\n[\u{2212}3]: Each opponent discards two cards. For each opponent who didn't discard two nonland cards this way, you draw a card.";
+
+#[test]
+fn garruk_veiled_butcher() {
+    let (ir, lowered) = parse_two_layer(
+        GARRUK_ORACLE,
+        "Garruk, Veiled Butcher",
+        &["Planeswalker"],
+        &["Garruk"],
+    );
+    insta::assert_json_snapshot!("garruk_veiled_butcher_ir", &ir);
+    insta::assert_json_snapshot!("garruk_veiled_butcher_lowered", &lowered);
 }
 
 #[test]
@@ -3932,7 +3975,7 @@ fn essence_burn_ir_and_lowered() {
 #[test]
 fn yidaro_cycle_history_two_layer() {
     use crate::types::ability::{
-        AbilityCondition, Comparator, CountScope, CyclingHistoryWindow, LibraryShuffleMode,
+        AbilityCondition, Comparator, CountScope, HistoryWindow, LibraryShuffleMode,
     };
     use crate::types::{triggers::TriggerMode, zones::Zone};
 
@@ -4008,7 +4051,7 @@ fn yidaro_cycle_history_two_layer() {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope: CountScope::Controller,
-                        window: CyclingHistoryWindow::ThisGame,
+                        window: HistoryWindow::ThisGame,
                         name: Some("yidaro, wandering monster".into()),
                     },
                 },
@@ -4158,7 +4201,7 @@ fn kogla_and_yidaro_discard_shuffle_draw_two_layer() {
 
 #[test]
 fn spellpyre_phoenix_turn_history_two_layer() {
-    use crate::types::ability::{Comparator, CountScope, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, CountScope, HistoryWindow};
     use crate::types::{phase::Phase, triggers::TriggerMode, zones::Zone};
 
     let (ir, lowered) = parse_two_layer_with_keywords(
@@ -4172,7 +4215,7 @@ fn spellpyre_phoenix_turn_history_two_layer() {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::CardsCycled {
                 scope: CountScope::Controller,
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 name: None,
             },
         },

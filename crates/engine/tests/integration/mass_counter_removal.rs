@@ -1,4 +1,4 @@
-//! Mass counter removal (`Effect::RemoveCounter { scope: EffectScope::All }`,
+//! Mass counter removal (`Effect::RemoveCounter { scope: engine::types::ability::CounterRemovalScope::All }`,
 //! phase-rs/phase#9899): "remove all counters from all permanents" (Aether
 //! Snap), "remove all fate counters from all permanents" (Oblivion Stone),
 //! "remove all gold counters from all creatures" (Aurification), "remove two
@@ -15,22 +15,33 @@ use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::coverage::card_face_gaps;
 use engine::game::game_object::{PhaseOutCause, PhaseStatus};
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::log::resolve_log_entries;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{AbilityKind, CounterTriggerFilter, Effect, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{
+    CounterCostChoice, CounterRemovalBudget, CounterRemovalResponse, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionResponseSpec, InteractionSessionId,
+};
 use engine::types::log::{GameLogEntry, LogSegment};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const AETHER_SNAP: &str = "Remove all counters from all permanents and exile all tokens.";
 const OBLIVION_STONE: &str = "{4}, {T}: Put a fate counter on target permanent.\n\
@@ -62,10 +73,44 @@ fn gold() -> CounterType {
 
 fn count_of(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
+}
+
+fn row(object_id: ObjectId, counter_type: CounterType, count: u32) -> CounterCostChoice {
+    CounterCostChoice {
+        object_id,
+        counter_type,
+        count,
+    }
+}
+
+fn answer(response: CounterRemovalResponse) -> GameAction {
+    GameAction::ChooseCountersToRemove { response }
+}
+
+fn remove(rows: Vec<CounterCostChoice>) -> GameAction {
+    answer(CounterRemovalResponse::Remove(rows))
+}
+
+/// `(available, max_total, min_total)` of P0's open counter-removal prompt.
+fn removal_prompt(runner: &GameRunner) -> (&[CounterRemovalBudget], Option<u32>, u32) {
+    let WaitingFor::RemoveCountersChoice {
+        player: P0,
+        available,
+        max_total,
+        min_total,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0's distribution prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    (available, *max_total, *min_total)
 }
 
 /// `(object, kind, count)` of every `CounterRemoved` event, in emission order.
@@ -138,9 +183,11 @@ fn aether_snap_removes_every_counter_from_every_phased_in_permanent() {
 
     for id in [multi, land, theirs, phased_in] {
         assert!(
-            runner.state().objects[&id].counters.is_empty(),
+            runner.state().objects[&id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "every counter is removed from {id:?}: {:?}",
-            runner.state().objects[&id].counters
+            runner.state().objects[&id].counters(Reader::Outside)
         );
     }
     assert_eq!(
@@ -388,36 +435,136 @@ fn heartmender_upkeep_removes_one_counter_from_each_of_your_creatures() {
     );
 }
 
-const THRULL_PARASITE: &str = "{T}, Pay 2 life: Remove a counter from target nonland permanent.";
+/// Printed Thrull Parasite (integration_cards/t.jsonl): "Extort (Whenever you
+/// cast a spell, you may pay {W/B}. If you do, each opponent loses 1 life and you
+/// gain that much life.)\n{T}, Pay 2 life: Remove a counter from target nonland
+/// permanent." Its activated ability is P0's object's ability 0.
+const THRULL_PARASITE: &str = "Thrull Parasite";
 
-/// F2 (CR 608.2d): a finite untyped single removal ("Remove a counter from target
-/// nonland permanent", Thrull Parasite) removes exactly one counter, of one of
-/// the kinds present. Which kind is left to the counters' read order (the
-/// ordering rule itself is unit-tested beside `order_untyped_removal_kinds`),
-/// so this asserts only the invariants every run satisfies.
-#[test]
-fn thrull_parasite_finite_removal_removes_exactly_one_counter() {
+/// Printed Fear of Sleep Paralysis (integration_cards/f.jsonl): "... Stun
+/// counters can't be removed from permanents your opponents control."
+const FEAR_OF_SLEEP_PARALYSIS: &str = "Fear of Sleep Paralysis";
+
+/// P0's printed Thrull Parasite (plus any printed `beside` permanents) and a P1
+/// creature carrying `counters`.
+fn thrull_parasite_board(
+    counters: &[(CounterType, u32)],
+    beside: &[&str],
+) -> (GameRunner, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let parasite = scenario
-        .add_creature_from_oracle(P0, "Thrull Parasite", 1, 1, THRULL_PARASITE)
-        .id();
+    let parasite = scenario.add_real_card(P0, THRULL_PARASITE, Zone::Battlefield, db);
+    for card in beside {
+        scenario.add_real_card(P0, card, Zone::Battlefield, db);
+    }
     let victim = scenario.add_creature(P1, "Their Bear", 3, 3).id();
-    scenario.with_counter(victim, CounterType::Plus1Plus1, 1);
-    scenario.with_counter(victim, ice(), 1);
-    let mut runner = scenario.build();
-    // Reach guard: both kinds are present before the activation.
+    for (kind, count) in counters {
+        scenario.with_counter(victim, kind.clone(), *count);
+    }
+    (scenario.build(), parasite, victim)
+}
+
+/// CR 608.2d: "Remove a counter" names no kind, so with two kinds on the target
+/// the controller chooses which one is removed. The printed count is one, and
+/// "the player can't choose an option that's illegal or impossible": removing
+/// zero is rejected and leaves the prompt and both counters in place. The
+/// interaction projection publishes the same minimum the reducer enforces.
+#[test]
+fn thrull_parasite_controller_chooses_which_counter_to_remove() {
+    let (mut runner, parasite, victim) =
+        thrull_parasite_board(&[(CounterType::Plus1Plus1, 1), (ice(), 1)], &[]);
+    runner.activate(parasite, 0).target_object(victim).resolve();
+
+    let (budgets, max_total, min_total) = removal_prompt(&runner);
+    assert_eq!((max_total, min_total), (Some(1), 1));
+    let [budget] = budgets else {
+        panic!("expected one budget, got {budgets:?}");
+    };
+    assert_eq!(budget.object_id, victim);
+    let mut kinds: Vec<_> = budget
+        .counters
+        .iter()
+        .map(|(kind, _)| kind.clone())
+        .collect();
+    kinds.sort();
+    let mut expected = vec![CounterType::Plus1Plus1, ice()];
+    expected.sort();
+    assert_eq!(kinds, expected);
+
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("thrull-parasite".into()),
+    )
+    .unwrap();
+    let filtered = filter_state_for_viewer(runner.state(), P0);
+    let view = derive_viewer_interaction(runner.state(), &filtered, P0);
+    let [opportunity] = view.opportunities.as_slice() else {
+        panic!("expected one removal opportunity");
+    };
+    assert!(
+        matches!(
+            &opportunity.response,
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::AssignAmounts {
+                    min_total: 1,
+                    max_total: 1,
+                    decline_choice: None,
+                    ..
+                },
+                ..
+            }
+        ),
+        "the projection requires exactly one counter: {:?}",
+        opportunity.response
+    );
+    assert!(!opportunity.progress.confirmable, "nothing is chosen yet");
+
+    runner
+        .act(remove(Vec::new()))
+        .expect_err("a printed count of one cannot remove zero");
+    assert_eq!(removal_prompt(&runner).2, 1, "the prompt stays open");
     assert_eq!(count_of(&runner, victim, &CounterType::Plus1Plus1), 1);
     assert_eq!(count_of(&runner, victim, &ice()), 1);
 
-    runner.activate(parasite, 0).target_object(victim).resolve();
-    let plus1 = count_of(&runner, victim, &CounterType::Plus1Plus1);
-    let ice_left = count_of(&runner, victim, &ice());
-    assert_eq!(plus1 + ice_left, 1, "exactly one counter is removed");
-    assert!(
-        (plus1, ice_left) == (1, 0) || (plus1, ice_left) == (0, 1),
-        "the survivor is one of the two kinds: +1/+1={plus1}, ice={ice_left}"
+    runner
+        .act(remove(vec![row(victim, CounterType::Plus1Plus1, 1)]))
+        .expect("the controller removes the +1/+1 counter");
+    assert_eq!(count_of(&runner, victim, &CounterType::Plus1Plus1), 0);
+    assert_eq!(
+        count_of(&runner, victim, &ice()),
+        1,
+        "the unchosen kind stays"
     );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::RemoveCountersChoice { .. }
+    ));
+}
+
+/// CR 608.2d + CR 101.2: a kind that can't be removed is not an option, so a
+/// target whose only other kind is a stun counter Fear of Sleep Paralysis
+/// protects ("Stun counters can't be removed from permanents your opponents
+/// control") has one removable kind: Thrull Parasite removes the +1/+1 counter
+/// without asking.
+#[test]
+fn thrull_parasite_does_not_ask_when_only_one_kind_can_be_removed() {
+    let (mut runner, parasite, victim) = thrull_parasite_board(
+        &[(CounterType::Plus1Plus1, 2), (CounterType::Stun, 1)],
+        &[FEAR_OF_SLEEP_PARALYSIS],
+    );
+    runner.activate(parasite, 0).target_object(victim).resolve();
+
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::RemoveCountersChoice { .. }
+        ),
+        "one removable kind needs no choice: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(count_of(&runner, victim, &CounterType::Plus1Plus1), 1);
+    assert_eq!(count_of(&runner, victim, &CounterType::Stun), 1);
 }
 
 const BENALISH_COMMANDER: &str = "Benalish Commander's power and toughness are each equal to the number of Soldiers you control.\n\
@@ -1267,12 +1414,12 @@ fn aether_snap_clears_hydra_at_two_to_the_thirty_one_with_a_bounded_firing() {
 fn aether_snap_clears_a_full_counter_stack_plus_one() {
     let (mut runner, _vorel, relics, snap) = cornucopia_board(1);
     {
-        let counters = &mut runner
+        let counters = runner
             .state_mut()
             .objects
             .get_mut(&relics[0])
             .unwrap()
-            .counters;
+            .counters_mut(Reader::Outside);
         counters.insert(charge(), u32::MAX);
         counters.insert(ice(), 1);
     }
@@ -1288,7 +1435,9 @@ fn aether_snap_clears_a_full_counter_stack_plus_one() {
         removed,
         vec![(relics[0], ice(), 1), (relics[0], charge(), u32::MAX)]
     );
-    assert!(runner.state().objects[&relics[0]].counters.is_empty());
+    assert!(runner.state().objects[&relics[0]]
+        .counters(Reader::Outside)
+        .is_empty());
     let lines = log_text(&resolve_log_entries(
         outcome.events(),
         runner.state(),

@@ -51,8 +51,8 @@ fn make_equipment_attached(runner: &mut GameRunner, mantle: ObjectId, host: Obje
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.card_types.subtypes = vec!["Equipment".to_string()];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
         obj.mana_cost = ManaCost::Cost {
             shards: vec![],
             generic: 0,

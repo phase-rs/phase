@@ -13,6 +13,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
@@ -202,7 +203,9 @@ fn grist_plus_one_continues_after_grist_leaves_the_battlefield() {
         "three milled cards plus Grist herself"
     );
     assert_eq!(
-        st.objects[&grist].counters.get(&CounterType::Loyalty),
+        st.objects[&grist]
+            .counters(Reader::Outside)
+            .get(&CounterType::Loyalty),
         None,
         "no loyalty counter is put on the graveyard object (CR 400.7)"
     );
@@ -1011,7 +1014,7 @@ fn crusher_real_upkeep_repeats_and_publishes_counters() {
         runner.advance_until_stack_empty();
         assert_eq!(
             runner.state().objects[&crusher]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1138,7 +1141,7 @@ fn crusher_real_upkeep_sources_do_not_borrow_prior_revealed_lands() {
     for source in crushers {
         assert_eq!(
             runner.state().objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -1185,7 +1188,7 @@ fn tamiyo_real_chapter_repeats_only_for_shared_pair() {
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
         let lore_before = runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0);
@@ -1195,7 +1198,7 @@ fn tamiyo_real_chapter_repeats_only_for_shared_pair() {
         assert_eq!(runner.state().phase, Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),

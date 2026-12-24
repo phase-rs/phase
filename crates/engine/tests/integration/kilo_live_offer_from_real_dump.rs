@@ -17,6 +17,7 @@ use engine::game::engine::apply;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
+use engine::game::object_reads::Reader;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -252,7 +253,7 @@ fn kilo_migrated_dump_fires_object_growth_offer() {
     );
     assert_eq!(
         state.objects[&PENTAD]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Generic(
                 "charge".into()
             ))
@@ -385,9 +386,9 @@ fn offered_count_and_ceiling(
     }
 }
 
-/// CR 732.2c / CR 701.34a: the accepted Kilo proliferate ∞-charge loop is observed growth, so its
-/// take performs it: EXACTLY N more charge counters on Pentad Prism at the accept, driven
-/// end-to-end through the public `apply()` boundary from the real 4p dump.
+/// CR 732.2c / CR 701.34a: the take of the accepted Kilo proliferate ∞-charge loop performs EXACTLY
+/// N more charge counters on Pentad Prism at the accept, and Pentad's charge row reads ∞ (CR 732.2a),
+/// driven end-to-end through the public `apply()` boundary from the real 4p dump.
 #[test]
 fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     use engine::game::derived_views::{
@@ -409,7 +410,7 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     );
     // Baseline: the REAL charge count at the offer (grew 3→4 in the driven cycle).
     let baseline = state.objects[&PENTAD]
-        .counters
+        .counters(Reader::Outside)
         .get(&charge)
         .copied()
         .unwrap_or(0);
@@ -422,17 +423,22 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
 
     // (2) EXACTLY +N counters (the measured 4→9 for N=5), each from a real CR 701.34a proliferate.
     assert_eq!(
-        state.objects[&PENTAD].counters.get(&charge).copied(),
+        state.objects[&PENTAD]
+            .counters(Reader::Outside)
+            .get(&charge)
+            .copied(),
         Some(baseline + N),
         "the accepted ∞-charge loop delivers EXACTLY baseline+N charge counters at the take"
     );
 
-    // (3) Nothing is left for the step end: no stash, no ∞ counter target, and the pill renders
-    // the real count.
+    // (3) Pentad's charge is the take's ∞ counter target, and its pill carries the real count.
     assert!(
-        !state.pending_unbounded_materialization.contains_key(&P0)
-            && !state.unbounded_counter_targets.contains_key(&P0),
-        "the performed take leaves no ∞ counter target or stash for P0"
+        state
+            .unbounded_counter_targets
+            .get(&P0)
+            .is_some_and(|targets| targets.contains(&(PENTAD, charge.clone()))),
+        "the take marks Pentad's charge for P0, got {:?}",
+        state.unbounded_counter_targets
     );
     assert_eq!(
         derive_views(&state, None).counter_display.get(&PENTAD),
@@ -440,11 +446,11 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
             pills: vec![CounterRowView {
                 counter: charge.clone(),
                 count: baseline + N,
-                magnitude: DisplayMagnitude::Finite,
+                magnitude: DisplayMagnitude::Unbounded,
             }],
             loyalty: None,
         }),
-        "Pentad renders EXACTLY one FINITE row carrying the real count"
+        "Pentad renders EXACTLY one ∞ row carrying the real count"
     );
 
     // (4) CR 732.2a: the take closed at its ending point — a place where a player has priority.
@@ -509,7 +515,7 @@ fn kilo_reported_capture_offer_states_the_full_ceiling_it_publishes() {
     let charge = engine::types::counter::CounterType::Generic("charge".into());
     let charges = |state: &GameState| {
         state.objects[&CAPTURE_IDS.pentad]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied()
             .unwrap_or(0)

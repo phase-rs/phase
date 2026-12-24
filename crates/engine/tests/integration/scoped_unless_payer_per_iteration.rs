@@ -29,6 +29,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
@@ -62,7 +63,7 @@ const BLIGHT: fn() -> CounterType = || CounterType::Generic("blight".to_string()
 
 fn blight_counters(runner: &GameRunner, viper: ObjectId) -> u32 {
     runner.state().objects[&viper]
-        .counters
+        .counters(Reader::Outside)
         .get(&BLIGHT())
         .copied()
         .unwrap_or(0)
@@ -320,7 +321,7 @@ fn viper_etb_trigger_offers_the_choice_to_each_opponent() {
         .expect("Viper resolves onto the battlefield");
     assert_eq!(
         outcome.state().objects[&resolved_viper]
-            .counters
+            .counters(Reader::Outside)
             .get(&BLIGHT())
             .copied()
             .unwrap_or(0),
@@ -701,7 +702,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         &[p0_bears, altar],
         vec![
             activate_altar(altar),
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
         ],
     );
     for refusal in &refusals {
@@ -755,7 +759,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         P1,
         p1_swamp,
         &[p1_bears],
-        vec![GameAction::TapLandForMana { selection }],
+        vec![GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        }],
     );
     for refusal in &refusals {
         assert!(
@@ -842,7 +849,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 
@@ -886,7 +896,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 
@@ -1560,7 +1573,7 @@ fn viper_last_sacrifice_pick_is_delivered_after_the_paused_discard_and_keeps_its
     for creature in [viper, mazirek] {
         assert_eq!(
             runner.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -2466,7 +2479,7 @@ fn viper_counter_trigger_waits_for_the_poll() {
     );
     assert_eq!(
         runner.state().objects[&viper]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

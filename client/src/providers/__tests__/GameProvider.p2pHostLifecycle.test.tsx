@@ -1,16 +1,23 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearGame, clearP2PHostSession } from "../../stores/gameStore";
 import { detectAndParseDeck } from "../../services/deckParser";
 import type { ArtChainEntry, CardArtOverride } from "../../stores/preferencesStore";
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import type { FormatConfig } from "../../adapter/types";
+import { createInstance } from "i18next";
+import germanGame from "../../i18n/locales/de/game.json";
 
 const art = vi.hoisted(() => ({
+  translate: (key: string) => key,
   face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), activeDeck: vi.fn(),
   hostPayloads: [] as unknown[], guestArguments: [] as unknown[][],
   joinRoom: vi.fn(), loadP2PSession: vi.fn(),
   preferences: { nativeEngineEnabled: false, artChain: [] as ArtChainEntry[], artOverrides: {} as Record<string, CardArtOverride> },
+}));
+const draftMatch = vi.hoisted(() => ({
+  matchPairing: null as { type: "HumanHost"; opponentName: string } | null,
 }));
 vi.mock("../../services/scryfall", async (original) => ({
   ...await original<typeof Scryfall>(), getCardPrintings: art.printings,
@@ -82,6 +89,7 @@ const {
   const takeActiveP2PHost = vi.fn<() => TestP2PHostAdapter | null>();
   const multiplayerStore = {
     displayName: "Host",
+    playerNames: new Map<number, string>(),
     setActivePlayerId: vi.fn(),
     setStateWithheld: vi.fn(),
     takeActiveP2PHost,
@@ -147,7 +155,8 @@ vi.mock("../../services/gamePersistence", () => ({
   clearFullTerminalCleanupStrict: clearFullTerminalCleanup,
   clearGameStrict,
   loadFullTerminalCleanupStrict: loadFullTerminalCleanup,
-  loadGameStrict: vi.fn(async () => null),
+  loadGameStrict: loadGame,
+  loadP2PHostSessionStrict: loadP2PHostSession,
 }));
 
 vi.mock("../../audio/AudioManager", () => ({
@@ -242,8 +251,8 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(),
-  loadGame,
-  loadP2PHostSession,
+  loadGame: (id: string) => loadGame(id).catch(() => null),
+  loadP2PHostSession: (id: string) => loadP2PHostSession(id).catch(() => null),
   nextGameSessionGeneration: vi.fn(),
   saveActiveGame: vi.fn(),
   useGameStore,
@@ -252,12 +261,12 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: Object.assign(vi.fn(), {
     getState: () => multiplayerStore,
-    setState: vi.fn(),
+    setState: vi.fn((state: Partial<typeof multiplayerStore>) => Object.assign(multiplayerStore, state)),
   }),
 }));
 
 vi.mock("../../stores/multiplayerDraftStore", () => ({
-  useMultiplayerDraftStore: { getState: () => ({ matchPairing: null }) },
+  useMultiplayerDraftStore: { getState: () => draftMatch },
 }));
 
 vi.mock("../../stores/preferencesStore", () => ({
@@ -268,10 +277,12 @@ vi.mock("../../stores/preferencesStore", () => ({
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: art.translate }),
 }));
 
 import { GameProvider } from "../GameProvider";
+import { P2PHostAdapter, type P2PAdapterEvent } from "../../adapter/p2p-adapter";
+import { announcedSince, arrivedNow } from "../../animation/announcedEvents";
 
 const CATALOG: PrintingEntry[] = ["aaa", "bbb", "ccc"].map((set, index) => ({
   id: set, set, set_name: set, collector_number: `00${index + 1}`, released_at: `200${index}-01-01`,
@@ -283,6 +294,7 @@ const retainedHost = { player: { main_deck: ["Island"], sideboard: [], printings
 describe("GameProvider P2P host lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    art.translate = (key: string) => key;
     art.preferences.artChain = [];
     art.preferences.artOverrides = {};
     art.hostPayloads.length = 0;
@@ -317,6 +329,36 @@ describe("GameProvider P2P host lifecycle", () => {
   });
 
   afterEach(cleanup);
+
+  it.each([undefined, "Previous opponent"])("installs the pairing name before replaying a draft pause (old name: %s)", async (previousName) => {
+    const locale = createInstance();
+    await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
+    multiplayerStore.playerNames = new Map(previousName ? [[1, previousName]] : []);
+    draftMatch.matchPairing = { type: "HumanHost", opponentName: "Current opponent" };
+    const host = createAdapter();
+    Object.setPrototypeOf(host, P2PHostAdapter.prototype);
+    Object.assign(host, {
+      publishPendingDisconnect(listener: (event: P2PAdapterEvent) => void) {
+        listener({ type: "opponentDisconnectedWithChoice", playerId: 1, gracePeriodMs: 20_000 });
+      },
+    });
+    useGameStore.setState({ adapter: host, gameId: "draft-match-proof", gameState: {} });
+    const pause = vi.fn();
+    try {
+      render(<GameProvider gameId="draft-match-proof" mode="draft-match" onP2PEvent={(event) => {
+        if (event.type === "opponentDisconnectedWithChoice") {
+          pause(locale.t("game:gamePage.toasts.playerDisconnected", {
+            name: multiplayerStore.playerNames.get(event.playerId)
+              ?? locale.t("game:player.opponent", { seat: event.playerId + 1 }),
+          }));
+        }
+      }}><div /></GameProvider>);
+      expect(pause.mock.calls).toEqual([["Current opponent getrennt"]]);
+    } finally {
+      draftMatch.matchPairing = null;
+      multiplayerStore.playerNames = new Map();
+    }
+  });
 
   it("claims a pre-game host once, then resumes with a fresh host after remount", async () => {
     const firstAdapter = createAdapter();
@@ -378,6 +420,19 @@ describe("GameProvider P2P host lifecycle", () => {
     listener({ type: "stateDelivery", withheld: notice });
     mount.unmount();
     expect(multiplayerStore.setStateWithheld).toHaveBeenLastCalledWith(null);
+  });
+
+  it("overtakes failures waiting for their board when an engine fault ends a peer-to-peer game", async () => {
+    const adapter = createAdapter();
+    takeActiveP2PHost.mockReturnValueOnce(adapter);
+    render(<GameProvider gameId="p2p-game" mode="p2p-host"><div /></GameProvider>);
+    await waitFor(() => expect(adapter.onEvent).toHaveBeenCalled());
+    // Host and guest adapters share this listener.
+    const listener = vi.mocked(adapter.onEvent).mock.calls[0][0] as (event: unknown) => void;
+    const waiting = arrivedNow([{ type: "StackResolved", data: { object_id: 7, outcome: "AllTargetsIllegal" } }]);
+    expect(announcedSince(waiting)).toHaveLength(1);
+    listener({ type: "error", message: "the engine stopped" });
+    expect(announcedSince(waiting)).toEqual([]);
   });
 
   it("claims seat zero before a pre-game host can replay an identity event", async () => {
@@ -524,6 +579,78 @@ describe("GameProvider P2P host lifecycle", () => {
         mounted.unmount();
       }
     }
+  });
+
+  it.each(["metadata", "checkpoint"])("preserves a WASM host when a %s read fails", async (record) => {
+    const reader = record === "metadata" ? loadP2PHostSession : loadGame;
+    reader.mockRejectedValueOnce(new Error("storage unavailable"));
+    const event = vi.fn();
+    const mount = () => render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={event}><div /></GameProvider>);
+    const failed = mount();
+    await waitFor(() => expect(event).toHaveBeenCalledWith({ type: "error", message: "storage unavailable" }));
+    expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(hostRoom).not.toHaveBeenCalled();
+    failed.unmount();
+    mount();
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(clearGameStrict).not.toHaveBeenCalled();
+  });
+
+  it("keeps a valid host published between metadata and gameplay reads", async () => {
+    const locale = createInstance();
+    await locale.init({ lng: "de", defaultNS: "game", resources: { de: { game: germanGame } } });
+    art.translate = (key) => locale.t(key, { defaultValue: key });
+    const session = { gameStarted: true, roomCode: "ABCDE", sessionKey: "published", hostDeckData: retainedHost };
+    const state = { state: { turn_number: 6 } };
+    loadP2PHostSession.mockResolvedValueOnce(null);
+    loadGame.mockImplementationOnce(async () => {
+      loadP2PHostSession.mockResolvedValue(session);
+      loadGame.mockResolvedValue(state);
+      return state;
+    });
+    const event = vi.fn();
+    const mount = () => render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={event}><div /></GameProvider>);
+    const first = mount();
+    await waitFor(() => expect(event).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })));
+    expect(event).toHaveBeenCalledWith({
+      type: "error", message: "Das gehostete Spiel und sein Speicherstand stimmen nicht überein. Öffne das Spiel erneut.",
+    });
+    expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    first.unmount();
+    mount();
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(adapters[0].constructorArgs[10]).toMatchObject({ resumeData: { session, state } });
+  });
+
+  it("reconnects a native host even when the browser checkpoint lock would be refused", async () => {
+    const session = {
+      gameStarted: true, roomCode: "ABCDE", sessionKey: "session-key",
+      nativeSession: {
+        gameCode: "native-game", fullKey: { game_code: "native-game", generation: 1 },
+        playerTokens: { 0: "host-token", 1: "guest-token" },
+      },
+    };
+    loadP2PHostSession.mockResolvedValue(session);
+    loadGame.mockRejectedValue(new DOMException("Checkpoint lock refused", "SecurityError"));
+    nativeEngineKeyForCurrentOrigin.mockReturnValue({ release: { version: "test-version" } });
+    const onP2PEvent = vi.fn();
+    render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={onP2PEvent}><div /></GameProvider>);
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
+    expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(ensureNativeEngine).toHaveBeenCalledOnce();
+    expect(adapters[0].constructorArgs[10]).toMatchObject({ resumeData: { session } });
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(onP2PEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
   });
 
   it("resumes a native P2P host from its durable terminal result", async () => {

@@ -207,4 +207,44 @@ mod tests {
         assert!(pruned.all_definitions_classified);
         assert!(pruned.definitions.is_empty());
     }
+
+    /// CR 707.9d + CR 702.73a: an exception that replaces the creature
+    /// subtypes drops the changeling keyword with its CDA; any other exception
+    /// keeps both (a card-type change leaves the CDA to the layer system, which
+    /// withholds creature subtypes from an object that cannot have them).
+    #[test]
+    fn changeling_keyword_follows_its_creature_type_cda() {
+        let definitions = Arc::new(vec![crate::database::synthesis::changeling_cda_definition()]);
+        for (exception, copied) in [
+            (
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature,
+                },
+                false,
+            ),
+            (
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Land,
+                },
+                true,
+            ),
+            (
+                ContinuousModification::AddSubtype {
+                    subtype: "Zombie".to_string(),
+                },
+                true,
+            ),
+        ] {
+            let mut keywords = vec![Keyword::Changeling, Keyword::Flying];
+            let pruned =
+                prune_copy_exception_overridden_cdas(&definitions, &mut keywords, &[exception]);
+            let expected_keywords = if copied {
+                vec![Keyword::Changeling, Keyword::Flying]
+            } else {
+                vec![Keyword::Flying]
+            };
+            assert_eq!(keywords, expected_keywords);
+            assert_eq!(!pruned.definitions.is_empty(), copied);
+        }
+    }
 }

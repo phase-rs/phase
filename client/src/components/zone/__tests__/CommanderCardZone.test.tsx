@@ -21,6 +21,7 @@ import { CommanderCardZone, ConspiracyCardZone } from "../CommanderCardZone.tsx"
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
 }));
 
 const dockDisplay = vi.hoisted(() => ({ mode: "compact" as "compact" | "inline" }));
@@ -154,6 +155,22 @@ describe("CommanderCardZone commander ninjutsu (issue #5239)", () => {
     // Auto-dispatch does not open the choice modal, and does not inspect.
     expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("blocks a cancelled pointer's ninjutsu click without blocking keyboard activation", () => {
+    const action = ninjutsuAction(9);
+    seedStores([action]);
+    render(<CommanderCardZone playerId={0} />);
+    const card = screen.getByRole("button");
+    const contact = { pointerId: 1, isPrimary: true, button: 0, pointerType: "mouse" };
+    fireEvent.pointerDown(card, contact);
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+    act(() => useGameStore.setState({ pendingUndoId: null }));
+    fireEvent.pointerUp(card, contact);
+    fireEvent.click(card, { detail: 1 });
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fireEvent.click(card, { detail: 0 });
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
   });
 
   it("identifies the commander card for contextual errors", () => {

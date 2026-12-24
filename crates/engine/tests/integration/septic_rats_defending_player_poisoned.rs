@@ -13,6 +13,7 @@
 //! any-opponent-scoped misread flips the assertion.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
@@ -85,7 +86,10 @@ fn declare_attack(runner: &mut GameRunner, attacker: ObjectId, defender: PlayerI
 
 fn power_toughness(runner: &GameRunner, object: ObjectId) -> (i32, i32) {
     let obj = &runner.state().objects[&object];
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// CR 122.1f + CR 508.5: the defending player is poisoned, so the attacker

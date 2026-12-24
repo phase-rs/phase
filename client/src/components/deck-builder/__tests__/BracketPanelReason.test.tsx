@@ -76,7 +76,8 @@ describe("BracketPanelReason", () => {
     expect(onCardClick).toHaveBeenCalledWith("Tergrid, God of Fright");
   });
 
-  it("shows an early combo with its cost and outcome", () => {
+  // ComboFloorTrigger::EarlyTwoCard is retained only so persisted payloads deserialize; a fresh estimate never emits it.
+  it("still renders a retired early-combo reason from a saved payload", () => {
     const combo: ExplainedCombo = {
       pieces: [deck("Thassa's Oracle"), deck("Demonic Consultation")],
       outcomes: [{ kind: "wins" }],
@@ -96,6 +97,38 @@ describe("BracketPanelReason", () => {
       screen.getByText(
         "B3 allows two-card combos only if they come together late (more than 6 mana).",
       ),
+    ).toBeInTheDocument();
+  });
+
+  it("explains a two-card combo with the B1–B3 line", () => {
+    const reason: BracketReason = {
+      floor: "optimized",
+      source: {
+        kind: "combo_floor",
+        trigger: { kind: "standalone_two_card" },
+        combos: [
+          {
+            pieces: [deck("Thassa's Oracle"), deck("Demonic Consultation")],
+            outcomes: [{ kind: "wins" }],
+            assemble_cost: 3,
+          },
+        ],
+      },
+      official_line: "No two-card combos that create a loop, lock, or win",
+      source_document: "MTG Commander Format",
+      source_published: "2026-12-14",
+      source_url: "https://magic.wizards.com/en/formats/commander",
+      cuts: [],
+    };
+    render(<BracketPanelReason reason={reason} onCardClick={vi.fn()} />);
+    expect(screen.getByText(/Wins the game/)).toBeInTheDocument();
+    expect(screen.queryByText(/assembles for/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Two-card combo/ }));
+    expect(
+      screen.getByText("B1–B3 don't allow two-card combos that create a loop, lock, or win."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("“No two-card combos that create a loop, lock, or win”"),
     ).toBeInTheDocument();
   });
 
@@ -156,5 +189,17 @@ describe("BracketPanelReason", () => {
     expect(
       screen.getByText("You said this deck has an early-game two-card combo."),
     ).toBeInTheDocument();
+  });
+
+  it("words an unstated intended answer as the owner's", () => {
+    const reason = reasonOf({
+      kind: "owner_combo_answer",
+      declaration: { kind: "intended", window: null },
+    });
+    render(<BracketPanelReason reason={reason} onCardClick={vi.fn()} />);
+    expect(
+      screen.getByText("You said this deck has an intentional two-card combo."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/early-game/)).toBeNull();
   });
 });

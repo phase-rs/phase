@@ -341,8 +341,7 @@ it("uses one clock for three loaded treatments including a portal and restarts a
     act(() => run(time));
   };
   vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
-  const root = document.documentElement;
-  const time = () => root.style.getPropertyValue("--card-foil-time");
+  const time = (layer: HTMLElement) => layer.style.getPropertyValue("--card-foil-time");
   const x = motionValue(0);
   const y = motionValue(0);
   const tree = () => (
@@ -369,16 +368,19 @@ it("uses one clock for three loaded treatments including a portal and restarts a
   expect(new Set(offsets).size).toBe(3);
   frameAt(100);
   frameAt(7900);
-  expect(time()).toBe("7800");
+  expect(time(document.documentElement)).toBe("");
+  expect(layers.map(time)).toEqual(["7800", "7800", "7800"]);
   expect(layers.map((layer) => layer.style.getPropertyValue("--foil-offset"))).toEqual(offsets);
   const alternate = witness.source.src.replace("/normal/", "/small/");
   imageState(images[0], alternate, false);
   frameAt(7916);
+  expect(layers.map(time)).toEqual(["", "7816", "7816"]);
   expect(images.map(finishOf)).toEqual([null, "etched", "surge"]);
   imageState(images[0], alternate);
   fireEvent.load(images[0]);
   await act(async () => {});
   layers[0] = images[0].nextElementSibling as HTMLElement;
+  expect(layers.map(time)).toEqual(["7816", "7816", "7816"]);
   expect(finishOf(images[0])).toBe("standard");
 
   act(() => x.set(3));
@@ -391,7 +393,7 @@ it("uses one clock for three loaded treatments including a portal and restarts a
   expect(images.map(finishOf)).toEqual(["standard", "etched", "surge"]);
   expect(layers.every((layer) => layer.dataset.foilMotion === "static")).toBe(true);
   expect(pending.size).toBe(0);
-  expect(time()).toBe("");
+  expect(layers.map(time)).toEqual(["", "", ""]);
   act(() => x.set(4));
   fireEvent.pointerMove(images[0], { clientX: 20, clientY: 30 });
   expect(layers[0].style.getPropertyValue("--foil-x")).toBe("");
@@ -402,10 +404,10 @@ it("uses one clock for three loaded treatments including a portal and restarts a
   });
   frameAt(8000);
   frameAt(8016);
-  expect(time()).toBe("16");
+  expect(layers.map(time)).toEqual(["16", "16", "16"]);
   first.unmount();
   expect(pending.size).toBe(0);
-  expect(time()).toBe("");
+  expect(layers.map(time)).toEqual(["", "", ""]);
 
   const second = render(tree());
   const image = screen.getByRole<HTMLImageElement>("img", { name: "Eternal Witness" });
@@ -415,7 +417,7 @@ it("uses one clock for three loaded treatments including a portal and restarts a
   expect(finishOf(image)).toBe("standard");
   expect((image.nextElementSibling as HTMLElement).style.getPropertyValue("--foil-offset")).toBe(offsets[0]);
   frameAt(9000);
-  expect(time()).toBe("0");
+  expect(time(image.nextElementSibling as HTMLElement)).toBe("0");
   second.unmount();
   expect(pending.size).toBe(0);
 });
@@ -436,7 +438,6 @@ it("advances one shared clock with only loaded Surge cards", async () => {
     pending.delete(id);
     act(() => run(time));
   };
-  const clockTime = () => document.documentElement.style.getPropertyValue("--card-foil-time");
   const { unmount } = render(
     <CardFoilClockProvider>
       <CardFoilImage src={squall.source.src} ownerFace={squall} foilObjectId={13} alt="Surge card 1" />
@@ -454,12 +455,14 @@ it("advances one shared clock with only loaded Surge cards", async () => {
   });
   expect(images.map(finishOf)).toEqual(["surge", "surge"]);
   frameAt(100);
-  expect(clockTime()).toBe("0");
+  const layers = images.map((image) => image.nextElementSibling as HTMLElement);
+  const times = () => layers.map((layer) => layer.style.getPropertyValue("--card-foil-time"));
+  expect(times()).toEqual(["0", "0"]);
   frameAt(116);
-  expect(clockTime()).toBe("16");
+  expect(times()).toEqual(["16", "16"]);
   unmount();
   expect(pending.size).toBe(0);
-  expect(clockTime()).toBe("");
+  expect(times()).toEqual(["", ""]);
 });
 
 it("checks the complete selected rung and retires pending decode when it changes", async () => {

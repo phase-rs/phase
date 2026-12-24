@@ -4,6 +4,7 @@
 //! La Forge, Thoughtful as Ever (Scryfall oracle text) is driven through the
 //! real cast/activation pipeline.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -70,7 +71,7 @@ fn put_counter_on_bear(b: &mut Board) {
     b.runner.cast(b.growth).target_object(b.bear).resolve();
     assert_eq!(
         b.runner.state().objects[&b.bear]
-            .counters
+            .counters(Reader::Outside)
             .values()
             .sum::<u32>(),
         1,
@@ -102,7 +103,7 @@ fn la_forge_ignores_a_permanent_that_was_blinked_after_getting_the_counter() {
         "reach guard: the Bear returned"
     );
     assert!(
-        bear.counters.values().all(|n| *n == 0),
+        bear.counters(Reader::Outside).values().all(|n| *n == 0),
         "reach guard: the returned Bear is a new object without the counter"
     );
     activate_la_forge(&mut b);

@@ -16,6 +16,7 @@
 //! whole event out of the combat-damage machinery.
 
 use super::rules::{GameRunner, GameScenario, Phase, WaitingFor, Zone, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, QuantityRef, ReplacementDefinition,
     TargetFilter, TypedFilter,
@@ -113,7 +114,11 @@ fn observer_counters(runner: &GameRunner, observer: ObjectId) -> u32 {
         .state()
         .objects
         .get(&observer)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

@@ -5,6 +5,7 @@
 //! a non-token object copy is excluded from the card arm (CR 108.2b).
 
 use engine::game::layers::{evaluate_layers, flush_layers};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
@@ -595,8 +596,8 @@ fn biotransference_casts_a_creature_spell_as_an_artifact() {
     );
     let token = tokens[0];
     assert_eq!(token.name, "Necron Warrior");
-    assert_eq!(token.power, Some(2));
-    assert_eq!(token.toughness, Some(2));
+    assert_eq!(token.power(Reader::Outside), Some(2));
+    assert_eq!(token.toughness(Reader::Outside), Some(2));
     assert_eq!(token.color, vec![ManaColor::Black]);
     assert!(token.card_types.core_types.contains(&CoreType::Artifact));
     assert!(token.card_types.core_types.contains(&CoreType::Creature));

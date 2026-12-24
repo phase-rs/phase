@@ -22,6 +22,7 @@
 //! trample. Reverting the parser fix collapses X to 0, so the final assertion
 //! flips to 3/3 with no trample.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -41,7 +42,10 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
         .objects
         .get(&id)
         .expect("object still present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn has_trample(runner: &GameRunner, id: ObjectId) -> bool {

@@ -4,6 +4,7 @@
 //! accepting its `may` instruction then chooses exactly two eligible creatures
 //! during resolution, removes counters from both, draws, and creates the Robot.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -120,7 +121,7 @@ fn dyadrine_attack_acceptance_selects_creatures_then_removes_draws_and_creates_r
     for id in [first, second] {
         assert_eq!(
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -130,7 +131,7 @@ fn dyadrine_attack_acceptance_selects_creatures_then_removes_draws_and_creates_r
     }
     assert_eq!(
         runner.state().objects[&third]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),

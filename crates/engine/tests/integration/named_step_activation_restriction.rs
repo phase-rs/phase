@@ -7,6 +7,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::check_activation_restrictions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ActivationRestriction, TargetRef};
@@ -178,7 +179,7 @@ fn desert_activates_only_during_end_of_combat_step() {
     );
     runner.activate(desert, index).target_object(bear).resolve();
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "Desert deals 1 damage to the attacking bear in the end of combat step"
     );

@@ -12,6 +12,8 @@
  * `services/draftPersistence`'s IndexedDB session functions,
  * `services/openPhaseSocket`'s `openPhaseSocket`, and global `fetch`.
  */
+import "fake-indexeddb/auto";
+import { clear as idbClear } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const socketState = vi.hoisted(() => {
@@ -58,12 +60,13 @@ const mocks = vi.hoisted(() => ({
   openPhaseSocket: vi.fn(),
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
-  return {
-    ...original,
+  const MockDraftAdapter = Object.assign(
     // `function`, not an arrow: production calls `new DraftAdapter()`.
-    DraftAdapter: vi.fn().mockImplementation(function () {
+    vi.fn().mockImplementation(function () {
       return {
         loadCardDatabase: vi.fn(async () => 0),
         draftProcedure: vi.fn(async () => draftProcedureFixture({
@@ -104,6 +107,17 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         exportSession: vi.fn(async () => null),
       };
     }),
+    {
+      forLease(_lease: unknown, binding: unknown) {
+        return binding;
+      },
+    },
+  );
+  return {
+    ...original,
+    // draft-core's workspace operations: contract-faithful fakes.
+    ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+    DraftAdapter: MockDraftAdapter,
   };
 });
 
@@ -228,7 +242,7 @@ describe("createPod lobby listing — production entry", () => {
       if (url.includes("draft-pools")) {
         return { ok: true, status: 200, json: async () => ({ tst: { code: "TST" }, xyz: { code: "XYZ" } }) };
       }
-      return { ok: true, status: 200, text: async () => "{}", json: async () => ({}) };
+      return new Response("{}", { status: 200 });
     }));
 
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
@@ -256,6 +270,8 @@ describe("createPod lobby listing — production entry", () => {
     await useMultiplayerDraftStore.getState().leave();
     useMultiplayerDraftStore.setState({ hostDraft: realHostDraft });
     initializeSpy.mockRestore();
+    const { getDraftStore } = await import("../../services/draftPersistence");
+    await idbClear(getDraftStore());
     vi.unstubAllGlobals();
   });
 

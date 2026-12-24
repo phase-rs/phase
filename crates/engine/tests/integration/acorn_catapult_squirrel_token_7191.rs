@@ -17,6 +17,7 @@
 //! A third leg targets the controller's OWN creature: damage is marked and
 //! the controller creates the token (same player on both sides).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::AbilityKind;
 use engine::types::identifiers::ObjectId;
@@ -50,8 +51,8 @@ fn squirrel_count(runner: &GameRunner, player: PlayerId) -> usize {
         .filter(|obj| {
             obj.controller == player
                 && obj.card_types.subtypes.iter().any(|s| s == "Squirrel")
-                && obj.power == Some(1)
-                && obj.toughness == Some(1)
+                && obj.power(Reader::Outside) == Some(1)
+                && obj.toughness(Reader::Outside) == Some(1)
         })
         .count()
 }
@@ -90,7 +91,7 @@ fn acorn_catapult_targeting_opponent_creature_token_goes_to_its_controller() {
         .resolve();
 
     assert_eq!(
-        runner.state().objects[&victim].damage_marked,
+        runner.state().objects[&victim].damage_marked(Reader::Outside),
         1,
         "Acorn Catapult must deal 1 damage to the targeted creature"
     );
@@ -159,7 +160,7 @@ fn acorn_catapult_targeting_own_creature_token_goes_to_own_controller() {
     runner.activate(catapult, idx).target_object(own).resolve();
 
     assert_eq!(
-        runner.state().objects[&own].damage_marked,
+        runner.state().objects[&own].damage_marked(Reader::Outside),
         1,
         "Acorn Catapult must deal 1 damage to the targeted own creature"
     );

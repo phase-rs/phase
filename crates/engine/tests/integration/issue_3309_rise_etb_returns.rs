@@ -95,10 +95,10 @@ fn technomancer_rejects_total_ten_atomically_then_returns_exactly_six() {
     let mut runner = scenario.build();
     {
         let retriever = runner.state_mut().objects.get_mut(&freshly_milled).unwrap();
-        retriever.power = Some(1);
-        retriever.base_power = Some(1);
-        retriever.toughness = Some(1);
-        retriever.base_toughness = Some(1);
+        retriever.set_power(Some(1));
+        retriever.set_copiable_base_power(Some(1));
+        retriever.set_toughness(Some(1));
+        retriever.set_copiable_base_toughness(Some(1));
     }
     let outcome = runner.cast(technomancer).resolve();
     outcome.assert_zone(&[technomancer], Zone::Battlefield);
@@ -512,10 +512,10 @@ fn rise_of_dark_realms_optional_etb_return_with_observers_resolves() {
         let obj = runner.state_mut().objects.get_mut(&sol_ring).unwrap();
         obj.card_types.core_types = vec![CoreType::Artifact];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
     let life_before = runner.state().players[P0.0 as usize].life;
 

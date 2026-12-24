@@ -15,6 +15,7 @@ import "./i18n"; // initialize i18next before any component renders
 import { App } from "./App";
 import { installHiddenDocumentMotion } from "./animation/hiddenDocumentMotion";
 import { registerServiceWorker } from "./pwa/registerServiceWorker";
+import { deleteRetiredCaches } from "./pwa/retiredCaches";
 import { registerTauriUpdater } from "./pwa/tauriUpdater";
 import { installChunkReloadHandler } from "./pwa/chunkReloadHandler";
 import { installTauriExternalLinkHandler } from "./services/externalLinks";
@@ -44,6 +45,7 @@ export async function bootstrap(): Promise<void> {
   createRoot(document.getElementById("root")!).render(<App />);
 
   registerServiceWorker();
+  void deleteRetiredCaches();
   registerTauriUpdater();
   installChunkReloadHandler();
   installTauriExternalLinkHandler();

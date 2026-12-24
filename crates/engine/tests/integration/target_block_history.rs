@@ -24,6 +24,7 @@ use engine::database::card_db::CardDatabase;
 use engine::game::combat::{AttackTarget, BlockHistoryPair};
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -1185,7 +1186,7 @@ fn release_entering_block_history_is_repaired_for_raw_and_trusted_saves() {
         assert_eq!(announced, vec![TargetRef::Object(b)]);
         drain(&mut runner);
         assert_eq!(
-            runner.state().objects[&b].damage_marked,
+            runner.state().objects[&b].damage_marked(Reader::Outside),
             4,
             "Barrage resolved on the declared blocker"
         );
@@ -2379,8 +2380,14 @@ fn triton_tactics_untaps_zero_one_or_two_tapped_targets() {
         for id in [x.b, x.b3, x.b2] {
             x.runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
             assert!(tapped(&x.runner, id), "reach: starts tapped");
-            assert_eq!(x.runner.state().objects[&id].power, Some(0));
-            assert_eq!(x.runner.state().objects[&id].toughness, Some(5));
+            assert_eq!(
+                x.runner.state().objects[&id].power(Reader::Outside),
+                Some(0)
+            );
+            assert_eq!(
+                x.runner.state().objects[&id].toughness(Reader::Outside),
+                Some(5)
+            );
         }
         let targets = &candidates[..target_count];
         x.runner.cast(x.triton).target_objects(targets).resolve();
@@ -2407,16 +2414,25 @@ fn triton_tactics_untaps_zero_one_or_two_tapped_targets() {
                 !chosen,
                 "{target_count} targets: immediate untap for {id:?}"
             );
-            assert_eq!(x.runner.state().objects[&id].power, Some(0));
             assert_eq!(
-                x.runner.state().objects[&id].toughness,
+                x.runner.state().objects[&id].power(Reader::Outside),
+                Some(0)
+            );
+            assert_eq!(
+                x.runner.state().objects[&id].toughness(Reader::Outside),
                 Some(if chosen { 8 } else { 5 }),
                 "{target_count} targets: pump for {id:?}"
             );
         }
         assert!(tapped(&x.runner, x.b2), "non-target stays tapped");
-        assert_eq!(x.runner.state().objects[&x.b2].power, Some(0));
-        assert_eq!(x.runner.state().objects[&x.b2].toughness, Some(5));
+        assert_eq!(
+            x.runner.state().objects[&x.b2].power(Reader::Outside),
+            Some(0)
+        );
+        assert_eq!(
+            x.runner.state().objects[&x.b2].toughness(Reader::Outside),
+            Some(5)
+        );
     }
 }
 
@@ -2438,8 +2454,11 @@ fn colossal_heroics_untaps_its_tapped_target_after_pumping() {
     for id in [target, control] {
         runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
         assert!(tapped(&runner, id), "reach: starts tapped");
-        assert_eq!(runner.state().objects[&id].power, Some(0));
-        assert_eq!(runner.state().objects[&id].toughness, Some(5));
+        assert_eq!(runner.state().objects[&id].power(Reader::Outside), Some(0));
+        assert_eq!(
+            runner.state().objects[&id].toughness(Reader::Outside),
+            Some(5)
+        );
     }
     runner.cast(spell).target_objects(&[target]).resolve();
     drain(&mut runner);
@@ -2454,15 +2473,24 @@ fn colossal_heroics_untaps_its_tapped_target_after_pumping() {
         WaitingFor::Priority { .. }
     ));
     assert_eq!(
-        runner.state().objects[&target].power,
+        runner.state().objects[&target].power(Reader::Outside),
         Some(2),
         "reach: target pumped"
     );
-    assert_eq!(runner.state().objects[&target].toughness, Some(7));
+    assert_eq!(
+        runner.state().objects[&target].toughness(Reader::Outside),
+        Some(7)
+    );
     assert!(!tapped(&runner, target), "pumped target untaps immediately");
     assert!(tapped(&runner, control), "non-target stays tapped");
-    assert_eq!(runner.state().objects[&control].power, Some(0));
-    assert_eq!(runner.state().objects[&control].toughness, Some(5));
+    assert_eq!(
+        runner.state().objects[&control].power(Reader::Outside),
+        Some(0)
+    );
+    assert_eq!(
+        runner.state().objects[&control].toughness(Reader::Outside),
+        Some(5)
+    );
 }
 
 /// CR 509.1g + CR 608.2c + CR 608.2i: at this turn's next end of combat Triton
@@ -2591,7 +2619,9 @@ fn triton_tactics_tapped_creatures_skip_one_untap_step() {
 /// already tapped from attacking. At end of combat T, blocked by B, is tapped again
 /// and doesn't untap during P0's next untap step; P1's own untap step before it
 /// does not use up the restriction. T2, blocked only by the non-target B2, untaps
-/// there. T untaps in P0's untap step after that.
+/// there. T untaps in P0's untap step after that. CR 608.2c (#11869): the target
+/// B is not a member of the tapped population: tapped after combat, it untaps in
+/// P1's next untap step even though T emitted no tap event (already tapped).
 #[test]
 fn triton_tactics_cast_by_the_defender_restricts_the_attackers_controller() {
     let Some(db) = shared_card_db() else {
@@ -2627,11 +2657,23 @@ fn triton_tactics_cast_by_the_defender_restricts_the_attackers_controller() {
         "reach: it fired"
     );
     assert!(tapped(&runner, t) && tapped(&runner, t2));
+    for id in [b, b2] {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        assert!(tapped(&runner, id), "reach: tapped after combat");
+    }
 
     let turn = runner.state().turn_number;
     pass_until(&mut runner, "P1's next upkeep", |state| {
         state.active_player == P1 && state.phase == Phase::Upkeep
     });
+    assert!(
+        !tapped(&runner, b2),
+        "reach: P1's untap step ran and untapped B2"
+    );
+    assert!(
+        !tapped(&runner, b),
+        "the target B is not restricted: it untaps in P1's untap step"
+    );
     pass_until(&mut runner, "P0's next upkeep", |state| {
         state.active_player == P0 && state.phase == Phase::Upkeep && state.turn_number == turn + 2
     });
@@ -2690,6 +2732,123 @@ fn triton_tactics_with_no_targets_taps_nothing() {
     assert!(x.runner.state().stack.is_empty());
     assert!(matches!(
         x.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// CR 608.2c + CR 502.3 (#11869): "it doesn't untap" names each creature blocked
+/// by one of the targets, including a creature that was itself a target; a
+/// target is in the set only through its block history. P0 casts Triton Tactics on
+/// its own T and T2 (Alaborn Troopers, no vigilance), which then attack and are not
+/// blocked. At end of combat no creature was blocked by a target, so nothing is
+/// tapped and nothing is restricted: T and T2 untap in P0's next untap step.
+#[test]
+fn triton_tactics_targets_that_blocked_nothing_untap_normally() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let t = s.add_real_card(P0, "Alaborn Trooper", Zone::Battlefield, db);
+    let t2 = s.add_real_card(P0, "Alaborn Trooper", Zone::Battlefield, db);
+    let b = s.add_real_card(P1, "Armored Whirl Turtle", Zone::Battlefield, db);
+    let triton = free_spell(&mut s, P0, "Triton Tactics", TRITON);
+    let forest = s.add_basic_land(P0, ManaColor::Green);
+    s.with_library_top(P0, &["Forest", "Forest", "Forest"]);
+    s.with_library_top(P1, &["Forest", "Forest", "Forest"]);
+    let mut runner = s.build();
+    runner.cast(triton).target_objects(&[t, t2]).resolve();
+    drain(&mut runner);
+    assert_eq!(
+        zone(&runner, triton),
+        Zone::Graveyard,
+        "reach: cast resolved"
+    );
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach: the delayed ability exists"
+    );
+    assert!(
+        runner.state().delayed_triggers[0]
+            .ability
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_))),
+        "reach: the delayed ability carries the targets as its referents: {:?}",
+        runner.state().delayed_triggers[0].ability.targets
+    );
+
+    let p1_before = life(&runner, P1);
+    runner.advance_to_combat();
+    attack(&mut runner, &[t, t2]);
+    assert!(
+        tapped(&runner, t) && tapped(&runner, t2),
+        "reach: the targets tapped to attack"
+    );
+    // P1 declares no blockers (`pass_until`'s default answer).
+    past_end_of_combat(&mut runner);
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "reach: it fired"
+    );
+    assert_eq!(
+        life(&runner, P1),
+        p1_before - 4,
+        "reach: T and T2 were not blocked"
+    );
+    assert!(
+        !tapped(&runner, b),
+        "reach: P1's creature, which declared no block, is untouched"
+    );
+    let restricted: Vec<_> = runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    engine::types::ability::ContinuousModification::AddStaticMode {
+                        mode: engine::types::statics::StaticMode::CantUntap
+                    }
+                )
+            })
+        })
+        .map(|effect| effect.affected.clone())
+        .collect();
+    assert!(
+        restricted.is_empty(),
+        "no creature was blocked by a target, so nothing is restricted: {restricted:?}"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forest,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("produce mana in the postcombat main phase");
+    assert!(tapped(&runner, forest), "reach: the Forest is tapped");
+    let turn = runner.state().turn_number;
+    pass_until(&mut runner, "P0's next upkeep", |state| {
+        state.active_player == P0 && state.phase == Phase::Upkeep && state.turn_number == turn + 2
+    });
+    assert!(
+        !tapped(&runner, forest),
+        "reach: P0's untap step ran and untapped the Forest"
+    );
+    assert!(
+        !tapped(&runner, t),
+        "the target T is not restricted: it untaps in P0's untap step"
+    );
+    assert!(
+        !tapped(&runner, t2),
+        "the target T2 is not restricted: it untaps in P0's untap step"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
 }
@@ -2847,9 +3006,13 @@ fn triton_tactics_ignores_a_target_given_hexproof_in_response() {
         assert_eq!(state.objects[&x.b3].zone, Zone::Battlefield);
         assert_eq!(state.objects[&x.b3].incarnation, blocked_as);
         assert!(state.objects[&x.b3].has_keyword(&Keyword::Hexproof));
-        assert_eq!(state.objects[&x.b].toughness, Some(8), "Triton affected B");
         assert_eq!(
-            state.objects[&x.b3].toughness,
+            state.objects[&x.b].toughness(Reader::Outside),
+            Some(8),
+            "Triton affected B"
+        );
+        assert_eq!(
+            state.objects[&x.b3].toughness(Reader::Outside),
             Some(7),
             "only Defense affected B3"
         );
@@ -2934,8 +3097,8 @@ fn triton_tactics_ignores_a_target_given_hexproof_in_response() {
             assert_eq!(restored.objects[&x.b3].zone, Zone::Battlefield);
             assert_eq!(restored.objects[&x.b3].incarnation, blocked_as);
             assert!(restored.objects[&x.b3].has_keyword(&Keyword::Hexproof));
-            assert_eq!(restored.objects[&x.b].toughness, Some(8));
-            assert_eq!(restored.objects[&x.b3].toughness, Some(7));
+            assert_eq!(restored.objects[&x.b].toughness(Reader::Outside), Some(8));
+            assert_eq!(restored.objects[&x.b3].toughness(Reader::Outside), Some(7));
             assert_eq!(restored.creature_blocked_attackers_this_turn, turn_history);
             assert_eq!(
                 restored
@@ -3188,7 +3351,10 @@ fn the_provider_gains_toughness_after_its_counters() {
         Zone::Exile,
         "reach: the cost was paid"
     );
-    assert_eq!(runner.state().objects[&t].toughness, Some(9));
+    assert_eq!(
+        runner.state().objects[&t].toughness(Reader::Outside),
+        Some(9)
+    );
     assert_eq!(life(&runner, P0), before + 9);
 }
 
@@ -3452,7 +3618,7 @@ fn judge_unworthy_with_an_empty_library_deals_no_damage() {
         )),
         "reach: the damage instruction resolved; {events:?}"
     );
-    assert_eq!(runner.state().objects[&t].damage_marked, 0);
+    assert_eq!(runner.state().objects[&t].damage_marked(Reader::Outside), 0);
 }
 
 /// CR 608.2c: a later instruction that chose its own target is not the root, so it
@@ -3582,7 +3748,10 @@ fn a_dropped_damage_recipient_takes_no_referent() {
     );
     drain(&mut runner);
     assert_eq!(zone(&runner, crush), Zone::Graveyard, "reach: it resolved");
-    assert_eq!(runner.state().objects[&giant].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&giant].damage_marked(Reader::Outside),
+        0
+    );
 
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
@@ -3621,7 +3790,10 @@ fn a_dropped_damage_recipient_takes_no_referent() {
         Zone::Battlefield,
         "reach: it survived"
     );
-    assert_eq!(runner.state().objects[&artifact].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&artifact].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 // ── V38, V39: triggered roots ──────────────────────────────────────────
@@ -3857,7 +4029,7 @@ fn the_announced_creature_does_not_reach_past_the_next_instruction() {
         )),
         "reach: the damage instruction resolved; {events:?}"
     );
-    assert_eq!(runner.state().objects[&t].damage_marked, 0);
+    assert_eq!(runner.state().objects[&t].damage_marked(Reader::Outside), 0);
 }
 
 const SWOOPING_PTERANODON: &str = "Flying, haste\nWhenever this creature or another Dinosaur you control with flying enters, gain control of target creature an opponent controls until end of turn. Untap that creature. It gains flying and haste until end of turn. At the beginning of the next end step, target land deals 3 damage to that creature.";

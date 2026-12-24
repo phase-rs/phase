@@ -20,11 +20,21 @@
 //! `effect_classify` already reward removal/damage. This policy only encourages
 //! using the planeswalker and blocks the one clear self-sacrifice blunder.
 //!
+//! CR 704.5i: a planeswalker exempt from the zero-loyalty state-based action
+//! (e.g. Sanctum Lurker's controller-scoped static, CR 109.5) stays on the
+//! battlefield at 0 loyalty, so a combat-trick minus that reaches 0 is not a
+//! sacrifice there; the verdict asks the engine's live `zero_loyalty_exempt`
+//! authority. The at-or-below-`SACRIFICE_FLOOR` crippling rule still treats a
+//! non-zero result (4 -> 1) as a blunder even under an exemption.
+//!
 //! CR 606.1: Some activated abilities are loyalty abilities (an activated
 //! ability with a loyalty symbol in its cost), subject to special rules. The
-//! engine gates legality (sorcery speed, once per planeswalker per turn); this
-//! policy only chooses among the legal candidates the engine offers.
+//! engine gates legality (sorcery speed, once per planeswalker per turn — CR
+//! 606.3); this policy only chooses among the legal candidates the engine
+//! offers.
 
+use engine::game::object_reads::Reader;
+use engine::game::sba::zero_loyalty_exempt;
 use engine::types::ability::{
     AbilityCost, ContinuousModification, Effect, StaticDefinition, TargetFilter,
 };
@@ -47,7 +57,10 @@ const USE_BONUS: f64 = 1.5;
 const SACRIFICE_PENALTY: f64 = 5.0;
 
 /// A minus is a sacrifice blunder when it leaves the planeswalker at or below
-/// this loyalty (dead, or one ping from it).
+/// this loyalty (dead/dying, or one ping from it). A result at exactly 0 is not
+/// a blunder when the engine's live CR 704.5i authority keeps the planeswalker
+/// alive (e.g. an AI-owned Sanctum Lurker); a non-zero result (4 -> 1) stays
+/// penalized even under an exemption.
 const SACRIFICE_FLOOR: i32 = 1;
 
 pub struct PlaneswalkerLoyaltyPolicy;
@@ -114,8 +127,21 @@ impl TacticalPolicy for PlaneswalkerLoyaltyPolicy {
         }
 
         // Minus: penalize ONLY the self-sacrifice-for-a-combat-trick blunder.
-        let loyalty = obj.loyalty.unwrap_or(0) as i32;
-        if is_combat_trick(&ability.effect) && loyalty + amount <= SACRIFICE_FLOOR {
+        // A minus that reaches 0 loyalty is not a sacrifice when the engine's live
+        // zero-loyalty exemption authority (CR 704.5i, e.g. Sanctum Lurker's
+        // controller-scoped static, CR 109.5) keeps the planeswalker on the
+        // battlefield. Card-local predicates and the non-zero floor short-circuit
+        // first, so plus abilities, ultimates, removal minuses, above-floor
+        // tricks, and a trick left at SACRIFICE_FLOOR (4 -> 1) do not pay for
+        // the authority call. A trick leaving the planeswalker at 1 loyalty is
+        // still crippled and remains penalized even under an exemption.
+        // CR 306.5c: a planeswalker's loyalty is the number of loyalty counters on it.
+        let loyalty = obj.loyalty(Reader::Outside).unwrap_or(0) as i32;
+        let resulting_loyalty = loyalty + amount;
+        let is_sacrifice_blunder = is_combat_trick(&ability.effect)
+            && resulting_loyalty <= SACRIFICE_FLOOR
+            && (resulting_loyalty > 0 || !zero_loyalty_exempt(ctx.state, source_id));
+        if is_sacrifice_blunder {
             return score(
                 -SACRIFICE_PENALTY,
                 "planeswalker_minus_sacrifices_for_trick",
@@ -168,6 +194,7 @@ fn is_beneficial_buff_mod(m: &ContinuousModification) -> bool {
 mod tests {
     use super::*;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::scenario::GameScenario;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, PtValue, QuantityExpr, TypedFilter,
@@ -175,6 +202,7 @@ mod tests {
     use engine::types::game_state::{GameState, WaitingFor};
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::keywords::Keyword;
+    use engine::types::phase::Phase;
     use engine::types::statics::StaticMode;
     use engine::types::zones::Zone;
     use std::sync::Arc;
@@ -236,18 +264,22 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         let mut ability = AbilityDefinition::new(AbilityKind::Activated, effect);
         ability.cost = Some(AbilityCost::Loyalty { amount });
         Arc::make_mut(&mut obj.abilities).push(ability);
         id
     }
 
-    fn loyalty_verdict(state: &GameState, source_id: ObjectId) -> PolicyVerdict {
+    fn loyalty_verdict_for_ability(
+        state: &GameState,
+        source_id: ObjectId,
+        ability_index: usize,
+    ) -> PolicyVerdict {
         let candidate = CandidateAction {
             action: GameAction::ActivateAbility {
                 source_id,
-                ability_index: 0,
+                ability_index,
                 payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
             metadata: ActionMetadata::for_actor(Some(AI), TacticalClass::Ability),
@@ -262,6 +294,53 @@ mod tests {
             state,
             decision: &decision,
             candidate: &candidate,
+            ai_player: AI,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        PlaneswalkerLoyaltyPolicy.verdict(&ctx)
+    }
+
+    fn loyalty_verdict(state: &GameState, source_id: ObjectId) -> PolicyVerdict {
+        loyalty_verdict_for_ability(state, source_id, 0)
+    }
+
+    /// Score the loyalty activation the engine itself offers for `source_id`:
+    /// find the matching `GameAction::ActivateAbility` candidate in
+    /// `engine::ai_support::build_decision_context(state)` (the engine-issued
+    /// legal-action list, not a hand-built `CandidateAction`) and run
+    /// `PlaneswalkerLoyaltyPolicy::verdict` on it.
+    fn offered_loyalty_verdict(
+        state: &GameState,
+        source_id: ObjectId,
+        ability_index: usize,
+    ) -> PolicyVerdict {
+        let decision = engine::ai_support::build_decision_context(state);
+        assert!(matches!(
+            decision.waiting_for,
+            WaitingFor::Priority { player } if player == AI
+        ));
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|candidate| {
+                matches!(
+                    candidate.action,
+                    GameAction::ActivateAbility { source_id: s, ability_index: a, .. }
+                        if s == source_id && a == ability_index
+                )
+            })
+            .expect(
+                "engine-issued decision context must offer the planeswalker's loyalty activation",
+            );
+        let config = AiConfig::default();
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
             ai_player: AI,
             config: &config,
             context: &context,
@@ -436,5 +515,109 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         Arc::make_mut(&mut obj.abilities)[0].cost = Some(AbilityCost::Tap);
         assert_score(loyalty_verdict(&state, id), "planeswalker_loyalty_na", 0.0);
+    }
+
+    /// F3 reach + RR10a preservation: real printed Ajani, Caller of the Pride
+    /// parsed from verbatim Oracle text at 3 loyalty, activating its `[−3]`
+    /// combat-trick minus (flying + double strike, `is_combat_trick` true):
+    /// resulting loyalty 3 + (−3) = 0. Every board has a legal creature target
+    /// (real printed Grizzly Bears) and starts at main-phase priority, so the
+    /// scored activation candidate comes from
+    /// `engine::ai_support::build_decision_context` (the engine-issued
+    /// legal-action list, not a hand-built `CandidateAction`; CR 606.3).
+    /// With an AI-owned Sanctum Lurker, Ajani is exempt from CR 704.5i's
+    /// zero-loyalty state-based action (controller scope per CR 109.5, CR
+    /// 704.3), stays at 0 (CR 306.5c), and the activation is not a sacrifice
+    /// (`USE_BONUS`, "planeswalker_minus_ability"). With no Lurker or a
+    /// P1-owned Lurker, P0's Ajani is not protected by P1's Lurker (CR 109.5),
+    /// so reaching 0 puts it into its owner's graveyard by CR 704.5i and the
+    /// combat-trick sacrifice penalty applies. At 4 loyalty with an AI-owned
+    /// Lurker, `[−3]` leaves 1 loyalty at `SACRIFICE_FLOOR` (> 0): the
+    /// existing policy floor rule still penalizes the crippled planeswalker.
+    /// Revert guard: at base head the AI-owned Lurker 3 -> 0 leg returns
+    /// `-SACRIFICE_PENALTY`.
+    #[test]
+    fn protected_ajani_minus_is_not_scored_as_a_sacrifice() {
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const AJANI_CALLER_OF_THE_PRIDE_ORACLE: &str =
+            "[+1]: Put a +1/+1 counter on up to one target creature.\n\
+[\u{2212}3]: Target creature gains flying and double strike until end of turn.\n\
+[\u{2212}8]: Create X 2/2 white Cat creature tokens, where X is your life total.";
+
+        for (loyalty, lurker_owner, expect_kind, expect_delta) in [
+            (3u32, Some(AI), "planeswalker_minus_ability", USE_BONUS),
+            (
+                3,
+                None,
+                "planeswalker_minus_sacrifices_for_trick",
+                -SACRIFICE_PENALTY,
+            ),
+            (
+                3,
+                Some(PlayerId(1)),
+                "planeswalker_minus_sacrifices_for_trick",
+                -SACRIFICE_PENALTY,
+            ),
+            (
+                4,
+                Some(AI),
+                "planeswalker_minus_sacrifices_for_trick",
+                -SACRIFICE_PENALTY,
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let bears = scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
+            if let Some(owner) = lurker_owner {
+                scenario.add_creature_from_oracle(
+                    owner,
+                    "Sanctum Lurker",
+                    3,
+                    2,
+                    SANCTUM_LURKER_ORACLE,
+                );
+            }
+            let ajani = scenario
+                .add_planeswalker_from_oracle(
+                    AI,
+                    "Ajani, Caller of the Pride",
+                    "Ajani",
+                    loyalty,
+                    AJANI_CALLER_OF_THE_PRIDE_ORACLE,
+                )
+                .id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player } if player == AI
+            ));
+            assert!(
+                state.objects.get(&bears).is_some_and(|obj| {
+                    obj.zone == Zone::Battlefield
+                        && obj.card_types.core_types.contains(&CoreType::Creature)
+                }),
+                "reach guard: every board must have a legal creature target for Ajani's [−3]"
+            );
+            let minus_three_index = state.objects[&ajani]
+                .abilities
+                .iter()
+                .position(|ability| {
+                    matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -3 }))
+                })
+                .expect("real parsed Ajani must have its [−3] loyalty ability");
+            assert!(
+                is_combat_trick(&state.objects[&ajani].abilities[minus_three_index].effect),
+                "real parsed Ajani [−3] (flying + double strike, ParentTarget) must reach is_combat_trick"
+            );
+            assert_score(
+                offered_loyalty_verdict(state, ajani, minus_three_index),
+                expect_kind,
+                expect_delta,
+            );
+        }
     }
 }

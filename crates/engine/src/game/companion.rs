@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use crate::game::deck_loading::{self, DeckEntry};
+use crate::types::ability::{ContinuousModification, TargetFilter};
 use crate::types::card::CardFace;
 use crate::types::card_printing::DeckSection;
-use crate::types::card_type::CoreType;
+use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::format::{CompanionSlot, GameFormat, SideboardPolicy};
@@ -14,11 +15,14 @@ use crate::types::game_state::{
 use crate::types::keywords::{CompanionCondition, Keyword};
 use crate::types::mana::{ManaCost, ManaCostShard, SpecialAction};
 use crate::types::player::{CompanionInfo, PlayerId};
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::casting::{self, SpecialActionManaPayment};
 use super::deck_validation::companion_fits_commander_identity;
 use super::engine::{EngineError, PriorityPrincipal};
+use super::functioning_abilities::static_functions_outside_game;
+use super::layers::{apply_type_or_color_values, subtype_set_of};
 use super::zones;
 
 /// CR 702.139: Companion costs {3} generic mana to move to hand.
@@ -37,21 +41,82 @@ impl PriorityCompanionAnnouncement {
     }
 }
 
-fn is_land(face: &CardFace) -> bool {
-    face.card_type.core_types.contains(&CoreType::Land)
+// CR 709.4c + CR 712.8a: every type a condition reads is the starting-deck
+// card's off-stack type line (`DeckEntry::off_stack_card_type`): both halves'
+// types for a split card, the front face's for a double-faced card.
+fn is_land(entry: &DeckEntry) -> bool {
+    entry
+        .off_stack_card_type()
+        .core_types
+        .contains(&CoreType::Land)
 }
 
 /// CR 110.4a: a permanent card is an artifact, battle, creature, enchantment,
 /// land, or planeswalker card.
-fn is_permanent(face: &CardFace) -> bool {
-    face.card_type
+fn is_permanent(entry: &DeckEntry) -> bool {
+    entry
+        .off_stack_card_type()
         .core_types
         .iter()
         .any(|ct| ct.is_permanent_type())
 }
 
-fn is_creature(face: &CardFace) -> bool {
-    face.card_type.core_types.contains(&CoreType::Creature)
+/// CR 702.139a + CR 613.1d: Check the starting deck's creature types after
+/// applying the card's own type-changing statics that function before the game.
+fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) -> bool {
+    // CR 712.8a + CR 715.4: keywords and statics are the whole card's.
+    let face = entry.off_stack_face();
+    let mut card_types = entry.off_stack_card_type().clone();
+    let mut colors = Vec::new();
+    // Only the creature subtypes tested by this restriction need to be
+    // materialized when applying an all-creature-types effect.
+    let creature_types: Vec<_> = allowed_types
+        .iter()
+        .filter(|subtype| subtype_set_of(subtype) == SubtypeSet::Creature)
+        .cloned()
+        .collect();
+
+    // CR 702.73a + CR 604.3: Changeling applies even before the game begins.
+    // allow-raw-authority: A deck entry has a printed face before there is a GameState.
+    let changeling = face.keywords.contains(&Keyword::Changeling);
+    let changeling_modification = ContinuousModification::AddAllCreatureTypes;
+    let inherent_modifications = changeling.then_some((&changeling_modification, true));
+    // CR 613.3: Apply characteristic-defining abilities first in layer 4.
+    let self_statics = face.static_abilities.iter().filter(|def| {
+        def.mode == StaticMode::Continuous
+            && matches!(def.affected, Some(TargetFilter::SelfRef))
+            && static_functions_outside_game(def)
+    });
+    let modifications = inherent_modifications.into_iter().chain(
+        self_statics
+            .clone()
+            .filter(|def| def.characteristic_defining)
+            .chain(self_statics.filter(|def| !def.characteristic_defining))
+            .flat_map(|def| {
+                def.modifications
+                    .iter()
+                    .map(|modification| (modification, def.characteristic_defining))
+            }),
+    );
+    for (modification, characteristic_defining) in modifications {
+        apply_type_or_color_values(
+            &mut card_types,
+            &mut colors,
+            modification,
+            None,
+            None,
+            &creature_types,
+            characteristic_defining,
+        );
+    }
+
+    !card_types.core_types.contains(&CoreType::Creature)
+        || card_types.subtypes.iter().any(|subtype| {
+            subtype_set_of(subtype) == SubtypeSet::Creature
+                && allowed_types
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(subtype))
+        })
 }
 
 // ── Condition Validation ────────────────────────────────────────────────
@@ -74,44 +139,32 @@ pub fn validate_companion_condition_with_min_deck_size(
     match condition {
         CompanionCondition::EvenManaValues => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() % 2 == 0),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() % 2 == 0),
 
         CompanionCondition::OddManaValues => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() % 2 == 1),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() % 2 == 1),
 
         CompanionCondition::NoRepeatedManaSymbols => main_deck
             .iter()
             .all(|entry| !has_repeated_mana_symbols(entry)),
 
-        CompanionCondition::CreatureTypeRestriction(allowed_types) => {
-            main_deck.iter().all(|entry| {
-                if !is_creature(&entry.card) {
-                    return true;
-                }
-                entry
-                    .card
-                    .card_type
-                    .subtypes
-                    .iter()
-                    .any(|st| allowed_types.iter().any(|at| at.eq_ignore_ascii_case(st)))
-            })
-        }
+        CompanionCondition::CreatureTypeRestriction(allowed_types) => main_deck
+            .iter()
+            .all(|entry| meets_creature_type_restriction(entry, allowed_types)),
 
         CompanionCondition::MinManaValue(min) => main_deck
             .iter()
-            .all(|entry| is_land(&entry.card) || entry.off_stack_mana_value() >= *min),
+            .all(|entry| is_land(entry) || entry.off_stack_mana_value() >= *min),
 
         CompanionCondition::MaxPermanentManaValue(max) => main_deck.iter().all(|entry| {
-            !is_permanent(&entry.card)
-                || is_land(&entry.card)
-                || entry.off_stack_mana_value() <= *max
+            !is_permanent(entry) || is_land(entry) || entry.off_stack_mana_value() <= *max
         }),
 
         CompanionCondition::Singleton => {
             let mut seen = HashSet::new();
             main_deck.iter().all(|entry| {
-                if is_land(&entry.card) {
+                if is_land(entry) {
                     return true;
                 }
                 // A DeckEntry with count > 1 means multiple copies
@@ -126,8 +179,9 @@ pub fn validate_companion_condition_with_min_deck_size(
             // All nonland cards must share at least one card type
             let nonland_types: Vec<&[CoreType]> = main_deck
                 .iter()
-                .filter(|e| !is_land(&e.card))
-                .map(|e| e.card.card_type.core_types.as_slice())
+                .filter(|e| !is_land(e))
+                // CR 709.4c: a split card offers both halves' card types.
+                .map(|e| e.off_stack_card_type().core_types.as_slice())
                 .collect();
             if nonland_types.is_empty() {
                 return true;
@@ -154,16 +208,17 @@ pub fn validate_companion_condition_with_min_deck_size(
         // activated ability or the intrinsic mana ability of a basic land type
         // (CR 305.6); a land with neither (Glacial Chasm) fails the condition.
         CompanionCondition::PermanentsHaveActivatedAbilities => main_deck.iter().all(|entry| {
-            if !is_permanent(&entry.card) {
+            if !is_permanent(entry) {
                 return true;
             }
-            entry
-                .card
-                .abilities
+            // CR 712.8a + CR 715.4: the whole card's abilities, the front face's
+            // for a card named by its Adventure or back face.
+            let face = entry.off_stack_face();
+            face.abilities
                 .iter()
                 .any(|a| a.kind == crate::types::ability::AbilityKind::Activated)
-                || (is_land(&entry.card)
-                    && !super::deck_validation::basic_land_type_colors(&entry.card).is_empty())
+                || (is_land(entry)
+                    && !super::deck_validation::basic_land_type_colors(face).is_empty())
         }),
     }
 }
@@ -399,9 +454,8 @@ pub(crate) fn close_companion_reveals(state: &mut GameState) {
             continue;
         }
         let released = std::mem::take(std::sync::Arc::make_mut(&mut pool.current_companion));
-        let sideboard = std::sync::Arc::make_mut(&mut pool.current_sideboard);
         for entry in released {
-            deck_loading::add_deck_copies(sideboard, &entry, entry.count);
+            deck_loading::release_companion_to_sideboard(pool, &entry, state.game_number);
         }
     }
 }

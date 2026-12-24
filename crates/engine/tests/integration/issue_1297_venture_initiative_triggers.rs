@@ -9,13 +9,19 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::dungeon::DungeonId;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::log::{GameLogEntry, LogCategory, LogImportance, LogSegment, LogVisibility};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 const VENTURE_TRIGGER: &str =
     "Whenever you venture into the dungeon, create a 5/5 black Zombie Giant creature token.";
 const TAKE_INITIATIVE_ETB: &str = "When this creature enters, you take the initiative.";
@@ -31,8 +37,8 @@ fn zombie_giant_tokens(state: &engine::types::game_state::GameState) -> usize {
                 o.is_token
                     && o.card_types.subtypes.iter().any(|s| s == "Zombie")
                     && o.card_types.subtypes.iter().any(|s| s == "Giant")
-                    && o.power == Some(5)
-                    && o.toughness == Some(5)
+                    && o.power(Reader::Outside) == Some(5)
+                    && o.toughness(Reader::Outside) == Some(5)
             })
         })
         .count()
@@ -100,6 +106,108 @@ fn takes_initiative_trigger_resolves_on_initiative_taken() {
          waiting_for={:?}",
         runner.state().waiting_for
     );
+}
+
+#[test]
+fn public_log_initiative_retaking_it_gets_a_second_take_and_a_distinct_room() {
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dungeoneers =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Seasoned Dungeoneer", Zone::Hand, db));
+    scenario.with_library_top(P0, &["Plains", "Forest"]);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 8],
+    );
+    let mut runner = scenario.build();
+
+    let mut rows = Vec::new();
+    let mut take_count = 0;
+    let mut collect_take = |result: engine::types::game_state::ActionResult| {
+        take_count += result
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::InitiativeTaken { player_id: P0 }))
+            .count();
+        rows.extend(result.log_entries.into_iter().filter(|row| {
+            row.category == LogCategory::Special
+                && row.presentation.importance == LogImportance::Context
+        }));
+    };
+    assert_eq!(runner.state().initiative, None);
+    for (index, spell) in dungeoneers.into_iter().enumerate() {
+        runner.cast(spell).commit();
+        for _ in 0..4 {
+            collect_take(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("resolve the Dungeoneer and its enters trigger"),
+            );
+        }
+        assert_eq!(runner.state().initiative, Some(P0));
+
+        // CR 726.2 + CR 726.5: even the current holder ventures when taking the initiative.
+        if index == 0 {
+            assert_eq!(runner.state().dungeon_progress[&P0].current_room, 0);
+        } else {
+            let WaitingFor::ChooseDungeonRoom {
+                player,
+                dungeon,
+                options,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("retaking the initiative must offer an Undercity room");
+            };
+            assert_eq!((*player, *dungeon), (P0, DungeonId::Undercity));
+            assert_eq!(
+                options
+                    .iter()
+                    .map(|option| option.index)
+                    .collect::<Vec<_>>(),
+                [1, 2]
+            );
+            collect_take(
+                runner
+                    .act(GameAction::ChooseDungeonRoom { room_index: 1 })
+                    .expect("enter Forge"),
+            );
+            assert_eq!(runner.state().dungeon_progress[&P0].current_room, 1);
+        }
+        drain_to_priority(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+    assert_eq!(take_count, 2);
+
+    let text = |row: &GameLogEntry| {
+        let [LogSegment::PlayerName {
+            player_id: P0,
+            name,
+        }, tail @ ..] = row.segments.as_slice()
+        else {
+            panic!("expected initiative or room row keyed to P0, got {row:?}");
+        };
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+        let mut line = name.clone();
+        for segment in tail {
+            let LogSegment::Text(text) = segment else {
+                panic!("unexpected segment {segment:?}");
+            };
+            line.push_str(text);
+        }
+        line
+    };
+    assert_eq!(rows.iter().map(text).collect::<Vec<_>>(), [
+        "Player 1 takes the initiative",
+        "Player 1 entered Secret Entrance (Undercity): Search your library for a basic land card, reveal it, put it into your hand, then shuffle.",
+        "Player 1 takes the initiative",
+        "Player 1 entered Forge (Undercity): Put two +1/+1 counters on target creature.",
+    ]);
 }
 
 /// Branch-room regression: choosing Undercity Forge opens a room-trigger target
@@ -415,6 +523,10 @@ fn plus_one_counters(runner: &GameRunner, id: engine::types::identifiers::Object
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }

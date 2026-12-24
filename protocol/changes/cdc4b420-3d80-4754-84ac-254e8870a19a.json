@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CastingPermission::PlayFromExile gained play_window (turn-window play permission: PlayWindow { condition, source_incarnation }); an old peer silently defaults it to None and authorizes plays on turns the window is closed, desyncing legal actions"
+}

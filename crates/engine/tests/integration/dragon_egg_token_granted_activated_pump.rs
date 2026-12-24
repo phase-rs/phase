@@ -23,6 +23,7 @@
 //! rather than a hand-built action sequence, and every assertion is a runtime
 //! delta paired with a positive reach guard.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, AbilityKind, Duration, Effect, PtValue, TargetFilter};
 use engine::types::actions::{DebugAction, GameAction};
@@ -90,8 +91,16 @@ fn dragon_egg_token_enters_as_a_2_2() {
     let object = &runner.state().objects[&token];
     // Revert-failing: the flattened `AddPower { 1 }` static made this 3/2 on entry
     // — a free pump with no activation.
-    assert_eq!(object.power, Some(2), "the Dragon token enters 2/2");
-    assert_eq!(object.toughness, Some(2), "the Dragon token enters 2/2");
+    assert_eq!(
+        object.power(Reader::Outside),
+        Some(2),
+        "the Dragon token enters 2/2"
+    );
+    assert_eq!(
+        object.toughness(Reader::Outside),
+        Some(2),
+        "the Dragon token enters 2/2"
+    );
 }
 
 #[test]
@@ -177,7 +186,7 @@ fn dragon_egg_token_activation_pays_red_and_pumps_until_end_of_turn() {
         "the ability is on the stack, not resolved"
     );
     assert_eq!(
-        runner.state().objects[&token].power,
+        runner.state().objects[&token].power(Reader::Outside),
         Some(2),
         "the pump is not a static — nothing happens before resolution"
     );
@@ -196,8 +205,14 @@ fn dragon_egg_token_activation_pays_red_and_pumps_until_end_of_turn() {
         0,
         "no red mana is left over"
     );
-    assert_eq!(runner.state().objects[&token].power, Some(3));
-    assert_eq!(runner.state().objects[&token].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&token].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&token].toughness(Reader::Outside),
+        Some(2)
+    );
 
     // CR 611.2a + CR 514.2: the pump lasts only until end of turn — after cleanup
     // it is gone. Reach guard: the turn actually advanced past cleanup.
@@ -211,11 +226,14 @@ fn dragon_egg_token_activation_pays_red_and_pumps_until_end_of_turn() {
         runner.state().turn_number
     );
     assert_eq!(
-        runner.state().objects[&token].power,
+        runner.state().objects[&token].power(Reader::Outside),
         Some(2),
         "the pump ended with the turn"
     );
-    assert_eq!(runner.state().objects[&token].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&token].toughness(Reader::Outside),
+        Some(2)
+    );
     assert!(
         runner.state().objects[&token].zone == Zone::Battlefield,
         "the token itself survives (control: the assertion above is about the pump)"

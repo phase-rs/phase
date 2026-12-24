@@ -516,6 +516,7 @@ fn missing_look_referent_does_not_play_inherited_unrelated_object() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![TargetRef::Object(unrelated)],
         source,

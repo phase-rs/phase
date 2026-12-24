@@ -9,6 +9,7 @@ import type {
   GameLogEntry,
   PlayerId,
 } from "../../adapter/types.ts";
+import { announcedSince, arrivedNow, type EventArrival } from "../../animation/announcedEvents.ts";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
@@ -380,8 +381,10 @@ function ResultBannerBody({
       aria-live="polite"
       // Below the eye of a staring contest, whose closing beat plays under this.
       className={[
-        "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
-        announcement.kind === "Staring" ? "bottom-24" : "top-24",
+        "pointer-events-none fixed z-50 flex justify-center px-4",
+        // The staring result sits under the eye of the full-screen stage, so it
+        // stays on the window; the breath-holding result is a live board cue.
+        announcement.kind === "Staring" ? "inset-x-0 bottom-24" : "game-board-x top-24",
       ].join(" ")}
     >
       <p className="rounded-xl border border-white/30 bg-slate-900/95 px-5 py-3 text-lg font-bold text-white shadow-xl">
@@ -412,7 +415,7 @@ function useLocalContestHost(active: boolean) {
     // next drive reports NotInContest), so nothing can recreate their events: they are
     // kept until a commit lands, in order and exactly once, and delivered before the
     // engine is driven any further.
-    let owed: { generation: number; claim: number; events: GameEvent[]; logEntries: GameLogEntry[] } | null = null;
+    let owed: { generation: number; claim: number; events: GameEvent[]; arrivals: EventArrival[]; logEntries: GameLogEntry[] } | null = null;
     const commitOwed = async (): Promise<boolean> => {
       if (!owed) return true;
       const snapshot = await adapter.getSnapshot();
@@ -431,7 +434,11 @@ function useLocalContestHost(active: boolean) {
       // A recovery is replacing the board: keep the transition until its commit
       // settles which game it belongs to.
       if (isEngineRecovering(current)) return false;
-      current.commitEngineSnapshot(snapshot, { events: owed.events, logEntries: owed.logEntries });
+      current.commitEngineSnapshot(snapshot, {
+        events: owed.events,
+        announcedEvents: announcedSince(...owed.arrivals),
+        logEntries: owed.logEntries,
+      });
       owed = null;
       return true;
     };
@@ -509,6 +516,7 @@ function useLocalContestHost(active: boolean) {
           generation,
           claim,
           events: [...(owed?.events ?? []), ...result.events],
+          arrivals: [...(owed?.arrivals ?? []), arrivedNow(result.events)],
           logEntries: [...(owed?.logEntries ?? []), ...result.log_entries],
         };
         await commitOwed();

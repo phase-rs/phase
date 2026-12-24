@@ -20,6 +20,7 @@
 //! effects name their own source: the Pouch row is the red-at-base blink row of the
 //! die-frame source-identity stamp, and the Troll rows are its preservation row.
 
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 
 use engine::game::engine::EngineError;
@@ -154,7 +155,6 @@ fn force_next_roll(runner: &mut GameRunner, sides: u8, face: u8) {
     let seed = seed_for_face(sides, face);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -224,7 +224,7 @@ fn hand(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
 /// of loyalty counters on it).
 fn loyalty(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -239,7 +239,7 @@ fn count(runner: &GameRunner, id: ObjectId) -> u32 {
 }
 
 fn marked_damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
@@ -377,8 +377,10 @@ fn squirrels(runner: &GameRunner) -> Vec<ObjectId> {
 /// permanent would be gone for a reason that has nothing to do with the row.
 fn reseed_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let object = runner.state_mut().objects.get_mut(&id).unwrap();
-    object.loyalty = Some(loyalty);
-    object.counters.insert(CounterType::Loyalty, loyalty);
+    object.set_loyalty(Some(loyalty));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// Blink `id`: exile it and return it, so the same storage id is a new object.
@@ -614,7 +616,7 @@ fn row_body_chain_face_three_removes_one_loyalty_then_returns_a_cheap_card() {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }
         ),
         "{def:#?}"
@@ -666,7 +668,7 @@ fn row_body_chain_faces_four_and_five_deal_damage_then_remove_two_loyalty() {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: 2 },
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }
         ),
         "{def:#?}"
@@ -900,7 +902,13 @@ fn faces_one_and_two_add_two_loyalty_and_make_two_hasty_squirrels() {
         assert_eq!(tokens.len(), 2, "face {face}");
         for token in tokens {
             let object = &runner.state().objects[&token];
-            assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+            assert_eq!(
+                (
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside)
+                ),
+                (Some(1), Some(1))
+            );
             assert_eq!(object.color, vec![ManaColor::Green]);
             assert!(object.has_keyword(&Keyword::Haste), "{}", object.name);
         }
@@ -1429,7 +1437,7 @@ fn debug_created_comet_rolls_read_and_change_its_loyalty_counters() {
         );
         assert_eq!(loyalty(&runner, comet), 3, "{row}: then [−2]");
         assert_eq!(
-            runner.state().objects[&comet].loyalty,
+            runner.state().objects[&comet].loyalty(Reader::Outside),
             Some(3),
             "{row}: CR 306.5c"
         );
@@ -1472,7 +1480,7 @@ fn a_blinked_component_pouch_gets_none_of_its_old_activations_counters() {
     let component = CounterType::Generic("component".to_string());
     let counters = |runner: &GameRunner, id: ObjectId| -> u32 {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&component)
             .copied()
             .unwrap_or(0)

@@ -2,6 +2,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, InstructionJoin};
@@ -125,7 +126,7 @@ fn assert_settled(state: &GameState, chainsaw: ObjectId, revs: u32) {
     assert_eq!(chainsaw.zone, Zone::Battlefield);
     assert_eq!(
         chainsaw
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("rev".into()))
             .copied()
             .unwrap_or_default(),
@@ -244,7 +245,7 @@ fn fight_to_the_death_reaches_both_combat_roles_in_one_occurrence() {
         .expect("P0 declares the blocker");
     assert!(block.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments }
+        GameEvent::BlockersDeclared { assignments, ..}
             if assignments.as_slice() == [(blocker, attacker)]
     )));
     assert_eq!(runner.state().phase, Phase::DeclareBlockers);

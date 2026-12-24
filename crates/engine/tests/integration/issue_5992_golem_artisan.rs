@@ -28,6 +28,7 @@
 
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
@@ -35,10 +36,14 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const GOLEM_ARTISAN_ORACLE: &str = "{2}: Target artifact creature gets +1/+1 until \
      end of turn.\n{2}: Target artifact creature gains your choice of flying, \
      trample, or haste until end of turn.";
+
+const WALKING_SPONGE_ORACLE: &str =
+    "{T}: Target creature loses your choice of flying, first strike, or trample until end of turn.";
 
 /// The choice ability is the SECOND printed ability (index 1); index 0 is the
 /// +1/+1 pump.
@@ -65,7 +70,7 @@ fn make_artifact_creature(runner: &mut GameRunner, id: ObjectId) {
 /// After the ability has resolved (state halted at `ChooseOneOfBranch`), choose
 /// the branch whose description names `keyword`, then drive priority until the
 /// stack empties and layers settle.
-fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
+fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) -> usize {
     let index = match &runner.state().waiting_for {
         WaitingFor::ChooseOneOfBranch {
             branch_descriptions,
@@ -75,7 +80,7 @@ fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
             assert_eq!(
                 branches.len(),
                 3,
-                "the 3-way 'flying, trample, or haste' choice must offer 3 branches, got {:?}",
+                "the three-way keyword choice must offer 3 branches, got {:?}",
                 branch_descriptions
             );
             branch_descriptions
@@ -99,7 +104,7 @@ fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() && runner.state().deferred_triggers.is_empty() {
                     evaluate_layers(runner.state_mut());
-                    return;
+                    return index;
                 }
                 runner.pass_both_players();
             }
@@ -209,5 +214,49 @@ fn golem_artisan_three_way_choice_can_target_opponent_artifact_creature() {
     assert!(
         !runner.state().objects[&golem].has_keyword(&Keyword::Haste),
         "the untargeted source must not gain the keyword"
+    );
+}
+
+/// Walking Sponge drives the same resolution-time choice pipeline in the
+/// removal direction. The target is the committed Baneslayer Angel fixture,
+/// so choosing the non-first First Strike branch proves the public action is
+/// honored rather than silently taking branch zero.
+#[test]
+fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for pid in [P0, P1] {
+        scenario.with_library_top(pid, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    }
+    let sponge = scenario
+        .add_creature_from_oracle(P0, "Walking Sponge", 1, 1, WALKING_SPONGE_ORACLE)
+        .id();
+    let target = scenario.add_real_card(P1, "Baneslayer Angel", Zone::Battlefield, db);
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    runner.activate(sponge, 0).target_object(target).resolve();
+    let selected_index = choose_branch_and_settle(&mut runner, "First Strike");
+    assert!(
+        selected_index > 0,
+        "the runtime regression must choose a non-first branch"
+    );
+
+    let target_object = runner.state().objects.get(&target).unwrap();
+    assert!(
+        !target_object.has_keyword(&Keyword::FirstStrike),
+        "the chosen keyword (first strike) must be removed from the target"
+    );
+    assert!(
+        target_object.has_keyword(&Keyword::Flying),
+        "an unchosen keyword (flying) must remain on the target"
+    );
+    assert!(
+        target_object.has_keyword(&Keyword::Lifelink),
+        "an unchosen keyword (lifelink) must remain on the target"
     );
 }

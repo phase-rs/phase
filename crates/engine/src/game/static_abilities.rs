@@ -1,6 +1,8 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use crate::game::arithmetic::{i64_to_u32_saturating, u32_to_i32_saturating};
 use crate::game::combat::AttackTarget;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::functioning_abilities::{
@@ -9,8 +11,8 @@ use crate::game::functioning_abilities::{
 use crate::game::game_object::GameObject;
 use crate::game::layers::{evaluate_condition, evaluate_condition_with_context, ConditionContext};
 use crate::types::ability::{
-    ContinuousModification, ControllerRef, CostCategory, ManaSpendPermission, StaticCondition,
-    StaticDefinition, TargetFilter, TypedFilter,
+    CombatDamageScope, ContinuousModification, ControllerRef, CostCategory, ManaSpendPermission,
+    StaticCondition, StaticDefinition, TargetFilter, TypedFilter,
 };
 use crate::types::game_state::{GameState, TransientContinuousEffect};
 use crate::types::identifiers::ObjectId;
@@ -18,8 +20,8 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::statics::{
     CombatAloneAction, CombatAloneRequirement, CostPaymentProhibition, CrewAction,
-    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, StaticMode,
-    StaticModeKind,
+    CrewContributionKind, DefendingPlayerAnchorPolarity, ProhibitionScope, RuleModExemptionAction,
+    StaticMode, StaticModeKind,
 };
 use crate::types::zones::Zone;
 
@@ -120,6 +122,17 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // CR 120.6 + CR 704.5g + CR 613.11: rule modification read at query time by
     // game/lethal_damage.rs::lethal_damage_basis.
     registry.insert(StaticMode::LethalDamageDeterminedByPower, handle_rule_mod);
+    // CR 615.12: the replacement pipeline consults this rule modification live.
+    for combat_scope in [
+        None,
+        Some(CombatDamageScope::CombatOnly),
+        Some(CombatDamageScope::NoncombatOnly),
+    ] {
+        registry.insert(
+            StaticMode::DamagePreventionDisabled { combat_scope },
+            handle_rule_mod,
+        );
+    }
     registry.insert(StaticMode::MustAttack, handle_rule_mod);
     registry.insert(StaticMode::MustBlock, handle_rule_mod);
     // Note: CantDraw is a data-carrying variant — runtime enforcement is in
@@ -260,9 +273,24 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // via player_has_cant_win(). Per CR 104.2a, the last-player-standing case
     // is not blocked by this static and is enforced by elimination::check_game_over.
     registry.insert(StaticMode::CantWinTheGame, handle_rule_mod);
-    // CR 704.5j: LegendRuleDoesntApply — affected permanents are excluded from
-    // the legend-rule SBA. Runtime enforcement is in sba.rs::legend_rule_exempt().
-    registry.insert(StaticMode::LegendRuleDoesntApply, handle_rule_mod);
+    // CR 704.5j: RuleModExemption { action: LegendRule } — affected permanents
+    // are excluded from the legend-rule SBA. Runtime enforcement is in
+    // sba.rs::legend_rule_exempt() / check_legend_rule().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        },
+        handle_rule_mod,
+    );
+    // CR 704.5i: RuleModExemption { action: ZeroLoyalty } — affected
+    // planeswalkers are excluded from the zero-loyalty SBA. Runtime enforcement
+    // is in sba.rs::check_zero_loyalty().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -280,6 +308,7 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             handle_rule_mod,
@@ -1082,23 +1111,50 @@ pub fn check_static_ability_sources(
         .collect()
 }
 
-/// CR 611.2b: Return player-scoped effects whose duration and conditions hold.
+/// CR 611.2b: Return player-scoped transient effects whose full liveness gate
+/// holds. `player = None` selects every player, for the global presence probe.
+///
+/// The liveness reading is [`crate::game::layers::transient_effect_is_live`] —
+/// the single authority for the duration / `"for as long as"` condition,
+/// host-bound, recipient-incarnation, and granted-turn gates. Reading only the
+/// condition pair here (as an earlier local gate did) let host-bound durations
+/// through, so the same effect could be live for one reader and dead for
+/// another.
+fn player_scoped_transient_effects(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    state.transient_continuous_effects.iter().filter(move |tce| {
+        matches!(tce.affected, TargetFilter::SpecificPlayer { id } if player.is_none_or(|p| id == p))
+            && crate::game::layers::transient_effect_is_live(state, tce)
+    })
+}
+
+/// CR 611.2b: Return player-scoped effects whose liveness gates hold.
 fn active_player_transient_effects(
     state: &GameState,
     player: PlayerId,
-) -> impl Iterator<Item = &crate::types::game_state::TransientContinuousEffect> {
-    state
-        .transient_continuous_effects
-        .iter()
-        .filter(move |tce| {
-            matches!(tce.affected, TargetFilter::SpecificPlayer { id } if id == player)
-                && crate::game::layers::transient_gate_conditions(tce).all(|condition| {
-                    evaluate_condition(state, condition, tce.controller, tce.source_id)
-                })
-                // CR 611.2a + CR 500.7: a granted-turn window holds only during
-                // its bound turn.
-                && crate::game::layers::granted_turn_duration_window_holds(state, &tce.duration)
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    player_scoped_transient_effects(state, Some(player))
+}
+
+/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility`
+/// definitions, each with the transient effect's source and controller — the
+/// one authority for which transient grants a player has. `player = None`
+/// selects every player, for the presence probe that answers a
+/// player-independent question.
+pub(crate) fn player_scoped_transient_grant_definitions(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
+    player_scoped_transient_effects(state, player).flat_map(|tce| {
+        tce.modifications.iter().filter_map(move |modification| {
+            let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                return None;
+            };
+            Some((tce.source_id, tce.controller, definition.as_ref()))
         })
+    })
 }
 
 pub(crate) fn player_transient_static_modes(
@@ -1237,7 +1293,10 @@ pub(crate) fn transient_grants_static_mode_to_object(
         if !grants_mode {
             continue;
         }
-        let ctx = FilterContext::from_source(state, tce.source_id);
+        // CR 109.5: "you" follows the effect's captured controller, not the
+        // source object's current controller (the source may have moved
+        // zones, e.g. a stolen spell's card to the owner's graveyard).
+        let ctx = FilterContext::from_source_with_controller(tce.source_id, tce.controller);
         if matches_target_filter(state, object_id, &tce.affected, &ctx) {
             return true;
         }
@@ -1295,6 +1354,27 @@ pub(crate) fn transient_cant_be_countered_prohibits(
     transient_object_rule_applies(state, object_id, &StaticMode::CantBeCountered)
 }
 
+/// A live transient effect granting `StaticMode::CantBeTargeted`, with its `who`.
+pub(crate) type CantBeTargetedGrant<'a> = (&'a TransientContinuousEffect, &'a ProhibitionScope);
+
+/// The live transient `CantBeTargeted` grants: the target-invariant half of
+/// [`transient_cant_be_targeted_prohibits`], collected once per target enumeration.
+pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGrant<'_>> {
+    state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|tce| {
+            let who = tce.modifications.iter().find_map(|m| match m {
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBeTargeted { who },
+                } => Some(who),
+                _ => None,
+            })?;
+            crate::game::layers::transient_effect_is_live(state, tce).then_some((tce, who))
+        })
+        .collect()
+}
+
 /// CR 611.2c + CR 613.11 + CR 109.5: True iff a live resolution-created effect
 /// ("creatures you control can't be the targets of spells or abilities your
 /// opponents control this turn", "target creature can't be the target of ...")
@@ -1310,19 +1390,11 @@ pub(crate) fn transient_cant_be_countered_prohibits(
 /// (CR 109.5), which a resolved spell or ability retains.
 pub(crate) fn transient_cant_be_targeted_prohibits(
     state: &GameState,
+    grants: &[CantBeTargetedGrant<'_>],
     obj: &crate::game::game_object::GameObject,
     source_controller: PlayerId,
 ) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        let who = tce.modifications.iter().find_map(|m| match m {
-            ContinuousModification::AddStaticMode {
-                mode: StaticMode::CantBeTargeted { who },
-            } => Some(who),
-            _ => None,
-        });
-        let Some(who) = who else {
-            return false;
-        };
+    grants.iter().any(|&(tce, who)| {
         // CR 109.2: an unzoned card-type description ("creatures you control")
         // means permanents on the battlefield, so a creature spell on the stack
         // is outside the rule's scope. A filter naming its own zone, or a
@@ -1330,7 +1402,6 @@ pub(crate) fn transient_cant_be_targeted_prohibits(
         let in_scope = obj.zone == Zone::Battlefield
             || !crate::game::filter::filter_denotes_battlefield_permanent(&tce.affected);
         in_scope
-            && crate::game::layers::transient_effect_is_live(state, tce)
             && matches_target_filter(
                 state,
                 obj.id,
@@ -1413,8 +1484,8 @@ pub(crate) fn object_has_active_cant_phase_in(state: &GameState, object_id: Obje
 /// payments that have no spell object in context (effects, activations without
 /// an activation-source filter) and as the base case of the spell-scoped and
 /// activation-source-scoped checks. Spell-filtered statics (Vizier of the
-/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron /
-/// Joiner Adept) are NOT consulted here; see
+/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron)
+/// are NOT consulted here; see
 /// [`player_mana_spend_permission_for_spell_object`] and
 /// [`player_mana_spend_permission_for_activation_source`].
 pub fn player_board_wide_mana_spend_permission(
@@ -1432,6 +1503,7 @@ pub fn player_board_wide_mana_spend_permission(
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             &StaticCheckContext {
@@ -1448,7 +1520,7 @@ pub fn player_board_wide_mana_spend_permission(
 /// activation-source-filtered
 /// `StaticMode::SpendManaAsAnyColor { activation_source_filter: Some(filter) }`
 /// controlled by `player_id` whose filter `source_id` matches (Agatha's Soul
-/// Cauldron / Joiner Adept: "you may spend mana as though it were mana of any
+/// Cauldron: "you may spend mana as though it were mana of any
 /// color to activate abilities of creatures you control").
 ///
 /// The filtered concession is re-derived against the activating permanent at
@@ -1457,12 +1529,15 @@ pub fn player_mana_spend_permission_for_activation_source(
     state: &GameState,
     player_id: PlayerId,
     source_id: ObjectId,
-) -> Option<ManaSpendPermission> {
-    let mut granted = player_board_wide_mana_spend_permission(state, player_id);
+) -> Option<crate::types::mana::ManaSpendPolicy> {
+    use crate::types::mana::ManaSpendPolicy;
+    let mut granted =
+        player_board_wide_mana_spend_permission(state, player_id).map(ManaSpendPolicy::from);
     for (obj, def) in game_active_statics(state) {
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: Some(ref filter),
+            input_type,
             concession,
         } = def.mode
         else {
@@ -1473,7 +1548,8 @@ pub fn player_mana_spend_permission_for_activation_source(
         }
         let ctx = FilterContext::from_source_with_controller(obj.id, player_id);
         if matches_target_filter(state, source_id, filter, &ctx) {
-            granted = Some(granted.map_or(concession, |g| g.union(concession)));
+            let policy = ManaSpendPolicy::from_concession(concession, input_type);
+            granted = Some(granted.map_or(policy, |g| g.union(policy)));
         }
     }
     granted
@@ -1507,6 +1583,7 @@ pub fn player_mana_spend_permission_for_spell_object(
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: Some(ref filter),
             activation_source_filter: None,
+            input_type: None,
             concession,
         } = def.mode
         else {
@@ -1571,7 +1648,7 @@ pub fn player_life_payment_colors(
 pub fn build_cost_permission_context(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> crate::types::mana::CostPermissionContext {
     build_cost_permission_context_for_payment(state, player_id, mana_spend_permission, None)
 }
@@ -1580,7 +1657,7 @@ pub fn build_cost_permission_context(
 pub(super) fn build_cost_permission_context_for_payment(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
     ctx: Option<&crate::types::mana::PaymentContext<'_>>,
 ) -> crate::types::mana::CostPermissionContext {
     crate::types::mana::CostPermissionContext {
@@ -2914,16 +2991,41 @@ pub fn object_has_cant_crew(state: &GameState, object_id: ObjectId) -> bool {
 /// though its power were N greater" adds N. Multiple deltas accumulate. The
 /// result is clamped to 0, matching the plain `power.unwrap_or(0).max(0)` it
 /// replaces.
+///
+/// This is the i32 reading for crew/saddle thresholds, the crew prompt and AI;
+/// Station reads the exact value (`object_crew_power_contribution_exact`).
 pub fn object_crew_power_contribution(
     state: &GameState,
     object_id: ObjectId,
     action: CrewAction,
 ) -> i32 {
+    u32_to_i32_saturating(object_crew_power_contribution_exact(
+        state, object_id, action,
+    ))
+}
+
+/// CR 702.184a + CR 702.184c: the exact number a creature contributes to a
+/// crew, saddle or station action — its power, or the characteristic a
+/// static ability names, plus every delta — floored at 0.
+///
+/// For Station the floor matches the rules: the value is the number of charge
+/// counters an effect puts, and CR 107.1b says "If a calculation that would
+/// determine the result of an effect yields a negative number, zero is used
+/// instead." For Crew and Saddle the floor is existing engine behaviour that
+/// departs from the rules: CR 702.122a and CR 702.171a compare the total power
+/// of the tapped creatures, and CR 107.1b says "If a calculation or comparison
+/// needs to use a negative value, it does so," so a negative-power creature
+/// lowers that signed total.
+pub(crate) fn object_crew_power_contribution_exact(
+    state: &GameState,
+    object_id: ObjectId,
+    action: CrewAction,
+) -> u32 {
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    let mut base = obj.power.unwrap_or(0);
-    let mut delta = 0;
+    let mut base = i64::from(obj.power(Reader::Keyword).unwrap_or(0));
+    let mut delta = 0i64;
     for def in super::functioning_abilities::active_static_definitions(state, obj) {
         if let StaticMode::CrewContribution { kind, actions } = &def.mode {
             if !actions.contains(&action) {
@@ -2931,13 +3033,15 @@ pub fn object_crew_power_contribution(
             }
             match kind {
                 CrewContributionKind::ToughnessInsteadOfPower => {
-                    base = obj.toughness.unwrap_or(0);
+                    base = i64::from(obj.toughness(Reader::Keyword).unwrap_or(0));
                 }
-                CrewContributionKind::PowerDelta { delta: d } => delta += *d,
+                CrewContributionKind::PowerDelta { delta: d } => {
+                    delta = delta.saturating_add(i64::from(*d));
+                }
             }
         }
     }
-    (base + delta).max(0)
+    i64_to_u32_saturating(base.saturating_add(delta))
 }
 
 /// Check if a static ability named `name` applies to a specific object
@@ -3293,6 +3397,95 @@ mod tests {
 
     fn setup() -> GameState {
         GameState::new_two_player(42)
+    }
+
+    /// CR 704.5j / CR 704.5i: the static registry must register both concrete
+    /// `RuleModExemption` actions under the shared rule-modification handler,
+    /// each reporting its preserved legacy display name.
+    #[test]
+    fn rule_mod_exemption_registry_registers_both_actions() {
+        let registry = build_static_registry();
+        let state = setup();
+        for (action, legacy_name) in [
+            (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
+            (
+                RuleModExemptionAction::ZeroLoyalty,
+                "ZeroLoyaltyGraveyardExemption",
+            ),
+        ] {
+            let mode = StaticMode::RuleModExemption { action };
+            let handler = registry
+                .get(&mode)
+                .unwrap_or_else(|| panic!("missing registry entry for {legacy_name}"));
+            assert_eq!(
+                handler(&state, &mode, ObjectId(1)),
+                vec![StaticEffect::RuleModification {
+                    mode: legacy_name.to_string(),
+                }]
+            );
+        }
+    }
+
+    /// CR 704.5j / CR 704.5i: committed fixtures stored the legacy bare-string
+    /// mode names; both the top-level `StaticDefinition.mode` (Mirror Gallery)
+    /// and the nested `GenericEffect` definition and `AddStaticMode`
+    /// modification (Hall of Echoes) must load as the unified action.
+    #[test]
+    fn committed_fixture_loads_legacy_rule_mod_exemption_names() {
+        use crate::types::ability::{ContinuousModification, Effect};
+
+        let db = crate::test_support::shared_card_db();
+        let legend_mode = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        };
+
+        let gallery = db
+            .get_face_by_name("Mirror Gallery")
+            .expect("Mirror Gallery is in the committed integration fixture");
+        let gallery_def = gallery
+            .static_abilities
+            .iter()
+            .find(|def| def.mode == legend_mode)
+            .expect("Mirror Gallery's legacy mode must load as unified LegendRule");
+        assert!(gallery_def.affected.is_none());
+
+        let hall = db
+            .get_face_by_name("Hall of Echoes")
+            .expect("Hall of Echoes is in the committed integration fixture");
+        let mut saw_nested_definition = false;
+        let mut saw_add_static_mode = false;
+        for ability in &hall.abilities {
+            let Some(sub) = ability.sub_ability.as_deref() else {
+                continue;
+            };
+            let Effect::GenericEffect {
+                static_abilities, ..
+            } = sub.effect.as_ref()
+            else {
+                continue;
+            };
+            for def in static_abilities {
+                if def.mode == legend_mode {
+                    saw_nested_definition = true;
+                }
+                for modification in &def.modifications {
+                    if matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode { mode } if *mode == legend_mode
+                    ) {
+                        saw_add_static_mode = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_nested_definition,
+            "Hall of Echoes nested static definition must load as unified LegendRule"
+        );
+        assert!(
+            saw_add_static_mode,
+            "Hall of Echoes AddStaticMode modification must load as unified LegendRule"
+        );
     }
 
     // ===== ROW B — the polarity-typed deferral rule, BEHAVIOURAL half =====
@@ -5237,5 +5430,73 @@ mod tests {
             token,
             PlayerId(0),
         ));
+    }
+
+    /// CR 702.184a + CR 702.184c: Stoic Star-Captain ("Each creature you
+    /// control crews Vehicles and stations permanents as though its power were
+    /// 2 greater.") on a creature with power `i32::MAX`: the exact station
+    /// contribution is i32::MAX + 2, and the i32 reading saturates. Station
+    /// ruling: "If the tapped creature has negative power, no charge counters
+    /// are put onto or removed from the permanent with station."
+    #[test]
+    fn station_contribution_exact_past_i32_and_floored_at_zero() {
+        let mut state = setup();
+        let creature_with_power = |state: &mut GameState, player: PlayerId, power: i32| {
+            let id = create_object(
+                state,
+                CardId(1),
+                player,
+                "Stoic Star-Captain".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_copiable_base_toughness(Some(3));
+            id
+        };
+        let captain = creature_with_power(&mut state, PlayerId(0), i32::MAX);
+        let modifier = parse_static_line(
+            "Each creature you control crews Vehicles and stations permanents as though its power were 2 greater.",
+        )
+        .expect("Stoic Star-Captain's static must parse");
+        {
+            // Push into both definition lists before the layers flush, so the
+            // reseed keeps the static.
+            let obj = state.objects.get_mut(&captain).unwrap();
+            obj.static_definitions.push(modifier.clone());
+            std::sync::Arc::make_mut(&mut obj.base_static_definitions).push(modifier);
+        }
+        // P1's creature is not "a creature you control" for P0's Captain, so
+        // it has no delta.
+        let negative = creature_with_power(&mut state, PlayerId(1), -3);
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            state.objects[&captain].power(Reader::Outside),
+            Some(i32::MAX),
+            "reach guard: the layers keep the base power"
+        );
+
+        assert_eq!(
+            object_crew_power_contribution_exact(&state, captain, CrewAction::Station),
+            2_147_483_649
+        );
+        assert_eq!(
+            object_crew_power_contribution(&state, captain, CrewAction::Station),
+            i32::MAX
+        );
+
+        assert_eq!(state.objects[&negative].power(Reader::Outside), Some(-3));
+        assert_eq!(
+            object_crew_power_contribution_exact(&state, negative, CrewAction::Station),
+            0
+        );
+        assert_eq!(
+            object_crew_power_contribution(&state, negative, CrewAction::Station),
+            0
+        );
     }
 }

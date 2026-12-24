@@ -7,9 +7,12 @@ import type {
   ManaCost,
   ManaCostShard,
 } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { ReorderRow, ReorderRowList } from "./reorder/ReorderRowList";
+import { useReorderList } from "./reorder/useReorderList";
 
 const EMPTY_REDUCTIONS: CostReductionEntry[] = [];
 const EMPTY_OUTCOMES: CostReductionOutcome[] = [];
@@ -35,7 +38,7 @@ const EMPTY_SHARDS: ManaCostShard[] = [];
 export function CostReductionOrderModal() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   const isOrdering = waitingFor?.type === "OrderCostReductions";
   const reductions = isOrdering ? waitingFor.data.reductions : EMPTY_REDUCTIONS;
@@ -49,31 +52,19 @@ export function CostReductionOrderModal() {
   // representative (`outcomes` is sorted cheapest-first) so the default is the
   // one the engine used to pick silently, and re-seeded whenever a new prompt
   // arrives.
-  const [order, setOrder] = useState<number[]>(() =>
-    seedOrder(reductions, outcomes),
-  );
+  const { order, setOrder, move } = useReorderList(() => seedOrder(reductions, outcomes));
   const [announcement, setAnnouncement] = useState<ManaCostShard[]>(
     () => outcomes[0]?.hybrid_announcement ?? EMPTY_SHARDS,
   );
   useEffect(() => {
     setOrder(seedOrder(reductions, outcomes));
     setAnnouncement(outcomes[0]?.hybrid_announcement ?? EMPTY_SHARDS);
-  }, [reductions, outcomes, isOrdering]);
-
-  const move = useCallback((from: number, to: number) => {
-    setOrder((prev) => {
-      if (to < 0 || to >= prev.length) return prev;
-      const next = prev.slice();
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      return next;
-    });
-  }, []);
+  }, [reductions, outcomes, isOrdering, setOrder]);
 
   const applyOutcome = useCallback((outcome: CostReductionOutcome) => {
     setOrder(outcome.order.slice());
     setAnnouncement((outcome.hybrid_announcement ?? EMPTY_SHARDS).slice());
-  }, []);
+  }, [setOrder]);
 
   const handleConfirm = useCallback(() => {
     dispatch({
@@ -83,10 +74,10 @@ export function CostReductionOrderModal() {
   }, [dispatch, order, announcement]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
+    void dispatch({ type: "CancelCast" });
   }, [dispatch]);
 
-  if (!isOrdering || reductions.length === 0) return null;
+  if (!isOrdering || reductions.length === 0 || order.length !== reductions.length) return null;
 
   const lockedCost = lockedCostForElection(order, announcement, outcomes);
 
@@ -119,13 +110,17 @@ export function CostReductionOrderModal() {
         <div className="mb-2 text-xs uppercase tracking-wide text-white/50">
           {t("costReductionOrder.appliedFirst")}
         </div>
-        <ol className="flex flex-col gap-2">
+        <ReorderRowList order={order} onReorder={setOrder}>
           {order.map((engineIndex, position) => {
             const reduction = reductions[engineIndex];
             return (
-              <li
-                key={`${engineIndex}-${reduction.display_name}`}
-                className="flex items-start gap-2 rounded-[16px] border border-white/8 bg-white/5 px-4 py-3"
+              <ReorderRow
+                key={engineIndex}
+                value={engineIndex}
+                label={reduction.display_name || t("costReductionOrder.reductionFallback", { number: engineIndex + 1 })}
+                position={position}
+                total={order.length}
+                onMove={move}
               >
                 <div className="flex-1 text-left">
                   <div className="font-semibold text-white">
@@ -157,30 +152,10 @@ export function CostReductionOrderModal() {
                     </div>
                   )}
                 </div>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    aria-label={t("costReductionOrder.moveUp")}
-                    disabled={position === 0}
-                    onClick={() => move(position, position - 1)}
-                    className="min-h-11 min-w-11 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-                  >
-                    ▲
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t("costReductionOrder.moveDown")}
-                    disabled={position === order.length - 1}
-                    onClick={() => move(position, position + 1)}
-                    className="min-h-11 min-w-11 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-                  >
-                    ▼
-                  </button>
-                </div>
-              </li>
+              </ReorderRow>
             );
           })}
-        </ol>
+        </ReorderRowList>
         <div className="mt-2 text-xs uppercase tracking-wide text-white/50">
           {t("costReductionOrder.appliedLast")}
         </div>

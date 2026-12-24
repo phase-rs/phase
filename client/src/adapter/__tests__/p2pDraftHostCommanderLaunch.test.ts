@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
+// The host registers names-only decks through the draft engine's stateless
+// registration; a contract-faithful fake stands in for the engine here.
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  resolveDeckRegistration: (await import("../../test/helpers/draftWorkspaceEngineFake")).resolveDeckRegistrationFake,
+}));
+
 import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
 import type { DraftCommanderLaunch, DraftP2PMessage } from "../../network/draftProtocol";
 
@@ -110,11 +117,13 @@ function launchAdapter(botCommander = "Bot Legend") {
   return {
     exportSession: vi.fn(async () =>
       JSON.stringify({
+        // Exported pools carry each drafted copy's instance, which the
+        // engine's registration reads.
         pools: [
-          [{ name: "Human Legend" }, { name: "Spare Card" }],
-          [{ name: "Bot Legend" }],
-          [{ name: "Guest Legend" }, { name: "Guest Spare" }],
-          [{ name: "Dropped Legend" }, { name: "Dropped Spare" }],
+          [{ instance_id: "h-1", name: "Human Legend" }, { instance_id: "h-2", name: "Spare Card" }],
+          [{ instance_id: "b-1", name: "Bot Legend" }],
+          [{ instance_id: "g-1", name: "Guest Legend" }, { instance_id: "g-2", name: "Guest Spare" }],
+          [{ instance_id: "d-1", name: "Dropped Legend" }, { instance_id: "d-2", name: "Dropped Spare" }],
         ],
         submitted_decks: {
           "0": { seat: 0, main_deck: ["Human Legend", "Plains"], commanders: ["Human Legend"] },
@@ -189,6 +198,23 @@ describe("P2PDraftHost.commanderSeatPlan", () => {
 });
 
 describe("P2PDraftHost.commanderSeatDecks + sendCommanderLaunches", () => {
+  it.each([{ spares: [] }, { spares: [{ instance_id: "spare", name: "Spare Card" }] }])("preserves the names-only Piper sideboard reconstruction with $spares", async ({ spares }) => {
+    const host = newHost();
+    const adapter = launchAdapter();
+    const exportSession = adapter.exportSession.getMockImplementation() as () => Promise<string>;
+    const session = JSON.parse(await exportSession());
+    const name = "The Prismatic Piper";
+    session.pools[0] = [{ instance_id: "piper", name }, ...spares];
+    session.submitted_decks["0"] = { seat: 0, main_deck: [name], commanders: [name] };
+    adapter.exportSession.mockResolvedValue(JSON.stringify(session));
+    asPrivate(host).adapter = adapter;
+
+    const { hostDeck } = await host.commanderSeatDecks(commanderPodView(), 0);
+    expect(hostDeck.main_deck).toEqual([name]);
+    expect(hostDeck.commander).toEqual([name]);
+    expect(hostDeck.sideboard).toEqual(spares.map((card) => card.name));
+  });
+
   /**
    * The production path: the host is ALWAYS pod seat 0, so its own launch has
    * to come back through `sendToSeat`'s seat-0 arm as a local event.

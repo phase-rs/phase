@@ -70,6 +70,18 @@ const cancellablePrompts: Array<[string, WaitingFor]> = [
       },
     },
   ],
+  [
+    "CollectEvidenceChoice ManaAbility",
+    {
+      type: "CollectEvidenceChoice",
+      data: {
+        player: 0,
+        minimum_mana_value: 3,
+        cards: [],
+        resume: { type: "ManaAbility", data: {} },
+      },
+    },
+  ],
 ];
 
 function makeObject(id: number, name: string, zone: GameObject["zone"] = "Hand"): GameObject {
@@ -86,12 +98,19 @@ function setWaitingFor(
   waitingFor: WaitingFor,
   objects?: Record<string, GameObject>,
   viewerInteraction: ViewerInteraction | null = null,
+  options: { allowsCancelCast?: boolean; manaValues?: Record<string, number> } = {},
 ) {
   const state = buildGameState({
     objects: objects ?? {},
     waiting_for: waitingFor,
     has_pending_cast: true,
     next_object_id: 100,
+    ...(options.allowsCancelCast === undefined
+      ? {}
+      : { allows_cancel_cast: options.allowsCancelCast }),
+    ...(options.manaValues === undefined
+      ? {}
+      : { derived: { mana_values: options.manaValues } }),
   });
   useGameStore.setState({
     gameMode: "online",
@@ -174,6 +193,133 @@ describe("Discard cost modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  it("shows cancel for a discard cost when engine allows_cancel_cast is true", () => {
+    setWaitingFor(
+      buildPayCostWaitingFor({
+        player: 0,
+        kind: { type: "Discard" },
+        choices: [],
+        count: 1,
+        min_count: 0,
+        resume: { type: "Spell", Spell: buildPendingCast() },
+      }),
+      undefined,
+      null,
+      { allowsCancelCast: true },
+    );
+
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  it.each([
+    [
+      "PayCost Discard",
+      buildPayCostWaitingFor({
+        player: 0,
+        kind: { type: "Discard" },
+        choices: [],
+        count: 1,
+        min_count: 0,
+        resume: { type: "Spell", Spell: buildPendingCast() },
+      }),
+    ],
+    ...cancellablePrompts,
+  ] as Array<[string, WaitingFor]>)(
+    "hides cancel for %s when engine allows_cancel_cast is false",
+    (_label, waitingFor) => {
+      setWaitingFor(waitingFor, undefined, null, { allowsCancelCast: false });
+
+      render(<CardChoiceModal />);
+
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    },
+  );
+
+  it("shows cancel for a mana-ability collect-evidence cost when the engine allows it", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 3,
+          cards: [],
+          resume: { type: "ManaAbility", data: {} },
+        },
+      },
+      undefined,
+      null,
+      { allowsCancelCast: true },
+    );
+
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  // Surveillance Monitor ("you may collect evidence 4") with Fire // Ice in the graveyard.
+  it("confirms a split card as evidence by the engine's combined mana value", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 4,
+          cards: [10],
+          resume: { type: "Resolution", data: { source_id: 7 } },
+        },
+      },
+      {
+        10: {
+          ...makeObject(10, "Fire", "Graveyard"),
+          mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        },
+      },
+      null,
+      { manaValues: { 10: 4 } },
+    );
+
+    render(<CardChoiceModal />);
+    expect(screen.getByRole("button", { name: "Collect (0/4)" })).toBeDisabled();
+    fireEvent.click(screen.getByText("MV 4"));
+
+    const confirm = screen.getByRole("button", { name: "Collect (4/4)" });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [10] } });
+  });
+
+  it("reads a card the engine publishes no mana value for as 0, never its mana cost", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 4,
+          cards: [10],
+          resume: { type: "Resolution", data: { source_id: 7 } },
+        },
+      },
+      {
+        10: {
+          ...makeObject(10, "Fire", "Graveyard"),
+          mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        },
+      },
+      null,
+      { manaValues: {} },
+    );
+
+    render(<CardChoiceModal />);
+    expect(screen.queryByText("MV 2")).toBeNull();
+    fireEvent.click(screen.getByText("MV 0"));
+
+    expect(screen.getByRole("button", { name: "Collect (0/4)" })).toBeDisabled();
   });
 
   it("offers no cancel for evidence collected by a resolving ability", () => {
@@ -271,6 +417,7 @@ describe("Discard cost modal", () => {
     render(<CardChoiceModal />);
 
     expect(screen.getByText("Discard for mana ability")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("defers battlefield untap selection to the native board layer", () => {

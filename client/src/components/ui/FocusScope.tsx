@@ -10,88 +10,22 @@ import {
   type RefObject,
 } from "react";
 import {
-  isEffectivelyDisabled,
   isFocusTargetAvailable,
-  isRendered,
+  tabbableElements,
   type FocusTarget,
 } from "./focusTarget";
-
-const TABBABLE_SELECTOR = [
-  "a[href]",
-  "area[href]",
-  "button",
-  'input:not([type="hidden"])',
-  "select",
-  "textarea",
-  "audio[controls]",
-  "video[controls]",
-  "summary",
-  '[contenteditable]:not([contenteditable="false"])',
-  "[tabindex]",
-].join(",");
-
-function isRadioGroupTabStop(
-  element: HTMLElement,
-  candidates: HTMLElement[],
-): boolean {
-  if (!(element instanceof HTMLInputElement) || element.type !== "radio" || !element.name) {
-    return true;
-  }
-
-  const group = candidates.filter(
-    (candidate): candidate is HTMLInputElement =>
-      candidate instanceof HTMLInputElement &&
-      candidate.type === "radio" &&
-      candidate.name === element.name &&
-      candidate.form === element.form,
-  );
-  return element === (group.find((radio) => radio.checked) ?? group[0]);
-}
-
-function isEmbeddedBrowsingContext(element: Element): boolean {
-  // Keyboard events from an embedded document cannot reach this React-owned
-  // containment authority, so admitting it would create a one-way Tab escape.
-  return element.matches("iframe, object, embed");
-}
-
-function tabbableElements(container: HTMLElement): HTMLElement[] {
-  const candidates = Array.from(
-    container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR),
-  ).filter(
-    (element) =>
-      element.tabIndex >= 0 &&
-      !isEmbeddedBrowsingContext(element) &&
-      !isEffectivelyDisabled(element) &&
-      isRendered(element, container),
-  );
-
-  return candidates
-    .filter((element) => isRadioGroupTabStop(element, candidates))
-    .map((element, documentOrder) => ({ element, documentOrder }))
-    .sort((left, right) => {
-      const leftTabIndex = left.element.tabIndex;
-      const rightTabIndex = right.element.tabIndex;
-      if (leftTabIndex > 0 || rightTabIndex > 0) {
-        if (leftTabIndex === rightTabIndex) {
-          return left.documentOrder - right.documentOrder;
-        }
-        if (leftTabIndex === 0) return 1;
-        if (rightTabIndex === 0) return -1;
-        return leftTabIndex - rightTabIndex;
-      }
-      return left.documentOrder - right.documentOrder;
-    })
-    .map(({ element }) => element);
-}
 
 type LayerId = symbol;
 type ScopeId = symbol;
 type FocusCandidate = () => FocusTarget | null;
 
-function tryFocusTarget(target: FocusTarget | null | undefined): boolean {
+function tryFocusTarget(
+  target: FocusTarget | null | undefined,
+  options?: FocusOptions,
+): boolean {
   if (!isFocusTargetAvailable(target)) return false;
   try {
-    target.focus();
+    target.focus(options);
   } catch {
     return false;
   }
@@ -148,8 +82,27 @@ interface FocusScopeManager {
   registerScope: (registration: ScopeRegistration) => () => void;
   registerPortalBranch: (registration: PortalBranchRegistration) => () => void;
   handleKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
-  focusInitial: (scopeId: ScopeId, target: HTMLElement | null) => void;
+  focusInitial: (
+    scopeId: ScopeId,
+    target: HTMLElement | null,
+    options?: FocusOptions,
+  ) => void;
   flushRestoration: () => void;
+  containsNode: (node: Node) => boolean;
+}
+
+const registeredManagers = new Set<FocusScopeManager>();
+
+// Lets the global shortcut hook ask whether a DOM node belongs to an active
+// scope or one of its portaled branches (e.g. a MenuSelect popup appended to
+// document.body, outside any enclosing [role=dialog] markup).
+// eslint-disable-next-line react-refresh/only-export-components
+export function isInFocusScope(node: Node | null): boolean {
+  if (!node) return false;
+  for (const manager of registeredManagers) {
+    if (manager.containsNode(node)) return true;
+  }
+  return false;
 }
 
 function activeElement(): FocusTarget | null {
@@ -252,6 +205,7 @@ function createFocusScopeManager(): FocusScopeManager {
       ? scopeLayer(layer.parentScopeId)
       : null;
     layers = layers.filter((candidate) => candidate.id !== layer.id);
+    if (layers.length === 0) registeredManagers.delete(manager);
 
     const candidates =
       layer.kind === "scope"
@@ -330,6 +284,7 @@ function createFocusScopeManager(): FocusScopeManager {
 
   const registerLayer = (layer: FocusLayer) => {
     layers.push(layer);
+    registeredManagers.add(manager);
     watchFocusedDescendant(layer);
     return () => unregister(layer);
   };
@@ -502,13 +457,19 @@ function createFocusScopeManager(): FocusScopeManager {
     focusWithin(event, top.container);
   };
 
-  const focusInitial = (scopeId: ScopeId, target: HTMLElement | null) => {
+  const focusInitial = (
+    scopeId: ScopeId,
+    target: HTMLElement | null,
+    options?: FocusOptions,
+  ) => {
     const top = topLayer();
     if (
       top?.kind === "scope" &&
       top.scopeId === scopeId
     ) {
-      if (!tryFocusTarget(target)) tryFocusTarget(top.container);
+      if (!tryFocusTarget(target, options)) {
+        tryFocusTarget(top.container, options);
+      }
     }
   };
 
@@ -563,13 +524,18 @@ function createFocusScopeManager(): FocusScopeManager {
     focusCandidates(null);
   };
 
-  return {
+  const manager: FocusScopeManager = {
     registerScope,
     registerPortalBranch,
     handleKeyDown,
     focusInitial,
     flushRestoration,
+    containsNode: (node) =>
+      activeLayers().some(
+        (layer) => layer.owner.contains(node) || layer.container.contains(node),
+      ),
   };
+  return manager;
 }
 
 interface FocusScopeContextValue {
@@ -589,6 +555,12 @@ interface FocusScopeProps {
   containerRef: RefObject<HTMLElement | null>;
   ownerRef?: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /**
+   * Set for a surface that slides in from off screen: the first focus lands
+   * while it is still outside the viewport, and the browser would otherwise
+   * scroll a clipping ancestor to reach it, leaving the surface misplaced.
+   */
+  preventInitialScroll?: boolean;
   /** Stable destination used when pointer activation does not move focus. */
   returnFocusRef?: RefObject<FocusTarget | null>;
   onEscape: () => void;
@@ -605,6 +577,7 @@ export function FocusScope({
   containerRef,
   ownerRef = containerRef,
   initialFocusRef,
+  preventInitialScroll,
   returnFocusRef,
   onEscape,
   children,
@@ -653,13 +626,21 @@ export function FocusScope({
       manager.focusInitial(
         scopeId,
         initialFocusRef?.current ?? containerRef.current,
+        { preventScroll: preventInitialScroll },
       );
     });
     return () => {
       cancelAnimationFrame(frame);
       manager.flushRestoration();
     };
-  }, [active, containerRef, initialFocusRef, manager, scopeId]);
+  }, [
+    active,
+    containerRef,
+    initialFocusRef,
+    manager,
+    preventInitialScroll,
+    scopeId,
+  ]);
 
   const context = useMemo(
     () => ({ manager, scopeId, depth }),
