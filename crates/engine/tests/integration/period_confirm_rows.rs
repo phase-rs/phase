@@ -13713,8 +13713,9 @@ fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     };
     use engine::types::resolved_commands::{ResolvedLedgerEdit, ResolvedRulesCommand};
     let offer = ghostly_flicker_offer();
-    // CR 118.3: the Flicker cast alone only spends the pool; the period that also taps and untaps
-    // Arbor Adherent refills it and is the one offered.
+    // CR 118.3: the Flicker cast alone only spends the pool and is offered first. Declining it
+    // keeps the recorded plays, so the period that also taps and untaps Arbor Adherent, which
+    // refills the pool, is recognized and offered later.
     let WaitingFor::LoopShortcut { certificate, .. } = &offer.waiting_for else {
         unreachable!("ghostly_flicker_offer returns an offer")
     };

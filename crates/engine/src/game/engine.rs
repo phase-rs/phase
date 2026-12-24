@@ -8050,7 +8050,7 @@ fn try_offer_object_growth_shortcut(
     };
     // The retry: each span in the order the trace named it, until one confirms; CR 732.2a: a
     // period this window already offered is not offered again.
-    let mut confirmed = spans.iter().filter_map(|&span| {
+    let (span, confirmation) = spans.iter().find_map(|&span| {
         if super::play_trace::offer_latched(state, span) {
             return None;
         }
@@ -8058,17 +8058,7 @@ fn try_offer_object_growth_shortcut(
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_asks += 1);
         let confirmation = super::period_confirm::confirm(state, span).ok()?;
         Some((span, confirmation))
-    });
-    // CR 118.3: a span that only spends floating mana may leave out the plays that refill it, so
-    // it is offered only when no other span confirms without spending the pool down.
-    let first = confirmed.next()?;
-    let (span, confirmation) = if first.1.spends_mana() {
-        confirmed
-            .find(|(_, other)| !other.spends_mana())
-            .unwrap_or(first)
-    } else {
-        first
-    };
+    })?;
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
     if let Some(mut parts) = confirmation.bounded {
