@@ -1737,10 +1737,15 @@ pub struct GameRunner {
     /// in [`GameRunner::from_state`]) and is replaced by every action executed through this
     /// runner, so another runner — even one wrapping an equal `WaitingFor` payload — never
     /// reads or consumes this receipt.
-    last_offer_cascade: Option<(
-        WaitingFor,
-        crate::types::game_state::MeasuredCascadeForTests,
-    )>,
+    ///
+    /// Boxed: a `WaitingFor` held inline grows every by-value `GameRunner` in a test's stack
+    /// frame.
+    last_offer_cascade: Option<
+        Box<(
+            WaitingFor,
+            crate::types::game_state::MeasuredCascadeForTests,
+        )>,
+    >,
 }
 
 impl GameRunner {
@@ -1759,7 +1764,7 @@ impl GameRunner {
         self.last_offer_cascade = result
             .measured_cascade_for_tests()
             .cloned()
-            .map(|cascade| (result.waiting_for.clone(), cascade));
+            .map(|cascade| Box::new((result.waiting_for.clone(), cascade)));
     }
 
     fn apply_action(&mut self, action: GameAction) -> Result<ActionResult, EngineError> {
@@ -1776,7 +1781,7 @@ impl GameRunner {
     /// `waiting_for` has since changed.
     pub fn measured_cascade(&self) -> Option<&crate::types::game_state::MeasuredCascadeForTests> {
         self.last_offer_cascade
-            .as_ref()
+            .as_deref()
             .filter(|(offer, _)| *offer == self.state.waiting_for)
             .map(|(_, cascade)| cascade)
     }
