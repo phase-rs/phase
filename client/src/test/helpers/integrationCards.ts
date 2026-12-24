@@ -19,17 +19,17 @@ export function integrationCardsExist(): boolean {
   return existsSync(INTEGRATION_CARDS_PATH);
 }
 
-/** The fixture's records in file order: the lowercase card name and the line it stands on. */
-async function readRecords(): Promise<Map<string, string>> {
+/** The fixture's records in file order, by lowercase card name: the parsed card and the line it stands on. */
+async function readRecords(): Promise<Map<string, { card: unknown; line: string }>> {
   const names = (await readdir(INTEGRATION_CARDS_PATH)).filter((name) => name.endsWith(".jsonl")).sort();
-  const records = new Map<string, string>();
+  const records = new Map<string, { card: unknown; line: string }>();
   for (const name of names) {
     const text = await readFile(resolve(INTEGRATION_CARDS_PATH, name), "utf8");
     for (const [index, line] of text.split("\n").entries()) {
       if (line.trim() === "") continue;
-      const { key } = JSON.parse(line) as { key: string };
+      const { key, card } = JSON.parse(line) as { key: string; card: unknown };
       if (records.has(key)) throw new Error(`${name}:${index + 1}: duplicate key ${key}`);
-      records.set(key, line);
+      records.set(key, { card, line: line.trim() });
     }
   }
   return records;
@@ -38,7 +38,7 @@ async function readRecords(): Promise<Map<string, string>> {
 /** The fixture's cards, keyed by lowercase card name. */
 export async function readIntegrationCards(): Promise<Record<string, unknown>> {
   const cards: Record<string, unknown> = {};
-  for (const [key, line] of await readRecords()) cards[key] = (JSON.parse(line) as { card: unknown }).card;
+  for (const [key, { card }] of await readRecords()) cards[key] = card;
   return cards;
 }
 
@@ -47,7 +47,7 @@ export async function readIntegrationCards(): Promise<Record<string, unknown>> {
  * 18446744073709551615 does not survive `JSON.parse` + `JSON.stringify`, and the engine then rejects the card.
  */
 export async function readIntegrationCardsJson(): Promise<string> {
-  const cards = Array.from(await readRecords(), ([key, line]) =>
-    `${JSON.stringify(key)}:${line.trim().slice(line.trim().indexOf('"card":') + '"card":'.length, -1)}`);
+  const cards = Array.from(await readRecords(), ([key, { line }]) =>
+    `${JSON.stringify(key)}:${line.slice(line.indexOf('"card":') + '"card":'.length, -1)}`);
   return `{${cards.join(",")}}`;
 }

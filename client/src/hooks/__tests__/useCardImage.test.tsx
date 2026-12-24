@@ -435,9 +435,6 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
-    // The hook's picture repository loads its backend on first use. Load it here,
-    // so that the wait below times the fallback and not a module load.
-    await import("../../services/visualPacks/backendFactory.ts");
     const { result } = renderHook(() =>
       useCardImage("Food", {
         isToken: true,
