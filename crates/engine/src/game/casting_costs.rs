@@ -587,10 +587,15 @@ pub(super) fn resolution_payment_before_targets(
     player: PlayerId,
     pending: &PendingCast,
 ) -> Option<bool> {
-    let additional = state.objects[&pending.object_id].additional_cost.as_ref();
+    let object_id = pending.object_id;
+    let additional = state.objects[&object_id].additional_cost.as_ref();
     if !required_resolution_cost_passes(additional, |cost| {
         resolution_cost_has_dynamic_quantity(cost)
             || required_declaration_offerable(state, player, pending, cost, None).unwrap_or(false)
+            || (!mana_refusal_is_final(state, player, pending, &pending.cost, &[])
+                && resolution_cost_residual_is_payable_before_targets(
+                    state, player, object_id, cost,
+                ))
     }) {
         return Some(false);
     }
@@ -624,12 +629,10 @@ pub(super) fn resolution_payment_before_targets(
         convoke_mode: None,
     });
     with_payment_root(&mut trial, Some(&root), |state| {
-        Some(super::casting::can_feasibly_pay_mana_cost(
-            state,
-            player,
-            Some(root.object_id),
-            &root.cost,
-        ))
+        Some(
+            super::casting::can_feasibly_pay_mana_cost(state, player, Some(object_id), &root.cost)
+                || !mana_refusal_is_final(state, player, &root, &root.cost, &[]),
+        )
     })
 }
 
@@ -1155,27 +1158,8 @@ fn declaration_offerable_with_payment_root(
             pending.casting_variant == CastingVariant::Fuse,
         )
     });
-    let payable = |probe: &GameState| {
-        super::casting::can_feasibly_pay_mana_cost(probe, player, Some(pending.object_id), &total)
-            // CR 702.132a: Assist applies to the generic portion of the total.
-            || super::casting::can_feasibly_pay_mana_cost_with_assist(
-                probe,
-                player,
-                pending.object_id,
-                pending.casting_variant == CastingVariant::Fuse,
-                &total,
-                None,
-            )
-            || payment_mode.is_some_and(|mode| {
-                super::casting::can_feasibly_pay_mana_cost_with_tap_payment_mode(
-                    probe,
-                    player,
-                    pending.object_id,
-                    &total,
-                    mode,
-                )
-            })
-    };
+    let payable =
+        |probe: &GameState| payment_planner_accepts(probe, player, &pending, &total, payment_mode);
     // CR 601.2f-h + CR 118.3: the additional cost's hand and graveyard cards
     // and the mana abilities' costs are paid from the same finite pool; CR
     // 601.2g: mana abilities are activated before costs are paid, so the held
@@ -19446,6 +19430,128 @@ fn classify_payment_route(
         route,
     }
 }
+
+/// CR 601.2g: whether the payment planner finds mana for `cost`, alone, with an
+/// assisting player (CR 702.132a) or through `tap_payment`.
+pub(super) fn payment_planner_accepts(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    cost: &ManaCost,
+    tap_payment: Option<ConvokeMode>,
+) -> bool {
+    let object_id = pending.object_id;
+    super::casting::can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
+        || super::casting::can_feasibly_pay_mana_cost_with_assist(
+            state,
+            player,
+            object_id,
+            pending.casting_variant == CastingVariant::Fuse,
+            cost,
+            None,
+        )
+        || tap_payment.is_some_and(|mode| {
+            super::casting::can_feasibly_pay_mana_cost_with_tap_payment_mode(
+                state, player, object_id, cost, mode,
+            )
+        })
+}
+
+/// CR 601.2g + CR 608.2d: whether the payment planner's "no" for `cost` rules a
+/// free cast out while `held` pays its other costs. The planner can miss mana
+/// (Simian Spirit Guide in hand). It decides only if the cast asks it too and
+/// would be reversed, or if the mana sources say that nothing is left out.
+pub(super) fn mana_refusal_is_final(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    cost: &ManaCost,
+    held: &[(ObjectId, super::casting::ReservedUse)],
+) -> bool {
+    // The cast asks the planner without regard to what is held.
+    (held.is_empty() && !payment_opens_unplanned(state, player, pending))
+        || (mana_sources::reserved_offer_coverage(state, player, pending.object_id, cost, held)
+            == mana_sources::ManaCoverage::Complete
+            && !super::casting::reserved_assignment_payable(
+                state,
+                player,
+                pending.object_id,
+                cost,
+                &super::casting::PaymentReservation {
+                    life: 0,
+                    objects: held,
+                },
+            ))
+}
+
+/// CR 601.2g: whether an automatic cast of `pending` can reach its mana payment
+/// without asking the planner, so the player can pay by hand. An ordinary cast
+/// asks in [`classify_payment_route`], and about its own additional cost in
+/// [`required_declaration_offerable`]. These go straight to the payment step:
+/// convoke, improvise, waterbend, delve, assist, an announced {X}, and a cost
+/// paid together with the mana that nothing asked about.
+fn payment_opens_unplanned(state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
+    let object_id = pending.object_id;
+    if available_tap_payment(state, player, object_id, pending.casting_variant).is_some()
+        || super::casting::effective_spell_keywords_for(
+            state,
+            player,
+            object_id,
+            pending.casting_variant == CastingVariant::Fuse,
+        )
+        .contains(&Keyword::Assist)
+        || pending_announces_x(pending)
+        || has_tapped_replicate_reservation(state, pending)
+        || !pending.deferred_sacrificed_permanents.is_empty()
+        || pending.deferred_hand_discard_cost.is_some()
+        || pending.deferred_life_gain_cost.is_some()
+    {
+        return true;
+    }
+    // The spell's own cost isn't asked about if its X is announced before the
+    // targets (Eliminate the Competition) or if conspire or casualty comes first.
+    let own_cost_unasked = (pending.ability.chosen_x.is_none()
+        && required_additional_cost_can_declare_x(state, player, object_id).is_some())
+        || (!pending.keyword_queue_before_targets
+            && !build_effective_additional_cost_queue(state, player, object_id).is_empty());
+    let own_costs: &[AbilityCost] = match &state.objects[&object_id].additional_cost {
+        Some(AdditionalCost::Required(cost)) if own_cost_unasked => std::slice::from_ref(cost),
+        Some(AdditionalCost::Choice(costs)) if own_cost_unasked => costs,
+        _ => &[],
+    };
+    let parked = match &pending.additional_cost_flow {
+        Some(AdditionalCost::Required(cost)) => Some(cost),
+        _ => None,
+    };
+    own_costs
+        .iter()
+        .chain(parked)
+        .chain(&pending.deferred_required_additional_cost)
+        .any(cost_is_paid_with_the_mana)
+}
+
+/// CR 601.2g + CR 601.2h: whether the payment step pays a part of `cost`, after
+/// the mana abilities.
+fn cost_is_paid_with_the_mana(cost: &AbilityCost) -> bool {
+    let mut found = false;
+    cost.for_each_cost_node(&mut |node| {
+        found |= match node {
+            AbilityCost::Sacrifice(_) | AbilityCost::Waterbend { .. } => true,
+            AbilityCost::Discard {
+                count,
+                filter,
+                selection,
+                self_scope,
+            } => {
+                !selection.is_chosen()
+                    || is_whole_hand_discard(count, filter, *selection, *self_scope)
+            }
+            _ => node.player_recipient_cost().is_some(),
+        };
+    });
+    found
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pay_and_push_adventure(
     state: &mut GameState,

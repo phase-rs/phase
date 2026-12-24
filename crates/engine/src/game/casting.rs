@@ -106,6 +106,7 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) face_clones: u32,
     pub(crate) projected_target_checks: u32,
     pub(crate) trial_casts: u32,
+    pub(crate) trial_modes: u32,
     pub(crate) trial_x_max: Option<u32>,
     pub(crate) trial_x_values: u32,
     pub(crate) visited_target_assignments: u32,
@@ -125,6 +126,7 @@ impl ResolutionCastProjectionMeasurements {
         face_clones: 0,
         projected_target_checks: 0,
         trial_casts: 0,
+        trial_modes: 0,
         trial_x_max: None,
         trial_x_values: 0,
         visited_target_assignments: 0,
@@ -19024,9 +19026,10 @@ fn free_resolution_cast_passes(
 }
 
 /// CR 601.2f + CR 601.2g + CR 601.2h: whether the spell's mana is out of reach
-/// whatever its caster still chooses. This is the one check that settles a
-/// shortfall before the trial tries modes, targets, X values, creatures or
-/// spliced cards.
+/// whatever its caster still chooses. It settles a shortfall before the trial
+/// tries modes, targets, X values, creatures or spliced cards.
+/// `casting_costs::resolution_payment_before_targets` does the same for a total
+/// that no target can change.
 ///
 /// The least the spell can cost is its generic mana with every target-dependent
 /// reduction and without target-dependent increases. Costs still owed only add
@@ -19150,16 +19153,9 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
 
     // CR 702.51a + CR 702.126a: convoke or improvise can help to pay, granted
     // too (Inspiring Statuary).
-    !can_feasibly_pay_mana_cost(state, player, Some(pending.object_id), &lower_bound)
-        && spell_tap_payment_mode(state, player, pending.object_id).is_none_or(|mode| {
-            !can_feasibly_pay_mana_cost_with_tap_payment_mode(
-                state,
-                player,
-                pending.object_id,
-                &lower_bound,
-                mode,
-            )
-        })
+    let tap_payment = spell_tap_payment_mode(state, player, pending.object_id);
+    !casting_costs::payment_planner_accepts(state, player, pending, &lower_bound, tap_payment)
+        && casting_costs::mana_refusal_is_final(state, player, pending, &lower_bound, &[])
 }
 
 /// CR 601.2f: each target contributes a truth value to every primitive
@@ -19462,10 +19458,10 @@ fn trial_resolution_cost_selection(
     })
 }
 
-/// CR 601.2g + CR 118.10: whether mana abilities may pay `pending`'s mana beside
-/// the sacrifices it already holds and `chosen`, held for `reserved_use`. An
-/// ability like Ashnod's Altar may be activated once for each permanent left.
-/// Refuses only if that estimate counts every mana source.
+/// CR 601.2g + CR 118.10: whether mana abilities may still pay `pending`'s mana
+/// though the planner found no payment. The sacrifices it already holds and
+/// `chosen`, held for `reserved_use`, can't pay it. An ability like Ashnod's
+/// Altar may be activated once for each permanent left.
 fn trial_resolution_mana_beside_held(
     state: &GameState,
     player: PlayerId,
@@ -19480,19 +19476,7 @@ fn trial_resolution_mana_beside_held(
         .map(|id| (id, ReservedUse::Present))
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
-    !held.is_empty()
-        && (super::mana_sources::reserved_offer_coverage(state, player, pending.object_id, &held)
-            == super::mana_sources::ManaCoverage::MayFallShort
-            || reserved_assignment_payable(
-                state,
-                player,
-                pending.object_id,
-                &pending.cost,
-                &PaymentReservation {
-                    life: 0,
-                    objects: &held,
-                },
-            ))
+    !casting_costs::mana_refusal_is_final(state, player, pending, &pending.cost, &held)
 }
 
 /// CR 601.2g + CR 601.2h: whether `chosen` can pay a cost that `pay` pays at
@@ -19550,14 +19534,13 @@ fn trial_resolution_required_cost(
             measurements.trial_x_max = Some(*max);
         });
     }
-    // CR 601.2g + CR 601.2h: no mode, X, creature or spliced card pays for
-    // Thalia's {1}, so settle that before trying any.
+    // CR 601.2g + CR 601.2h: no mode, X or spliced card pays for Thalia's {1},
+    // so settle that before trying any. A creature to blight is chosen after X.
     if matches!(
         prompt,
         WaitingFor::ModeChoice { .. }
             | WaitingFor::SpliceOffer { .. }
             | WaitingFor::ChooseXValue { .. }
-            | WaitingFor::BlightChoice { .. }
     ) && resolution_trial_mana_lower_bound_is_unpayable(state, player, pending)
     {
         return false;
@@ -19573,6 +19556,10 @@ fn trial_resolution_required_cost(
                 .into_iter()
                 .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx))),
             |indices| {
+                #[cfg(test)]
+                record_resolution_cast_projection_measurement(|measurements| {
+                    measurements.trial_modes += 1;
+                });
                 trial_resolution_answer(state, player, object_id, &prompt, used, |trial, events| {
                     handle_select_modes(trial, *chooser, indices, events)
                 })
@@ -19945,29 +19932,19 @@ fn trial_resolution_required_cost(
         // still pay alone or share the locked generic cost with one helper.
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
-            let cost = &pending.cost;
-            can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
-                || trial_resolution_mana_beside_held(
-                    state,
-                    player,
-                    pending,
-                    &[],
-                    ReservedUse::Present,
-                )
-                || (matches!(prompt, WaitingFor::AssistChoosePlayer { .. })
-                    && can_feasibly_pay_mana_cost_with_assist(
-                        state,
-                        player,
-                        object_id,
-                        pending.casting_variant == CastingVariant::Fuse,
-                        cost,
-                        None,
-                    ))
-                || convoke_mode.is_some_and(|mode| {
-                    can_feasibly_pay_mana_cost_with_tap_payment_mode(
-                        state, player, object_id, cost, mode,
-                    )
-                })
+            casting_costs::payment_planner_accepts(
+                state,
+                player,
+                pending,
+                &pending.cost,
+                *convoke_mode,
+            ) || trial_resolution_mana_beside_held(
+                state,
+                player,
+                pending,
+                &[],
+                ReservedUse::Present,
+            )
         }
         _ => false,
     }

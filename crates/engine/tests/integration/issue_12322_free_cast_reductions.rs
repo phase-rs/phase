@@ -1,14 +1,16 @@
-//! #12322 — Etali's permission must leave the reduction order and splicing to
-//! the caster.
+//! #12322 — Etali's permission must leave the reduction order, splicing and
+//! the mana payment to the caster.
 
 use super::support::{assert_complete, shared_card_db};
 use engine::game::combat::AttackTarget;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::casting_costs::ReductionProvenance;
-use engine::types::game_state::{CastOfferKind, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, ConvokeMode, PayCostKind, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -273,5 +275,333 @@ fn etali_offers_reach_through_mists_if_splicing_earns_killians_discount() {
         let drawn = forests.map(|id| r.state().objects[&id].zone == Zone::Hand);
         assert_ne!(drawn[0], drawn[1], "one Forest is drawn, the other exiled");
         assert!(!r.state().objects[&killian].tapped);
+    }
+}
+
+const STATUE: &str = "God-Pharaoh's Statue";
+const THALIA: &str = "Thalia, Guardian of Thraben";
+const GUIDE: &str = "Simian Spirit Guide";
+const PROSPECTOR: &str = "Skirk Prospector";
+const BEARS: &str = "Grizzly Bears";
+
+struct EtaliCast {
+    r: GameRunner,
+    spell: ObjectId,
+    forests: [ObjectId; 4],
+}
+
+// P0 attacks with Etali and `attackers` and exiles a Forest and P1's `spell`.
+fn exile_with_etali(mut s: GameScenario, spell: &str, attackers: &[ObjectId]) -> EtaliCast {
+    let db = shared_card_db().unwrap();
+    s.at_phase(Phase::PreCombatMain);
+    let etali = s.add_real_card(P0, "Etali, Primal Storm", Zone::Battlefield, db);
+    let forests = [(); 4].map(|()| s.add_real_card(P0, "Forest", Zone::Library, db));
+    let spell = s.add_real_card(P1, spell, Zone::Library, db);
+    s.add_real_card(P1, "Forest", Zone::Library, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    r.advance_to_combat();
+    let attacks: Vec<_> = std::iter::once(&etali)
+        .chain(attackers)
+        .map(|&id| (id, AttackTarget::Player(P1)))
+        .collect();
+    r.declare_attackers(&attacks).unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, etali);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&spell].zone, Zone::Exile);
+    assert!(r.state().players[0].mana_pool.is_empty());
+    EtaliCast { r, spell, forests }
+}
+
+impl EtaliCast {
+    // Nothing is offered or left to do.
+    fn assert_finished(&self) {
+        assert_complete(self.r.state());
+        assert!(self.r.state().pending_cast.is_none());
+        assert!(self.r.state().resolution_stack.is_empty());
+    }
+
+    fn act(&mut self, action: GameAction) {
+        self.r.act(action).unwrap();
+    }
+
+    fn accept(&mut self) {
+        let WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        } = &self.r.state().waiting_for
+        else {
+            panic!(
+                "expected Etali's cast window, got {:?}",
+                self.r.state().waiting_for
+            )
+        };
+        assert_eq!(candidates.as_slice(), [self.spell]);
+        self.act(GameAction::FreeCastWindowChoice {
+            selection: Some(self.spell),
+        });
+    }
+
+    fn choose_target(&mut self, target: TargetRef) {
+        let prompt = &self.r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::TargetSelection { player: P0, .. }),
+            "expected a target, got {prompt:?}"
+        );
+        self.act(GameAction::ChooseTarget {
+            target: Some(target),
+        });
+    }
+
+    fn sacrifice(&mut self, creature: ObjectId) {
+        let prompt = &self.r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::PayCost {
+                player: P0, kind: PayCostKind::Sacrifice, choices, ..
+            } if choices.contains(&creature)),
+            "expected a sacrifice, got {prompt:?}"
+        );
+        self.act(GameAction::SelectCards {
+            cards: vec![creature],
+        });
+    }
+
+    // CR 601.2g: activate a mana ability during the payment.
+    fn activate(&mut self, convoke_mode: Option<ConvokeMode>, source_id: ObjectId) {
+        assert_eq!(
+            self.r.state().waiting_for,
+            WaitingFor::ManaPayment {
+                player: P0,
+                convoke_mode
+            }
+        );
+        self.act(GameAction::ActivateAbility {
+            source_id,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        });
+    }
+
+    fn pay_and_resolve(&mut self, spent: u32) {
+        self.act(GameAction::PassPriority);
+        let state = self.r.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(state.players[0].mana_pool.is_empty());
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(
+            (state.stack[0].id, state.stack[0].controller),
+            (self.spell, P0)
+        );
+        assert!(
+            matches!(&state.stack[0].kind, StackEntryKind::Spell { actual_mana_spent, .. }
+                if *actual_mana_spent == spent),
+            "{:?}",
+            state.stack[0].kind
+        );
+        self.r.resolve_top();
+        self.assert_finished();
+        assert_eq!(self.zone(self.spell), Zone::Graveyard);
+    }
+
+    fn zone(&self, id: ObjectId) -> Zone {
+        self.r.state().objects[&id].zone
+    }
+
+    fn forests_in_hand(&self) -> usize {
+        let drawn = |id: &&ObjectId| self.zone(**id) == Zone::Hand;
+        self.forests.iter().filter(drawn).count()
+    }
+}
+
+// CR 702.66a + CR 601.2g: Treasure Cruise costs {2} against the Statue. The
+// Prospector makes {R} and a card exiled from the graveyard pays the rest.
+#[test]
+fn etali_offers_treasure_cruise_if_skirk_prospector_and_delve_pay_together() {
+    let db = shared_card_db().unwrap();
+    for with_prospector in [true, false] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        let delved = s.add_real_card(P0, BEARS, Zone::Graveyard, db);
+        let prospector =
+            with_prospector.then(|| s.add_real_card(P0, PROSPECTOR, Zone::Battlefield, db));
+        let mut cast = exile_with_etali(s, "Treasure Cruise", prospector.as_slice());
+        let Some(prospector) = prospector else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        cast.activate(Some(ConvokeMode::Delve), prospector);
+        cast.sacrifice(prospector);
+        cast.act(GameAction::TapForConvoke {
+            object_id: delved,
+            mana_type: ManaType::Colorless,
+        });
+        cast.pay_and_resolve(1);
+        assert_eq!(cast.zone(delved), Zone::Exile);
+        assert_eq!(cast.zone(prospector), Zone::Graveyard);
+        assert_eq!(cast.forests_in_hand(), 3);
+    }
+}
+
+// CR 702.51a + CR 601.2g: Stoke the Flames has a target and costs {2} against
+// the Statue. The Prospector makes {R} and the Bears are tapped for the rest.
+#[test]
+fn etali_offers_stoke_the_flames_if_skirk_prospector_and_convoke_pay_together() {
+    let db = shared_card_db().unwrap();
+    for with_prospector in [true, false] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        let bears = s.add_real_card(P0, BEARS, Zone::Battlefield, db);
+        let prospector =
+            with_prospector.then(|| s.add_real_card(P0, PROSPECTOR, Zone::Battlefield, db));
+        let mut cast = exile_with_etali(s, "Stoke the Flames", prospector.as_slice());
+        let Some(prospector) = prospector else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        cast.choose_target(TargetRef::Player(P1));
+        cast.activate(Some(ConvokeMode::Convoke), prospector);
+        cast.sacrifice(prospector);
+        cast.act(GameAction::TapForConvoke {
+            object_id: bears,
+            mana_type: ManaType::Colorless,
+        });
+        cast.pay_and_resolve(1);
+        assert!(cast.r.state().objects[&bears].tapped);
+        assert_eq!(cast.r.life(P1), 16);
+    }
+}
+
+// CR 702.132a + CR 601.2g: Huddle Up costs {2} against the Statue. P1's Island
+// pays {1} and the Guide in hand makes the other mana.
+#[test]
+fn etali_offers_huddle_up_if_assist_and_simian_spirit_guide_pay_together() {
+    let db = shared_card_db().unwrap();
+    for with_guide in [true, false] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        let island = s.add_real_card(P1, "Island", Zone::Battlefield, db);
+        let guide = with_guide.then(|| s.add_real_card(P0, GUIDE, Zone::Hand, db));
+        let mut cast = exile_with_etali(s, "Huddle Up", &[]);
+        let Some(guide) = guide else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        // The last of the two target players can be chosen automatically.
+        for player in [P0, P1] {
+            if matches!(
+                cast.r.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ) {
+                cast.choose_target(TargetRef::Player(player));
+            }
+        }
+        let prompt = &cast.r.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::AssistChoosePlayer {
+                player: P0, candidates, max_generic: 2, ..
+            } if candidates.as_slice() == [P1]),
+            "expected the assist offer, got {prompt:?}"
+        );
+        cast.act(GameAction::ChooseAssistPlayer { player: Some(P1) });
+        cast.act(GameAction::CommitAssistPayment { generic: 1 });
+        cast.activate(None, guide);
+        cast.act(GameAction::PassPriority);
+        let state = cast.r.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.stack.len(), 1);
+        assert_eq!(state.stack[0].id, cast.spell);
+        assert!(state.objects[&island].tapped);
+        assert!(state.players.iter().all(|p| p.mana_pool.is_empty()));
+        cast.r.resolve_top();
+        cast.assert_finished();
+        assert_eq!(cast.zone(guide), Zone::Exile);
+        assert_eq!(cast.forests_in_hand(), 1);
+        assert_eq!(cast.r.state().players[1].hand.len(), 1);
+    }
+}
+
+// CR 601.2b + CR 601.2g: X is announced before the targets, and the sacrifice
+// is paid with the mana. The planner that looks for mana finds no Guide in hand.
+#[test]
+fn etali_offers_eliminate_the_competition_if_simian_spirit_guide_pays_the_tax() {
+    let db = shared_card_db().unwrap();
+    for with_guide in [true, false] {
+        let mut s = GameScenario::new();
+        let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        let bears = s.add_real_card(P0, BEARS, Zone::Battlefield, db);
+        let guide = with_guide.then(|| s.add_real_card(P0, GUIDE, Zone::Hand, db));
+        let mut cast = exile_with_etali(s, "Eliminate the Competition", &[]);
+        let Some(guide) = guide else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        cast.act(GameAction::ChooseX { value: 1 });
+        cast.choose_target(TargetRef::Object(thalia));
+        cast.sacrifice(bears);
+        cast.activate(None, guide);
+        cast.pay_and_resolve(1);
+        assert_eq!(cast.zone(guide), Zone::Exile);
+        assert_eq!(cast.zone(bears), Zone::Graveyard);
+        assert_eq!(cast.zone(thalia), Zone::Graveyard);
+    }
+}
+
+// CR 601.2g: against {3}, one sacrifice to Ashnod's Altar isn't enough, but two
+// are. The planner counts the Altar once.
+#[test]
+fn etali_offers_eliminate_the_competition_if_ashnods_altar_pays_with_two_creatures() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+    let thalia = s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+    let altar = s.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+    let [held, first, second] = [(); 3].map(|()| s.add_real_card(P0, BEARS, Zone::Battlefield, db));
+    let mut cast = exile_with_etali(s, "Eliminate the Competition", &[]);
+    cast.accept();
+    cast.act(GameAction::ChooseX { value: 1 });
+    cast.choose_target(TargetRef::Object(thalia));
+    cast.sacrifice(held);
+    for bears in [first, second] {
+        cast.activate(None, altar);
+        cast.sacrifice(bears);
+    }
+    cast.act(GameAction::PassPriority);
+    let state = cast.r.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].id, cast.spell);
+    assert_eq!(cast.zone(held), Zone::Graveyard);
+    cast.r.resolve_top();
+    cast.assert_finished();
+    assert_eq!(cast.zone(thalia), Zone::Graveyard);
+}
+
+// CR 702.78a + CR 601.2g: Wort gives Fling conspire. That cost is offered before
+// Fling's own sacrifice, so nothing asks about Fling's mana before its payment.
+#[test]
+fn etali_offers_fling_with_conspire_if_simian_spirit_guide_pays_the_tax() {
+    let db = shared_card_db().unwrap();
+    for with_guide in [true, false] {
+        let mut s = GameScenario::new();
+        s.add_real_card(P1, THALIA, Zone::Battlefield, db);
+        let wort = s.add_real_card(P0, "Wort, the Raidmother", Zone::Battlefield, db);
+        let guide = with_guide.then(|| s.add_real_card(P0, GUIDE, Zone::Hand, db));
+        let mut cast = exile_with_etali(s, "Fling", &[]);
+        let Some(guide) = guide else {
+            cast.assert_finished();
+            continue;
+        };
+        cast.accept();
+        cast.choose_target(TargetRef::Player(P1));
+        cast.sacrifice(wort);
+        cast.activate(None, guide);
+        cast.pay_and_resolve(1);
+        assert_eq!(cast.zone(wort), Zone::Graveyard);
+        assert_eq!(cast.r.life(P1), 17);
     }
 }

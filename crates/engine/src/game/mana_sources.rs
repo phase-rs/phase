@@ -31,9 +31,10 @@ use crate::types::game_state::{
     WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::keywords::Keyword;
 use crate::types::mana::{
-    ManaColor, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput, ManaSourceQuantity,
-    ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
+    ManaColor, ManaCost, ManaCostShard, ManaPip, ManaRestriction, ManaSourceOutput,
+    ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -3159,16 +3160,17 @@ fn mana_capacity(
 }
 
 /// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`] counts all the
-/// mana `player` could make for `spell` while `held` pays its other costs.
+/// mana `player` could make for `spell`'s `cost` while `held` pays its other costs.
 /// Usable now or not, a source it can't count answers no: the payment can make
 /// it usable (a sacrificed Blood Pet is a card for Titans' Nest to exile).
 pub(super) fn reserved_offer_coverage(
     state: &GameState,
     player: PlayerId,
     spell: ObjectId,
+    cost: &ManaCost,
     held: &[(ObjectId, super::casting::ReservedUse)],
 ) -> ManaCoverage {
-    if has_uncounted_mana_effect(state, player, spell) {
+    if has_uncounted_mana_effect(state) {
         return ManaCoverage::MayFallShort;
     }
     let mut sources = super::casting::witness_mana_ability_candidates(state, player);
@@ -3177,6 +3179,19 @@ pub(super) fn reserved_offer_coverage(
     sources.retain(|(id, _, ability)| {
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
+    // CR 702.51a + CR 702.126a + CR 702.66a + CR 702.132a: convoke, improvise,
+    // delve and assist are counted in full only on their own. Skirk Prospector
+    // makes {R} and is then a card for delve to exile.
+    let has_help = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
+        || super::casting::effective_spell_keywords(state, player, spell)
+            .contains(&Keyword::Assist);
+    if has_help && !(sources.is_empty() && held.is_empty()) {
+        return ManaCoverage::MayFallShort;
+    }
+    let symbols = match cost {
+        ManaCost::Cost { shards, .. } => shards.len(),
+        _ => 0,
+    };
     let complete = sources.iter().all(|(id, _, ability)| {
         // `mana_capacity` counts one ability per permanent, and not always the
         // larger one (Crystal Vein). A creature can also tap for mana and then
@@ -3187,9 +3202,13 @@ pub(super) fn reserved_offer_coverage(
                 Effect::Mana { produced: ManaProduction::Fixed { colors, .. }, .. }
                     if colors.len() == 1
             );
+        let activations = payment_activations(state, *id, player, ability);
         // It counts no cards in other zones (Simian Spirit Guide).
         state.objects[id].zone == Zone::Battlefield
-            && payment_activations(state, *id, player, ability).coverage == ManaCoverage::Complete
+            && activations.coverage == ManaCoverage::Complete
+            // Colored symbols are planned with one activation of each ability, so
+            // Phyrexian Altar pays {B} but not {B}{B}.
+            && (symbols < 2 || activations.times == 1)
             && (taps_for_one_mana || sources.iter().filter(|(other, ..)| other == id).count() == 1)
             && !can_sacrifice_static_ability(state, player, *id, ability, held)
     });
@@ -3201,14 +3220,12 @@ pub(super) fn reserved_offer_coverage(
 }
 
 /// Mana that no count of a permanent's own abilities includes: triggered mana
-/// (CR 605.4a), changed production (CR 106.12b), and convoke, improvise or delve
-/// (CR 702.51a + CR 702.126a + CR 702.66a).
-fn has_uncounted_mana_effect(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
+/// (CR 605.4a) and changed production (CR 106.12b).
+fn has_uncounted_mana_effect(state: &GameState) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
     use crate::types::triggers::trigger_mode_observes_mana_event;
 
-    super::casting::spell_tap_payment_mode(state, player, spell).is_some()
-        || super::replacement::produced_mana_may_be_replaced(state)
+    super::replacement::produced_mana_may_be_replaced(state)
         || state
             .battlefield
             .iter()

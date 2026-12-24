@@ -59006,6 +59006,7 @@ mod malcolm_cost_selection {
         malcolm: ObjectId,
         others: Vec<ObjectId>,
         spell: ObjectId,
+        modes: u32,
         selections: u32,
         targets: u32,
         visited: u32,
@@ -59068,6 +59069,7 @@ mod malcolm_cost_selection {
             malcolm,
             others,
             spell,
+            modes: work.trial_modes,
             selections: work.trial_cost_selections,
             targets: work.trial_target_assignments,
             visited: work.visited_target_assignments,
@@ -59386,6 +59388,7 @@ mod malcolm_cost_selection {
                     offered,
                     "{islands} Islands, {bears} Grizzly Bears"
                 );
+                assert_eq!(cast.modes > 0, offered, "{islands} Islands: modes tried");
                 if !offered {
                     assert_eq!((cast.visited, cast.targets), (0, 0));
                 }
@@ -59393,10 +59396,12 @@ mod malcolm_cost_selection {
         }
     }
 
-    // P0 attacks with Etali and exiles Reach Through Mists ("Draw a card.").
-    // Returns whether they may cast it, and the work of that check.
+    // P0 attacks with Etali and exiles Reach Through Mists ("Draw a card.")
+    // against the Statue and `taxes`. Returns whether they may cast it, and the
+    // work of that check.
     fn etali_offers_reach(
         others: &[&str],
+        taxes: &[&str],
         spliceable: usize,
     ) -> (bool, ResolutionCastProjectionMeasurements) {
         use crate::game::combat::AttackTarget;
@@ -59405,7 +59410,9 @@ mod malcolm_cost_selection {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
         let etali = s.add_real_card(P0, "Etali, Primal Storm", Zone::Battlefield, db);
-        s.add_real_card(P1, STATUE, Zone::Battlefield, db);
+        for tax in [&[STATUE][..], taxes].concat() {
+            s.add_real_card(P1, tax, Zone::Battlefield, db);
+        }
         for name in others {
             s.add_real_card(P0, name, Zone::Battlefield, db);
         }
@@ -59440,7 +59447,7 @@ mod malcolm_cost_selection {
     #[test]
     fn etali_stops_trying_splice_cards_at_the_budget() {
         for (spliceable, expected) in [(1, false), (10, true)] {
-            let (offered, work) = etali_offers_reach(&["Killian, Ink Duelist"], spliceable);
+            let (offered, work) = etali_offers_reach(&["Killian, Ink Duelist"], &[], spliceable);
             assert_eq!(offered, expected, "{spliceable} Psychic Puppetry");
             assert!(work.trial_splices > 0);
             assert!(
@@ -59450,11 +59457,20 @@ mod malcolm_cost_selection {
         }
     }
 
+    // CR 601.2f + CR 601.2h: Killian takes {2} off the {3}, and the last {1} is
+    // out of reach whatever is spliced, so no card is tried.
+    #[test]
+    fn etali_tries_no_splice_card_if_killians_discount_leaves_a_shortfall() {
+        let (offered, work) = etali_offers_reach(&["Killian, Ink Duelist"], &[THALIA], 10);
+        assert!(!offered);
+        assert_eq!(work.trial_splices, 0);
+    }
+
     // CR 702.47a: a splice cost only adds to the Statue's {2}, so without a
     // discount no card is tried.
     #[test]
     fn etali_tries_no_splice_card_without_a_discount() {
-        let (offered, work) = etali_offers_reach(&["Island"], 10);
+        let (offered, work) = etali_offers_reach(&["Island"], &[], 10);
         assert!(!offered);
         assert_eq!(work.trial_splices, 0);
     }
@@ -59575,6 +59591,8 @@ mod malcolm_cost_selection {
         (Tapped, &["Azorius Signet"]),
         (Tapped, &[PET, "Cryptolith Rite"]),
         (Held, &["Goblin Chieftain", "Ashnod's Altar"]),
+        // Improvise is counted in full only without other mana or costs.
+        (Untapped, &["Inspiring Statuary"]),
     ];
 
     // The Prism, the Familiar and the Temple can't be activated here.
@@ -59596,7 +59614,8 @@ mod malcolm_cost_selection {
         (Untapped, &["Ancient Tomb"]),
         (Untapped, &["Island", "Mana Flare"]),
         (Untapped, &["Island", "Mana Reflection"]),
-        (Untapped, &["Inspiring Statuary"]),
+        (Untapped, &["Island", "Inspiring Statuary"]),
+        (Held, &["Inspiring Statuary"]),
         (Untapped, &["Ashnod's Altar", "Anger"]),
         (Untapped, &["Goblin Chieftain", "Ashnod's Altar"]),
     ];
@@ -59634,11 +59653,38 @@ mod malcolm_cost_selection {
                     &[]
                 };
                 assert_eq!(
-                    reserved_offer_coverage(state, P0, spell, held),
+                    reserved_offer_coverage(state, P0, spell, &ManaCost::generic(3), held),
                     expected,
                     "{first:?} {cards:?}"
                 );
             }
+        }
+    }
+
+    // CR 601.2g: two sacrifices to Phyrexian Altar make {B}{B}, but the estimate
+    // plans one of them for colored symbols.
+    #[test]
+    fn mana_estimate_plans_an_altar_once_for_colored_symbols() {
+        use crate::game::mana_sources::{reserved_offer_coverage, ManaCoverage};
+
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        for name in ["Phyrexian Altar", BEARS, BEARS] {
+            s.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let spell = s.add_real_card(P0, BANKRUPT, Zone::Graveyard, db);
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        for (symbols, expected) in [(1, ManaCoverage::Complete), (2, ManaCoverage::MayFallShort)] {
+            let cost = ManaCost::Cost {
+                shards: vec![ManaCostShard::Black; symbols],
+                generic: 0,
+            };
+            assert_eq!(
+                reserved_offer_coverage(r.state(), P0, spell, &cost, &[]),
+                expected,
+                "{symbols} black symbols"
+            );
         }
     }
 }
