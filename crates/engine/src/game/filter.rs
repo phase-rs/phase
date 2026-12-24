@@ -11150,12 +11150,11 @@ fn spell_object_matches_filter_inner_unchecked(
                     // caster that way. Without live state this leaf matches nobody, which
                     // under `Not` is every caster; no production caller reaches it without
                     // state.
-                    ControllerRef::ActivePlayer => {
+                    ControllerRef::ActivePlayer
                         if !context
-                            .is_some_and(|ctx| super::players::is_turn_player(ctx.state, caster))
-                        {
-                            return false;
-                        }
+                            .is_some_and(|ctx| super::players::is_turn_player(ctx.state, caster)) =>
+                    {
+                        return false;
                     }
                     _ => {}
                 }
