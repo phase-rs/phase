@@ -195,6 +195,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Analisi del motore",
     "altKey": "Alt",
+    "pageKeys": "Pag ↑ / Pag ↓",
     "parse": "Analisi",
     "rulings": "Chiarimenti",
     "rulingCount_one": "{{count}} chiarimento",
@@ -204,6 +205,8 @@
     "showMore": "Mostra altri {{count}}",
     "showLess": "Mostra meno",
     "fromSource": "(da {{source}})",
+    "fromCloak": "(perché celata)",
+    "fromDisguise": "(dal camuffamento)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Danno: {{amount}}",
     "activateCost": "Attiva — {{cost}}",
@@ -365,6 +368,34 @@
       "on": "Sempre attivo",
       "off": "Sempre disattivato"
     }
+  },
+  "markers": {
+    "keywords": "Parole chiave",
+    "statuses": "Stati",
+    "keywordsOf": "{{name}}: parole chiave",
+    "statusesOf": "{{name}}: stati",
+    "statusesWithAffected": "Stati di {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} su {{total}}",
+    "affectedMembers_many": "{{count}} su {{total}}",
+    "affectedMembers_one": "{{count}} su {{total}}",
+    "affectedMembers_other": "{{count}} su {{total}}",
+    "close": "Chiudi",
+    "printed": "Stampata",
+    "granted": "Conferita",
+    "goaded": "Spronata",
+    "goadedBy": "Spronata da {{players}}",
+    "playerAtSeat": "{{name}} (Posto {{seat}})",
+    "suspected": "Sospettata",
+    "solved": "Caso risolto",
+    "unsolved": "Caso irrisolto",
+    "phasedOut": "Fuori fase",
+    "ringBearer": "Portatore dell'Anello",
+    "unblockable": "Non può essere bloccata",
+    "paired": "Abbinata",
+    "fanMember": "{{name}} n. {{position}}",
+    "classLevels": "Livello di classe",
+    "classLevel": "Livello di classe {{level}}"
   },
   "permanent": {
     "expandGroup": "Espandi gruppo {{name}}",
@@ -1947,9 +1978,11 @@
       "titleExact_one": "Scarta una carta",
       "titleExact_other": "Scarta {{count}} carte",
       "titleWard": "Difesa — Scarta una carta",
+      "titleUnless": "A meno che — Scarta una carta",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Difesa",
+        "unless": "A meno che",
         "connive": "Connivere",
         "additionalCost": "Costo aggiuntivo",
         "manaAbility": "Abilità di mana"
@@ -2287,6 +2320,18 @@
       },
       "more": "Paga ancora una volta ({{total}} in totale)",
       "stop": "Fermati a {{declared}}"
+    },
+    "casualty": {
+      "question": "Pagare danno collaterale {{power}}?",
+      "pay": "Paga danno collaterale {{power}}",
+      "description": "Sacrifica una creatura con forza pari o superiore a {{power}}",
+      "without": "Continua senza danno collaterale"
+    },
+    "bargain": {
+      "question": "Contrattare questa magia?",
+      "pay": "Contratta questa magia",
+      "description": "Sacrifica un artefatto, un incantesimo o una pedina",
+      "without": "Continua senza contrattare"
     },
     "buyback": {
       "question": "Pagare il costo di riscatto di {{cost}}?",

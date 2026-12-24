@@ -25,7 +25,7 @@ use crate::game::filter::{
     CHARACTERISTIC_READ_DEPTH, UNPAIRED_READS,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::game_object::{DisplaySource, GameObject, KeywordGrantSource};
 use crate::game::printed_cards::{
     apply_copiable_values, ensure_keyword_triggers_for_copiable_values, intrinsic_copiable_values,
     is_runtime_host_lifetime_replacement, is_runtime_target_die_exile_replacement,
@@ -60,7 +60,7 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
@@ -154,7 +154,10 @@ impl LayerZoneObjectCache {
 /// exactly that comparison) and `TargetFilter::SpecificObject { id }` to
 /// `object_id == id`. Neither variant carries a `FilterProp`, a zone marker or
 /// a controller clause that could admit a second object.
-fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Option<ObjectId> {
+pub(super) fn filter_names_single_object(
+    filter: &TargetFilter,
+    source_id: ObjectId,
+) -> Option<ObjectId> {
     match filter {
         TargetFilter::SelfRef => Some(source_id),
         TargetFilter::SpecificObject { id } => Some(*id),
@@ -3753,7 +3756,7 @@ fn derive_suspected_abilities(obj: &mut crate::game::game_object::GameObject) {
     // otherwise granted) so the derivation is idempotent and a later removal of
     // the printed copy still leaves exactly the derived one.
     if !obj.keywords.iter().any(|k| matches!(k, Keyword::Menace)) {
-        obj.keywords.push(Keyword::Menace);
+        obj.push_granted_keyword(Keyword::Menace, KeywordGrantSource::Unnamed);
     }
     // CR 701.60c: "This creature can't block." Skip if a `CantBlock` static is
     // already present (printed or otherwise granted).
@@ -3785,10 +3788,11 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // CR 707.2 + CR 613.1a: the copied Room half data is layer-derived — it
     // survives only as long as a Layer-1a copy effect keeps re-applying it.
     // (The door-gated Room NAME is derived at layer-1 exit, in
-    // `derive_room_battlefield_names`, from the post-copy effective form.)
+    // `derive_room_battlefield_name`, from the post-copy effective form.)
     obj.copied_room_halves = None;
     // CR 722.2b + CR 613.1a: likewise the copied prepare spell.
     obj.copied_prepare_face = None;
+    obj.copied_solve_condition = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
     obj.layer1_name_origin = obj.base_name_origin;
@@ -4173,8 +4177,9 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
             // public zone, or put on the spell) keep granting their keywords
             // across the reset.
             if !obj.stickers.is_empty() {
-                let granted = crate::game::stickers::ability_sticker_keywords(obj);
-                obj.keywords.extend(granted);
+                for keyword in crate::game::stickers::ability_sticker_keywords(obj) {
+                    obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
+                }
             }
             // CR 109.4 (r5/§F-1): "Only objects on the stack or on the battlefield
             // have a controller." This loop enumerates STACK ENTRY ids
@@ -4407,7 +4412,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                 .collect();
             for keyword in granted {
                 if !obj.has_keyword(&keyword) {
-                    obj.keywords.push(keyword);
+                    obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
                 }
             }
         }
@@ -8273,22 +8278,17 @@ fn copy_sublayer_effect_id(
 /// name; the halves come from the copied snapshot when a copy applied, else
 /// from the object's own printed form (`room::door_gated_battlefield_name`).
 /// Face-down objects keep their CR 708.2a profile — no name to derive.
-fn derive_room_battlefield_names(state: &mut GameState, ids: &[ObjectId]) {
-    for id in ids {
-        let Some(obj) = state.objects.get_mut(id) else {
-            continue;
-        };
-        if obj.face_down {
-            continue;
-        }
-        // CR 707.9b: a Layer-1 name EXCEPTION is the copy's final name —
-        // CR 709.5 removes locked HALVES' names, never a separate exception.
-        if obj.layer1_name_origin == Some(crate::types::ability::CopiedNameOrigin::Exception) {
-            continue;
-        }
-        if let Some(room_name) = crate::game::room::door_gated_battlefield_name(obj) {
-            obj.name = room_name;
-        }
+fn derive_room_battlefield_name(obj: &mut GameObject) {
+    if obj.face_down {
+        return;
+    }
+    // CR 707.9b: a Layer-1 name EXCEPTION is the copy's final name —
+    // CR 709.5 removes locked HALVES' names, never a separate exception.
+    if obj.layer1_name_origin == Some(crate::types::ability::CopiedNameOrigin::Exception) {
+        return;
+    }
+    if let Some(room_name) = crate::game::room::door_gated_battlefield_name(obj) {
+        obj.name = room_name;
     }
 }
 
@@ -8298,8 +8298,20 @@ fn derive_room_battlefield_names(state: &mut GameState, ids: &[ObjectId]) {
 /// stickered Room can have different characteristics depending on the flush
 /// path. Ability stickers ride the same existing sticker pass.
 fn finish_layer_one(state: &mut GameState, ids: &[ObjectId]) -> bool {
-    derive_room_battlefield_names(state, ids);
-    crate::game::stickers::apply_battlefield_name_and_ability_stickers(state, ids)
+    let mut has_ability_sticker = false;
+    for id in ids {
+        let Some(obj) = state.objects.get_mut(id) else {
+            continue;
+        };
+        derive_room_battlefield_name(obj);
+        has_ability_sticker |= crate::game::stickers::apply_name_and_ability_stickers(obj);
+        // Capture in this existing walk. Layer 3 rewrites the live keywords
+        // and any materialized origin values together.
+        if obj.zone == Zone::Battlefield {
+            obj.capture_characteristic_keywords();
+        }
+    }
+    has_ability_sticker
 }
 
 fn apply_layers_incremental(
@@ -8487,7 +8499,7 @@ fn apply_layers_incremental(
                 .collect();
             for keyword in granted {
                 if !obj.has_keyword(&keyword) {
-                    obj.keywords.push(keyword);
+                    obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
                 }
             }
 
@@ -13772,6 +13784,7 @@ fn grant_protection_instance(
     obj: &mut crate::game::game_object::GameObject,
     quality: crate::types::keywords::ProtectionTarget,
     effect: &ActiveContinuousEffect,
+    source: KeywordGrantSource,
     keyword_output_index: usize,
 ) {
     obj.record_protection_provenance(quality.clone(), effect.protection_rider.clone());
@@ -13779,6 +13792,7 @@ fn grant_protection_instance(
         obj,
         Keyword::Protection(quality),
         effect,
+        source,
         keyword_output_index,
     );
 }
@@ -13792,6 +13806,7 @@ fn grant_keyword_instance(
     obj: &mut crate::game::game_object::GameObject,
     resolved_keyword: Keyword,
     effect: &ActiveContinuousEffect,
+    source: KeywordGrantSource,
     keyword_output_index: usize,
 ) {
     // Shared grant policy (`Keyword::grant_policy`): Toxic-style keywords
@@ -13801,16 +13816,9 @@ fn grant_keyword_instance(
     // readers of `obj.keywords` are unchanged. `evaluate_layers` resets
     // `obj.keywords = obj.base_keywords.clone()` each pass, so this never
     // accumulates unbounded across re-evaluations.
-    super::keywords::grant_keyword_instance_into(
-        &mut obj.keywords,
-        resolved_keyword.clone(),
-        |keyword| keyword,
-        super::keywords::RedundantGrant::KeepEarlier,
-    );
-    for (companion_index, trigger) in KeywordTriggerInstaller::triggers_for(&resolved_keyword)
-        .into_iter()
-        .enumerate()
-    {
+    let triggers = KeywordTriggerInstaller::triggers_for(&resolved_keyword);
+    obj.grant_layer_keyword(resolved_keyword, source);
+    for (companion_index, trigger) in triggers.into_iter().enumerate() {
         install_trigger_candidate(
             obj,
             TriggerGrantProducerKey::KeywordCompanion {
@@ -14952,6 +14960,7 @@ fn apply_continuous_effect_filtered(
         None
     };
     let all_creature_types = state.all_creature_types.clone();
+    let copied_card_data = state.copied_card_data;
     // CR 201.5a: a granted body's by-name references bind to the granting object.
     let granter = state
         .objects
@@ -14980,6 +14989,26 @@ fn apply_continuous_effect_filtered(
         state.monarch
     } else {
         None
+    };
+    let keyword_source = if !affected_ids.is_empty()
+        && matches!(
+            modification,
+            ContinuousModification::AddKeyword { .. }
+                | ContinuousModification::AddChosenKeyword
+                | ContinuousModification::AddDynamicKeyword { .. }
+        ) {
+        if let Some(id) = effect.transient_id {
+            KeywordGrantSource::Transient(id)
+        } else {
+            state
+                .objects
+                .get(&effect.source_id)
+                .map_or(KeywordGrantSource::Unnamed, |source| {
+                    KeywordGrantSource::Object(ObjectIncarnationRef::from_object(source))
+                })
+        }
+    } else {
+        KeywordGrantSource::Unnamed
     };
 
     for &id in affected_ids {
@@ -15023,6 +15052,12 @@ fn apply_continuous_effect_filtered(
                     modification_index: effect.mod_index,
                 };
                 apply_copiable_values(obj, values, copy_effect);
+                if copied_card_data == CopiedCardData::HeldByPermanent {
+                    obj.copied_solve_condition = obj
+                        .case_state
+                        .as_ref()
+                        .and_then(|case| case.solve_condition.clone());
+                }
                 // CR 613.1a + CR 607.5: the last applied copy effect supplies this
                 // pass's characteristic abilities; a later copy overwrites it
                 // (timestamp order).
@@ -15044,7 +15079,7 @@ fn apply_continuous_effect_filtered(
             ContinuousModification::SetName { name } => {
                 obj.name = name.clone();
                 // CR 707.9b: the exception is the copy's FINAL copiable name —
-                // `derive_room_battlefield_names` must leave it alone.
+                // `derive_room_battlefield_name` must leave it alone.
                 obj.layer1_name_origin = Some(crate::types::ability::CopiedNameOrigin::Exception);
             }
             // CR 612.8 + CR 613.1c: Literal name changes from continuous
@@ -15116,6 +15151,7 @@ fn apply_continuous_effect_filtered(
                             crate::types::keywords::HexproofFilter::Color(color),
                         ),
                         effect,
+                        keyword_source,
                         0,
                     );
                 }
@@ -15133,11 +15169,12 @@ fn apply_continuous_effect_filtered(
                             obj,
                             quality.clone(),
                             effect,
+                            keyword_source,
                             keyword_output_index,
                         );
                     }
                 }
-                other => grant_keyword_instance(obj, other.clone(), effect, 0),
+                other => grant_keyword_instance(obj, other.clone(), effect, keyword_source, 0),
             },
             // CR 113.10b + CR 613.1f: remove all instances in the ability layer.
             // Generic removal keeps same-variant scope, extended to the full
@@ -15230,7 +15267,7 @@ fn apply_continuous_effect_filtered(
                     // CR 702.164b: summing keywords (Toxic) accumulate rather
                     // than dedup, mirroring the plain `AddKeyword` arm above.
                     if kw.instances_must_coexist() || !obj.keywords.contains(kw) {
-                        obj.keywords.push(kw.clone());
+                        obj.push_granted_keyword(kw.clone(), keyword_source);
                     }
                     for (companion_index, trigger) in KeywordTriggerInstaller::triggers_for(kw)
                         .into_iter()
@@ -15380,7 +15417,7 @@ fn apply_continuous_effect_filtered(
                         .iter()
                         .any(|k| std::mem::discriminant(k) == std::mem::discriminant(&keyword))
                     {
-                        obj.keywords.push(keyword.clone());
+                        obj.push_granted_keyword(keyword.clone(), keyword_source);
                     }
                     for (companion_index, trigger) in
                         KeywordTriggerInstaller::triggers_for(&keyword)
@@ -16237,6 +16274,10 @@ fn compute_copiable_values_where(
             }
             _ => {}
         }
+    }
+    // CR 708.2: face-down characteristics override all Layer-1a ability data.
+    if obj.face_down || state.copied_card_data == CopiedCardData::HeldByPermanent {
+        values.solve_condition = None;
     }
     // CR 707.2: Copies must receive synthesized keyword companion triggers when
     // the copiable snapshot carries the keyword but omits its dies trigger.
@@ -28410,6 +28451,7 @@ mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: String::new(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
         let mut effects = vec![];
@@ -28448,6 +28490,7 @@ mod tests {
                 granting_object: None,
                 duration_event_source: None,
                 source_name: String::new(),
+                public_source_name: Default::default(),
                 bound_actor: None,
             });
         let mut effects = vec![];
@@ -28498,6 +28541,7 @@ mod tests {
                     granting_object: None,
                     duration_event_source: None,
                     source_name: String::new(),
+                    public_source_name: Default::default(),
                     bound_actor: None,
                 });
         }
@@ -36023,6 +36067,7 @@ mod tests {
             static_definitions: Default::default(),
             room_halves: None,
             prepare_face: None,
+            solve_condition: None,
             name_origin: Default::default(),
         };
         let _ = state
@@ -39282,6 +39327,7 @@ mod tests {
                     static_definitions: Arc::new(Vec::new()),
                     room_halves: None,
                     prepare_face: None,
+                    solve_condition: None,
                     name_origin: Default::default(),
                 }),
                 display: Default::default(),

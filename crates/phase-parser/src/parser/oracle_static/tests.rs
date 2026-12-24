@@ -2992,6 +2992,47 @@ fn untap_each_during_each_other_untap_step_prop_room_and_ivorytusk() {
     }
 }
 
+/// The "untap all" subject may be a union of types (Prophet of Kruphix) or of
+/// colors (Murkfiend Liege). The static's subject is then that union, with every
+/// member controlled by "you".
+#[test]
+fn untap_union_subject_during_each_other_untap_step_prophet_and_murkfiend() {
+    let yours = |filter: TypedFilter| TargetFilter::Typed(filter.controller(ControllerRef::You));
+    let colored =
+        |color| yours(TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]));
+    for (printed, filters) in [
+        (
+            "Untap all creatures and lands you control during each other player's untap step.",
+            vec![yours(TypedFilter::creature()), yours(TypedFilter::land())],
+        ),
+        (
+            "Untap all green and/or blue creatures you control during each other player's untap step.",
+            vec![colored(ManaColor::Green), colored(ManaColor::Blue)],
+        ),
+    ] {
+        let affected = Some(TargetFilter::Or { filters });
+        for line in [printed.to_string(), printed.replace('\'', "\u{2019}")] {
+            let def = parse_static_line(&line).unwrap_or_else(|| panic!("static def for {line:?}"));
+            assert_eq!(
+                def.mode,
+                StaticMode::UntapsDuringEachOtherPlayersUntapStep,
+                "{line}"
+            );
+            assert_eq!(def.affected, affected, "{line}");
+            assert_eq!(def.condition, None, "{line}");
+        }
+    }
+
+    // No printed card has this line (nearest: Horizon Boughs, "All permanents
+    // untap during each player's untap step."). The same union, not yours.
+    let theirs = "Untap all creatures and lands your opponents control during each other player's untap step.";
+    assert!(
+        parse_static_line(theirs)
+            .is_none_or(|def| def.mode != StaticMode::UntapsDuringEachOtherPlayersUntapStep),
+        "{theirs}"
+    );
+}
+
 /// CR 502.3 + CR 611.3a: Quest for Renewal — the inverted "As long as
 /// <condition>, untap all creatures you control during each other player's
 /// untap step" static. The comma-split rewrite formerly fell through to an
@@ -3054,6 +3095,8 @@ fn untap_step_owner_scope_is_typed_per_possessive() {
         "Untap all permanents you control during each opponent's untap step.",
         "Untap all permanents you control during each opponent\u{2019}s untap step.",
         "Untap each creature you control during each opponent's untap step.",
+        // No printed card pairs a union with this owner (nearest: I Know All, I See All).
+        "Untap all creatures and lands you control during each opponent's untap step.",
         "Untap this artifact during each opponent's untap step.",
     ] {
         let def = parse_static_line(line).unwrap_or_else(|| panic!("static def for {line:?}"));
@@ -30954,7 +30997,7 @@ fn static_each_instant_and_sorcery_spell_you_cast_has_casualty() {
 
 #[test]
 fn static_creature_cards_not_on_battlefield_have_flash() {
-    // Teferi, Mage of Zhalfir: "Creature cards you own that aren't on the battlefield have flash."
+    // Teferi, Mage of Zhalfir and Teferi, Druid of Argoth.
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
             .unwrap();
@@ -31117,43 +31160,39 @@ fn single_subject_additive_land_type_static_not_hijacked_by_compound_conjunct_br
     );
 }
 
-// CR 109.5 + CR 702.8a: Teferi, Mage of Zhalfir's flash grant covers cards you
-// own in every zone other than the battlefield, the library (#10242) included.
-// Runtime coverage: `tests/integration/dune_chanter_deserts.rs`.
+// SHAPE. CR 108.2 + CR 108.3 + CR 400.1: Teferi, Mage of Zhalfir's grant covers cards its
+// controller owns in every zone but the battlefield, whoever casts them.
 #[test]
-fn teferi_flash_grant_covers_owned_cards_in_every_off_battlefield_zone() {
-    use crate::types::zones::Zone;
-
+fn owned_off_battlefield_flash_grant_covers_every_zone_but_the_battlefield() {
     let def =
         parse_static_line("Creature cards you own that aren't on the battlefield have flash.")
-            .expect("Teferi's flash grant must parse");
-    match &def.affected {
-        Some(TargetFilter::Typed(tf)) => {
-            assert!(tf.type_filters.contains(&TypeFilter::Creature));
-            // CR 109.5: ownership scopes the grant, whoever casts the card.
-            assert_eq!(tf.controller, None);
-            assert_eq!(
-                tf.properties,
-                vec![
-                    FilterProp::Owned {
-                        controller: ControllerRef::You,
-                    },
-                    FilterProp::InAnyZone {
-                        zones: vec![
-                            Zone::Library,
-                            Zone::Hand,
-                            Zone::Graveyard,
-                            Zone::Stack,
-                            Zone::Exile,
-                            Zone::Command,
-                        ],
-                    },
+            .expect("Teferi's flash grant parses");
+    let Some(TargetFilter::Typed(tf)) = &def.affected else {
+        panic!("expected a typed filter, got {:?}", def.affected)
+    };
+    assert_eq!(tf.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(tf.controller, None);
+    assert_eq!(
+        tf.properties,
+        vec![
+            FilterProp::Owned {
+                controller: ControllerRef::You,
+            },
+            FilterProp::RepresentedByCard,
+            FilterProp::InAnyZone {
+                zones: vec![
+                    Zone::Library,
+                    Zone::Hand,
+                    Zone::Graveyard,
+                    Zone::Stack,
+                    Zone::Exile,
+                    Zone::Command,
                 ],
-                "must be scoped to cards you own in every off-battlefield zone"
-            );
-        }
-        other => panic!("Expected Some(Typed filter), got {other:?}"),
-    }
+            },
+        ]
+    );
+    // CR 113.6: the static functions while Teferi is on the battlefield.
+    assert_eq!(def.active_zones, vec![Zone::Battlefield]);
 }
 
 // `parse_owned_off_battlefield_subject_filter` must be all-consuming: it is
@@ -31176,6 +31215,14 @@ fn owned_off_battlefield_subject_filter_declines_trailing_garbage() {
         )
         .is_none(),
         "leading noise before the type phrase must not be silently dropped either"
+    );
+    // Synthetic; nearest printed card Teferi, Mage of Zhalfir.
+    assert!(
+        parse_owned_off_battlefield_subject_filter(
+            "Instant and sorcery cards you own that aren't on the battlefield"
+        )
+        .is_none(),
+        "a type phrase that isn't one typed filter must not lose the owner and the zones"
     );
     assert!(
         parse_owned_off_battlefield_subject_filter(
@@ -46482,6 +46529,152 @@ fn static_gaeas_liege_full_oracle_dispatch() {
         parsed.parse_warnings.is_empty(),
         "{:?}",
         parsed.parse_warnings
+    );
+}
+
+// SHAPE: CR 303.4m + CR 113.10: all the grants on the enchanted permanent
+// belong to its one continuous effect, separate from the Aura's other text.
+#[test]
+fn enchanted_inline_animation_grants() {
+    use crate::types::card_type::SubtypeSet;
+    use crate::types::replacements::ReplacementEvent;
+    use ContinuousModification as Modification;
+
+    let parse = |name, text| {
+        crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &["Enchant".into()],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        )
+    };
+    enum Rider {
+        None,
+        Dies,
+        Destroy,
+    }
+    for (name, text, (power, toughness), color, subtype, grants, rider) in [
+        (
+            "Awaken the Ancient",
+            "Enchant Mountain\nEnchanted Mountain is a 7/7 red Giant creature with haste. It's still a land.",
+            (7, 7), Some(ManaColor::Red), "Giant", vec![Keyword::Haste], Rider::None,
+        ),
+        (
+            "Crackling Emergence",
+            "Enchant land you control\nEnchanted land is a 3/3 red Spirit creature with haste. It's still a land.\nIf enchanted land would be destroyed, instead sacrifice this Aura and that land gains indestructible until end of turn.",
+            (3, 3), Some(ManaColor::Red), "Spirit", vec![Keyword::Haste], Rider::Destroy,
+        ),
+        (
+            "Crusher Zendikon",
+            "Enchant land\nEnchanted land is a 4/2 red Beast creature with trample. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (4, 2), Some(ManaColor::Red), "Beast", vec![Keyword::Trample], Rider::Dies,
+        ),
+        (
+            "Guardian Zendikon",
+            "Enchant land\nEnchanted land is a 2/6 white Wall creature with defender. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (2, 6), Some(ManaColor::White), "Wall", vec![Keyword::Defender], Rider::Dies,
+        ),
+        (
+            "Harmonious Emergence",
+            "Enchant land you control\nEnchanted land is a 4/5 green Spirit creature with vigilance and haste. It's still a land.\nIf enchanted land would be destroyed, instead sacrifice this Aura and that land gains indestructible until end of turn.",
+            (4, 5), Some(ManaColor::Green), "Spirit", vec![Keyword::Vigilance, Keyword::Haste], Rider::Destroy,
+        ),
+        (
+            "Nissa's Zendikon",
+            "Enchant land\nEnchanted land is a 4/4 Elemental creature with reach and haste. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (4, 4), None, "Elemental", vec![Keyword::Reach, Keyword::Haste], Rider::Dies,
+        ),
+        (
+            "Wind Zendikon",
+            "Enchant land\nEnchanted land is a 2/2 blue Elemental creature with flying. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (2, 2), Some(ManaColor::Blue), "Elemental", vec![Keyword::Flying], Rider::Dies,
+        ),
+        (
+            "Corrupted Zendikon",
+            "Enchant land\nEnchanted land is a 3/3 black Ooze creature. It's still a land.\nWhen enchanted land dies, return that card to its owner's hand.",
+            (3, 3), Some(ManaColor::Black), "Ooze", vec![], Rider::Dies,
+        ),
+    ] {
+        let parsed = parse(name, text);
+        let [animation] = parsed.statics.as_slice() else {
+            panic!("{name}: expected one animation, got {parsed:?}");
+        };
+        // CR 702.5a: only the Enchant restriction carries "you control".
+        let subject = match rider {
+            Rider::None => TypedFilter::new(TypeFilter::Subtype("Mountain".into())),
+            Rider::Dies | Rider::Destroy => TypedFilter::new(TypeFilter::Land),
+        };
+        let enchant = match rider {
+            Rider::Destroy => subject.clone().controller(ControllerRef::You),
+            Rider::None | Rider::Dies => subject.clone(),
+        };
+        assert_eq!(parsed.extracted_keywords, [Keyword::Enchant(TargetFilter::Typed(enchant))], "{name}");
+        assert_eq!(animation.mode, StaticMode::Continuous, "{name}");
+        assert_eq!(animation.affected, Some(TargetFilter::Typed(subject.properties(vec![FilterProp::EnchantedBy]))), "{name}");
+
+        // CR 205.1b: "still a land" retains all types and subtypes.
+        let mut expected = vec![
+            Modification::AddType { core_type: CoreType::Creature },
+            Modification::AddType { core_type: CoreType::Land },
+        ];
+        // CR 105.3 + CR 613.4b: set only stated colors and set both base stats.
+        if let Some(color) = color {
+            expected.push(Modification::SetColor { colors: vec![color] });
+        }
+        expected.push(Modification::SetPower { value: power });
+        expected.push(Modification::SetToughness { value: toughness });
+        expected.extend(grants.into_iter().map(|keyword| Modification::AddKeyword { keyword }));
+        expected.push(Modification::AddSubtype { subtype: subtype.into() });
+        assert_eq!(animation.modifications, expected, "{name}");
+
+        // CR 700.4 + CR 614.1a: death triggers and destruction replacements
+        // must remain separate from the continuous effect.
+        assert_eq!(parsed.triggers.len(), usize::from(matches!(rider, Rider::Dies)), "{name}");
+        assert_eq!(parsed.replacements.len(), usize::from(matches!(rider, Rider::Destroy)), "{name}");
+        match rider {
+            Rider::None => {}
+            Rider::Dies => {
+                let trigger = &parsed.triggers[0];
+                assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+                assert_eq!(trigger.valid_card, Some(TargetFilter::AttachedTo));
+                assert_eq!(trigger.origin, Some(Zone::Battlefield));
+                assert_eq!(trigger.destination, Some(Zone::Graveyard));
+            }
+            Rider::Destroy => {
+                let replacement = &parsed.replacements[0];
+                assert_eq!(replacement.event, ReplacementEvent::Destroy);
+                assert_eq!(replacement.valid_card, Some(TargetFilter::AttachedTo));
+            }
+        }
+    }
+
+    // CR 205.1a + CR 113.10: the trailing base-P/T form can replace
+    // types and abilities, with the new subtype and keyword surviving.
+    let mutation = parse(
+        "Darksteel Mutation",
+        "Enchant creature\nEnchanted creature is an Insect artifact creature with base power and toughness 0/1 and has indestructible, and it loses all other abilities, card types, and creature types.",
+    );
+    assert_eq!(mutation.statics.len(), 1);
+    assert_eq!(
+        mutation.statics[0].modifications,
+        [
+            Modification::SetCardTypes {
+                core_types: vec![CoreType::Artifact, CoreType::Creature]
+            },
+            Modification::SetPower { value: 0 },
+            Modification::SetToughness { value: 1 },
+            Modification::RemoveAllAbilities,
+            Modification::RemoveAllSubtypes {
+                set: SubtypeSet::Creature
+            },
+            Modification::AddKeyword {
+                keyword: Keyword::Indestructible
+            },
+            Modification::AddSubtype {
+                subtype: "Insect".into()
+            },
+        ]
     );
 }
 

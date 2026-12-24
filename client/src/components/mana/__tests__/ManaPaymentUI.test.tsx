@@ -5,8 +5,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { ManaPaymentUI, ManaSourceSelectionUI } from "../ManaPaymentUI";
 import { useGameStore } from "../../../stores/gameStore";
+import type { GameAction, GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
 import deGame from "../../../i18n/locales/de/game.json";
-import type { GameObject, GameState, ManaSourceSelection } from "../../../adapter/types";
 import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -19,10 +19,16 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
-const cancelDispatch = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
+const dispatchActionRun = vi.hoisted(() => vi.fn((_next: () => GameAction | undefined) => Promise.resolve()));
+
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
+  dispatchActionRun,
+}));
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => cancelDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 function createGameState(overrides: Partial<GameState> = {}): GameState {
@@ -66,7 +72,8 @@ function spellStackEntry(objectId: number) {
 describe("ManaPaymentUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
-    cancelDispatch.mockClear();
+    dispatch.mockClear();
+    dispatchActionRun.mockClear();
   });
 
   afterEach(() => {
@@ -74,14 +81,12 @@ describe("ManaPaymentUI", () => {
   });
 
   it("renders cancel during mana payment when no top-stack spell cost can be inferred", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState();
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -92,12 +97,10 @@ describe("ManaPaymentUI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   it("renders the mana ability payment window without a Pay button and cancels it", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       waiting_for: {
         type: "ManaAbilityManaPayment",
@@ -109,7 +112,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }],
       });
     });
@@ -119,8 +121,7 @@ describe("ManaPaymentUI", () => {
     expect(screen.getByText("Payment is still pending. Tap permanents or cancel this action.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pay" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   // CR 601.2g + CR 605.3a: a manual Rakdos Signet ("{1}, {T}: Add {B}{R}.")
@@ -177,14 +178,12 @@ describe("ManaPaymentUI", () => {
   }
 
   it("renders a manual mana ability's own cost and source from the engine view", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = manualSignetWindowState();
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -199,14 +198,12 @@ describe("ManaPaymentUI", () => {
   });
 
   it("pins a pool unit and confirms a manual mana ability's payment", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = manualSignetWindowState();
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -220,8 +217,61 @@ describe("ManaPaymentUI", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "PassPriority" });
   });
 
+  function show(gameState: GameState) {
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
+      });
+    });
+  }
+
+  /** The state with one more mana source on the battlefield, whose colorless units are the whole pool. */
+  function withColorlessPool(state: GameState, name: string, coreType: string, pipIds: number[]): GameState {
+    const source = buildGameObjectWithCoreTypes([coreType], { id: 23, card_id: 23, name, zone: "Battlefield" });
+    return {
+      ...state,
+      objects: { ...state.objects, 23: source },
+      players: buildPlayers([
+        { id: 0, mana_pool: { mana: pipIds.map((pip_id) => ({ color: "Colorless", source_id: 23, pip_id, snow: false, restrictions: [] })) } },
+        1,
+      ]),
+    };
+  }
+
+  it("leaves out of a waiting fill the mana that an undone tap took back", () => {
+    const withPool = (pipIds: number[]) =>
+      withColorlessPool(createGameState({ pending_cast: buildPendingCast({ object_id: 300 }) }), "Wastes", "Land", pipIds);
+    show(withPool([41, 42]));
+    render(<ManaPaymentUI />);
+    fireEvent.click(screen.getByRole("button", { name: /Wastes/ }), { shiftKey: true });
+    const next = dispatchActionRun.mock.calls[0][0];
+
+    show(withPool([42]));
+
+    expect(next()).toEqual({ type: "SpendPoolMana", data: { pip_id: 42 } });
+    expect(next()).toBeUndefined();
+  });
+
+  it("reads a waiting fill's pins from the mana ability's own payment, not the outer spell's", () => {
+    const withPins = (own: number[]) => {
+      const state = withColorlessPool(manualSignetWindowState(own), "Sol Ring", "Artifact", [31, 32]);
+      return { ...state, pending_cast: buildPendingCast({ ...state.pending_cast, object_id: 300, pinned_pool_units: [32] }) };
+    };
+    show(withPins([]));
+    render(<ManaPaymentUI />);
+    fireEvent.click(screen.getByRole("button", { name: /Sol Ring/ }), { shiftKey: true });
+    const next = dispatchActionRun.mock.calls[0][0];
+
+    // The reply to an earlier click on the same chip arrives first.
+    show(withPins([31]));
+
+    expect(next()).toEqual({ type: "SpendPoolMana", data: { pip_id: 32 } });
+    expect(next()).toBeUndefined();
+  });
+
   it("shows the convoke payment hint during convoke mana payment", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       300,
       "Venerated Loxodon",
@@ -240,7 +290,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -254,7 +303,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("shows the delve payment hint during delve mana payment", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       301,
       "Dig Through Time",
@@ -272,7 +320,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -314,7 +361,6 @@ describe("ManaPaymentUI", () => {
   // CR 107.4f + CR 601.2f: When the engine reports PhyrexianPayment, clicking Pay
   // dispatches SubmitPhyrexianChoices with one choice per shard (default: PayMana).
   it("dispatches SubmitPhyrexianChoices with defaults for PhyrexianPayment", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       100,
       "Gitaxian Probe",
@@ -344,7 +390,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [
           { type: "CancelCast" },
           {
@@ -365,7 +410,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("hides Cancel for a committed Solphim PhyrexianPayment activation while keeping Pay", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const solphim = buildGameObjectWithCoreTypes(["Creature"], {
       id: 101,
       card_id: 101,
@@ -435,7 +479,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [
           {
             type: "SubmitPhyrexianChoices",
@@ -468,14 +511,12 @@ describe("ManaPaymentUI", () => {
   });
 
   it("hides Cancel for a committed ManaPayment while keeping Pay", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({ allows_cancel_cast: false });
 
     act(() => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "PassPriority" }],
       });
     });
@@ -487,7 +528,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("hides Cancel for a ManaAbilityManaPayment with allows_cancel_cast false while keeping Pay", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = {
       ...manualSignetWindowState(),
       allows_cancel_cast: false,
@@ -497,7 +537,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "PassPriority" }],
       });
     });
@@ -509,7 +548,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("shows Cancel for a ManaAbilityManaPayment with allows_cancel_cast true while keeping Pay", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = {
       ...manualSignetWindowState(),
       allows_cancel_cast: true,
@@ -519,7 +557,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -528,12 +565,10 @@ describe("ManaPaymentUI", () => {
 
     expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   it("hides Cancel for an automatic ManaAbilityManaPayment with allows_cancel_cast false", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       allows_cancel_cast: false,
       waiting_for: {
@@ -546,7 +581,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [],
       });
     });
@@ -557,7 +591,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("shows Cancel for an automatic ManaAbilityManaPayment with allows_cancel_cast true", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       allows_cancel_cast: true,
       waiting_for: {
@@ -570,7 +603,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }],
       });
     });
@@ -578,8 +610,7 @@ describe("ManaPaymentUI", () => {
     render(<ManaPaymentUI />);
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   // Issue #457 — CR 601.2f: ManaPaymentUI must display the engine-resolved
@@ -587,7 +618,6 @@ describe("ManaPaymentUI", () => {
   // Call the Coppercoats is a Strive spell; with multiple target opponents the
   // engine inflates {2}{W} to {4}{W}{W}{W}. The panel must show the inflated total.
   it("displays the Strive-inflated pending_cast cost, not the printed mana_cost", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       400,
       "Call the Coppercoats",
@@ -607,7 +637,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -625,7 +654,6 @@ describe("ManaPaymentUI", () => {
   // Regression guard — no Strive, no statics: pending_cast.cost equals the
   // printed mana_cost, so the panel renders the unchanged base cost.
   it("renders the base cost when pending_cast.cost equals the printed mana_cost", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       500,
       "Plain Spell",
@@ -644,7 +672,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -656,7 +683,6 @@ describe("ManaPaymentUI", () => {
   });
 
   it("displays activated-ability mana cost from pending_cast.activation_cost when present", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const sourceObj = buildGameObjectWithCoreTypes(["Artifact"], {
       id: 700,
       name: "The Reality Chip",
@@ -684,7 +710,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -726,7 +751,6 @@ describe("ManaPaymentUI", () => {
 
   // pending_cast absent — fall back to the stack spell object's mana_cost.
   it("falls back to the stack spell object mana_cost when pending_cast is absent", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       600,
       "Fallback Spell",
@@ -741,7 +765,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
       });
     });
@@ -754,7 +777,6 @@ describe("ManaPaymentUI", () => {
 
   // CR 107.4f: With PayLife toggled on a ManaOrLife shard, dispatch carries PayLife.
   it("dispatches PayLife when the shard toggle is flipped", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const spellObj = stackSpellObject(
       200,
       "Dismember",
@@ -798,7 +820,6 @@ describe("ManaPaymentUI", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        dispatch,
         legalActions: [],
       });
     });
@@ -833,7 +854,7 @@ describe("ManaPaymentUI", () => {
 describe("ManaSourceSelectionUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
-    cancelDispatch.mockClear();
+    dispatch.mockClear();
   });
 
   afterEach(() => {
@@ -856,10 +877,8 @@ describe("ManaSourceSelectionUI", () => {
     return setGameStoreForTest({ gameState });
   }
 
-  function lastActivateSelection(
-    dispatch: ReturnType<typeof setGameStoreForTest>["dispatch"],
-  ): ManaSourceSelection {
-    const calls = vi.mocked(dispatch).mock.calls;
+  function lastActivateSelection(): ManaSourceSelection {
+    const calls = dispatch.mock.calls;
     const action = calls[calls.length - 1]?.[0];
     expect(action?.type).toBe("ActivateManaSource");
     if (action?.type !== "ActivateManaSource") {
@@ -876,7 +895,7 @@ describe("ManaSourceSelectionUI", () => {
       .withId(91)
       .build();
     const option = manaSourceOptionFactory.forSource(91).concrete("Black").build();
-    const { dispatch } = seedManaSourceSelection([option], { objects: [source] });
+    seedManaSourceSelection([option], { objects: [source] });
 
     render(<ManaSourceSelectionUI />);
 
@@ -887,7 +906,7 @@ describe("ManaSourceSelectionUI", () => {
       type: "ActivateManaSource",
       data: { selection: option },
     });
-    expect(lastActivateSelection(dispatch)).toBe(option);
+    expect(lastActivateSelection()).toBe(option);
 
     fireEvent.click(screen.getByRole("button", { name: /back to mana payment/i }));
     expect(dispatch).toHaveBeenCalledWith({ type: "BackToManaPayment" });
@@ -996,13 +1015,13 @@ describe("ManaSourceSelectionUI", () => {
   it("Lotus Petal shows one nominal mana and dispatches the exact option", () => {
     const source = gameObjectFactory.artifact().onBattlefield().named("Lotus Petal").withId(96).build();
     const option = manaSourceOptionFactory.forSource(96).deferred(1).build();
-    const { dispatch } = seedManaSourceSelection([option], { objects: [source] });
+    seedManaSourceSelection([option], { objects: [source] });
 
     render(<ManaSourceSelectionUI />);
 
     expect(screen.getByText("Base output: 1 mana")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /lotus petal/i }));
-    expect(lastActivateSelection(dispatch)).toBe(option);
+    expect(lastActivateSelection()).toBe(option);
   });
 
   it("two identically named Petals dispatch the selected incarnation", () => {
@@ -1010,7 +1029,7 @@ describe("ManaSourceSelectionUI", () => {
     const secondSource = gameObjectFactory.artifact().onBattlefield().named("Lotus Petal").withId(102).build();
     const first = manaSourceOptionFactory.forSource(101, 1).deferred(1).build();
     const second = manaSourceOptionFactory.forSource(102, 2).deferred(1).build();
-    const { dispatch } = seedManaSourceSelection([first, second], {
+    seedManaSourceSelection([first, second], {
       objects: [firstSource, secondSource],
     });
 
@@ -1020,7 +1039,7 @@ describe("ManaSourceSelectionUI", () => {
     expect(buttons).toHaveLength(2);
     expect(screen.getAllByText("Base output: 1 mana")).toHaveLength(2);
     fireEvent.click(buttons[1]);
-    expect(lastActivateSelection(dispatch)).toBe(second);
+    expect(lastActivateSelection()).toBe(second);
   });
 
   it("two abilities on one source dispatch the matching engine-issued option", () => {
@@ -1040,7 +1059,7 @@ describe("ManaSourceSelectionUI", () => {
       .abilityIndex(1)
       .concrete("Blue")
       .build();
-    const { dispatch } = seedManaSourceSelection([white, blue], {
+    seedManaSourceSelection([white, blue], {
       objects: [source],
     });
 
@@ -1054,14 +1073,14 @@ describe("ManaSourceSelectionUI", () => {
       type: "ActivateManaSource",
       data: { selection: white },
     });
-    expect(lastActivateSelection(dispatch)).toBe(white);
+    expect(lastActivateSelection()).toBe(white);
 
     fireEvent.click(buttons[1]);
     expect(dispatch).toHaveBeenCalledWith({
       type: "ActivateManaSource",
       data: { selection: blue },
     });
-    expect(lastActivateSelection(dispatch)).toBe(blue);
+    expect(lastActivateSelection()).toBe(blue);
   });
 
   it("T8/seat-gate: the prompt renders only for the seat the engine addressed", () => {

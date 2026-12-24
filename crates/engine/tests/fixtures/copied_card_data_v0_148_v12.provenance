@@ -1,0 +1,418 @@
+Frozen recordings for PR #12361 (replay format version 12), written by the released v0.148.0.
+Never regenerate them with a newer engine: they are what v0.148.0 wrote, byte for byte.
+
+In v0.148.0 a copied ability used the spellbook and "To solve" condition of the permanent that had
+it. The copied Key (Sculpting Steel) drafts nothing and only discards; the copied Case (Copy
+Enchantment) is never solved. The printed Key and Case are controls. In the "second game" recording
+P1 concedes the first game of a best of three.
+
+Generating tag and commit: v0.148.0, 7b2e7baa436d05a26ec6136357613f8d4aea9784
+Toolchain: the tag's rust-toolchain, nightly-2026-11-19
+Writer: ReplayLog::push_action after every action that apply() accepted, serialized with
+  serde_json::to_string. Public actions only; the start state is reconstruct_initial_state of the
+  header, as in ReplayPlayer::load. Card data: v0.148.0's integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/tests/integration/zz_copied_card_data_v148_recordings.rs and a matching `mod` line in
+shard_5.rs:
+
+  CARGO_INCREMENTAL=0 FIXTURE_DIR=<out> cargo test --locked -p phase-engine --test integration_5 \
+    generate_copied_card_data_v148_recordings -- --nocapture
+
+copied_key_v0_148_v12.json
+  14083 bytes, SHA-256 566a026c07f936e4fba2aee9bf25acfdd077d01a6e5efb86b0fc970e6de149fa
+  seed 0, 200 actions
+  GEN self-check seek(200) == live final state: true
+  GEN final: turn=13 phase=PreCombatMain hand=["Island", "Doom Blade", "Island"] battlefield=["Island", "Island", "Island", "Island", "Key to the Archive", "Island", "Island", "Island", "Key to the Archive"] graveyard=["Island", "Island"] library=47 stack=0
+
+copied_case_v0_148_v12.json
+  19801 bytes, SHA-256 08152f68ab5c45488db7e6a337dd69f0b30f44dce7f353a974d944cceaaca302
+  seed 0, 282 actions
+  GEN self-check seek(282) == live final state: true
+  GEN final: turn=15 phase=PreCombatMain hand=["Copy Enchantment", "Copy Enchantment", "Ornithopter"] battlefield=["Island", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Mountain", "Mountain", "Case of the Crimson Pulse (solved)", "Ornithopter", "Ornithopter", "Island", "Case of the Crimson Pulse", "Ornithopter", "Ornithopter", "Mountain", "Ornithopter", "Ornithopter"] graveyard=["Island", "Island", "Island", "Case of the Crimson Pulse", "Case of the Crimson Pulse", "Case of the Crimson Pulse", "Mountain", "Ornithopter", "Mountain", "Ornithopter"] library=28 stack=0
+
+printed_key_v0_148_v12.json
+  8268 bytes, SHA-256 95ec1bcdbdbf9683108901dfac615e0e270e71d707451e03da9cb3b23afad0c8
+  seed 0, 102 actions
+  GEN self-check seek(102) == live final state: true
+  GEN final: turn=7 phase=PreCombatMain hand=["Island", "Island", "Island", "Island", "Doom Blade"] battlefield=["Island", "Island", "Island", "Island", "Key to the Archive"] graveyard=["Island"] library=50 stack=0
+
+printed_case_v0_148_v12.json
+  26687 bytes, SHA-256 04a6a5cd472c21a09567be85ab694ed2746f3b35cdf2b47903012ecbe08e37a1
+  seed 0, 400 actions
+  GEN self-check seek(400) == live final state: true
+  GEN final: turn=23 phase=PreCombatMain hand=["Mountain", "Ornithopter", "Case of the Crimson Pulse"] battlefield=["Mountain", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Mountain", "Ornithopter", "Ornithopter", "Mountain", "Case of the Crimson Pulse (solved)", "Mountain", "Ornithopter", "Ornithopter", "Ornithopter", "Ornithopter", "Mountain", "Ornithopter", "Ornithopter"] graveyard=["Mountain", "Mountain", "Mountain", "Case of the Crimson Pulse", "Case of the Crimson Pulse", "Case of the Crimson Pulse"] library=30 stack=0
+
+copied_key_second_game_v0_148_v12.json
+  11993 bytes, SHA-256 7510cd213cebacd1d4e40127eb378fac35b1e89594b91c50255b50fc58f4c63a
+  seed 0, 159 actions
+  GEN self-check seek(159) == live final state: true
+  GEN final: turn=10 phase=PreCombatMain hand=["Island", "Key to the Archive", "Island", "Claim the Firstborn"] battlefield=["Island", "Island", "Island", "Island", "Key to the Archive", "Island", "Key to the Archive"] graveyard=["Sculpting Steel", "Key to the Archive"] library=48 stack=0
+
+Generator:
+
+//! Scratch generator for the v0.148.0 recordings of copies that use another card's data.
+
+use std::sync::Arc;
+
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::database::ComboTable;
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
+use engine::game::engine::apply;
+use engine::game::replay::{reconstruct_initial_state, ReplayPlayer};
+use engine::types::actions::{GameAction, MulliganChoice};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::match_config::{DeckCardCount, MatchConfig, MatchType};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::replay::{ReplayHeader, ReplayLog};
+
+const P0: PlayerId = PlayerId(0);
+
+struct Game {
+    file: &'static str,
+    deck: &'static [(&'static str, usize)],
+    /// Cast whenever legal, in this order.
+    casts: &'static [&'static str],
+    copy: &'static str,
+    original: &'static str,
+    done: fn(&GameState, u32) -> bool,
+    /// Best of three: P1 concedes the first game, and the second is the one that counts.
+    second_game: bool,
+}
+
+fn named<'a>(state: &'a GameState, name: &'a str) -> impl Iterator<Item = bool> + 'a {
+    state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(move |o| o.controller == P0 && o.name == name)
+        .map(|o| o.base_name != o.name)
+}
+
+fn has_both(state: &GameState, name: &str) -> bool {
+    named(state, name).any(|copy| copy) && named(state, name).any(|copy| !copy)
+}
+
+fn key_done(state: &GameState, _: u32) -> bool {
+    has_both(state, "Key to the Archive") && state.stack.is_empty()
+}
+
+/// Two turns after both Cases are on the battlefield with a hand emptied at an end step.
+fn case_done(state: &GameState, solved_turn: u32) -> bool {
+    solved_turn > 0
+        && state.turn_number == solved_turn + 2
+        && state.phase == Phase::PreCombatMain
+        && state.stack.is_empty()
+}
+
+const GAMES: [Game; 5] = [
+    Game {
+        file: "copied_key_v0_148_v12.json",
+        deck: &[
+            ("Key to the Archive", 8),
+            ("Sculpting Steel", 8),
+            ("Island", 44),
+        ],
+        casts: &["Key to the Archive", "Sculpting Steel"],
+        copy: "Sculpting Steel",
+        original: "Key to the Archive",
+        done: key_done,
+        second_game: false,
+    },
+    Game {
+        file: "copied_case_v0_148_v12.json",
+        deck: &[
+            ("Case of the Crimson Pulse", 6),
+            ("Copy Enchantment", 6),
+            ("Island", 10),
+            ("Mountain", 10),
+            ("Ornithopter", 28),
+        ],
+        casts: &[
+            "Ornithopter",
+            "Case of the Crimson Pulse",
+            "Copy Enchantment",
+        ],
+        copy: "Copy Enchantment",
+        original: "Case of the Crimson Pulse",
+        done: case_done,
+        second_game: false,
+    },
+    Game {
+        file: "printed_key_v0_148_v12.json",
+        deck: &[("Key to the Archive", 8), ("Island", 52)],
+        casts: &["Key to the Archive"],
+        copy: "",
+        original: "Key to the Archive",
+        done: |state, _| {
+            named(state, "Key to the Archive").next().is_some() && state.stack.is_empty()
+        },
+        second_game: false,
+    },
+    Game {
+        file: "printed_case_v0_148_v12.json",
+        deck: &[
+            ("Case of the Crimson Pulse", 8),
+            ("Mountain", 20),
+            ("Ornithopter", 32),
+        ],
+        casts: &["Ornithopter", "Case of the Crimson Pulse"],
+        copy: "",
+        original: "Case of the Crimson Pulse",
+        done: case_done,
+        second_game: false,
+    },
+    Game {
+        file: "copied_key_second_game_v0_148_v12.json",
+        deck: &[
+            ("Key to the Archive", 8),
+            ("Sculpting Steel", 8),
+            ("Island", 44),
+        ],
+        casts: &["Key to the Archive", "Sculpting Steel"],
+        copy: "Sculpting Steel",
+        original: "Key to the Archive",
+        done: key_done,
+        second_game: true,
+    },
+];
+
+fn header(game: &Game, seed: u64) -> ReplayHeader {
+    let deck = game
+        .deck
+        .iter()
+        .flat_map(|(name, n)| std::iter::repeat_n(name.to_string(), *n))
+        .collect();
+    ReplayHeader {
+        accepted_registrations: None,
+        format_config: FormatConfig::historic(),
+        match_config: MatchConfig {
+            match_type: if game.second_game {
+                MatchType::Bo3
+            } else {
+                MatchType::Bo1
+            },
+            ..Default::default()
+        },
+        player_count: 2,
+        first_player: Some(0),
+        seed,
+        deck_data: Some(DeckList {
+            player: PlayerDeckList {
+                main_deck: deck,
+                ..Default::default()
+            },
+            opponent: PlayerDeckList {
+                main_deck: vec!["Island".to_string(); 60],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    }
+}
+
+fn facts(state: &GameState) -> String {
+    let names = |ids: Vec<engine::types::identifiers::ObjectId>| {
+        ids.iter()
+            .map(|id| {
+                let o = &state.objects[id];
+                format!(
+                    "{}{}",
+                    o.name,
+                    if o.case_state.as_ref().is_some_and(|c| c.is_solved) {
+                        " (solved)"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    format!(
+        "turn={} phase={:?} hand={:?} battlefield={:?} graveyard={:?} library={} stack={}",
+        state.turn_number,
+        state.phase,
+        names(state.players[0].hand.iter().copied().collect()),
+        names(
+            state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| state.objects[id].controller == P0)
+                .collect()
+        ),
+        names(state.players[0].graveyard.iter().copied().collect()),
+        state.players[0].library.len(),
+        state.stack.len(),
+    )
+}
+
+fn run(
+    game: &Game,
+    seed: u64,
+    db: &Arc<CardDatabase>,
+    combos: &ComboTable,
+) -> Option<(ReplayLog, GameState, Vec<String>)> {
+    let header = header(game, seed);
+    let mut live = reconstruct_initial_state(&header, Some(db), combos).expect("initial state");
+    let mut log = ReplayLog::new(header);
+    let mut trace = Vec::new();
+    let mut solved_turn = 0;
+    for _ in 0..3000 {
+        if live.turn_number > 24 || matches!(live.waiting_for, WaitingFor::GameOver { .. }) {
+            return None;
+        }
+        if solved_turn == 0
+            && live.phase == Phase::End
+            && live.active_player == P0
+            && live.players[0].hand.is_empty()
+            && (has_both(&live, game.original)
+                || (game.copy.is_empty() && named(&live, game.original).next().is_some()))
+        {
+            solved_turn = live.turn_number;
+        }
+        if matches!(live.waiting_for, WaitingFor::Priority { player: P0 })
+            && (game.done)(&live, solved_turn)
+        {
+            return Some((log, live, trace));
+        }
+        let state = &live;
+        let (actor, action) = match state.waiting_for.clone() {
+            _ if game.second_game && log.actions.is_empty() => (
+                PlayerId(1),
+                GameAction::Concede {
+                    player_id: PlayerId(1),
+                },
+            ),
+            WaitingFor::BetweenGamesSideboard { player, .. } => {
+                let cards = if player == P0 {
+                    game.deck
+                } else {
+                    &[("Island", 60)][..]
+                };
+                let main = cards
+                    .iter()
+                    .map(|(name, count)| DeckCardCount {
+                        name: name.to_string(),
+                        count: *count as u32,
+                    })
+                    .collect();
+                (
+                    player,
+                    GameAction::SubmitSideboard {
+                        main,
+                        sideboard: vec![],
+                    },
+                )
+            }
+            WaitingFor::BetweenGamesChoosePlayDraw { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::ChoosePlayDraw { play_first: true },
+            ),
+            WaitingFor::MulliganDecision { pending, .. } => (
+                pending[0].player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            ),
+            WaitingFor::Priority { player } => {
+                let main = matches!(state.phase, Phase::PreCombatMain)
+                    && player == state.active_player
+                    && state.stack.is_empty();
+                let legal = if main {
+                    legal_actions_full(state).0
+                } else {
+                    Vec::new()
+                };
+                let land = legal
+                    .iter()
+                    .find(|a| matches!(a, GameAction::PlayLand { .. }));
+                let cast = game.casts.iter().find_map(|name| {
+                    // The copy waits for the original.
+                    if player != P0 || (*name == game.copy && !named(state, game.original).any(|c| !c)) || (*name == game.copy && has_both(state, game.original)) || (*name == game.original && named(state, name).next().is_some()) {
+                        return None;
+                    }
+                    legal.iter().find(|a| matches!(a, GameAction::CastSpell { object_id, .. } if state.objects[object_id].name == *name))
+                });
+                (
+                    player,
+                    land.or(cast).cloned().unwrap_or(GameAction::PassPriority),
+                )
+            }
+            WaitingFor::DeclareAttackers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            ),
+            WaitingFor::DeclareBlockers { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+            ),
+            WaitingFor::ReplacementChoice { .. } => (
+                state.waiting_for.acting_player().unwrap(),
+                GameAction::ChooseReplacement { index: 0 },
+            ),
+            other => {
+                let actor = other.acting_player().unwrap();
+                let first = legal_actions_full(state)
+                    .0
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| panic!("no action for {other:?}"));
+                (actor, first)
+            }
+        };
+        let seq = log.actions.len();
+        let label = format!("{actor:?} {}", action.variant_name());
+        apply(&mut live, actor, action.clone())
+            .unwrap_or_else(|e| panic!("seq {seq}: {label} rejected: {e:?}"));
+        log.push_action(actor, action);
+        if label.contains("PassPriority") && live.stack.is_empty() {
+            continue;
+        }
+        trace.push(format!("seq {seq}: {label} -> {}", facts(&live)));
+    }
+    None
+}
+
+#[test]
+fn generate_copied_card_data_v148_recordings() {
+    let Ok(out) = std::env::var("FIXTURE_DIR") else {
+        return;
+    };
+    let db =
+        Arc::new(CardDatabase::from_integration_fixture_cached().expect("integration fixture"));
+    let combos = ComboTable::default();
+    for game in &GAMES {
+        let (seed, (log, live, trace)) = (0..300u64)
+            .find_map(|seed| Some((seed, run(game, seed, &db, &combos)?)))
+            .expect("a seed that gets there");
+        for line in &trace {
+            println!("GEN {line}");
+        }
+        println!(
+            "GEN {} seed={seed} total_actions={}",
+            game.file,
+            log.actions.len()
+        );
+        println!("GEN final: {}", facts(&live));
+        let json = serde_json::to_string(&log).unwrap();
+        assert!(json.contains("\"format_version\":12"));
+        let mut player =
+            ReplayPlayer::load(serde_json::from_str(&json).unwrap(), Some(&db), &combos)
+                .expect("load");
+        let len = player.len();
+        let end = serde_json::to_value(player.seek(len).expect("seek end")).unwrap();
+        assert!(end == serde_json::to_value(&live).unwrap());
+        println!("GEN self-check seek({len}) == live final state: true");
+        std::fs::write(std::path::Path::new(&out).join(game.file), &json).unwrap();
+        println!("GEN FIXTURE {} ({} bytes)", game.file, json.len());
+    }
+}

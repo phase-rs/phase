@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PendingTriggerSummary } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useLocalizedCardContent } from "../../hooks/useLocalizedCardContent.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -26,7 +27,7 @@ const EMPTY_TRIGGER_SUMMARIES: PendingTriggerSummary[] = [];
 export function TriggerOrderModal() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const hoverProps = useInspectHoverProps();
 
   const isOrderTriggers = waitingFor?.type === "OrderTriggers";

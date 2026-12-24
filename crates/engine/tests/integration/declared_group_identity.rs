@@ -1456,6 +1456,7 @@ fn may_draw() -> AbilityDefinition {
 fn unless_lose() -> AbilityDefinition {
     let mut payload = def(lose(dp(G)));
     payload.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },

@@ -6,7 +6,6 @@
 
 #[allow(unused_imports)]
 use super::prelude::*;
-use super::shared::off_battlefield_card_zones;
 use crate::parser::oracle_nom::error::oracle_err;
 
 /// The grammatical scope named by the continuation's spell/card subjects.
@@ -319,20 +318,10 @@ fn controlled_spell_filter(scope: ContinuationScope) -> TargetFilter {
     TargetFilter::Typed(typed)
 }
 
-/// CR 109.5 + CR 108.2 + CR 108.2b: "cards you own that aren't on the battlefield", for the
-/// given card type. "You" is the static source's controller, matched against the
-/// card's owner; `RepresentedByCard` excludes tokens and copies of cards.
+/// "cards you own that aren't on the battlefield", for the given card type. The
+/// population comes from [`super::shared::owned_off_battlefield_card_properties`].
 fn owned_card_filter(typed: TypedFilter) -> TargetFilter {
-    let typed = typed.properties(vec![
-        FilterProp::Owned {
-            controller: ControllerRef::You,
-        },
-        FilterProp::RepresentedByCard,
-        FilterProp::InAnyZone {
-            zones: off_battlefield_card_zones(),
-        },
-    ]);
-    TargetFilter::Typed(typed)
+    TargetFilter::Typed(typed.properties(super::shared::owned_off_battlefield_card_properties()))
 }
 
 fn continuation_typed_filter(scope: ContinuationScope) -> TypedFilter {

@@ -2287,7 +2287,12 @@ fn strip_reveal_top_count_gate(
 /// reveal-top is the chain's sole instruction, so the set holds only its
 /// revealed cards.
 fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
-    AbilityCondition::when_you_do_with_guard(AbilityCondition::QuantityCheck {
+    AbilityCondition::when_you_do_with_guard(revealed_set_contains(filter))
+}
+
+// CR 701.20a + CR 608.2c: test existence in the producer's disclosed set.
+fn revealed_set_contains(filter: TargetFilter) -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::FilteredTrackedSetSize {
                 filter: Box::new(filter),
@@ -2297,7 +2302,7 @@ fn reveal_top_gate_condition(filter: TargetFilter) -> AbilityCondition {
         },
         comparator: Comparator::GE,
         rhs: QuantityExpr::Fixed { value: 1 },
-    })
+    }
 }
 
 /// CR 603.12 + CR 608.2c: whether the instructions before a reveal-this-way
@@ -9629,6 +9634,7 @@ fn try_parse_unless_player_have_deal_damage(
         return None;
     }
     clause.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::AllPlayers,
     });
@@ -11342,7 +11348,7 @@ fn carry_nested_clause_history(
 /// `ParsedEffectClause` as a nested branch/sub-definition rather than as a chain link:
 /// `try_parse_unless_three_branch_choice` (×3, one per branch), `try_parse_put_counter_choice`,
 /// `try_parse_compound_subject_each`, and `subject.rs`'s
-/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_same_name_pump_clause`.
+/// `try_parse_source_and_other_restriction_clause` + `try_parse_target_and_relative_pump_clause`.
 ///
 /// The clause is destructured EXHAUSTIVELY on purpose. A field-by-field copy off a still-owned
 /// `clause` silently drops any field its author forgets, which is exactly how `unless_pay` came
@@ -11757,13 +11763,15 @@ fn rebind_controller_to_original(mut clause: ParsedEffectClause) -> ParsedEffect
     clause
 }
 
-fn all_core_type_categories() -> Vec<CoreType> {
+pub(super) fn all_core_type_categories() -> Vec<CoreType> {
+    // CR 205.2a + CR 300.1 + CR 308: All 9 standard card types in Magic.
     vec![
         CoreType::Artifact,
         CoreType::Battle,
         CoreType::Creature,
         CoreType::Enchantment,
         CoreType::Instant,
+        CoreType::Kindred,
         CoreType::Land,
         CoreType::Planeswalker,
         CoreType::Sorcery,
@@ -12764,6 +12772,45 @@ fn try_parse_for_each_target_copy_token(
         additional_modifications,
     });
     clause.multi_target = Some(MultiTargetSpec::exact(target_count));
+    Some(clause)
+}
+
+/// CR 608.2c + CR 707.2: "For each of those <noun>, create a token that's a
+/// copy of that <noun>" after an instruction that chose targets (Hate Mirage).
+/// The noun restates the chosen targets, so this is the "for each of them"
+/// distributor with its antecedent spelled out: the copy step makes one token
+/// for each target. Any other instruction keeps its own reading, because its
+/// resolver may not act once per target.
+fn try_parse_for_each_restated_target_copy_token(
+    tp: TextPair<'_>,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> Option<ParsedEffectClause> {
+    let Some(TargetFilter::Typed(chosen)) = ctx.chain_prior_chosen_target.as_ref() else {
+        return None;
+    };
+    let (nom_quantity::PopulationAnaphor::Restated(noun), body) =
+        lower::strip_for_each_population_prefix(tp.original)?
+    else {
+        return None;
+    };
+    // non-dispatch: membership in the typed filter's Vec<TypeFilter>
+    if !chosen.type_filters.contains(&noun) {
+        return None;
+    }
+    let mut body_ctx = ctx.clone();
+    let clause = parse_effect_clause_with_damage_context(&body, &mut body_ctx, damage_context);
+    if !matches!(
+        clause.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::ParentTarget,
+            source_filter: None,
+            ..
+        }
+    ) {
+        return None;
+    }
+    *ctx = body_ctx;
     Some(clause)
 }
 
@@ -14881,6 +14928,12 @@ fn parse_effect_clause_inner_with_damage_context(
         .parse(input)
     }) {
         return parse_effect_clause_with_damage_context(rest, ctx, damage_context);
+    }
+
+    // "For each of those <noun>, [token copy]" — the same distributor with the
+    // chosen targets named by their type (Hate Mirage).
+    if let Some(clause) = try_parse_for_each_restated_target_copy_token(tp, ctx, damage_context) {
+        return clause;
     }
 
     // CR 109.5 + CR 608.2c + CR 800.4g: "you and that player each <body>" —
@@ -17410,6 +17463,7 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
             destination,
             tapped,
             selection: SpellbookSelection::Draft,
+            book: None,
         }
     }
 
@@ -17495,8 +17549,8 @@ fn try_parse_spellbook_draft(tp: TextPair) -> Option<ParsedEffectClause> {
 /// [X]'s spellbook [+ destination]" and "conjure a random card from [X]'s spellbook
 /// [+ destination]". Both are the same take-one-card-from-the-spellbook operation as
 /// `draft a card from [X]'s spellbook`, so both map to `Effect::DraftFromSpellbook` — the
-/// resolver reads the spellbook list from the source object, so the printed source name in
-/// the text is irrelevant. The clause tail must be fully consumed (mirroring
+/// card data supplies the spellbook list, so the printed source name in the text is
+/// irrelevant. The clause tail must be fully consumed (mirroring
 /// `try_parse_spellbook_draft`) so an unmodeled rider falls through to `Unimplemented`
 /// rather than parsing to a subtly wrong effect.
 ///
@@ -17545,6 +17599,7 @@ fn try_parse_conjure_from_spellbook(tp: TextPair) -> Option<Effect> {
         destination,
         tapped,
         selection,
+        book: None,
     })
 }
 
@@ -28610,12 +28665,8 @@ fn try_parse_targeted_damage_fanout_inner(
     // silently widen beyond the selected target. CR 608.2c.
     let valid_relation = matches!(relation, FilterProp::SameNameAsParentTarget)
         || matches!(
-            &relation,
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color | SharedQuality::CreatureType,
-                reference: Some(reference),
-                relation: SharedQualityRelation::Shares,
-            } if matches!(reference.as_ref(), TargetFilter::ParentTarget)
+            positive_parent_quality(&relation),
+            Some(SharedQuality::Color | SharedQuality::CreatureType)
         );
     if !valid_relation {
         return None;
@@ -28654,6 +28705,20 @@ fn try_parse_targeted_damage_fanout_inner(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// CR 608.2c: "shares ... with it" must affirmatively relate the other
+/// objects to the chosen target, not the source or an unspecified object.
+fn positive_parent_quality(prop: &FilterProp) -> Option<&SharedQuality> {
+    let FilterProp::SharesQuality {
+        quality,
+        reference: Some(reference),
+        relation: SharedQualityRelation::Shares,
+    } = prop
+    else {
+        return None;
+    };
+    (reference.as_ref() == &TargetFilter::ParentTarget).then_some(quality)
 }
 
 /// CR 115.10a + CR 608.2c: in the fixed-amount targeted fan-out family the
@@ -34207,6 +34272,30 @@ fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
             !population.is_tracked_set_population() && is_broadcast_population_filter(population)
         })
         .map(|_| TrackedSetId(0))
+}
+
+/// CR 608.2c + CR 608.2d: what "the chosen number" names in the next instruction of this chain:
+/// the number the ability's controller chose in the nearest earlier number choice. `None` when
+/// there is none, when another player makes it, or when it is repeated and leaves several.
+fn chain_chosen_number_antecedent(clauses: &[ClauseIr]) -> Option<QuantityRef> {
+    let (choice, chooser) =
+        clauses
+            .iter()
+            .rev()
+            .find_map(|clause| match &clause.parsed.effect {
+                Effect::Choose {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    chooser,
+                    ..
+                } => Some((clause, chooser)),
+                _ => None,
+            })?;
+    let chosen_once_by_controller = matches!(chooser, ControllerRef::You)
+        && choice.player_scope.is_none()
+        && choice.repeat_for.is_none();
+    chosen_once_by_controller.then_some(QuantityRef::PlayerChosenNumber {
+        player: PlayerScope::Controller,
+    })
 }
 
 /// CR 608.2c + CR 611.2c: does this mass effect record, as the chain's tracked
@@ -43214,43 +43303,129 @@ fn is_free_cast_exile_instead_rider(input: &str) -> bool {
     .is_ok()
 }
 
-/// CR 707.12 + CR 707.12a + CR 118.9: "Cast [up to N of] {the copies | those
-/// exiled cards} without paying their mana costs" — the cast half of the
-/// "Copy [those cards]. You may cast … the copies" idiom (Baron Helmut Zemo's
-/// Boast). Produces `Effect::CastCopyOfCard` directly, carrying the optional
-/// "up to N" cap as `count` (CR 707.12a: the controller may cast UP TO N of the
-/// copies). The redundant `CopySpell` from the preceding "Copy …" clause is
-/// dropped by `fold_cast_copy_of_card_defs`.
+/// CR 118.9: Shared strict `all_consuming` free-cast rider tail (" [if able]
+/// without paying their/its mana cost(s)[.]"). Separated from the anaphor so
+/// Branch A and Branch B enforce their own allowed anaphors while both fail
+/// closed on any trailing unrecognized rider ("until end of turn", "this
+/// turn", etc.).
+fn parse_without_paying_mana_cost_tail(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(value(
+        (),
+        (
+            opt(tag(" if able")),
+            tag(" without paying "),
+            alt((tag("their"), tag("its"))),
+            tag(" mana cost"),
+            opt(tag("s")),
+            opt(tag(".")),
+            multispace0,
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 707.12a: Parse the optional count/quantifier prefix before "spell(s)" /
+/// "card(s)" inside a "cast <head> from among the copies without paying ..."
+/// clause. Rejects variable `X` (only concrete counts, "any number of", or
+/// bare plural).
+fn parse_from_among_cast_cap_prefix(input: &str) -> OracleResult<'_, Option<QuantityExpr>> {
+    alt((
+        value(None, tag("any number of ")),
+        map(
+            delimited(opt(tag("up to ")), nom_primitives::parse_number, tag(" ")),
+            |n| Some(QuantityExpr::Fixed { value: n as i32 }),
+        ),
+        // Bare plural head ("cast spells from among the copies ...") carries no prefix.
+        map(peek(alt((tag("spells"), tag("cards")))), |_| None),
+    ))
+    .parse(input)
+}
+
+/// CR 202.3 + CR 707.12a: Parse a concrete total-mana-value upper bound
+/// ("6 or less") for `ChooseFromZoneConstraint::TotalManaValue`. Rejects
+/// variable `X` (via `peek(parse_number)`) and non-`LE` comparators.
+fn parse_total_mv_le_only(input: &str) -> OracleResult<'_, ChooseFromZoneConstraint> {
+    map(
+        verify(
+            preceded(
+                peek(nom_primitives::parse_number),
+                search::parse_total_mana_value_comparator,
+            ),
+            |(cmp, _)| *cmp == Comparator::LE,
+        ),
+        |(comparator, value)| ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+    )
+    .parse(input)
+}
+
+/// CR 707.12 + CR 707.12a + CR 118.9: Recognize copy-cast clauses of the form:
+/// - Branch A (direct anaphor): "cast [up to N of | N of] {the copies | those
+///   exiled cards} [if able] without paying {their|its} mana cost[s][.]"
+/// - Branch B (`from among` copies only): "cast [any number of | [up to ]N]
+///   spell(s)/card(s) [with total mana value M or less] from among the copies
+///   [if able] without paying {their|its} mana cost[s][.]"
 ///
-/// Scoped to the copies-specific anaphors ("the copies" / "those exiled cards")
-/// plus the free-cast rider, so the long-standing `CopySpell + CastFromZone`
-/// fold path (the 13 existing cast-a-copy cards) is left untouched.
+/// The redundant `CopySpell` from the preceding "Copy …" clause is dropped by
+/// `fold_cast_copy_of_card_defs`. Branch B strictly requires `"the copies"` so
+/// non-copy `"from among those exiled cards"` stays on `try_parse_cast_effect`
+/// (`Effect::CastFromZone`). `"any number of "` is accepted only in Branch B
+/// (`parse_from_among_cast_cap_prefix`), not Branch A, so `ExiledBySource`
+/// copy-cast cards stay on their existing path. Both branches fail closed via
+/// `all_consuming` on any unrecognized filter, comparator, variable `X`, or
+/// trailing rider.
 fn try_parse_cast_copies_with_count(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("cast ").parse(lower).ok()?;
-    // CR 707.12a: optional "up to N of " / "N of " cap on how many copies to cast.
-    let (rest, count) = parse_cast_copies_count_prefix(rest);
-    // CR 707.12: the copies created by the preceding "Copy …" clause.
-    let (rest, _) = alt((
+
+    // Branch A (direct anaphor): optional "[up to ]N of " prefix followed by
+    // "the copies" or "those exiled cards" and the strict free-cast rider tail.
+    let (after_prefix, count) = parse_cast_copies_count_prefix(rest);
+    if let Ok((after_anaphor, _)) = alt((
         tag::<_, _, OracleError<'_>>("the copies"),
         tag("those exiled cards"),
     ))
-    .parse(rest)
-    .ok()?;
-    // CR 118.9: require the free-cast rider so this only matches the copy-cast
-    // idiom and never a paid cast.
-    if !scan_contains_phrase(rest, "without paying") {
-        return None;
+    .parse(after_prefix)
+    {
+        parse_without_paying_mana_cost_tail(after_anaphor).ok()?;
+        return Some(Effect::CastCopyOfCard {
+            target: tracked_set_filter(),
+            cost: ManaCost::zero(),
+            count,
+            constraint: None,
+        });
     }
+
+    // Branch B (`from among` form — STRICTLY "the copies" only): operates on
+    // `rest` right after "cast ".
+    let (_, (head, _, _, _)) = (
+        take_until::<_, _, OracleError<'_>>("from among "),
+        tag("from among "),
+        tag("the copies"),
+        parse_without_paying_mana_cost_tail,
+    )
+        .parse(rest)
+        .ok()?;
+    let (_, (count, _noun, constraint, _)) = all_consuming((
+        parse_from_among_cast_cap_prefix,
+        alt((tag("spells"), tag("spell"), tag("cards"), tag("card"))),
+        opt(preceded(
+            tag(" with total mana value "),
+            parse_total_mv_le_only,
+        )),
+        multispace0,
+    ))
+    .parse(head)
+    .ok()?;
     Some(Effect::CastCopyOfCard {
         target: tracked_set_filter(),
         cost: ManaCost::zero(),
         count,
+        constraint,
     })
 }
 
-/// Parse an optional "[up to ]N of " count prefix, returning the remainder and
-/// the captured `count` (`None` when no count prefix is present). Word and digit
-/// numbers are accepted (`nom_primitives::parse_number`: "three" → 3).
+/// Parse an optional `"[up to ]N of "` count prefix, returning the remainder
+/// and the captured `count` (`None` when no count prefix is present). Word and
+/// digit numbers are accepted (`nom_primitives::parse_number`: "three" → 3).
 fn parse_cast_copies_count_prefix(input: &str) -> (&str, Option<QuantityExpr>) {
     let after_upto = opt(tag::<_, _, OracleError<'_>>("up to "))
         .parse(input)
@@ -43304,10 +43479,7 @@ fn parse_owned_plus_lesser_exiled_subject(i: &str) -> OracleResult<'_, ()> {
 /// This is the plural analogue of the singular `"the exiled card"` split that
 /// [`resolve_singular_exiled_card_target`] already performs: a permission
 /// naming its own source refers to that source's DURABLE exile ledger
-/// (CR 607.1/607.2a linked abilities), which spans resolutions, whereas the
-/// sibling `"cards exiled this way"` tail refers only to the cards the SAME
-/// resolution just produced and must keep its same-chain `ParentTarget`
-/// binding.
+/// (CR 607.1/607.2a linked abilities), which spans resolutions.
 ///
 /// Deliberately accepts only `TargetFilter::SelfRef` — the HOST self-reference
 /// tokens (`~`, "this creature", "this Class", …) that `normalize_card_name_refs`
@@ -43912,9 +44084,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // with this enchantment" — Urianger Augurelt's Play Arcanum, Rogue
         // Class, Pick Up the Pace) names the permission's own source and so
         // reads that source's durable exile ledger across resolutions; it gets
-        // the same treatment as the singular anaphor. The sibling "cards exiled
-        // this way" form (Chandra, Heart of Fire; Dream Harvest) refers to the
-        // batch this very resolution produced and must keep `ParentTarget`.
+        // the same treatment as the singular anaphor.
         // Both still defer to `chain_prior_publishers`, so a
         // source-anchored tail in a chain that ALSO exiles keeps its
         // same-chain binding.
@@ -43939,6 +44109,14 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                     TargetFilter::ParentTarget,
                 )
             })
+        } else if matches!(matched_anaphor, CastAnaphor::PluralCardsExiled)
+            && tag::<_, _, E>(" this way").parse(after_anaphor).is_ok()
+            && ctx.chain_prior_publishers.includes_exile()
+        {
+            // CR 400.7j + CR 608.2c: "cards exiled this way" names the cards an
+            // earlier exile of this resolution moved, published as the chain's
+            // Exiled-caused tracked set.
+            exiled_caused_tracked_set()
         } else {
             TargetFilter::ParentTarget
         };
@@ -48804,14 +48982,21 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
         // member-driven "for each card exiled this way" loop is not a
         // multiplicity either: the resolver already covers every tracked-set
         // member in one pass (the Case 2 rationale), so it is dropped too.
-        if let Effect::CastCopyOfCard { count, .. } = &*defs[index + 1].effect {
+        if let Effect::CastCopyOfCard {
+            count, constraint, ..
+        } = &*defs[index + 1].effect
+        {
             let member_driven = matches!(
                 defs[index].repeat_for,
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. },
                 })
             );
-            let multiplicity = if count.is_none() && !member_driven {
+            // CR 707.12a: Only an uncapped, unconstrained cast carries the
+            // copy half's multiplicity — a whole-set constraint (such as total
+            // mana value 6 or less) spans all copies at once and must not be
+            // multiplied across iterations.
+            let multiplicity = if count.is_none() && constraint.is_none() && !member_driven {
                 defs[index].repeat_for.take()
             } else {
                 None
@@ -48858,6 +49043,7 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
                 target: tracked_set_filter(),
                 cost: ManaCost::zero(),
                 count: None,
+                constraint: None,
             };
             defs[index].optional = false;
             defs[index].repeat_for = None;
@@ -54935,6 +55121,11 @@ struct SearchDeliveryEvidence {
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
+    clause.parsed.sub_ability.is_none() && is_plain_clause_head(clause)
+}
+
+// A possessive subject can carry its only instruction as a wrapped child.
+fn is_plain_clause_head(clause: &ClauseIr) -> bool {
     !clause.is_optional
         && !clause.parsed.optional
         && !clause.parsed.optional_targeting
@@ -54944,7 +55135,6 @@ fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
         && clause.unless_pay.is_none()
         && clause.parsed.unless_pay.is_none()
         && clause.parsed.duration.is_none()
-        && clause.parsed.sub_ability.is_none()
         && clause.delayed_condition.is_none()
         && clause.prefix_delayed_condition.is_none()
         && clause.player_scope.is_none()
@@ -55122,6 +55312,105 @@ fn is_search_result_delivery(body: &ParsedEffectClause) -> bool {
     ) && body.multi_target.is_none()
         && body.sub_ability.is_none()
         && !is_ownership_candidate(GuardReading::State, body)
+}
+
+struct LeadingRevealGuard {
+    gate: AbilityCondition,
+    body: String,
+    named_hand: bool,
+}
+
+/// A recognized outcome check whose producer is not proven.
+struct UnboundRevealGuard;
+
+/// CR 608.2c + CR 701.20a: bind a leading "if … is revealed this way" to the
+/// reveal that produced it.
+// Out of line to keep these values off the recursive parser's stack frame.
+#[inline(never)]
+fn leading_reveal_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    hand_or_search: bool,
+) -> Result<Option<LeadingRevealGuard>, UnboundRevealGuard> {
+    let adjacent = clauses.last().is_some_and(single_top_reveal);
+    let guard = conditions::single_reveal_guard(text, |description| {
+        if let Some(gate) = conditions::chosen_name_reveal_condition(description) {
+            Some(gate)
+        } else if hand_or_search {
+            None
+        } else if adjacent {
+            conditions::adjacent_reveal_condition(description)
+        } else {
+            // A look followed by "reveal that card" reads the ledger.
+            // Recognize object-only guards here solely to refuse them below.
+            conditions::revealed_card_type_condition(description)
+                .or_else(|| conditions::single_reveal_object_condition(description))
+        }
+    });
+    let Some((gate, body)) = guard else {
+        return Ok(None);
+    };
+    let named_hand = matches!(gate, AbilityCondition::QuantityCheck { .. });
+    let bound = if named_hand {
+        named_hand_reveal(clauses)
+    } else if hand_or_search {
+        return Ok(None);
+    } else {
+        adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. })
+    };
+    if bound {
+        Ok(Some(LeadingRevealGuard {
+            gate,
+            body,
+            named_hand,
+        }))
+    } else {
+        Err(UnboundRevealGuard)
+    }
+}
+
+/// CR 608.2c + CR 608.2d + CR 117.2e: the name and disclosure must be
+/// consecutive mandatory instructions in this resolution. A possessive
+/// subject declares the spell without replacing it with a revealed card.
+fn named_hand_reveal(clauses: &[ClauseIr]) -> bool {
+    use crate::types::ability::whole_hand_reveal_target;
+    let [.., choice, reveal] = clauses else {
+        return false;
+    };
+    if !is_plain_effect_clause(choice)
+        || !choice.disposition.is_plain_emit()
+        || !is_plain_clause_head(reveal)
+        || !reveal.disposition.is_plain_emit()
+        || !matches!(
+            choice.parsed.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        )
+    {
+        return false;
+    }
+    match (&reveal.parsed.effect, reveal.parsed.sub_ability.as_deref()) {
+        (
+            Effect::TargetOnly {
+                target: TargetFilter::StackSpell,
+            },
+            Some(inner),
+        ) => {
+            inner.sub_ability.is_none()
+                && inner.condition.is_none()
+                && !inner.optional
+                && inner.player_scope.is_none()
+                && inner.repeat_for.is_none()
+                && inner.multi_target.is_none()
+                && whole_hand_reveal_target(&inner.effect)
+                    == Some(&TargetFilter::ParentTargetController)
+        }
+        (effect, None) => whole_hand_reveal_target(effect) == Some(&TargetFilter::TriggeringPlayer),
+        _ => false,
+    }
 }
 
 /// CR 701.20a + CR 608.2c: assembly turns an unpatched public Dig into
@@ -57872,25 +58161,15 @@ fn parse_effect_chain_ir_body(
             builder.clauses().last().map(|c| &c.parsed.effect),
             Some(Effect::RevealHand { .. } | Effect::SearchLibrary { .. })
         );
-        let (condition, text) = if condition.is_none() && !hand_or_search {
-            let adjacent = builder.clauses().last().is_some_and(single_top_reveal);
-            let guard = conditions::single_reveal_guard(&text, |description| {
-                if adjacent {
-                    conditions::adjacent_reveal_condition(description)
-                } else {
-                    // A look followed by "reveal that card" reads the ledger.
-                    // Recognize object-only guards here solely to refuse them below.
-                    conditions::revealed_card_type_condition(description)
-                        .or_else(|| conditions::single_reveal_object_condition(description))
+        let mut named_hand_guard = false;
+        let (condition, text) = if condition.is_none() {
+            match leading_reveal_guard(&text, builder.clauses(), hand_or_search) {
+                Ok(None) => (None, text),
+                Ok(Some(guard)) => {
+                    named_hand_guard = guard.named_hand;
+                    (Some(guard.gate), guard.body)
                 }
-            });
-            match guard {
-                Some((gate, body))
-                    if adjacent || matches!(gate, AbilityCondition::RevealedHasCardType { .. }) =>
-                {
-                    (Some(gate), body)
-                }
-                Some(_) => {
+                Err(UnboundRevealGuard) => {
                     unimplemented_clause(
                         &mut builder,
                         "reveal_outcome_unbound",
@@ -57899,7 +58178,6 @@ fn parse_effect_chain_ir_body(
                     );
                     continue;
                 }
-                None => (None, text),
             }
         } else {
             (condition, text)
@@ -58704,7 +58982,17 @@ fn parse_effect_chain_ir_body(
                         last.boundary = chunk.boundary_after;
                     }
                 }
-                for clause in &mut body_ir.clauses {
+                // CR 701.23a + CR 701.23b + CR 701.24a: even a search
+                // finding nothing shuffles. Test the hand once, before the
+                // search can replace it with the found population.
+                let dependent_shuffle = named_hand_guard
+                    && body_ir.clauses.len() == 2
+                    && search_closed_by_shuffle(&body_ir.clauses, 1) == Some(0);
+                for (index, clause) in body_ir.clauses.iter_mut().enumerate() {
+                    if dependent_shuffle && index == 1 {
+                        clause.incoming_link = Some(SubAbilityLink::ContinuationStep);
+                        continue;
+                    }
                     apply_outer_condition_to_clause(outer_condition, clause);
                     // CR 115.1 + CR 608.2c: the outer gate governs every body
                     // clause, so each one that announces its own target is
@@ -59673,6 +59961,8 @@ fn parse_effect_chain_ir_body(
                 }
             }),
             pending_choice_type: chain_pending_choice_type.clone(),
+            // This chain's own choices: a nested chain starts without one.
+            chosen_number_antecedent: chain_chosen_number_antecedent(builder.clauses()),
             // CR 201.4a: propagate the card-name choice's dropped characteristic.
             pending_card_name_characteristic: chain_pending_card_name_characteristic.clone(),
             // CR 105.4: this is the ONE context that WRITES this gate, because it is the
@@ -63982,6 +64272,8 @@ fn try_parse_put_zone_change_parts(
             // (see `parse_total_target_constraint` in `lower.rs`).
             let stripped_mv = strip_total_mana_value_target_phrase(target_text);
             let target_text: &str = stripped_mv.as_deref().unwrap_or(target_text);
+            let stripped_distinct = lower::strip_distinct_card_types_target_phrase(target_text);
+            let target_text: &str = stripped_distinct.as_deref().unwrap_or(target_text);
             // CR 400.7 + CR 110.2a: Mass put-onto-battlefield text moves every
             // matching object from the origin zone. Strip the mass quantifier
             // before target parsing so the filter mirrors the `return all`
@@ -64495,6 +64787,7 @@ pub(super) fn parse_battlefield_entry_qualifiers(tail_lower: &str) -> (bool, boo
 /// `effects/counter.rs` did.
 pub(super) fn counter_unless_pay_modifier(cost: AbilityCost) -> UnlessPayModifier {
     UnlessPayModifier {
+        kind: Default::default(),
         cost,
         payer: TargetFilter::ParentTargetController,
     }
@@ -65103,6 +65396,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: AbilityCost::say_phrase(phrase.trim().to_string()),
                     payer,
                 }),
@@ -65127,6 +65421,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::AllPlayers,
                 }),
@@ -65173,7 +65468,14 @@ fn extract_resolution_unless_pay_modifier(
                 } else {
                     TargetFilter::Controller
                 };
-                return (cleaned, Some(UnlessPayModifier { cost, payer }));
+                return (
+                    cleaned,
+                    Some(UnlessPayModifier {
+                        kind: Default::default(),
+                        cost,
+                        payer,
+                    }),
+                );
             }
         }
         if let Some((cost, payer)) = parse_unless_have_deal_damage_cost(after_unless_lower) {
@@ -65184,7 +65486,14 @@ fn extract_resolution_unless_pay_modifier(
             // preceding word. The mask preserves byte length, so `.len()` indexes
             // the original text exactly.
             let cleaned = text[..before_unless.len()].trim().to_string();
-            return (cleaned, Some(UnlessPayModifier { cost, payer }));
+            return (
+                cleaned,
+                Some(UnlessPayModifier {
+                    kind: Default::default(),
+                    cost,
+                    payer,
+                }),
+            );
         }
         if let Some(cost) = parse_unless_have_you_draw_cost(after_unless_lower) {
             // Slice the ORIGINAL text at the (untrimmed) `unless` offset, then trim.
@@ -65197,6 +65506,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost,
                     payer: TargetFilter::ParentTargetController,
                 }),
@@ -65238,6 +65548,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
+                    kind: Default::default(),
                     cost: alt_cost.cost,
                     payer,
                 }),
@@ -65278,7 +65589,14 @@ fn extract_resolution_unless_pay_modifier(
 
     // See the note above: slice original at the untrimmed offset (mask-safe).
     let cleaned = text[..before.len()].trim().to_string();
-    (cleaned, Some(UnlessPayModifier { cost, payer }))
+    (
+        cleaned,
+        Some(UnlessPayModifier {
+            kind: Default::default(),
+            cost,
+            payer,
+        }),
+    )
 }
 
 /// Un-card: the payer of an "unless <payer> says" clause, through the trailing

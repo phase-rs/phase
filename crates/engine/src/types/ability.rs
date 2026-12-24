@@ -2867,6 +2867,10 @@ pub struct SpellContext {
     /// viewer states: it is the ability's text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_this_ability: Option<AnnouncedThisAbility>,
+    /// CR 113.7a: the card a copy showed when this ability was activated, or when this delayed
+    /// ability was created. Only the token lookup reads it, so no viewer gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<Box<PrintedCardRef>>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -3718,6 +3722,7 @@ mod chosen_target_slots_tests {
             excess: None,
         };
         root.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: 3 },
             },
@@ -4673,6 +4678,27 @@ impl Serialize for ResolvedAbility {
     }
 }
 
+impl ResolvedAbility {
+    /// CR 702.21a: whether this is the counter ability the Ward keyword creates
+    /// (`triggers::collect_pending_triggers`). For saves written before a payment
+    /// recorded its [`UnlessPaymentKind`]; live code reads the recorded kind.
+    ///
+    /// Ward has no printed trigger, so its ability has neither text nor a
+    /// definition reference. A printed "counter that spell unless its controller
+    /// discards a card" (Reality Smasher) always carries its text.
+    pub(crate) fn is_ward_counter(&self) -> bool {
+        matches!(
+            self.effect,
+            Effect::Counter {
+                target: TargetFilter::TriggeringSource,
+                source_rider: None,
+                countered_spell_zone: None,
+            }
+        ) && self.description.is_none()
+            && self.trigger_definition_ref.is_none()
+    }
+}
+
 impl<'de> Deserialize<'de> for ResolvedAbility {
     /// CR 400.7: the persisted-target-occurrence boundary. Every decoded node
     /// (its continuations decode through this same impl) folds a legacy keyed
@@ -4684,6 +4710,13 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        // CR 702.21a: a ward trigger saved before the modifier recorded its
+        // origin decodes as a printed "unless" cost.
+        if ability.is_ward_counter() {
+            if let Some(modifier) = ability.unless_pay.as_mut() {
+                modifier.kind = UnlessPaymentKind::Ward;
+            }
+        }
         let valid_branches = match &ability.effect {
             Effect::FlipCoins {
                 win_effect,
@@ -6548,6 +6581,14 @@ impl ResolvedAbility {
         self.context.announced_this_ability = this_ability.clone();
         for (_, child) in self.child_links_mut() {
             child.set_announced_this_ability_recursive(this_ability.clone());
+        }
+    }
+
+    /// CR 113.7a: keep the copied card with every branch of the ability.
+    pub(crate) fn set_copied_face_recursive(&mut self, face: Option<PrintedCardRef>) {
+        self.context.copied_face = face.clone().map(Box::new);
+        for (_, child) in self.child_links_mut() {
+            child.set_copied_face_recursive(face.clone());
         }
     }
 

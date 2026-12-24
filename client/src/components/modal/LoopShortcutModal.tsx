@@ -26,6 +26,7 @@ import type {
 } from "../../adapter/generated/interaction";
 import type { IterationCount, ResourceAxis, WaitingFor } from "../../adapter/types.ts";
 import { dispatchInteraction, previewInteractionResponse } from "../../game/dispatch.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
@@ -446,7 +447,7 @@ function DeclareShortcutOffer({
   spec: ShortcutSpec | null;
 }) {
   const { t } = useTranslation("game");
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   // Read here rather than passed down: the routing rule and the submission's `interactionId` both
   // need it, and the parent already reads it for the `key`.
   const offerId = useGameStore((s) => shortcutInteractionId(s.viewerInteraction));
@@ -944,7 +945,7 @@ function RespondToShortcut({
   data: Extract<WaitingFor, { type: "RespondToShortcut" }>["data"];
 }) {
   const { t } = useTranslation("game");
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   // Both selectors return a reference INTO store state (or null), so both are `Object.is`-stable.
   const spec = useGameStore((s) => shortcutReplySpec(s.viewerInteraction));
   const publishedCandidates = useGameStore((s) => shortcutReplyCandidates(s.viewerInteraction));

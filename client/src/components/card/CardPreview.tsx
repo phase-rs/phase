@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   cancelFrame,
@@ -52,14 +52,13 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { computePTDisplay, formatCounterType, formatTypeLine, toRoman } from "../../viewmodel/cardProps.ts";
 import {
+  compareKeywords,
   getKeywordDisplayText,
-  getKeywordName,
+  getKeywordOriginText,
   getKeywordReminderText,
-  isGrantedKeyword,
-  sortKeywords,
 } from "../../viewmodel/keywordProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import {
-  buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
 } from "../../viewmodel/attribution.ts";
@@ -113,6 +112,8 @@ interface CardPreviewProps {
    *  otherwise the card of this name, so that it never follows a named card into hiding. */
   openedAs?: string | null;
   backFaceName?: string | null;
+  /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
+  showsOtherFace?: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -123,6 +124,9 @@ interface CardPreviewProps {
    *  covering the board. Drives the "side" card-preview preference. Ignored
    *  when an explicit `position` is given or on mobile. */
   dockSide?: boolean;
+  /** The inspected card is in a dialog. The dialog already covers the docked
+   *  log, and it keeps the pointer where the preview lies over its choices. */
+  fromDialog?: boolean;
   /** Vertical placement for a side-docked desktop preview. */
   dockPosition?: CardPreviewDockPosition;
   /** Overrides the mobile-overlay dismiss handler. Contexts that drive the
@@ -222,12 +226,14 @@ export function CardPreview({
   objectGeneration,
   openedAs,
   backFaceName,
+  showsOtherFace = false,
   backCatalogName,
   faceIndex,
   position,
   scryfallId,
   sourcePrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout = "modal",
@@ -389,11 +395,13 @@ export function CardPreview({
           openedAs={openedAs}
           backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
+          showsOtherFace={showsOtherFace}
           faceIndex={faceIndex}
           position={position}
           scryfallId={scryfallId}
           sourcePrinting={sourcePrinting}
           dockSide={dockSide}
+          fromDialog={fromDialog}
           dockPosition={dockPosition}
           onDismiss={onDismiss}
           mobileLayout={mobileLayout}
@@ -432,6 +440,10 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
     objects: useGameStore((s) => s.gameState?.objects),
     transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    keywordMarkers: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId)),
+    previewOnlyKeywords: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId, "preview_only_keywords")),
+    battlefieldClassLevel: useGameStore((s) => objectId == null ? undefined
+      : s.gameState?.derived?.battlefield_statuses?.[objectId]?.find((row) => row.kind === "class_level")?.level),
     counterDisplay: useCounterDisplay(objectId ?? -1),
     attacker: useGameStore((s) =>
       objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
@@ -481,12 +493,14 @@ function CardPreviewInner({
   objectGeneration,
   openedAs,
   backFaceName: backFaceNameProp,
+  showsOtherFace,
   backCatalogName,
   faceIndex,
   position,
   scryfallId,
   sourcePrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout,
@@ -500,12 +514,14 @@ function CardPreviewInner({
   objectGeneration?: number;
   openedAs?: string | null;
   backFaceName: string | null;
+  showsOtherFace: boolean;
   backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
   dockSide?: boolean;
+  fromDialog?: boolean;
   dockPosition?: CardPreviewDockPosition;
   onDismiss?: () => void;
   mobileLayout?: CardPreviewProps["mobileLayout"];
@@ -632,7 +648,8 @@ function CardPreviewInner({
       ownerPrintedRef: suppressArtLookup ? undefined : ownerPrintedRef,
     },
   );
-  const classLevel = obj?.class_level;
+  const classLevel = obj?.zone === "Battlefield" ? gameReads.battlefieldClassLevel
+    : shouldRenderCardBack(obj ?? undefined) ? undefined : obj?.class_level;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -684,9 +701,8 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  const showOtherFace = canSwitchFaces && (
-    (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
-  );
+  const facesSwitched = (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace);
+  const showOtherFace = canSwitchFaces && facesSwitched !== showsOtherFace;
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
@@ -840,30 +856,50 @@ function CardPreviewInner({
   const viewportWidth = viewport.width;
   const viewportHeight = viewport.height;
   const gap = 20;
+  const dockRight = `calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(${fromDialog ? "0px" : "var(--game-log-width, 0px)"}, var(--right-drawer-width, 0px)))`;
+  const dockTop = "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)";
+  const topInset = dockSide && dockPosition !== "middle-right" && !position ? dockTop : `${margin}px`;
   const defaultDesktopStyle: React.CSSProperties =
     dockSide && dockPosition === "middle-right"
       ? {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: `calc(50% - ${previewHeight / 2}px)`,
+          right: dockRight,
+          ...(infoPanelHeight
+            ? { top: "50%", translate: "0 -50%" }
+            : { top: `calc(50% - ${previewHeight / 2}px)` }),
         }
       : {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)",
+          right: dockRight,
+          top: dockTop,
         };
+
+  // The dialog keeps the pointer, so a finger can't scroll this preview. Give it
+  // no scroll area and no Alt hint. Either could take the room of a detail row.
+  const touchFromDialog = fromDialog && touchInspection;
+  const docksAtTop = dockSide && dockPosition !== "middle-right" && !position
+    && !usesOverlay && !handOrigin && !touchHoldCard;
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    if (!docksAtTop || !preview) return;
+    // A preview that followed the pointer onto a dialog kept the position
+    // written below, over the dialog's choices.
+    preview.style.left = "";
+    preview.style.right = dockRight;
+    preview.style.top = dockTop;
+  }, [docksAtTop, dockRight, dockTop]);
 
   useEffect(() => {
     // `dockSide` keeps the preview pinned to `defaultDesktopStyle` (the
     // top-right rail) by skipping the cursor-follow positioning entirely.
     if (
       typeof window === "undefined"
-      || position
+      || (position && !infoPanelHeight)
       || usesOverlay
-      || dockSide
+      || (dockSide && !position)
       || handOrigin
       || touchHoldCard
     ) return undefined;
 
-    pointerRef.current = lastPointerPosition;
+    pointerRef.current = position ?? lastPointerPosition;
 
     const applyPreviewPosition = () => {
       frameRef.current = null;
@@ -912,7 +948,7 @@ function CardPreviewInner({
     // as async rulings grow it). Toggling Alt off re-runs this effect (altHeld is
     // a dep) and restores cursor-follow — matching the user's "side"/"follow"
     // preference, since the `dockSide` early-return above already owns "side".
-    if (!altHeld) {
+    if (!altHeld && !position) {
       window.addEventListener("mousemove", handlePointerMove);
     }
     schedulePositionUpdate();
@@ -923,7 +959,7 @@ function CardPreviewInner({
     // changing an image's intrinsic content does not reliably notify
     // ResizeObserver on every browser.
     const resizeObserver =
-      previewRef.current != null
+      previewRef.current != null && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => schedulePositionUpdate())
         : null;
     if (resizeObserver && previewRef.current) resizeObserver.observe(previewRef.current);
@@ -943,6 +979,7 @@ function CardPreviewInner({
     dockSide,
     gap,
     handOrigin,
+    infoPanelHeight,
     usesOverlay,
     margin,
     position,
@@ -1473,6 +1510,8 @@ function CardPreviewInner({
             cardName={displayName}
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
+            fromDialog={fromDialog}
+            maxPreviewHeight={touchFromDialog ? undefined : `calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview && !touchHoldCard}
             fittedWidth={touchHoldCard ? previewWidth : handWidth}
@@ -1487,10 +1526,10 @@ function CardPreviewInner({
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
-              : !suppressArtLookup && backFaceName != null && !showOtherFace
-                ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
+              : !suppressArtLookup && backFaceName != null && !facesSwitched
+                ? (isTransformed !== showOtherFace ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
-            altAvailable={Boolean(frontParseDetails || engineFrontFace)}
+            altAvailable={!touchFromDialog && Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
         )}
@@ -1763,6 +1802,8 @@ function CardImagePreview({
   cardName,
   classLevel,
   showInfoPanel,
+  fromDialog,
+  maxPreviewHeight,
   showFooter,
   compactDesktop,
   fittedWidth,
@@ -1782,6 +1823,8 @@ function CardImagePreview({
   cardName: string;
   classLevel?: number | null;
   showInfoPanel?: boolean;
+  fromDialog?: boolean;
+  maxPreviewHeight?: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
   fittedWidth?: number | null;
@@ -1817,6 +1860,14 @@ function CardImagePreview({
         ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
         : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
+  // Reserve a few lines for the footer even on very short windows. Limit
+  // both dimensions together so the image can't be cropped by object-cover.
+  const infoFrameStyle: React.CSSProperties | undefined = renderInfoPanel ? {
+    width: "100%",
+    maxWidth: `calc(${maxPreviewHeight ? `min(80vh, ${maxPreviewHeight} - 5rem)` : "80vh"} * ${isRotated ? "680 / 488" : "488 / 680"})`,
+    aspectRatio: isRotated ? "680 / 488" : "488 / 680",
+    containerType: "size",
+  } : undefined;
   const underlay = art.kind === "face" && !isRotated && !flip180 ? underlaySrc : undefined;
   const containerClass = fitted ? "" : renderInfoPanel
     ? mobileMode
@@ -1840,9 +1891,11 @@ function CardImagePreview({
           ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
           : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
     : `h-full w-full object-cover transition-transform duration-200${flip180 ? " rotate-180" : ""}`;
-  const fittedImageStyle = fitted && isRotated
-    ? { width: fittedWidth * 488 / 680, height: fittedWidth }
-    : undefined;
+  const fittedImageStyle = renderInfoPanel && isRotated
+    ? { width: "100cqh", height: "100cqw", maxHeight: "none", maxWidth: "none" }
+    : fitted && isRotated
+      ? { width: fittedWidth * 488 / 680, height: fittedWidth }
+      : undefined;
 
   // Use effective spell cost from engine if available (reflects alt costs, reductions),
   // otherwise fall back to printed mana cost. When the user holds Ctrl to view the
@@ -1893,25 +1946,27 @@ function CardImagePreview({
 
   return (
     <div
-      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
-      style={fitted ? { width: fittedWidth } : undefined}
+      className={`${containerClass} overflow-hidden shadow-2xl ${renderInfoPanel
+        ? "flex flex-col rounded-t-[4%] rounded-b-lg bg-gray-900 outline outline-1 -outline-offset-1 outline-gray-600"
+        : "rounded-[4%] border border-gray-600"}`}
+      style={fitted ? { width: fittedWidth } : renderInfoPanel ? { maxHeight: maxPreviewHeight } : undefined}
     >
       <div
         data-preview-face
         data-hand-preview-frame={fitted || undefined}
         style={{
           ...(underlay ? { backgroundImage: `url("${underlay}")`, backgroundSize: "100% 100%" } : undefined),
-          ...(fitted ? { aspectRatio: isRotated ? fittedRatio.rotated : fittedRatio.upright } : undefined),
+          ...(fitted ? { aspectRatio: isRotated ? fittedRatio.rotated : fittedRatio.upright } : infoFrameStyle),
         }}
-        className={`${frameClass} ${!fitted && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
+        className={`${renderInfoPanel ? "mx-auto shrink-0" : frameClass} ${!fitted && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
       >
         {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className={`${fitted ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+          <CardBackFallback sleeve={art.sleeve} className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
         ) : isLoading && underlay ? (
           <img src={underlay} alt={cardName} className={imageClass} draggable={false} />
         ) : isLoading ? (
           <div
-            className={`${fitted ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
             aria-label={t("card.loading", { name: cardName })}
           />
         ) : !src ? (
@@ -1921,7 +1976,7 @@ function CardImagePreview({
             // collapses to a squat strip. The loading branch above compensates
             // the same way; this branch now carries the headline #6156 case
             // (`!src`), so it needs it too.
-            className={`${fitted ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
             role="img"
             aria-label={cardName}
           >
@@ -1964,15 +2019,17 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <CardInfoPanel
-          obj={obj}
-          altAvailable={altAvailable}
-          activateLabels={activateLabels}
-          gameReads={gameReads}
-        />
+        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog}>
+          <CardInfoPanel
+            obj={obj}
+            altAvailable={altAvailable}
+            activateLabels={activateLabels}
+            gameReads={gameReads}
+          />
+        </PreviewInfoScroll>
       )}
       {showFooter && backFaceHint && (
-        <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
+        <div className="shrink-0 bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
       )}
       {showFooter && !showInfoPanel && altAvailable && (
         <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{t("preview.altParsedAbilities")}</div>
@@ -2175,6 +2232,127 @@ type ActivateLabel = {
   loyalty: { amount: number; iconClasses: string | null; text: string } | null;
 };
 
+const DIALOG_SELECTOR = "dialog, [role=dialog], [role=alertdialog]";
+
+// A permanent can also be inspected inside a drawer. Leave scrolling with
+// that surface even when it has reached the beginning or end of its content.
+// `inspectedFrom` is a dialog that keeps only what its own scroll areas use.
+function ownsVerticalScroll(target: Element, inspectedFrom: Element | null = null) {
+  const dialog = target.closest(DIALOG_SELECTOR);
+  if (dialog && dialog !== inspectedFrom) return true;
+  for (let el: Element | null = target; el && el !== document.body; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el);
+    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return true;
+  }
+  return false;
+}
+
+function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspectedFrom: Element | null) {
+  if (!(target instanceof Element)) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return false;
+  if (target.closest("input, textarea, select, [role=region][tabindex]")) return false;
+  return panel.contains(target) || !ownsVerticalScroll(target, inspectedFrom);
+}
+
+/** The pointer often has to stay on the permanent to keep its preview open. */
+function PreviewInfoScroll({ objectId, passPointer, children }: {
+  objectId: number;
+  /** Leave clicks and the wheel to what lies under the preview. */
+  passPointer?: boolean;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation("game");
+  const isPresent = useIsPresent();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inspectedFromRef = useRef<Element | null>(null);
+  // The dialog or drawer around the inspected card, if any. Its focus must not
+  // block paging: it keeps the wheel over that card, and a preview that follows
+  // the pointer can't be reached. Kept while the pointer is on the info itself.
+  const inspectedFrom = useCallback((panel: HTMLElement) => {
+    const card = document.querySelector("[data-card-hover]:hover");
+    if (card && !panel.contains(card)) inspectedFromRef.current = card.closest(DIALOG_SELECTOR);
+    return inspectedFromRef.current;
+  }, []);
+  const [showKeys, setShowKeys] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+
+  useLayoutEffect(() => {
+    const panel = scrollRef.current!;
+    const content = panel.firstElementChild!;
+    const available = panel.parentElement!;
+    // Include the space taken by the paging hint when deciding whether it
+    // is still needed. Otherwise the hint can keep itself on screen.
+    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement, inspectedFrom(panel)));
+    const measure = () => {
+      setOverflow(panel.scrollHeight > available.clientHeight);
+      updateKeys();
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(available);
+    observer?.observe(content);
+    document.addEventListener("focusin", updateKeys);
+    document.addEventListener("focusout", updateKeys);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("focusin", updateKeys);
+      document.removeEventListener("focusout", updateKeys);
+    };
+  }, [inspectedFrom]);
+
+  useEffect(() => {
+    if (!isPresent || !overflow) return;
+    const panel = scrollRef.current!;
+    const pageSize = () => Math.max(1, panel.clientHeight - 16); // keep one line for context
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "PageDown" && event.key !== "PageUp") return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!canPagePreview(panel, event.target, inspectedFrom(panel))) return;
+      event.preventDefault();
+      panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
+    }
+    function onWheel(event: WheelEvent) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!panel.contains(target)) {
+        if (!target.closest(`[data-permanent-card="${objectId}"]`) || ownsVerticalScroll(target)) return;
+      }
+      // Keep the same wheel event from reaching the battlefield.
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? pageSize()
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      panel.scrollTop += event.deltaY * unit;
+    }
+    // Capture: a dialog that contains focus stops key events at its own edge.
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("wheel", onWheel, true);
+    };
+  }, [inspectedFrom, isPresent, objectId, overflow]);
+
+  return (
+    <div className="flex min-h-0 flex-col">
+      <div
+        ref={scrollRef}
+        data-preview-info
+        data-card-hover
+        className={`thin-scrollbar min-h-0 overflow-y-auto overscroll-contain ${overflow && isPresent && !passPointer ? "pointer-events-auto" : ""}`}
+      >
+        {children}
+      </div>
+      {overflow && showKeys && (
+        <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
+          {t("preview.pageKeys")}
+        </kbd>
+      )}
+    </div>
+  );
+}
+
 function CardInfoPanel({
   obj,
   altAvailable,
@@ -2188,16 +2366,14 @@ function CardInfoPanel({
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
-  const keywords = sortKeywords(obj.keywords);
+  const keywords = [...(gameReads.keywordMarkers ?? []), ...(gameReads.previewOnlyKeywords ?? [])]
+    .sort((a, b) => compareKeywords(a.keyword, b.keyword));
   const colorsChanged =
     obj.color.length !== obj.base_color.length ||
     obj.color.some((c, i) => c !== obj.base_color[i]);
   const rulings = useCardRulings(obj.name);
 
-  // Attribution: which permanent or transient effect granted each layered
-  // characteristic. The engine writes these refs into `state.attribution`
-  // during layer application; the FE only dereferences. See
-  // `viewmodel/attribution.ts` for the resolution logic.
+  // P/T source names still use the engine's attribution refs.
   const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
@@ -2205,7 +2381,6 @@ function CardInfoPanel({
   // engine; this site renders no loyalty badge, so it takes the pills alone.
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
-  const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
@@ -2286,9 +2461,9 @@ function CardInfoPanel({
   };
 
   return (
-    <div className="relative w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
+    <div className="relative flow-root w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
       {altAvailable && (
-        <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
+        <div className="pointer-events-none float-right ml-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
           <kbd className="rounded border border-gray-600 bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] leading-none text-gray-200 shadow-sm">
             {t("preview.altKey")}
           </kbd>
@@ -2375,9 +2550,10 @@ function CardInfoPanel({
       {/* Keywords */}
       {keywords.length > 0 && (
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-          {keywords.map((kw, i) => {
-            const granted = isGrantedKeyword(kw, obj.base_keywords);
-            const source = keywordSources.get(getKeywordName(kw));
+          {keywords.map(({ keyword: kw, origin }, i) => {
+            const originText = origin.kind === "printed" || (origin.kind === "granted" && !origin.source_name)
+              ? undefined
+              : getKeywordOriginText(origin);
             const reminder = getKeywordReminderText(kw);
             const tooltipId = reminder ? `card-preview-keyword-${obj.id}-${i}` : undefined;
             return (
@@ -2385,12 +2561,12 @@ function CardInfoPanel({
                 key={i}
                 tabIndex={reminder ? 0 : undefined}
                 aria-describedby={tooltipId}
-                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${granted ? "text-indigo-300" : "text-white"}`}
+                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
                 <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
-                {source && (
+                {originText && (
                   <span className="ml-1 text-[10px] text-indigo-400/80">
-                    {t("preview.fromSource", { source })}
+                    {originText}
                   </span>
                 )}
                 {reminder && (
