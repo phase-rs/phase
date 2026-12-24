@@ -37358,6 +37358,9 @@ enum ActivationStructuralEligibility {
     WrongActivator,
     NinjutsuFamily,
     WrongZone(Zone),
+    /// CR 801.6 (P3a2): the source object is outside the activator's range of
+    /// influence. Refusal-only — 801.6 names no substitute activator.
+    OutOfRange,
 }
 
 /// CR 113.6b: True when an activation-restriction condition states `zone` as a
@@ -37428,6 +37431,24 @@ fn activation_structural_eligibility(
         return ActivationStructuralEligibility::WrongZone(
             ability_def.activation_zone.unwrap_or(Zone::Battlefield),
         );
+    }
+    // CR 801.6 (P3a2): a player can't activate the activated abilities of an
+    // object outside their range of influence. Single-observer predicate over
+    // the prospective activator (`player` at every call site); a `None`
+    // snapshot (unlimited range) allows. Plot/suspend special actions are not
+    // activated abilities (CR 702.170b / CR 702.62a) and are exempt — the
+    // suspend exemption is hand-only, so Greater-Gargadon-class exile
+    // activated abilities stay gated.
+    if !is_plot_special_action(ability_def)
+        && !is_suspend_special_action(Some(obj), ability_def)
+        && !crate::game::range::object_in_range_opt(
+            state,
+            state.range_snapshot.as_ref(),
+            player,
+            source_id,
+        )
+    {
+        return ActivationStructuralEligibility::OutOfRange;
     }
     ActivationStructuralEligibility::Eligible
 }
@@ -41594,6 +41615,14 @@ fn activate_with_cost_carrier_inner(
             return Err(EngineError::InvalidAction(format!(
                 "Object is not in the correct zone (expected {:?})",
                 required_zone
+            )));
+        }
+        // CR 801.6 (P3a2): refusal, mirroring the C17 message shape — no
+        // substitute activator (contrast CR 801.5c).
+        ActivationStructuralEligibility::OutOfRange => {
+            return Err(EngineError::InvalidAction(format!(
+                "Ability source {} is outside activator {}'s range of influence",
+                source_id.0, player.0
             )));
         }
     }

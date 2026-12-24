@@ -26,7 +26,8 @@
 //! Row map: V-P3a-01..21 (V-P3a-21 with the D14 corrected revert directions
 //! and the (c) outcome-pin), V-P3a-26-28, V-P3a-29 (a-e), V-P3a-25/P3a1
 //! (structural pins live at the candidate gate, not here - see below).
-//! V-P3a-22-24 are P3a2's rows (activation 801.6 stays ungated here).
+//! V-P3a-22-24 are P3a2's rows (CR 801.6 activation gates, at the end of
+//! this file).
 //!
 //! V-P3a-25/P3a1 structural pins (gate-level, recorded in the addendum):
 //! no existing-test edits; `WaitingFor`/`GameAction` enums untouched (grep
@@ -42,8 +43,8 @@ use crate::game::object_reads::Reader;
 use crate::game::scenario::{GameRunner, GameScenario};
 use crate::types::ability::ChoiceValue;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ChoiceType, Comparator,
-    ContinuousModification, ControllerRef, CostRecipientSelection, DamageSource,
+    AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, CastingPermission, ChoiceType,
+    Comparator, ContinuousModification, ControllerRef, CostRecipientSelection, DamageSource,
     DistributedZoneChoice, Duration, Effect, GuessSubject, LibraryTopDisclosure, ModalChoice,
     ObjectScope, PerPlayerScope, PileChooser, PileSeparator, PileSource, PlayerFilter, PlayerScope,
     PowerTargetSlot, QuantityExpr, QuantityRef, ResolvedAbility, StaticDefinition, SubAbilityLink,
@@ -51,6 +52,7 @@ use crate::types::ability::{
     ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
 };
 use crate::types::actions::GameAction;
+use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::{ClashResult, GameEvent, LossReason};
 use crate::types::format::{FormatConfig, RangeOfInfluenceConfig};
@@ -4059,5 +4061,474 @@ fn each_opponent_zone_iteration_all_out_completes_with_zero_prompts() {
         ),
         "zero prompts on the all-out board, got {:?}",
         runner.state().waiting_for
+    );
+}
+
+// ── V-P3a-22–24 (P3a2): CR 801.6 activation gates ──
+
+/// Land's Edge (verbatim Oracle — also in integration_cards/l.jsonl and the
+/// ability_utils cross-activation precedent): "Any player may activate this
+/// ability" ⇒ `activator_filter == PlayerFilter::All`.
+const LANDS_EDGE_ORACLE: &str = "Discard a card: If the discarded card was a land card, this enchantment deals 2 damage to target player or planeswalker. Any player may activate this ability.";
+
+fn lands_edge_on_board(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
+    scenario
+        .add_enchantment_from_oracle(controller, "Land's Edge", LANDS_EDGE_ORACLE)
+        .id()
+}
+
+/// Move a live Priority window to `player` (instant-speed actions only).
+fn priority_to(runner: &mut GameRunner, player: PlayerId) {
+    let state = runner.state_mut();
+    state.priority_player = player;
+    state.waiting_for = WaitingFor::Priority { player };
+}
+
+/// V-P3a-22/23 shared board: six seats r1, P0 controls Land's Edge, P0/P1/P3
+/// each hold a discardable card (P1's is a land) — so a P3 refusal can only
+/// be about range, never cost. Returns the runner, the edge, and P1's land.
+fn lands_edge_limited_board() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = six_seat_range_one();
+    let edge = lands_edge_on_board(&mut scenario, p(0));
+    scenario.add_card_to_hand(p(0), "Mountain");
+    let p1_land = scenario.add_land_to_hand(p(1), "Forest").id();
+    scenario.add_card_to_hand(p(3), "Island");
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+    let definition = &runner.state().objects[&edge].abilities[0];
+    assert_eq!(definition.kind, AbilityKind::Activated);
+    assert_eq!(definition.activator_filter, Some(PlayerFilter::All));
+    (runner, edge, p1_land)
+}
+
+/// V-P3a-22: P0 controls Land's Edge; out-of-range P3 submits
+/// `ActivateAbility` ⇒ refused with the 801.6 message. Refusal-only: the
+/// stack stays empty and P3's hand is untouched (no partial cost payment).
+/// Revert-failing: drop the P3a2 gate ⇒ the activation is accepted.
+#[test]
+fn lands_edge_out_of_range_activation_refused() {
+    let (mut runner, edge, _) = lands_edge_limited_board();
+    assert!(
+        !in_range_set(runner.state(), p(3)).contains(&p(0)),
+        "premise: P0 is outside P3's range"
+    );
+    priority_to(&mut runner, p(3));
+    let hand_before = runner.state().players[3].hand.len();
+    let refused = runner.act(GameAction::ActivateAbility {
+        source_id: edge,
+        ability_index: 0,
+        payment_mode: crate::types::game_state::CastPaymentMode::Manual,
+    });
+    match refused {
+        Err(crate::game::EngineError::InvalidAction(message)) => {
+            assert!(
+                message.contains("range of influence"),
+                "the 801.6 refusal names range, got {message:?}"
+            );
+        }
+        other => panic!("P3's out-of-range activation must be refused, got {other:?}"),
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "a refused activation leaves no stack entry"
+    );
+    assert_eq!(
+        runner.state().players[3].hand.len(),
+        hand_before,
+        "a refused activation pays no cost"
+    );
+}
+
+/// V-P3a-22 same-board pins: the out-of-range ability is absent from P3's
+/// priority offers and flat actions, while in-range P1 IS offered it (the
+/// positive control on the same board).
+/// Revert-failing: drop the P3a2 gate ⇒ P3 is offered the ability.
+#[test]
+fn lands_edge_out_of_range_absent_from_offers() {
+    let (mut runner, edge, _) = lands_edge_limited_board();
+    // P3's window: no offers.
+    priority_to(&mut runner, p(3));
+    let principal = engine::priority_principal_for_preflight(runner.state())
+        .expect("P3's synchronized window has a principal");
+    assert!(
+        crate::game::casting::priority_activate_ability_announcements(runner.state(), &principal)
+            .is_empty(),
+        "P3 must not be offered the out-of-range ability"
+    );
+    assert!(
+        !crate::ai_support::flat_priority_actions(runner.state())
+            .iter()
+            .any(
+                |action| matches!(action, GameAction::ActivateAbility { source_id, .. }
+                if *source_id == edge)
+            ),
+        "P3's flat actions must not carry the out-of-range activation"
+    );
+    // P1's window on the same board: the ability IS offered (nothing else
+    // on the board is activatable, so the offer list is exactly the edge).
+    priority_to(&mut runner, p(1));
+    let principal = engine::priority_principal_for_preflight(runner.state())
+        .expect("P1's synchronized window has a principal");
+    assert_eq!(
+        crate::game::casting::priority_activate_ability_announcements(runner.state(), &principal)
+            .len(),
+        1,
+        "in-range P1 must be offered exactly the edge activation"
+    );
+    assert!(
+        crate::ai_support::flat_priority_actions(runner.state())
+            .iter()
+            .any(
+                |action| matches!(action, GameAction::ActivateAbility { source_id, .. }
+                if *source_id == edge)
+            ),
+        "P1's flat actions must carry the edge activation"
+    );
+}
+
+/// V-P3a-22 same-board pins: `can_activate_ability_now` is false for P3
+/// (true for in-range P1, whose discard is payable) and
+/// `activation_block_reasons` carries no entry for the edge — an Illegal
+/// ability is not a cost problem.
+/// Revert-failing: drop the P3a2 gate ⇒ P3's verdict flips to true.
+#[test]
+fn lands_edge_out_of_range_verdict_and_no_cost_readout() {
+    let (mut runner, edge, _) = lands_edge_limited_board();
+    assert!(
+        !crate::game::casting::can_activate_ability_now(runner.state(), p(3), edge, 0),
+        "P3's verdict must be false (range, not cost — P3 holds a card)"
+    );
+    assert!(
+        crate::game::casting::can_activate_ability_now(runner.state(), p(1), edge, 0),
+        "in-range P1's verdict must be true"
+    );
+    priority_to(&mut runner, p(3));
+    assert!(
+        !crate::ai_support::activation_block_reasons(runner.state()).contains_key(&edge),
+        "an out-of-range (Illegal) ability is not withheld for cost"
+    );
+}
+
+/// V-P3a-23: in-range P1 activates ⇒ target selection (P2-gated: P0 legal,
+/// P3 not) ⇒ discards a land ⇒ resolves for 2 to P0.
+/// Revert-failing: drop the P3a2 gate ⇒ unchanged (reach-guard).
+#[test]
+fn lands_edge_in_range_activation_resolves() {
+    let (mut runner, edge, p1_land) = lands_edge_limited_board();
+    assert!(
+        in_range_set(runner.state(), p(1)).contains(&p(0)),
+        "premise: P0 is inside P1's range"
+    );
+    priority_to(&mut runner, p(1));
+    let life_before = runner.state().players[0].life;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: edge,
+            ability_index: 0,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("in-range activation must be accepted");
+    match &runner.state().waiting_for {
+        WaitingFor::TargetSelection {
+            player, selection, ..
+        } => {
+            assert_eq!(*player, p(1), "the activator chooses the target");
+            assert!(
+                selection
+                    .current_legal_targets
+                    .contains(&TargetRef::Player(p(0))),
+                "in-range P0 must be targetable, got {:?}",
+                selection.current_legal_targets
+            );
+            assert!(
+                !selection
+                    .current_legal_targets
+                    .contains(&TargetRef::Player(p(3))),
+                "out-of-range P3 must not be targetable (P2), got {:?}",
+                selection.current_legal_targets
+            );
+        }
+        other => panic!("Land's Edge must reach target selection, got {other:?}"),
+    }
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(p(0))),
+        })
+        .expect("targeting P0 must succeed");
+    // Pay the discard cost, then pass to resolution.
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::PayCost { choices, count, .. } => {
+                let selection: Vec<ObjectId> = if choices.contains(&p1_land) {
+                    vec![p1_land]
+                } else {
+                    choices.into_iter().take(count).collect()
+                };
+                runner
+                    .act(GameAction::SelectCards { cards: selection })
+                    .expect("the discard payment must be accepted");
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected wait during Land's Edge resolution: {other:?}"),
+        }
+    }
+    assert!(runner.state().stack.is_empty(), "the ability must resolve");
+    assert_eq!(
+        runner.state().objects[&p1_land].zone,
+        Zone::Graveyard,
+        "the discarded land must be in the graveyard"
+    );
+    assert_eq!(
+        runner.state().players[0].life,
+        life_before - 2,
+        "discarding a land deals 2 to the targeted player"
+    );
+}
+
+/// V-P3a-23 unlimited parity: the same cross-seat activation (P3 activating
+/// P0's edge) is allowed when the snapshot is None.
+/// Revert-failing: N/A (None-transparent by construction; guards the `None`
+/// arm of the gate).
+#[test]
+fn lands_edge_cross_seat_activation_allowed_when_unlimited() {
+    let config = FormatConfig::standard();
+    assert!(
+        config.range_of_influence.is_none(),
+        "premise: standard is unlimited"
+    );
+    let mut scenario = GameScenario::new_with_format(config, 6, 42);
+    let edge = lands_edge_on_board(&mut scenario, p(0));
+    scenario.add_card_to_hand(p(3), "Island");
+    let mut runner = scenario.build();
+    engine::start_game_skip_mulligan(runner.state_mut());
+    assert!(
+        runner.state().range_snapshot.is_none(),
+        "unlimited boards carry no snapshot"
+    );
+    {
+        let state = runner.state_mut();
+        state.phase = Phase::PreCombatMain;
+        state.active_player = p(0);
+    }
+    assert!(
+        crate::game::casting::can_activate_ability_now(runner.state(), p(3), edge, 0),
+        "P3's verdict must be true on an unlimited board"
+    );
+    priority_to(&mut runner, p(3));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: edge,
+            ability_index: 0,
+            payment_mode: crate::types::game_state::CastPaymentMode::Manual,
+        })
+        .expect("cross-seat activation must be allowed when unlimited");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "the activation must reach target selection, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// V-P3a-23 self pin: P0 activates their own edge on the limited board ⇒
+/// proceeds to target selection (self always in range, CR 801.2b
+/// self-insert).
+/// Revert-failing: drop the P3a2 gate ⇒ unchanged (reach-guard).
+#[test]
+fn lands_edge_self_activation_parity_on_limited_board() {
+    let (mut runner, edge, _) = lands_edge_limited_board();
+    // P0 already holds priority from `begin_limited`.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: edge,
+            ability_index: 0,
+            payment_mode: crate::types::game_state::CastPaymentMode::Manual,
+        })
+        .expect("self activation must be accepted");
+    match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { player, .. } => {
+            assert_eq!(*player, p(0), "the controller chooses the target");
+        }
+        other => panic!("self activation must reach target selection, got {other:?}"),
+    }
+}
+
+// Fblthp's plot-from-library lines (Ward omitted — irrelevant here; routed
+// through the real parser by `from_oracle_text`, mirroring the casting_tests
+// plot_from_library suite).
+const FBLTHP_PLOT_ORACLE: &str = "You may look at the top card of your library any time.\nThe top card of your library has plot. The plot cost is equal to its mana cost.\nYou may plot nonland cards from the top of your library.";
+
+fn make_nonland_blue(state: &mut GameState, id: ObjectId) {
+    let obj = state.objects.get_mut(&id).unwrap();
+    obj.card_types.core_types = vec![CoreType::Creature];
+    obj.mana_cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::Blue],
+        generic: 1,
+    };
+}
+
+/// V-P3a-24: plot-from-library (a special action, CR 702.170b — not an
+/// activated ability) still initiates under the same limited snapshot: the
+/// card exiles face up, `Plotted` stamps immediately, the stack stays empty.
+/// Revert-failing: remove the plot exemption ⇒ the initiation is refused.
+#[test]
+fn plot_from_library_exempt_under_limited_range() {
+    let mut scenario = six_seat_range_one();
+    let fblthp = {
+        let mut builder = scenario.add_creature(p(0), "Fblthp, Lost on the Range", 1, 1);
+        builder.from_oracle_text(FBLTHP_PLOT_ORACLE);
+        builder.id()
+    };
+    let top = scenario.add_card_to_library_top(p(0), "Augury Owl");
+    let mut runner = scenario.build();
+    make_nonland_blue(runner.state_mut(), top);
+    begin_limited(&mut runner);
+    assert_eq!(
+        crate::game::casting::top_of_library_plot_source(runner.state(), p(0)),
+        Some((top, fblthp)),
+        "premise: the nonland top is plot-authorized"
+    );
+    add_mana(runner.state_mut(), p(0), ManaType::Blue, 1);
+    add_mana(runner.state_mut(), p(0), ManaType::Colorless, 1);
+    let index = crate::game::casting::activated_ability_definitions(runner.state(), top)
+        .into_iter()
+        .find(|(_, definition)| definition.activation_zone == Some(Zone::Library))
+        .map(|(index, _)| index)
+        .expect("the authorized top card must carry the runtime-granted plot ability");
+    let turn = runner.state().turn_number;
+    let events = runner
+        .act(GameAction::ActivateAbility {
+            source_id: top,
+            ability_index: index,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("plot must initiate under limited range (special-action exemption)")
+        .events;
+    assert_eq!(
+        runner.state().objects[&top].zone,
+        Zone::Exile,
+        "paying the plot cost exiles the top card from the library"
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "plot is a special action — it must NOT use the stack"
+    );
+    assert!(
+        !runner.state().objects[&top].face_down,
+        "plot exiles FACE UP — CR 702.170 has no face-down clause"
+    );
+    let plotted_turn = runner.state().objects[&top]
+        .casting_permissions
+        .iter()
+        .find_map(|permission| match permission {
+            CastingPermission::Plotted { turn_plotted } => Some(*turn_plotted),
+            _ => None,
+        })
+        .expect("the exiled card must carry the Plotted permission");
+    assert_eq!(
+        plotted_turn, turn,
+        "turn_plotted stamps to the turn the card was plotted"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::BecomesPlotted {
+                object_id,
+                player_id
+            } if *object_id == top && *player_id == p(0)
+        )),
+        "a BecomesPlotted event must be emitted for the plotting player"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "exactly {{1}}{{U}} must be spent"
+    );
+}
+
+/// Mechanic-level "only your opponents may activate" source (no printed
+/// card needed for the seam): permission-then-range composition witness.
+fn opponent_activated_source(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
+    let mut ability = AbilityDefinition::new(
+        AbilityKind::Activated,
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        },
+    );
+    ability.activator_filter = Some(PlayerFilter::Opponent);
+    scenario
+        .add_artifact_from_oracle(controller, "Opponent Lever", "")
+        .with_ability_definition(ability)
+        .id()
+}
+
+/// V-P3a-24(b): permission-then-range composition — out-of-range P3 is a
+/// genuine opponent (passes the `Opponent` permission arm) and then fails
+/// RANGE: the refusal names range, not authority (never `NotYourPriority`).
+/// Revert-failing: drop the P3a2 gate ⇒ the activation is accepted.
+#[test]
+fn opponent_filter_out_of_range_refused_on_range_after_permission() {
+    let mut scenario = six_seat_range_one();
+    let lever = opponent_activated_source(&mut scenario, p(0));
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+    assert!(
+        crate::game::players::is_opponent(runner.state(), p(0), p(3)),
+        "premise: P3 is P0's opponent, so permission passes"
+    );
+    priority_to(&mut runner, p(3));
+    match runner.act(GameAction::ActivateAbility {
+        source_id: lever,
+        ability_index: 0,
+        payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+    }) {
+        Err(crate::game::EngineError::InvalidAction(message)) => {
+            assert!(
+                message.contains("range of influence"),
+                "the composition refusal names range, got {message:?}"
+            );
+        }
+        other => panic!("P3's out-of-range activation must fail on range, got {other:?}"),
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "a refused activation leaves no stack entry"
+    );
+}
+
+/// V-P3a-24(b) reach-guard: in-range opponent P1 activates the same lever ⇒
+/// reaches the stack and resolves (P1 gains 1).
+/// Revert-failing: drop the P3a2 gate ⇒ unchanged.
+#[test]
+fn opponent_filter_in_range_opponent_activates_and_resolves() {
+    let mut scenario = six_seat_range_one();
+    let lever = opponent_activated_source(&mut scenario, p(0));
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+    priority_to(&mut runner, p(1));
+    let life_before = runner.state().players[1].life;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: lever,
+            ability_index: 0,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("in-range opponent activation must be accepted");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the costless, targetless activation reaches the stack"
+    );
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().players[1].life,
+        life_before + 1,
+        "the lever resolves for its activator"
     );
 }
