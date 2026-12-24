@@ -1,5 +1,6 @@
 import { motion, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,7 +18,7 @@ import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { pressesOverHelp } from "../help/helpPresses.ts";
-import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
+import { useOptionalDialogPeek, ViewerDialogCtx } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 import { PEEK_OPTION_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
 
@@ -171,6 +172,7 @@ export function DialogShell({
   // equals its target as nothing to animate) - losing the slide-in.
   const dragX = useMotionValue(0);
   const dragY = useMotionValue(0);
+  const isViewer = useContext(ViewerDialogCtx);
   const wasPresentRef = useRef(isPresent);
   useLayoutEffect(() => {
     if (isPresent && wasPresentRef.current === false) {
@@ -195,13 +197,13 @@ export function DialogShell({
     if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
       // A press made over the Help sheet is the sheet's, an auto-repeat of a held
-      // press belongs to whatever took the press, and an answered dialog takes none.
-      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e) || isAnswerPending()) return;
+      // press belongs to whatever took the press, and an answered prompt takes none.
+      if (e.key !== "Escape" || e.repeat || pressesOverHelp.has(e) || (!isViewer && isAnswerPending())) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, isPresent]);
+  }, [onClose, isPresent, isViewer]);
 
   // While peeked the focus scope is off, so when the chooser goes away with the
   // Restore tab focused, nothing returns focus and it falls to the page. Every

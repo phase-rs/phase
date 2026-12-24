@@ -548,6 +548,22 @@ describe("DialogHost around an answered prompt", () => {
     expect(outOfReach(screen.getByTestId("viewer"))).toBe(false);
   });
 
+  it("lets Escape close a viewer, and not the answered prompt", () => {
+    const closePrompt = vi.fn();
+    const closeViewer = vi.fn();
+    render(
+      <DialogHost viewers={<DialogShell title="Viewer" onClose={closeViewer}>cards</DialogShell>}>
+        <DialogShell title="Choose" onClose={closePrompt}>body</DialogShell>
+      </DialogHost>,
+    );
+    act(() => useUiStore.setState({ answeredPrompt: asked }));
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(closeViewer).toHaveBeenCalledTimes(1);
+    expect(closePrompt).not.toHaveBeenCalled();
+  });
+
   it("does the same with a viewer already open, and after it closes", () => {
     useUiStore.setState({ enchantmentsDialogPlayer: 0 });
     mountWithViewer();
@@ -587,7 +603,6 @@ describe("DialogHost around an answered prompt", () => {
 
     act(() => setWaitingFor({ ...asked }));
     expect(faded()).not.toContain("opacity-0");
-
   });
 
   it.each([
