@@ -164,7 +164,9 @@ describe("GameOverScreen — reviewing the board after the game", () => {
       renderResult();
 
       expect.soft(screen.queryByRole("heading", { name: "VICTORY" })).toBeInTheDocument();
-      expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 31");
+      // Heroes share no life: each teammate's total is listed beside the archenemy's.
+      expect((await screen.findAllByRole("listitem")).map((line) => line.textContent))
+        .toEqual(["You:17", "Opp 3:23", "Opp 4:12", "Opp 1:31"]);
     } finally {
       useMultiplayerStore.setState({ isSpectator: false });
     }
@@ -188,8 +190,33 @@ describe("GameOverScreen — reviewing the board after the game", () => {
 
     renderResult();
 
-    expect(await screen.findByText(/^You:/)).toHaveTextContent("Opponent: 0");
-    expect(screen.queryByRole("listitem")).toBeNull();
+    // A side that is out has no total the engine publishes, so its names stand alone.
+    expect((await screen.findAllByRole("listitem")).map((line) => line.textContent))
+      .toEqual(["You:24", "Opp 3 and Opp 4"]);
+  });
+
+  it.each([
+    { seat: 0, expected: ["You:17", "Opp 3 and Opp 4"] },
+    { seat: 2, expected: ["You", "Opp 1 and Opp 2:17"] },
+  ])("shows seat $seat no share of a team that is out as its total", async ({ seat, expected }) => {
+    useMultiplayerStore.setState({ activePlayerId: seat });
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        // The damaged seat alone carries the loss: -15 and 15 are shares, the team ended on 0.
+        .withPlayers({ id: 0, life: 9 }, { id: 1, life: 8 }, { id: 2, life: -15 }, { id: 3, life: 15 })
+        .gameOver(0).build({
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant" }),
+          derived: {
+            game_winners: [0, 1], teammates: { 0: [1], 1: [0], 2: [3], 3: [2] },
+            shared_life: [{ current: 17, starting: 30, members: [0, 1] }],
+            life_projections: { 0: { tier: "High" }, 1: { tier: "High" }, 2: { tier: "Low" }, 3: { tier: "Low" } },
+          },
+        }),
+    });
+
+    renderResult();
+
+    expect((await screen.findAllByRole("listitem")).map((line) => line.textContent)).toEqual(expected);
   });
 
   const table = (extra: Parameters<ReturnType<typeof gameStateFactory.withPlayers>["build"]>[0] = {}) => gameStateFactory

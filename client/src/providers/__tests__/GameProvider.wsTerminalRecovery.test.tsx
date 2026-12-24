@@ -14,6 +14,7 @@ import {
 } from "../../services/fullTerminalResult";
 import { recoverFullTerminal, type FullTerminalRecoveryOwner } from "../../services/fullTerminalRecovery";
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
+import { rememberTableNames } from "../../services/tableNames";
 import {
   clearGame,
   loadActiveGame,
@@ -636,6 +637,22 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       expect(useMultiplayerStore.getState().activePlayerId).toBeNull();
       expect(useMultiplayerStore.getState().playerNames.size).toBe(0);
     });
+  });
+
+  it("keeps the names this same game delivered when its result is recovered in the same tab", async () => {
+    saveWsSession({ ...session, terminalOnly: true });
+    await commitFullTerminalDelivery(recipientAt(session.serverUrl), delivery);
+    const names = new Map([[1, "This table's player"]]);
+    useMultiplayerStore.setState({ playerNames: names });
+    rememberTableNames("ws-terminal-recovery", names);
+
+    const { events } = mountProvider();
+    await waitFor(() => expect(events).toHaveBeenCalledWith({
+      type: "terminalDelivery",
+      delivery: { ...delivery, finalView: undefined },
+    }));
+
+    expect(useMultiplayerStore.getState().playerNames).toBe(names);
   });
 
   describe("a result another endpoint retained", () => {

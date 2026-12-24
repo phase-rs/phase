@@ -12,12 +12,13 @@ function sharesLife(state: GameState, player: PlayerId): boolean {
   return projections?.[String(player)] !== undefined && starting?.[String(player)] === undefined;
 }
 
-/** The life totals against `seat`, each with the players it belongs to, in seat order clockwise from it:
- * a team that shares its life has one. Someone who holds no seat has every total in the game against them. */
-export function opposingLifeTotals(state: GameState, seat: PlayerId): PlayerId[][] {
+/** The life totals other than `seat`'s own, each with the players it belongs to, in seat order clockwise from
+ * it: a team that shares its life has one, a teammate with a life total of their own has theirs. Someone who
+ * holds no seat gets every total in the game. */
+export function otherLifeTotals(state: GameState, seat: PlayerId): PlayerId[][] {
   const totals: PlayerId[][] = [];
   for (const id of getAllOpponentIds(state, seat)) {
-    if (isOnSameSide(seat, id, state.derived)) continue;
+    if (isOnSameSide(seat, id, state.derived) && sharesLife(state, seat) && sharesLife(state, id)) continue;
     const pool = sharesLife(state, id)
       ? totals.find(([other]) => sharesLife(state, other) && isOnSameSide(other, id, state.derived))
       : undefined;

@@ -60,6 +60,7 @@ import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
+import { areTableNamesOf, rememberTableNames } from "../services/tableNames";
 import { loadP2PTerminalResult, type P2PTerminalResult } from "../services/p2pTerminalResult";
 import type { ExpandedDeck, ParsedDeck } from "../services/deckParser";
 import {
@@ -1697,8 +1698,10 @@ export function GameProvider({
           // unknown until `playerIdentity` delivers it (a terminal-only recovery
           // never does).
           useMultiplayerStore.getState().setActivePlayerId(reconnectSession.playerId ?? null);
-          // The same delivery brings this table's names, so those of the last table must not label this result.
-          useMultiplayerStore.setState({ playerNames: new Map() });
+          // The same delivery brings this table's names, so those of another table must not label this result.
+          if (!areTableNamesOf(gameId, useMultiplayerStore.getState().playerNames)) {
+            useMultiplayerStore.setState({ playerNames: new Map() });
+          }
           const outcome = await recoverFullTerminal(
             {
               serverUrl: reconnectSession.serverUrl,
@@ -1779,8 +1782,10 @@ export function GameProvider({
             }
             useMultiplayerStore.getState().setOpponentDisplayName(event.opponentName);
             if (event.playerNames) {
+              const names = playerNamesRecordToMap(event.playerNames);
+              rememberTableNames(gameId, names);
               useMultiplayerStore.setState({
-                playerNames: playerNamesRecordToMap(event.playerNames),
+                playerNames: names,
               });
             }
           }

@@ -63,7 +63,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
-import { hasNoPublishedTotal, isGameVictory, opposingLifeTotals } from "../viewmodel/gameResult";
+import { hasNoPublishedTotal, isGameVictory, otherLifeTotals } from "../viewmodel/gameResult";
 import { filterLogByView } from "../viewmodel/logFormatting";
 import { joinSeatNames } from "../viewmodel/seatList";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
@@ -4056,7 +4056,8 @@ export function GameOverScreen({
   const playerLife = finalBoardAvailable && seatKnown && players?.some((p) => p.id === activePlayerId)
     ? lifeOf(activePlayerId)
     : null;
-  const opposing = finalBoardAvailable && seatKnown ? opposingLifeTotals(gameState, activePlayerId) : [];
+  const others = finalBoardAvailable && seatKnown ? otherLifeTotals(gameState, activePlayerId) : [];
+  const noTotal = (seat: number) => gameState !== null && hasNoPublishedTotal(gameState, seat);
 
   const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
@@ -4245,12 +4246,12 @@ export function GameOverScreen({
             transition={{ duration: 0.4 }}
           >
             {terminalReason && <p className="mb-2 text-sm text-slate-300">{terminalReason}</p>}
-            {playerLife !== null && opposing.length === 1 ? (
+            {playerLife !== null && others.length === 1 && !noTotal(activePlayerId) && !noTotal(others[0][0]) ? (
               <p className="text-base text-gray-200 sm:text-lg">
                 <Trans
                   i18nKey="gamePage.gameOver.lifeSummary"
                   t={t}
-                  values={{ playerLife, opponentLife: lifeOf(opposing[0][0]) }}
+                  values={{ playerLife, opponentLife: lifeOf(others[0][0]) }}
                   components={{
                     player: <span className="font-bold text-white" />,
                     sep: <span className="mx-3 text-gray-500" />,
@@ -4258,11 +4259,11 @@ export function GameOverScreen({
                   }}
                 />
               </p>
-            ) : opposing.length > 0 && (
+            ) : others.length > 0 && (
               <ul className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-base text-gray-200 sm:text-lg">
-                {[...(playerLife === null ? [] : [[activePlayerId]]), ...opposing].map((seats) => {
+                {[...(playerLife === null ? [] : [[activePlayerId]]), ...others].map((seats) => {
                   const name = joinSeatNames(seats.map((seat) => getPlayerDisplayName(seat, activePlayerId)), i18n.language);
-                  const unknown = gameState !== null && hasNoPublishedTotal(gameState, seats[0]);
+                  const unknown = noTotal(seats[0]);
                   return (
                     <li key={seats[0]} className="flex max-w-full gap-1.5">
                       {/* A side with no total shows its names alone, not a label awaiting a number. */}
