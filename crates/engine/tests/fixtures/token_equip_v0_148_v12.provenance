@@ -1,5 +1,5 @@
 Frozen released-writer replay fixtures for the equip-numbering replay check
-(EQUIP_NUMBERING_FORMAT_VERSION = 15): two-player games recorded by the released
+(EQUIP_NUMBERING_FORMAT_VERSION = 16): two-player games recorded by the released
 v0.148.0 engine (replay format version 12). That engine gave a token's own equip a
 second, duplicate instance (Sturdy Shield's list was {2}, {2}, {0} under Puresteel
 Paladin), gave Covert Sunglasses no equip of its own, and read Armed with Proof's

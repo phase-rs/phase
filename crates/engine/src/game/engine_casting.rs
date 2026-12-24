@@ -542,6 +542,7 @@ pub(super) fn restore_sparse_cast_fields(
     // Otherwise the refresh would take a fresh snapshot for an effect that
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
+    restored.settle_marks_of_an_older_save();
     state.restore_cast_fields(restored, &changed);
     // Restored members are decoded content, whose first derivation records no settle point.
     state.layers_dirty.mark_restored();

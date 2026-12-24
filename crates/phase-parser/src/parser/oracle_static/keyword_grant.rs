@@ -495,10 +495,9 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         return Some(def);
     }
 
-    // Pattern 2: "Creature cards you own that aren't on the battlefield have flash"
-    // This grants flash to cards in non-battlefield zones. The subject-to-filter
-    // grammar is shared with the land type-change compound handler (Dune
-    // Chanter) via `parse_owned_off_battlefield_subject_filter`.
+    // Pattern 2: "Creature cards you own that aren't on the battlefield have flash" (Teferi,
+    // Mage of Zhalfir). The static functions while Teferi is on the battlefield (CR 113.6);
+    // each card is checked in the zone it's cast from.
     if nom_primitives::scan_contains(subject, "cards you own that aren't on the battlefield") {
         let subject_original = &tp.original[..subject.len()];
         let affected = parse_owned_off_battlefield_subject_filter(subject_original)?;
