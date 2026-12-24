@@ -1073,7 +1073,6 @@ face = [
   { key = "kozilek's pathfinder", class = "dropped_qualifier", clauses = ["{C}: Target creature can't block this creature this turn."] },
   { key = "krang, master mind", class = "wrong_count", clauses = ["When Krang enters, if you have fewer than four cards in hand, draw cards equal to the difference."] },
   { key = "krang, the all-powerful", class = "dropped_qualifier", clauses = ["If a player drawing a card causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."] },
-  { key = "krark's thumb", class = "missing_effect", clauses = ["If you would flip a coin, instead flip two coins and ignore one."] },
   { key = "kratos, stoic father", class = "dropped_qualifier", clauses = ["Partner—Father & son"] },
   { key = "kraven the hunter", class = "wrong_player", clauses = ["Whenever a creature an opponent controls with the greatest power among creatures that player controls dies, draw a card and put a +1/+1 counter on Kraven the Hunter."] },
   { key = "krazy kow", class = "condition_wrong", clauses = ["If you a roll a 1, sacrifice this creature and it deals 3 damage to each creature and each player."] },
