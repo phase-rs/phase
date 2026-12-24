@@ -1,4 +1,4 @@
-import type { GameEvent } from "../adapter/types.ts";
+import type { GameEvent, GameLogEntry } from "../adapter/types.ts";
 
 /** One reply's or update's events. */
 export interface EventArrival {
@@ -7,9 +7,13 @@ export interface EventArrival {
   stale?: boolean;
 }
 
-/** An update's events and the board they lead to. */
+/** One remote update: its own events and log lines, and the board they lead to. */
 export interface UpdateArrival extends EventArrival {
+  events: GameEvent[];
+  logEntries?: GameLogEntry[];
   seq: number;
+  /** Whether a merged entry still owes this update's cast and token sounds. */
+  owesCues: boolean;
 }
 
 /** Adapter events that say a player's connection, ours or another's, is lost. */

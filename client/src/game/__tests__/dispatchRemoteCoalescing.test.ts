@@ -556,6 +556,40 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(playSfx.mock.calls.map(([type]) => type)).not.toContain("SpellCast");
   });
 
+  it.each([
+    { position: "before", echoFirst: false },
+    { position: "after", echoFirst: true },
+  ])("sounds an opponent's cast merged $position this seat's own echoed cast", async ({ echoFirst }) => {
+    const playSfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const castSounds = () => playSfx.mock.calls.filter(([key]) => key === "SpellCast").length;
+    const castBy = (controller: number): GameEvent[] =>
+      [{ type: "SpellCast", data: { card_id: controller, controller, object_id: controller } }];
+    const own = castBy(0);
+    const revisions = [1, 2, 3, 4, 5, 6].map(snapshot);
+    let reply!: (result: SubmitResult) => void;
+    const adapter = {
+      dispose: vi.fn(),
+      submitAction: vi.fn(() => new Promise<SubmitResult>((resolve) => { reply = resolve; })),
+      getSnapshot: vi.fn(async () => revisions[4]),
+    } as unknown as EngineAdapter;
+    useGameStore.setState({ gameId: null, gameMode: "online", adapter, gameState: buildGameState() });
+
+    const local = dispatchAction(LOCAL_PREFERENCE, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = [0, 1, 2, 3].map((turn) => processRemoteUpdate(revisions[turn], lifeEvent()));
+    const [first, second] = echoFirst ? [own, castBy(1)] : [castBy(1), own];
+    calls.push(processRemoteUpdate(revisions[4], first), processRemoteUpdate(revisions[5], second));
+    // The reply carries the same event list as its echo.
+    reply({ events: own });
+    await vi.runAllTimersAsync();
+    await Promise.all([local, ...calls]);
+
+    // One for this seat's own animated cast, one for the merged entry.
+    expect(castSounds()).toBe(2);
+    expect(useGameStore.getState().eventHistory.flatMap((event) =>
+      event.type === "SpellCast" ? [event.data.controller] : []).toSorted()).toEqual([0, 1]);
+  });
+
   it("keeps combat and death visible behind a burst of remote priority passes", async () => {
     const commits = recordCommits();
     const originalEnqueue = useAnimationStore.getState().enqueueSteps;
