@@ -1073,6 +1073,56 @@ fn phased_out_face_down_card_without_its_own_reference_is_still_loaded() {
     }
 }
 
+/// An older version that loaded a game while Mirage Mirror was a copy of Ritual Chamber
+/// wrote that half over the Mirror's own card. When only the Mirror's right door is
+/// unlocked, a load must not give it Unholy Annex's trigger behind that door.
+#[test]
+fn mirror_that_an_older_version_made_a_room_gets_no_second_half() {
+    let (mut game, extra) = Game::cast(
+        "Unholy Annex",
+        RoomDoor::Right,
+        &[("Mirage Mirror", Zone::Battlefield)],
+    );
+    let (room, mirror) = (game.room, extra[0]);
+    game.fund();
+    game.runner
+        .activate(mirror, 0)
+        .target_object(room)
+        .resolve();
+    game.settle();
+    game.room = mirror;
+    game.unlock(RoomDoor::Right);
+
+    // What the load of that version did.
+    let state = game.runner.state_mut();
+    let shown = db().get_face_by_name("Ritual Chamber").unwrap();
+    apply_card_face_to_object(state.objects.get_mut(&mirror).unwrap(), shown);
+    mark_layers_full(state);
+    TriggerIndex::rebuild_from_battlefield(state);
+
+    game.runner.advance_to_end_step();
+    game.runner.advance_to_upkeep();
+    game.runner.advance_to_end_step();
+    game.runner.advance_to_upkeep();
+    game.runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(game.state().active_player, P0);
+    assert_eq!(game.state().phase, Phase::PreCombatMain);
+    let once = game.loaded_with(db());
+    let twice = once.loaded_with(db());
+    for mut game in [game, once, twice] {
+        assert_eq!(game.text().name, "Ritual Chamber");
+        game.assert_unlocked(false, true);
+        assert_eq!(game.doors(), [(TriggerMode::UnlockDoor, None)]);
+        game.runner.advance_to_combat();
+        game.runner.declare_attackers(&[]).expect("no attack");
+        game.runner.advance_to_end_step();
+        assert_eq!(game.state().phase, Phase::End);
+        assert!(game.state().stack.is_empty());
+        // One card from the draw step.
+        assert_eq!(game.totals(), (1, 20, 20));
+    }
+}
+
 /// The card data has Unholy Annex but not Ritual Chamber, and the Room was cast as
 /// Ritual Chamber and blinked. The save's text for the missing half then has Unholy
 /// Annex's trigger too, which is a separate fault. The load must not add that text:

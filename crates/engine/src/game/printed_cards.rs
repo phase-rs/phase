@@ -2374,7 +2374,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // half's face that isn't possible: the face stored in the save can hold text of
                 // both halves.
                 let other_half = (zone == Zone::Battlefield
-                    && crate::game::room::has_shared_type_line(&card_face.card_type))
+                    && crate::game::room::has_shared_type_line(&card_face.card_type)
+                    && shown_half_is_at_its_door(db, obj, &card_face))
                 .then(|| back_face_for_card_face(db, &card_face))
                 .flatten();
                 match other_half {
@@ -2479,6 +2480,22 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     // batch holds only objects inside that lifetime (CR 718.4).
     super::layers::apply_prototype_characteristics(state, refreshed_ids);
     (changed_any, changed_battlefield)
+}
+
+/// CR 709.5d: whether the Room's cast orientation fits the half it shows. It doesn't on a
+/// permanent that an older version loaded while it was a copy of a Room cast as its right half:
+/// that load gave it the shown card but not the orientation, so each half would get the other's
+/// door. Without a recorded printed order nothing speaks against the fit.
+fn shown_half_is_at_its_door(db: &CardDatabase, obj: &GameObject, shown: &CardFace) -> bool {
+    use crate::game::game_object::RoomDoor;
+    db.printed_face_order(&shown.name).is_none_or(|order| {
+        let door = if order == 0 {
+            RoomDoor::Left
+        } else {
+            RoomDoor::Right
+        };
+        door == crate::game::room::live_face_door(obj)
+    })
 }
 
 /// The load refresh of a Room on the battlefield. It sets the printed triggers and static
