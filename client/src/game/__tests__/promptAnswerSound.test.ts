@@ -222,7 +222,7 @@ describe("answers on this device", () => {
     useUiStore.setState({ flashTurnBanner: flash });
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
 
-    await game.answer(0, [turn], { read, action: PASS });
+    await game.answer(0, [turn, cast], { read, action: PASS });
     await vi.waitFor(() => expect(game.shown()).toBe(game.positions[1].position));
     await game.settle();
 
