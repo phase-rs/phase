@@ -3,6 +3,7 @@ use crate::support::{
     advance_until_stack_empty_and_collect_events, assert_complete, restore, save, shared_card_db,
 };
 use engine::ai_support::candidate_actions;
+use engine::game::coverage::card_face_coverage;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -31,15 +32,11 @@ struct Table {
 
 fn table(hand: &[&str], library: &[&str]) -> Table {
     let db = shared_card_db().unwrap();
-    let oracle = db
-        .get_face_by_name(SOURCE)
-        .unwrap()
-        .oracle_text
-        .as_deref()
-        .unwrap();
+    let coverage = card_face_coverage(db.get_face_by_name(SOURCE).unwrap());
+    assert!(coverage.is_supported(), "{:?}", coverage.gaps);
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
-    let source = s.add_creature_from_oracle(P0, SOURCE, 3, 3, oracle).id();
+    let source = s.add_real_card(P0, SOURCE, Zone::Battlefield, db);
     let bolt = s.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
     s.with_mana_pool(P1, vec![ManaUnit::new(ManaType::Red, bolt, false, vec![])]);
     let helpers = [s.add_vanilla(P0, 1, 1), s.add_vanilla(P0, 2, 2)];
