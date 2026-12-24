@@ -8470,7 +8470,9 @@ fn pay_deferred_spell_sacrifices_at_commit(
 
 /// CR 400.6 + CR 614.1 + CR 601.2h: Consult all sacrifices in one payment
 /// before delivering its moves. Consult the next payment against the board
-/// the preceding payments produced.
+/// the preceding payments produced. Whether each permanent may be sacrificed was
+/// settled for all payments at once, before the first one moved
+/// (`validate_deferred_spell_sacrifices_at_commit`).
 #[allow(clippy::too_many_arguments)]
 fn continue_deferred_spell_sacrifice_batch(
     state: &mut GameState,
@@ -8503,7 +8505,7 @@ fn continue_deferred_spell_sacrifice_batch(
             })?;
             for (offset, &id) in remaining.iter().enumerate() {
                 let index = next_consult + offset;
-                match sacrifice::consult_sacrifice(state, id, player, events) {
+                match sacrifice::consult_sacrifice_payment_member(state, id, player, events) {
                     SacrificeConsult::Ready(delivery) => {
                         batch.deliveries.push_back(Some(*delivery))
                     }

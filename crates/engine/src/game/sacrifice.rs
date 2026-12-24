@@ -253,6 +253,25 @@ pub(crate) fn consult_sacrifice(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> SacrificeConsult {
+    // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
+    // barred actor, exactly as in `sacrifice_permanent`.
+    if is_phased_in_battlefield_permanent(state, object_id)
+        && crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
+    {
+        return SacrificeConsult::Prohibited;
+    }
+    consult_sacrifice_payment_member(state, object_id, player, events)
+}
+
+/// CR 601.2h: [`consult_sacrifice`] for a spell whose sacrifices were all found
+/// legal before the first one left. Like [`sacrifice_payment_member`], it never
+/// asks again whether the permanent may be sacrificed.
+pub(crate) fn consult_sacrifice_payment_member(
+    state: &mut GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> SacrificeConsult {
     with_consult_rider(state, |state| {
         consult_sacrifice_move(state, object_id, player, events)
     })
@@ -314,11 +333,6 @@ fn consult_sacrifice_move(
     // CR 702.26b: phased-out permanents cannot be sacrificed.
     if !is_phased_in_battlefield_permanent(state, object_id) {
         return SacrificeConsult::NoMove;
-    }
-    // CR 109.5 + CR 701.21: "Can't be sacrificed" prevents this action for the
-    // barred actor, exactly as in `sacrifice_permanent`.
-    if crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id) {
-        return SacrificeConsult::Prohibited;
     }
     let proposed = ProposedEvent::Sacrifice {
         object_id,

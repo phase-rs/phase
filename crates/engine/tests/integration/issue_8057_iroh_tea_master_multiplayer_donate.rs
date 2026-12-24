@@ -1000,42 +1000,45 @@ fn slime_the_bear(runner: &mut GameRunner, sludge: ObjectId, bear: ObjectId) {
     );
 }
 
-/// P2 sacrifices `payment`, named in that order, and the stack resolves. The
-/// permanents end in their owners' graveyards, or in exile when P1 has Rest in
-/// Peace and Leyline of the Void. Then each of them waits for P2 to choose which
-/// of the two exiles it (CR 616.1).
+/// P2 answers one sacrifice prompt after the other, naming the permanents of each in
+/// that order. They end in their owners' graveyards, or in exile when P1 has Rest in
+/// Peace and Leyline of the Void. Then each of them waits for P2 to choose which of
+/// the two exiles it (CR 616.1).
 #[track_caller]
-fn sacrifice_as_one_payment(runner: &mut GameRunner, payment: &[ObjectId], exiled: bool) {
-    runner
-        .act(GameAction::SelectCards {
-            cards: payment.to_vec(),
-        })
-        .expect("the selection pays the cost");
-    let mut choices = 0;
-    for _ in 0..60 {
-        match &runner.state().waiting_for {
-            WaitingFor::ReplacementChoice { .. } => {
-                choices += 1;
-                runner
-                    .act(GameAction::ChooseReplacement { index: 0 })
-                    .expect("the payment goes on after the choice");
-            }
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            other => panic!("unexpected prompt after the payment: {other:?}"),
-        }
+fn sacrifice_as_one_payment(runner: &mut GameRunner, prompts: &[&[ObjectId]], exiled: bool) {
+    for named in prompts {
+        runner
+            .act(GameAction::SelectCards {
+                cards: named.to_vec(),
+            })
+            .expect("the selection pays the cost");
     }
-    assert_priority_and_empty_stack(runner, "the payment");
-    let (zone, asked) = if exiled {
+    let payment = prompts.concat();
+    let (zone, choices) = if exiled {
         (Zone::Exile, payment.len())
     } else {
         (Zone::Graveyard, 0)
     };
-    assert_eq!(choices, asked, "replacement choices");
+    for _ in 0..choices {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P2, .. }
+            ),
+            "expected a replacement choice, found {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("the payment goes on after the choice");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected Priority after the payment, found {:?}",
+        runner.state().waiting_for
+    );
     for id in payment {
-        assert_eq!(runner.state().objects[id].zone, zone, "{id:?} is paid");
+        assert_eq!(runner.state().objects[&id].zone, zone, "{id:?} is paid");
     }
 }
 
@@ -1074,11 +1077,58 @@ fn citadel_is_paid_with_dress_down_named_before_the_bear() {
             })
             .expect("Bolas's Citadel activates");
         let payment = [vec![dress_down, bear], others].concat();
-        sacrifice_as_one_payment(&mut runner, &payment, !exilers.is_empty());
+        sacrifice_as_one_payment(&mut runner, &[&payment], !exilers.is_empty());
+        pass_until_stack_empty(&mut runner);
+        assert_priority_and_empty_stack(&runner, "Bolas's Citadel");
         assert_eq!(
             [runner.life(P0), runner.life(P1)],
             life_before.map(|life| life - 10),
             "each opponent loses 10 life"
+        );
+    }
+}
+
+/// CR 601.2h: the costs of a spell are paid in any order, so its sacrifices are legal
+/// when they were legal before the first one. P2 casts Village Rites ("As an
+/// additional cost to cast this spell, sacrifice a creature.") with casualty from
+/// Anhelo, the Painter ("The first instant or sorcery spell you cast each turn has
+/// casualty 2."). The game asks for casualty first, and P2 names Sludge Monster, which
+/// took the bear's ability away.
+#[test]
+fn village_rites_is_paid_with_sludge_monster_named_before_the_bear() {
+    let db = shared_card_db().expect("fixture database");
+    for exilers in [&[][..], &["Rest in Peace", "Leyline of the Void"][..]] {
+        let (mut runner, bear, (sludge, rites)) = p2_turn_with_jons_bear(|scenario| {
+            for name in exilers {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+            scenario.add_real_card(P2, "Anhelo, the Painter", Zone::Battlefield, db);
+            scenario.add_basic_land(P2, ManaColor::Black);
+            (
+                scenario.add_real_card(P2, "Sludge Monster", Zone::Hand, db),
+                scenario.add_real_card(P2, "Village Rites", Zone::Hand, db),
+            )
+        });
+        slime_the_bear(&mut runner, sludge, bear);
+        let card_id = runner.state().objects[&rites].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: rites,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Village Rites is announced");
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("P2 pays casualty");
+        sacrifice_as_one_payment(&mut runner, &[&[sludge], &[bear]], !exilers.is_empty());
+        let stack = &runner.state().stack;
+        assert_eq!(stack.front().map(|entry| entry.id), Some(rites));
+        assert_eq!(
+            stack.len(),
+            2,
+            "Village Rites and the casualty trigger that copies it"
         );
     }
 }
@@ -1108,7 +1158,8 @@ fn dreadnought_is_paid_with_sludge_monster_named_before_the_bear() {
         runner
             .act(GameAction::PayUnlessCost { pay: true })
             .expect("P2 pays to keep the Dreadnought");
-        sacrifice_as_one_payment(&mut runner, &[sludge, bear, giant], !exilers.is_empty());
+        sacrifice_as_one_payment(&mut runner, &[&[sludge, bear, giant]], !exilers.is_empty());
+        assert_priority_and_empty_stack(&runner, "Phyrexian Dreadnought");
         assert_eq!(
             runner.state().objects[&dreadnought].zone,
             Zone::Battlefield,
