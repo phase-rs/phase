@@ -314,11 +314,12 @@ it.each([
   const old = family.type === "Repeatable"
     ? { type: "Repeatable", keyword: family.keyword, declared: family.declared, next_total: family.next_total }
     : { type: "Once", keyword: family.cost.type };
-  const cost = family.type === "Repeatable" ? family.cost : family.cost.type === "Bargain" ? null : family.cost.cost;
+  const cost = family.type === "Repeatable" ? family.cost : "cost" in family.cost ? family.cost.cost : null;
   for (const question of [
     { type: q.type, family: old, cost },
     { type: q.type, keyword: old.keyword, cost },
     fresh().view!.question,
+    capturedDeclaration("CasualtyJoin").view!.question,
   ]) {
     for (const [index, label] of [pay, skip].entries()) {
       const changed = structuredClone(f);

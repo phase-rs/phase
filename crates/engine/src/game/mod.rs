@@ -235,6 +235,7 @@ pub mod turns;
 pub mod un_actions;
 pub mod visibility;
 pub(crate) mod wish_scope;
+pub(crate) mod x_funding;
 pub mod zone_pipeline;
 // Zone-mutation primitives. Production code outside the engine crate must go
 // through zone_pipeline::move_object — the module is only public to test
