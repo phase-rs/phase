@@ -4406,8 +4406,8 @@ mod tests {
         ];
         // The rows that store something although only the player was inherited.
         let mut misbound = Vec::new();
-        // These cards' riders have no target of their own. Other cards' riders name the inherited
-        // target there (Act of Treason: "It gains haste until end of turn.").
+        // The parser leaves the target of such a step empty (Chandra, Pyromaster; Reins of Power)
+        // or writes the inherited target there (Jon Irenicus).
         for own_target in [None, Some(TargetFilter::ParentTarget)] {
             for (rider, duration) in &riders {
                 let stored_on = |targets: Vec<TargetRef>| -> Vec<TargetFilter> {
