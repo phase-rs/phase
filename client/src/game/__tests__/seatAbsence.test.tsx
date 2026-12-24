@@ -16,7 +16,9 @@ import {
 
 /** The last state received before a notice: a table of four, `eliminated` out. */
 function received(seq: number, eliminated: number[]): EngineSnapshot {
-  const state = { ...gameStateFactory.build(), eliminated_players: eliminated };
+  const base = gameStateFactory.build();
+  const players = Array.from({ length: 4 }, (_, id) => ({ ...base.players[0], id }));
+  const state = { ...base, players, eliminated_players: eliminated };
   return { state, legalResult: EMPTY_LEGAL_ACTIONS, seq };
 }
 
@@ -46,6 +48,7 @@ function table(seats: number, eliminated: number[], winner?: number, seq = ++com
 
 beforeEach(() => {
   committed = 0;
+  useMultiplayerStore.setState({ activePlayerId: 0 });
   table(4, []);
 });
 
@@ -55,7 +58,7 @@ afterEach(() => {
     disconnectedPlayers: new Set(),
     absenceBaselines: new Map(),
     toasts: new Map(),
-    activePlayerId: 0,
+    activePlayerId: null,
   });
   useGameStore.setState({ gameState: null, waitingFor: null, lastCommittedSeq: 0 });
 });
@@ -110,6 +113,21 @@ describe("a seat that comes back", () => {
     useMultiplayerStore.getState().doubtAbsences();
     away(3, received(6, []));
     expect(clearAbsenceOnReturn(2)).toBe(true);
+    expect(awaited()).toEqual([3]);
+  });
+
+  it("ends the wait for a seat knocked out by then, which the server may never report", () => {
+    away(2, received(5, []));
+    away(3, received(5, []));
+    // Received, and not on the board yet.
+    expect(clearAbsenceOnReturn(3, received(6, [0, 2]))).toBe(false);
+    expect(countdowns()).toEqual([]);
+  });
+
+  it("keeps the wait for a seat that was already out when announced", () => {
+    away(1, received(5, []));
+    away(3, received(5, [0, 3]));
+    expect(clearAbsenceOnReturn(1, received(6, [0, 3]))).toBe(true);
     expect(awaited()).toEqual([3]);
   });
 
@@ -198,8 +216,8 @@ describe("useClearEndedAbsences", () => {
     expect(onNone).toHaveBeenCalledOnce();
   });
 
-  it("leaves a knocked-out seat to the server's return for a viewer without a seat", () => {
-    useMultiplayerStore.setState({ activePlayerId: null });
+  it.each([null, 255])("leaves a knocked-out seat to the server's return for a viewer without a seat (%s)", (viewer) => {
+    useMultiplayerStore.setState({ activePlayerId: viewer });
     away(3, received(5, []));
     renderHook(() => useClearEndedAbsences("game", vi.fn()));
     act(() => table(4, [3], undefined, 6));

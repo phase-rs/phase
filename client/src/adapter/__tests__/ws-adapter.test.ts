@@ -692,7 +692,10 @@ describe("WebSocketAdapter", () => {
     expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: event, playerId: 3 }));
   });
 
-  it("sends the newest received state with an absence, an answer to this seat's action included", async () => {
+  it.each([
+    { type: "OpponentDisconnected", data: { grace_seconds: 30, player: 1 }, event: "opponentDisconnected" },
+    { type: "OpponentReconnected", data: { player: 1 }, event: "opponentReconnected" },
+  ])("sends the newest received state with $type, an answer to this seat's action included", async ({ type, data, event }) => {
     const listener = vi.fn();
     adapter.onEvent(listener);
     const answered = adapter.submitAction({ type: "PassPriority" }, 0);
@@ -704,16 +707,13 @@ describe("WebSocketAdapter", () => {
     }));
     await answered;
 
-    ws.dispatchSynthetic("message", JSON.stringify({
-      type: "OpponentDisconnected",
-      data: { grace_seconds: 30, player: 1 },
-    }));
+    ws.dispatchSynthetic("message", JSON.stringify({ type, data }));
 
     const newest = await adapter.getSnapshot();
     expect(newest.state.turn_number).toBe(2);
     expect(listener).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
     expect(listener).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "opponentDisconnected", newestSnapshot: newest }),
+      expect.objectContaining({ type: event, newestSnapshot: newest }),
     );
   });
 

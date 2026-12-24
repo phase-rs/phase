@@ -1635,7 +1635,12 @@ export type WsAdapterEvent =
       /** The last state received before this notice; the board may still lag it. */
       newestSnapshot?: EngineSnapshot;
     }
-  | { type: "opponentReconnected"; playerId?: PlayerId }
+  | {
+      type: "opponentReconnected";
+      playerId?: PlayerId;
+      /** As for `opponentDisconnected`. */
+      newestSnapshot?: EngineSnapshot;
+    }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
   | { type: "gamePaused"; disconnectedPlayer: PlayerId; timeoutSeconds: number }
@@ -5058,7 +5063,11 @@ export class WebSocketAdapter implements EngineAdapter {
       case "OpponentReconnected": {
         const data = (msg.data ?? {}) as { full_key?: FullSessionKey; player?: PlayerId | null };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
-        this.emit({ type: "opponentReconnected", playerId: data.player ?? undefined });
+        this.emit({
+          type: "opponentReconnected",
+          playerId: data.player ?? undefined,
+          newestSnapshot: this.snapshot ?? undefined,
+        });
         break;
       }
 

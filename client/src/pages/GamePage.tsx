@@ -564,7 +564,7 @@ export function GamePage() {
       }
       case "opponentReconnected": {
         const seat = absentSeat(event.playerId, useMultiplayerStore.getState().activePlayerId);
-        if (!clearAbsenceOnReturn(seat)) setOpponentDisconnected(false);
+        if (!clearAbsenceOnReturn(seat, event.newestSnapshot)) setOpponentDisconnected(false);
         break;
       }
       case "reconnecting":

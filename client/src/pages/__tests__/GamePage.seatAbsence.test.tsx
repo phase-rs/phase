@@ -170,6 +170,23 @@ describe("GamePage — absent seats of a server game", () => {
     expect(popup()).toBeInTheDocument();
   });
 
+  it("takes a knocked-out viewer's popup down when the game goes on with everyone in it back", () => {
+    act(() => showBoard(2, [0]));
+    leaves(2);
+    leaves(3);
+    act(() => showBoard(3, [0, 2]));
+    expect(popup()).toBeInTheDocument();
+
+    // The server never reports seat 2: it settled it while seat 3 was away.
+    send({
+      type: "opponentReconnected",
+      playerId: 3,
+      newestSnapshot: { ...running, state: { ...table, eliminated_players: [0, 2] }, seq: 3 },
+    });
+    expect(awaited()).toEqual([]);
+    expect(popup()).toBeNull();
+  });
+
   it("takes the popup down when the absent seat is knocked out and this viewer plays on", () => {
     leaves(3);
 

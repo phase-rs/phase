@@ -4,7 +4,7 @@
  */
 import { useEffect } from "react";
 
-import type { EngineSnapshot } from "../adapter/types.ts";
+import type { EngineSnapshot, GameState } from "../adapter/types.ts";
 import { type GameStore, useGameStore } from "../stores/gameStore.ts";
 import { type AbsenceBaseline, playerToastKey, useMultiplayerStore } from "../stores/multiplayerStore.ts";
 
@@ -39,6 +39,20 @@ export function clearSeatAbsence(playerId: number): boolean {
   return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
 
+/**
+ * Whether `state`, received as `seq`, has `seat` knocked out since `raised`. A
+ * two-player game ends with its first elimination, and the loser of one game of
+ * a match is still to sideboard, so only a larger table has seats that are out
+ * while play goes on. A seat already out when announced is one the server still
+ * waits for.
+ */
+function outSince(seat: number, raised: AbsenceBaseline | undefined, state: GameState, seq: number): boolean {
+  return state.players.length > 2
+    && !raised?.alreadyOut
+    && seq > (raised?.newestSeq ?? Number.NEGATIVE_INFINITY)
+    && (state.eliminated_players?.includes(seat) ?? false);
+}
+
 const isUnsure = (raised: AbsenceBaseline | undefined) => !raised || raised.returnMayBeMissed === true;
 
 /**
@@ -47,12 +61,19 @@ const isUnsure = (raised: AbsenceBaseline | undefined) => !raised || raised.retu
  * Any return also ends every wait that no later message may end by name: one
  * raised before the first state, since removing a seat before the start drops
  * it or moves it down one, and one from before this viewer's own reconnect,
- * since the seat's return may have been missed.
+ * since the seat's return may have been missed. So does one for a seat knocked
+ * out by `newest`, the last state received: the server sends no return for a seat
+ * it settled while another player was away.
  */
-export function clearAbsenceOnReturn(playerId: number): boolean {
+export function clearAbsenceOnReturn(playerId: number, newest?: EngineSnapshot): boolean {
   const { disconnectedPlayers, absenceBaselines } = useMultiplayerStore.getState();
   [...disconnectedPlayers]
-    .filter((seat) => seat === playerId || isUnsure(absenceBaselines.get(seat)))
+    .filter((seat) => {
+      const raised = absenceBaselines.get(seat);
+      return seat === playerId
+        || isUnsure(raised)
+        || (newest !== undefined && outSince(seat, raised, newest.state, newest.seq));
+    })
     .forEach(clearSeatAbsence);
   return useMultiplayerStore.getState().disconnectedPlayers.size > 0;
 }
@@ -64,21 +85,13 @@ function endedSeats(
 ): number[] {
   const awaited = [...disconnectedPlayers];
   if (waitingFor?.type === "GameOver") return awaited;
-  // A two-player game ends with its first elimination, and the loser of one
-  // game of a match is still to sideboard, so only a larger table has seats
-  // that are out while play goes on.
-  if (!gameState || gameState.players.length <= 2) return [];
-  const isOut = (seat: number) => gameState.eliminated_players?.includes(seat) ?? false;
+  if (!gameState) return [];
   // The server plays on without a knocked-out seat only while a human is still
   // in; with AI seats alone left, its timer runs on and ends the game. The one
   // human this page can be sure of is its own viewer.
-  if (activePlayerId === null || isOut(activePlayerId)) return [];
-  return awaited.filter((seat) => {
-    const raised = absenceBaselines.get(seat);
-    // A seat already out when announced is one the server still waits for.
-    if (raised?.alreadyOut) return false;
-    return lastCommittedSeq > (raised?.newestSeq ?? Number.NEGATIVE_INFINITY) && isOut(seat);
-  });
+  const viewer = gameState.players.find(({ id }) => id === activePlayerId);
+  if (!viewer || gameState.eliminated_players?.includes(viewer.id)) return [];
+  return awaited.filter((seat) => outSince(seat, absenceBaselines.get(seat), gameState, lastCommittedSeq));
 }
 
 /**
@@ -87,7 +100,7 @@ function endedSeats(
  * knocked-out seat the server sends a return only on its next sweep (about 10
  * seconds), and holds it back while another player still in the game is away;
  * for the end of the game it sends nothing. So both are read from the state. A
- * viewer who is out, or has no seat, waits for the server's return.
+ * viewer who is out, or has no seat, waits for the next return the server reports.
  *
  * A notice also belongs to the one game it was raised in: leaving that game
  * drops it, so it cannot hold the next game's popup open.
