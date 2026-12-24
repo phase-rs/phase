@@ -647,7 +647,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
     incoming: T,
     keyword_of: impl Fn(&T) -> &Keyword,
     redundant: RedundantGrant,
-) {
+) -> bool {
     let keyword = keyword_of(&incoming);
     match keyword.grant_policy() {
         KeywordGrantPolicy::Accumulate => {}
@@ -661,7 +661,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
                 .position(|entry| keyword_of(entry) == keyword)
             {
                 match redundant {
-                    RedundantGrant::KeepEarlier => return,
+                    RedundantGrant::KeepEarlier => return false,
                     RedundantGrant::KeepLater => {
                         entries.remove(index);
                     }
@@ -670,6 +670,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
         }
     }
     entries.push(incoming);
+    true
 }
 
 /// CR 601.2f + CR 118.9c: Single authority for concretizing a granted keyword's
